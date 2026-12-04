@@ -13,9 +13,10 @@ let createCanvas;
 try {
   ({ createCanvas } = require('@napi-rs/canvas'));
 } catch (e) {
-  try {
-    ({ createCanvas } = require('/root/.gemini/antigravity-cli/brain/066a8aee-5b3e-49f4-b907-277cff6b3bae/scratch/node_modules/@napi-rs/canvas'));
-  } catch (err) {
+  const customCanvasPath = process.env.CANVAS_MODULE_PATH;
+  if (customCanvasPath) {
+    ({ createCanvas } = require(customCanvasPath));
+  } else {
     console.error('Error: Please install @napi-rs/canvas via "npm install @napi-rs/canvas"');
     process.exit(1);
   }

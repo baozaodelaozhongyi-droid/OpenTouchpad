@@ -1,0 +1,289 @@
+package io.github.opentouchpad
+
+import java.io.File
+import java.util.Properties
+import java.util.concurrent.TimeUnit
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.w3c.dom.Element
+
+/**
+ * Executable policy & invariant checks replacing prose rules from AGENTS.md / README.md / XML comments.
+ * Runs on every `./gradlew test` and CI build.
+ */
+class RepoPolicyTest {
+
+    private fun repoRoot(): File {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        while (dir != null) {
+            if (File(dir, "settings.gradle.kts").isFile && File(dir, "app/build.gradle.kts").isFile) {
+                return dir
+            }
+            dir = dir.parentFile
+        }
+        error("Could not locate OpenTouchpad repository root from ${System.getProperty("user.dir")}")
+    }
+
+    private fun parseXml(file: File): Element {
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }
+        return factory.newDocumentBuilder().parse(file).documentElement
+    }
+
+    private fun childElements(parent: Element, tagName: String): List<Element> {
+        val nodes = parent.getElementsByTagName(tagName)
+        return (0 until nodes.length).map { nodes.item(it) as Element }
+    }
+
+    private fun androidAttr(el: Element, name: String): String =
+        el.getAttributeNS("http://schemas.android.com/apk/res/android", name)
+            .ifEmpty { el.getAttribute("android:$name") }
+
+    @Test
+    fun manifestDeclaresNoNetworkOrTrackingPermissions() {
+        val manifest = parseXml(File(repoRoot(), "app/src/main/AndroidManifest.xml"))
+        val declared = childElements(manifest, "uses-permission")
+            .map { androidAttr(it, "name") }
+            .toSet()
+
+        val forbidden = setOf(
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.ACCESS_WIFI_STATE",
+            "android.permission.CHANGE_NETWORK_STATE",
+            "android.permission.CHANGE_WIFI_STATE",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "com.google.android.gms.permission.AD_ID",
+        )
+        val violations = declared.intersect(forbidden)
+        assertTrue(
+            "OpenTouchpad must stay offline/zero-telemetry; forbidden permissions found: $violations",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun accessibilityServiceConfigPreservesAndroid16ToolContract() {
+        val root = parseXml(File(repoRoot(), "app/src/main/res/xml/accessibility_service_config.xml"))
+        assertEquals("accessibility-service", root.tagName)
+        assertEquals("true", androidAttr(root, "isAccessibilityTool"))
+        assertEquals("true", androidAttr(root, "canPerformGestures"))
+        assertEquals("true", androidAttr(root, "canRetrieveWindowContent"))
+        assertEquals("io.github.opentouchpad.MainActivity", androidAttr(root, "settingsActivity"))
+
+        val flags = androidAttr(root, "accessibilityFlags").split('|').map { it.trim() }.toSet()
+        assertTrue(
+            "flagRetrieveInteractiveWindows is required for IME auto-minimize detection",
+            "flagRetrieveInteractiveWindows" in flags,
+        )
+        val eventTypes = androidAttr(root, "accessibilityEventTypes").split('|').map { it.trim() }.toSet()
+        assertTrue(
+            "typeWindowsChanged is required for IME window tracking",
+            "typeWindowsChanged" in eventTypes,
+        )
+    }
+
+    @Test
+    fun manifestComponentsAreKeptInProguardAndProperlySecured() {
+        val root = repoRoot()
+        val manifest = parseXml(File(root, "app/src/main/AndroidManifest.xml"))
+        val proguard = File(root, "app/proguard-rules.pro").readText()
+
+        val componentTags = listOf("activity", "service", "receiver")
+        val components = componentTags.flatMap { tag ->
+            childElements(manifest, tag).map { tag to it }
+        }
+        assertTrue("Expected manifest components", components.isNotEmpty())
+
+        for ((tag, el) in components) {
+            val rawName = androidAttr(el, "name")
+            val fqcn = if (rawName.startsWith(".")) "io.github.opentouchpad$rawName" else rawName
+            assertTrue(
+                "Manifest <$tag> '$fqcn' must be preserved in app/proguard-rules.pro",
+                proguard.contains("-keep class $fqcn"),
+            )
+            if (fqcn == "io.github.opentouchpad.TouchpadService") {
+                assertEquals(
+                    "android.permission.BIND_ACCESSIBILITY_SERVICE",
+                    androidAttr(el, "permission"),
+                )
+            }
+            if (fqcn == "io.github.opentouchpad.TouchpadActionReceiver") {
+                assertEquals("false", androidAttr(el, "exported"))
+            }
+        }
+    }
+
+    @Test
+    fun englishAndChineseStringResourcesStayInExactParity() {
+        val root = repoRoot()
+        val enRoot = parseXml(File(root, "app/src/main/res/values/strings.xml"))
+        val zhRoot = parseXml(File(root, "app/src/main/res/values-zh-rCN/strings.xml"))
+
+        fun extractStringNames(doc: Element): List<String> =
+            childElements(doc, "string").map { it.getAttribute("name") }
+
+        val enNames = extractStringNames(enRoot)
+        val zhNames = extractStringNames(zhRoot)
+        assertEquals("Duplicate <string> keys in values/strings.xml", enNames.size, enNames.toSet().size)
+        assertEquals("Duplicate <string> keys in values-zh-rCN/strings.xml", zhNames.size, zhNames.toSet().size)
+
+        val missingInZh = enNames.toSet() - zhNames.toSet()
+        val missingInEn = zhNames.toSet() - enNames.toSet()
+        assertTrue("Missing zh-rCN translations: $missingInZh", missingInZh.isEmpty())
+        assertTrue("Missing default (EN) translations: $missingInEn", missingInEn.isEmpty())
+
+        fun extractArraySizes(doc: Element): Map<String, Int> =
+            childElements(doc, "string-array").associate { arr ->
+                arr.getAttribute("name") to childElements(arr, "item").size
+            }
+
+        val enArrays = extractArraySizes(enRoot)
+        val zhArrays = extractArraySizes(zhRoot)
+        assertEquals("String-array key/size mismatch between EN and zh-rCN", enArrays, zhArrays)
+        assertEquals(ButtonLayoutMode.EIGHTEEN.count, enArrays["slot_positions"])
+    }
+
+    @Test
+    fun gradlePropertiesPreservesCiSafeDefaults() {
+        val file = File(repoRoot(), "gradle.properties")
+        val raw = file.readText()
+        val props = Properties().apply { file.inputStream().use { load(it) } }
+
+        assertEquals("false", props.getProperty("org.gradle.daemon"))
+        assertEquals("true", props.getProperty("android.useAndroidX"))
+        assertEquals("official", props.getProperty("kotlin.code.style"))
+        assertFalse(
+            "Do not commit machine-local org.gradle.java.home into gradle.properties",
+            props.containsKey("org.gradle.java.home"),
+        )
+        assertFalse(
+            "Do not commit machine-local paths into gradle.properties",
+            raw.contains("/home/") || raw.contains("/root/") || raw.contains("/Users/"),
+        )
+
+        val jvmArgs = props.getProperty("org.gradle.jvmargs") ?: ""
+        val xmxMatch = Regex("""-Xmx(\d+)([mMgG])""").find(jvmArgs)
+        assertNotNull("gradle.properties org.gradle.jvmargs must specify -Xmx for CI", xmxMatch)
+        val amount = xmxMatch!!.groupValues[1].toInt()
+        val unit = xmxMatch.groupValues[2].lowercase()
+        val heapMb = if (unit == "g") amount * 1024 else amount
+        assertTrue(
+            "CI gradle.properties -Xmx must stay >= 1536m (found ${heapMb}m); put low-RAM overrides in ~/.gradle/gradle.properties",
+            heapMb >= 1536,
+        )
+    }
+
+    @Test
+    fun releaseVersionMatchesChangelogFile() {
+        val root = repoRoot()
+        val appGradle = File(root, "app/build.gradle.kts").readText()
+        val versionCode = Regex("""versionCode\s*=\s*(\d+)""").find(appGradle)?.groupValues?.get(1)?.toIntOrNull()
+        val versionName = Regex("""versionName\s*=\s*"([^"]+)"""").find(appGradle)?.groupValues?.get(1)
+
+        assertNotNull("versionCode must be declared in app/build.gradle.kts", versionCode)
+        assertTrue("versionCode must be positive", versionCode!! > 0)
+        assertNotNull("versionName must be declared in app/build.gradle.kts", versionName)
+        assertTrue(
+            "versionName '$versionName' must follow semver X.Y.Z",
+            Regex("""^\d+\.\d+\.\d+$""").matches(versionName!!),
+        )
+
+        val changelog = File(root, "CHANGELOG/CHANGELOG-v$versionName.md")
+        assertTrue(
+            "Expected changelog file ${changelog.path} for versionName=$versionName",
+            changelog.isFile && changelog.readText().isNotBlank(),
+        )
+    }
+
+    @Test
+    fun scriptsContainNoHardcodedAgentScratchPaths() {
+        val scriptsDir = File(repoRoot(), "scripts")
+        if (!scriptsDir.isDirectory) return
+        val forbiddenPatterns = listOf("/root/.gemini", "/home/antigravity/.gemini", "antigravity-cli/brain")
+        for (file in scriptsDir.walkTopDown().filter { it.isFile }) {
+            val content = file.readText()
+            for (pattern in forbiddenPatterns) {
+                assertFalse(
+                    "Hardcoded local/agent path '$pattern' found in ${file.relativeTo(repoRoot())}",
+                    content.contains(pattern),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun gradlewBlocksLowMemoryHostBeforeSpawningJvm() {
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        if (osName.contains("win")) return
+
+        val root = repoRoot()
+        val gradlew = File(root, "gradlew")
+        assertTrue("gradlew wrapper must exist at repo root", gradlew.isFile)
+        assertTrue("gradle-wrapper.properties must pin Gradle 8.9",
+            File(root, "gradle/wrapper/gradle-wrapper.properties").readText().contains("gradle-8.9"))
+
+        fun runGuard(extraEnv: Map<String, String>): Pair<Int, String> {
+            val pb = ProcessBuilder("sh", gradlew.absolutePath, "--version")
+                .directory(root)
+                .redirectErrorStream(true)
+            pb.environment().putAll(extraEnv)
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertTrue("gradlew guard timed out", proc.waitFor(10, TimeUnit.SECONDS))
+            return proc.exitValue() to out
+        }
+
+        val (hostCode, hostOut) = runGuard(
+            mapOf(
+                "OPENTOUCHPAD_ALLOW_LOW_MEM_GRADLE" to "0",
+                "OPENTOUCHPAD_SIMULATE_HOST" to "ser331458405279",
+                "OPENTOUCHPAD_SIMULATE_MEM_KB" to "8192000",
+            ),
+        )
+        assertEquals("Blocked host must exit with code 2 before JVM: $hostOut", 2, hostCode)
+        assertTrue("Expected guard message, got: $hostOut", hostOut.contains("Refusing to start Gradle JVM"))
+
+        val (memCode, memOut) = runGuard(
+            mapOf(
+                "OPENTOUCHPAD_ALLOW_LOW_MEM_GRADLE" to "0",
+                "OPENTOUCHPAD_SIMULATE_HOST" to "generic-vps",
+                "OPENTOUCHPAD_SIMULATE_MEM_KB" to "990000",
+            ),
+        )
+        assertEquals("Low-RAM host (<1.5 GiB) must exit with code 2 before JVM: $memOut", 2, memCode)
+        assertTrue("Expected guard message, got: $memOut", memOut.contains("Refusing to start Gradle JVM"))
+    }
+
+    @Test
+    fun enumsAndButtonModesPreserveTypedContracts() {
+        val actionIds = PadAction.entries.map { it.id }
+        assertEquals("PadAction ids must be unique", actionIds.size, actionIds.toSet().size)
+        for (action in PadAction.entries) {
+            assertTrue("PadAction.${action.name}.id must not be blank", action.id.isNotBlank())
+            assertEquals(action, PadAction.fromId(action.id))
+            assertTrue("PadAction.${action.name}.labelRes must be non-zero", action.labelRes != 0)
+            assertTrue("PadAction.${action.name}.iconRes must be non-zero", action.iconRes != 0)
+        }
+
+        val themeIds = ThemeMode.entries.map { it.id }
+        assertEquals("ThemeMode ids must be unique", themeIds.size, themeIds.toSet().size)
+        for (mode in ThemeMode.entries) {
+            assertEquals(mode, ThemeMode.fromId(mode.id))
+        }
+
+        assertEquals(ButtonLayoutMode.entries.toList(), ButtonLayoutMode.ALL)
+        for (mode in ButtonLayoutMode.entries) {
+            assertEquals(mode, ButtonLayoutMode.fromCount(mode.count))
+            val defaults = defaultButtonsFor(mode.count)
+            assertEquals(mode.count, defaults.size)
+            assertTrue("Default layout for $mode must include MOVE_PANEL", PadAction.MOVE_PANEL in defaults)
+        }
+    }
+}
