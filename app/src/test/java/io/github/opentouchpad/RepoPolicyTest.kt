@@ -286,4 +286,88 @@ class RepoPolicyTest {
             assertTrue("Default layout for $mode must include MOVE_PANEL", PadAction.MOVE_PANEL in defaults)
         }
     }
+
+    private fun extractMethodBody(source: String, signaturePrefix: String): String {
+        val start = source.indexOf(signaturePrefix)
+        assertTrue("Expected method '$signaturePrefix' in TouchpadService.kt", start >= 0)
+        val openBrace = source.indexOf('{', start)
+        assertTrue("Expected opening brace for '$signaturePrefix'", openBrace >= 0)
+        var depth = 0
+        for (i in openBrace until source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return source.substring(openBrace + 1, i)
+                }
+            }
+        }
+        error("Unclosed brace for '$signaturePrefix'")
+    }
+
+    @Test
+    fun touchpadServiceResetsAllPointerTrackersInEveryLifecycleHook() {
+        val src = File(repoRoot(), "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val trackerFieldRegex = Regex(
+            """private\s+val\s+(\w+)\s*=\s*(?:MutablePointer\w+|SwipeVelocityTracker)\s*\(""",
+        )
+        val trackerFields = trackerFieldRegex.findAll(src).map { it.groupValues[1] }.toList()
+        assertTrue("Expected pointer/swipe tracker fields in TouchpadService.kt", trackerFields.size >= 2)
+
+        val resetBody = extractMethodBody(src, "private fun resetPointerTouchTrackers()")
+        for (field in trackerFields) {
+            assertTrue(
+                "Tracker field '$field' must be reset inside resetPointerTouchTrackers()",
+                resetBody.contains("$field.reset()"),
+            )
+        }
+
+        val requiredHooks = listOf(
+            "private fun cleanupService()",
+            "private fun onScreenTurnedOff()",
+            "override fun onInterrupt()",
+            "private fun removePanel(",
+            "private fun cancelPadTouchState()",
+        )
+        for (hook in requiredHooks) {
+            val body = extractMethodBody(src, hook)
+            assertTrue(
+                "Lifecycle hook '$hook' must call resetPointerTouchTrackers()",
+                body.contains("resetPointerTouchTrackers()"),
+            )
+        }
+    }
+
+    @Test
+    fun docsStayPrunedAndFreeOfStaleClaims() {
+        val root = repoRoot()
+        val agents = File(root, "AGENTS.md")
+        assertTrue("Root AGENTS.md must exist", agents.isFile)
+        val agentsText = agents.readText()
+        assertTrue(
+            "AGENTS.md must stay concise (<= 600 bytes, got ${agents.length()} bytes); put enforceable rules in code/tests/CI",
+            agents.length() <= 600L,
+        )
+        assertFalse(
+            "AGENTS.md must not hardcode transient model IDs",
+            Regex("""gemini-\d|claude-(?:opus|sonnet)-\d""").containsMatchIn(agentsText),
+        )
+
+        val readme = File(root, "README.md")
+        if (readme.isFile) {
+            val readmeText = readme.readText()
+            assertFalse(
+                "README.md must not reference removed Dwell click feature",
+                readmeText.contains("Dwell click", ignoreCase = true) || readmeText.contains("停留点击"),
+            )
+            assertFalse(
+                "README.md must not claim stale 180dp minimum width (real PANEL_MIN_WIDTH_DP=$PANEL_MIN_WIDTH_DP)",
+                readmeText.contains("180dp"),
+            )
+            assertFalse(
+                "README.md build instructions must use ./gradlew wrapper rather than bare 'gradle --no-daemon'",
+                Regex("""(?<![./])gradle\s+--no-daemon""").containsMatchIn(readmeText),
+            )
+        }
+    }
 }

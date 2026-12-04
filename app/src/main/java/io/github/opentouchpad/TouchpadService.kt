@@ -905,7 +905,7 @@ class TouchpadService : AccessibilityService() {
         removeTouchRing()
         cancelTransitions(immediate = true)
         removePanel(immediate = true)
-        pointerBallistics.reset()
+        resetPointerTouchTrackers()
         edgeHapticTracker.reset()
         (cursorView as? CursorArrowView)?.resetDynamics()
         cursorView?.let { v ->
@@ -975,7 +975,7 @@ class TouchpadService : AccessibilityService() {
         padArea?.let { PressFeedback.cancel(it) }
         actionViews.forEach { PressFeedback.cancel(it) }
         resetBallDeformation(animated = false)
-        pointerBallistics.reset()
+        resetPointerTouchTrackers()
         edgeHapticTracker.reset()
         (cursorView as? CursorArrowView)?.resetDynamics()
         customSwipeArmed = false
@@ -1074,6 +1074,7 @@ class TouchpadService : AccessibilityService() {
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
         stopPanelDeformation(resetVisuals = true)
+        resetPointerTouchTrackers()
         resetGestureDispatchState(clearQueue = true)
         main.removeCallbacksAndMessages(null)
         cancelDrag()
@@ -1559,7 +1560,7 @@ class TouchpadService : AccessibilityService() {
         }
         if (prefs.minimized) {
             // 最小化悬浮球态不需要光标：切为 GONE 释放窗口 Surface 并安全丢弃预渲染位图引用
-            pointerBallistics.reset()
+            resetPointerTouchTrackers()
             (cursorView as? CursorArrowView)?.resetDynamics()
             cursorView?.visibility = View.GONE
             (cursorView as? CursorArrowView)?.releaseCachedBitmap()
@@ -1753,6 +1754,7 @@ class TouchpadService : AccessibilityService() {
         }
         actionViews.forEach { PressFeedback.cancel(it) }
         padFingerDown = false
+        resetPointerTouchTrackers()
         // 拖拽锁定状态（以及跟随光标的圆环）跨面板重建保留，不在这里结束
         panel?.let { v ->
             v.animate().setListener(null).cancel()
@@ -2613,14 +2615,18 @@ class TouchpadService : AccessibilityService() {
      */
     private var padTouchIgnored = false
 
+    private fun resetPointerTouchTrackers() {
+        swipeVelocityTracker.reset()
+        pointerBallistics.reset()
+    }
+
     private fun cancelPadTouchState() {
         val wasDown = padFingerDown
         val wasCustomSwipeArmed = customSwipeArmed
         padFingerDown = false
         padTouchIgnored = false
         main.removeCallbacks(longPressRunnable)
-        swipeVelocityTracker.reset()
-        pointerBallistics.reset()
+        resetPointerTouchTrackers()
         (cursorView as? CursorArrowView)?.onPadTouchUp()
         if (customSwipeArmed) touchRing?.release()
         customSwipeArmed = false
@@ -2715,8 +2721,7 @@ class TouchpadService : AccessibilityService() {
                 customSwipeStartY = cursorY
                 customSwipeEndX = cursorX
                 customSwipeEndY = cursorY
-                swipeVelocityTracker.reset()
-                pointerBallistics.reset()
+                resetPointerTouchTrackers()
                 edgeHapticTracker.syncInitialPosition(
                     cursorX,
                     cursorY,
@@ -2822,8 +2827,7 @@ class TouchpadService : AccessibilityService() {
                 } else {
                     0f to 0f
                 }
-                swipeVelocityTracker.reset()
-                pointerBallistics.reset()
+                resetPointerTouchTrackers()
                 (cursorView as? CursorArrowView)?.onPadTouchUp()
                 if (!wasDown) {
                     customSwipeArmed = false
