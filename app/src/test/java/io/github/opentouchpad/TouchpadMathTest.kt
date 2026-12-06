@@ -3923,4 +3923,48 @@ class TouchpadMathTest {
         assertEquals(58f, resolveBallArmedPressCancelSlopPx(baseSlopPx = 40f, minArmedSlopPx = 54f), 0.001f)
         assertEquals(18f, resolveBallArmedPressCancelSlopPx(baseSlopPx = -5f, minArmedSlopPx = 18f), 0.001f)
     }
+
+    @Test
+    fun ballFastLongFlickPromotesOnReleaseOnlyWhenDistanceModeAllowsAndActionBound() {
+        assertTrue(
+            shouldPromoteBallSwipeToLongOnRelease(
+                mode = BallLongSwipeMode.HYBRID,
+                hasLongAction = true,
+                distPx = 110f,
+                longThresholdPx = 100f,
+            )
+        )
+        assertTrue(
+            shouldPromoteBallSwipeToLongOnRelease(
+                mode = BallLongSwipeMode.DISTANCE,
+                hasLongAction = true,
+                distPx = 100f,
+                longThresholdPx = 100f,
+            )
+        )
+        assertFalse(
+            shouldPromoteBallSwipeToLongOnRelease(
+                mode = BallLongSwipeMode.HOLD,
+                hasLongAction = true,
+                distPx = 150f,
+                longThresholdPx = 100f,
+            )
+        )
+        assertFalse(
+            shouldPromoteBallSwipeToLongOnRelease(
+                mode = BallLongSwipeMode.HYBRID,
+                hasLongAction = false,
+                distPx = 150f,
+                longThresholdPx = 100f,
+            )
+        )
+        assertFalse(
+            shouldPromoteBallSwipeToLongOnRelease(
+                mode = BallLongSwipeMode.HYBRID,
+                hasLongAction = true,
+                distPx = 99.5f,
+                longThresholdPx = 100f,
+            )
+        )
+    }
 }

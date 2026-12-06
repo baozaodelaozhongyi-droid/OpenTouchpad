@@ -936,6 +936,14 @@ internal fun shouldAllowBallLongSwipeDistance(mode: BallLongSwipeMode): Boolean 
     BallLongSwipeMode.HOLD -> false
 }
 
+internal fun shouldPromoteBallSwipeToLongOnRelease(
+    mode: BallLongSwipeMode,
+    hasLongAction: Boolean,
+    distPx: Float,
+    longThresholdPx: Float,
+): Boolean =
+    hasLongAction && shouldAllowBallLongSwipeDistance(mode) && distPx >= longThresholdPx
+
 internal fun resolveBallLongPressHoldMs(configuredLongPressMs: Int, minSafeMs: Long = 200L): Long {
     return maxOf(configuredLongPressMs.toLong(), minSafeMs)
 }

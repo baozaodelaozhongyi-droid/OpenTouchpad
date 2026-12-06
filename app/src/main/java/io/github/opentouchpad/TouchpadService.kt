@@ -4157,11 +4157,20 @@ class TouchpadService : AccessibilityService() {
                     ballDoubleTapArmed = false
 
                     val dir = resolveSwipeDirection(dx, dy)
-                    val act = resolveCachedBallShortSwipeAction(dir)
+                    val longAct = resolveCachedBallLongSwipeAction(dir)
+                    val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
+                        mode = cachedBallLongSwipeMode,
+                        hasLongAction = longAct != PadAction.NONE,
+                        distPx = dist,
+                        longThresholdPx = ballSwipeTracker.longSwipeThresholdPx,
+                    )
+                    val act = if (promoteLong) longAct else resolveCachedBallShortSwipeAction(dir)
                     ballSwipeTracker.reset()
                     snapBallBackToAnchor()
                     if (act != PadAction.NONE) {
-                        if (act != PadAction.DRAG_LOCK) haptic(miniBallView)
+                        if (act != PadAction.DRAG_LOCK) {
+                            if (promoteLong) hapticLatch(miniBallView) else haptic(miniBallView)
+                        }
                         performAction(act, withHaptic = false)
                     }
                 } else if (
