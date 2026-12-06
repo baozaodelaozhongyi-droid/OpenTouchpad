@@ -122,7 +122,7 @@
     <string name="gesture_double_tap">Double Tap</string>
     <string name="gesture_heavy_press">Heavy Press (Stage 1)</string>
     <string name="set_ball_heavy_press">Heavy-Press Duration (Stage 1)</string>
-    <string name="ball_heavy_press_hint">Hold in place until crisp click feedback, then release to trigger Stage 1; keep holding for Stage 2 or slide away to cancel.</string>
+    <string name="ball_heavy_press_hint">Hold in place until crisp click feedback for Stage 1: release to trigger normal actions (slide away to cancel), or slide immediately to drag when set to Drag Floating Ball; keep holding in place for Stage 2.</string>
     <string name="gesture_long_press">Long Heavy Press (Stage 2)</string>
     <string name="gesture_swipe_up">Swipe Up</string>
     <string name="gesture_swipe_down">Swipe Down</string>

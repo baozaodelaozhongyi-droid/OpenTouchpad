@@ -122,7 +122,7 @@
     <string name="gesture_double_tap">双击手势</string>
     <string name="gesture_heavy_press">重按手势（一阶按压）</string>
     <string name="set_ball_heavy_press">重按识别时长（一阶按压）</string>
-    <string name="ball_heavy_press_hint">原地按住至清脆微震后松手即触发一阶重按；继续按住将升级为二阶长重按，向外滑出可随时取消。</string>
+    <string name="ball_heavy_press_hint">原地按住至清脆微震进入一阶重按：普通动作松手触发（滑出可取消），设为「拖拽移动悬浮球」时滑出即拖动；原地继续按住将升级为二阶长重按。</string>
     <string name="gesture_long_press">长重按手势（二阶长按）</string>
     <string name="gesture_swipe_up">上滑手势</string>
     <string name="gesture_swipe_down">下滑手势</string>

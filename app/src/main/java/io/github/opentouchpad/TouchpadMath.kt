@@ -968,13 +968,20 @@ internal fun resolveBallPressSchedule(
         return BallPressSchedule(heavyPressMs = 0L, longHeavyPressMs = longMs)
     }
     val heavyMs = configuredHeavyPressMs.toLong().coerceIn(BALL_HEAVY_PRESS_MIN_MS, BALL_HEAVY_PRESS_MAX_MS)
-    val longMs = if (longHeavyAction != PadAction.NONE) {
+    val hasDistinctStage2 = longHeavyAction != PadAction.NONE &&
+        !(heavyAction == PadAction.MOVE_BALL && longHeavyAction == PadAction.MOVE_BALL)
+    val longMs = if (hasDistinctStage2) {
         maxOf(resolveBallLongPressHoldMs(configuredLongPressMs), heavyMs + BALL_HEAVY_TO_LONG_MIN_GAP_MS)
     } else {
         0L
     }
     return BallPressSchedule(heavyPressMs = heavyMs, longHeavyPressMs = longMs)
 }
+
+internal fun shouldStartBallDragImmediatelyOnHeavyPress(
+    heavyAction: PadAction,
+    longHeavyPressMs: Long,
+): Boolean = heavyAction == PadAction.MOVE_BALL && longHeavyPressMs <= 0L
 
 internal fun resolveBallArmedPressCancelSlopPx(
     baseSlopPx: Float,

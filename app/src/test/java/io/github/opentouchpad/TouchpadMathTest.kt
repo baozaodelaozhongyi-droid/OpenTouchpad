@@ -3915,6 +3915,39 @@ class TouchpadMathTest {
         )
         assertEquals(260L, stage1Only.heavyPressMs)
         assertEquals(0L, stage1Only.longHeavyPressMs)
+        assertFalse(shouldStartBallDragImmediatelyOnHeavyPress(PadAction.SCREENSHOT, stage1Only.longHeavyPressMs))
+
+        // Stage 1 = MOVE_BALL with Stage 2 = MOVE_BALL (duplicate) or NONE -> start drag immediately at Stage 1
+        val stage1MoveDuplicate = resolveBallPressSchedule(
+            heavyAction = PadAction.MOVE_BALL,
+            longHeavyAction = PadAction.MOVE_BALL,
+            configuredHeavyPressMs = 260,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(260L, stage1MoveDuplicate.heavyPressMs)
+        assertEquals(0L, stage1MoveDuplicate.longHeavyPressMs)
+        assertTrue(shouldStartBallDragImmediatelyOnHeavyPress(PadAction.MOVE_BALL, stage1MoveDuplicate.longHeavyPressMs))
+
+        val stage1MoveOnly = resolveBallPressSchedule(
+            heavyAction = PadAction.MOVE_BALL,
+            longHeavyAction = PadAction.NONE,
+            configuredHeavyPressMs = 240,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(240L, stage1MoveOnly.heavyPressMs)
+        assertEquals(0L, stage1MoveOnly.longHeavyPressMs)
+        assertTrue(shouldStartBallDragImmediatelyOnHeavyPress(PadAction.MOVE_BALL, stage1MoveOnly.longHeavyPressMs))
+
+        // Stage 1 = MOVE_BALL with distinct Stage 2 (e.g. POWER) -> arm drag-on-move at Stage 1, keep Stage 2 scheduled
+        val stage1MoveWithStage2 = resolveBallPressSchedule(
+            heavyAction = PadAction.MOVE_BALL,
+            longHeavyAction = PadAction.POWER,
+            configuredHeavyPressMs = 260,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(260L, stage1MoveWithStage2.heavyPressMs)
+        assertEquals(500L, stage1MoveWithStage2.longHeavyPressMs)
+        assertFalse(shouldStartBallDragImmediatelyOnHeavyPress(PadAction.MOVE_BALL, stage1MoveWithStage2.longHeavyPressMs))
     }
 
     @Test

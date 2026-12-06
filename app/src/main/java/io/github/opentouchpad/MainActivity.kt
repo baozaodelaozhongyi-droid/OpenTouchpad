@@ -1094,7 +1094,7 @@ class MainActivity : Activity() {
                             cardSubHeaderRow(getString(R.string.ball_group_press)),
                             actionPickerRow(getString(R.string.gesture_single_tap), prefs.ballActionSingleTap, PadAction.BALL_ACTIONS) { prefs.ballActionSingleTap = it },
                             actionPickerRow(getString(R.string.gesture_double_tap), prefs.ballActionDoubleTap, PadAction.BALL_ACTIONS) { prefs.ballActionDoubleTap = it },
-                            actionPickerRow(getString(R.string.gesture_heavy_press), prefs.ballActionHeavyPress, PadAction.BALL_ACTIONS) { picked ->
+                            actionPickerRow(getString(R.string.gesture_heavy_press), prefs.ballActionHeavyPress, PadAction.BALL_LONG_PRESS_ACTIONS) { picked ->
                                 prefs.ballActionHeavyPress = picked
                                 heavyPressSliderRow?.let { setCardRowVisibility(it, picked != PadAction.NONE) }
                             },
