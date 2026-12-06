@@ -869,7 +869,7 @@ class TouchpadService : AccessibilityService() {
             ?.start()
     }
 
-    private val ballHeavyPressRunnable = Runnable {
+    private val ballHeavyPressRunnable: Runnable = Runnable {
         if (ballMoved ||
             !ballTouchDown ||
             isPassThroughActive ||
@@ -912,7 +912,7 @@ class TouchpadService : AccessibilityService() {
             ?.start()
     }
 
-    private val ballLongPressRunnable = Runnable {
+    private val ballLongPressRunnable: Runnable = Runnable {
         if (ballMoved || !ballTouchDown || isPassThroughActive || ballHeavyPressCancelled) return@Runnable
         main.removeCallbacks(ballHeavyPressRunnable)
         ballHeavyPressArmed = false
@@ -945,7 +945,7 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
-    private val ballLongSwipeHoldRunnable = Runnable {
+    private val ballLongSwipeHoldRunnable: Runnable = Runnable {
         if (!ballTouchDown ||
             isPassThroughActive ||
             isDraggingBall ||
