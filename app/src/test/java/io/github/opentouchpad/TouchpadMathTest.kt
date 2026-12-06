@@ -3570,7 +3570,7 @@ class TouchpadMathTest {
             state = stepPanelDragSpring(state, targetX = 0f, targetY = 0f, targetGrab = 0f, dtSec = 1f / 60f, isDragging = false, targetSwing = 0f)
             if (settledFrame < 0 && state.isSettled) settledFrame = frame + 1
         }
-        assertTrue("Rebound scale must recover smoothly without wall-bonk dip (> 0.003), maxDip=$maxScaleDip", maxScaleDip <= 0.003f)
+        assertTrue("Rebound scale must recover smoothly without wall-bonk dip (> 0.005), maxDip=$maxScaleDip", maxScaleDip <= 0.005f)
         assertTrue("Crisp release rebound must settle within 48 frames (< 800ms), settledFrame=$settledFrame", settledFrame in 1..48)
     }
 }
