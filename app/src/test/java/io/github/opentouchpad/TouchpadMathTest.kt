@@ -4000,4 +4000,209 @@ class TouchpadMathTest {
             )
         )
     }
+
+    @Test
+    fun longSwipeRepeatableActionsAreLimitedToVolumeAndBack() {
+        assertTrue(isBallLongSwipeRepeatableAction(PadAction.VOLUME_UP))
+        assertTrue(isBallLongSwipeRepeatableAction(PadAction.VOLUME_DOWN))
+        assertTrue(isBallLongSwipeRepeatableAction(PadAction.BACK))
+        listOf(
+            PadAction.MINIMIZE,
+            PadAction.POWER,
+            PadAction.SCREENSHOT,
+            PadAction.HOME,
+            PadAction.RECENTS,
+            PadAction.NOTIFICATIONS,
+            PadAction.SETTINGS,
+            PadAction.KEYBOARD,
+            PadAction.MOVE_BALL,
+            PadAction.NONE,
+        ).forEach { assertFalse(it.name, isBallLongSwipeRepeatableAction(it)) }
+    }
+
+    @Test
+    fun longSwipeRepeatDefaultsOnlyForVolume() {
+        assertTrue(defaultBallLongSwipeRepeatEnabled(PadAction.VOLUME_UP))
+        assertTrue(defaultBallLongSwipeRepeatEnabled(PadAction.VOLUME_DOWN))
+        assertFalse(defaultBallLongSwipeRepeatEnabled(PadAction.BACK))
+        assertFalse(defaultBallLongSwipeRepeatEnabled(PadAction.SCREENSHOT))
+        assertFalse(defaultBallLongSwipeRepeatEnabled(PadAction.NONE))
+    }
+
+    @Test
+    fun longSwipeRepeatEffectiveRequiresToggleAndRepeatableAction() {
+        assertTrue(isBallLongSwipeRepeatEffective(PadAction.VOLUME_UP, true))
+        assertTrue(isBallLongSwipeRepeatEffective(PadAction.BACK, true))
+        assertFalse(isBallLongSwipeRepeatEffective(PadAction.VOLUME_UP, false))
+        assertFalse(isBallLongSwipeRepeatEffective(PadAction.SCREENSHOT, true))
+        assertFalse(isBallLongSwipeRepeatEffective(PadAction.NONE, true))
+    }
+
+    @Test
+    fun longSwipeRepeatIntervalIsClampedAndInitialDelayHasGrace() {
+        assertEquals(80L, resolveBallLongSwipeRepeatIntervalMs(10))
+        assertEquals(80L, resolveBallLongSwipeRepeatIntervalMs(80))
+        assertEquals(180L, resolveBallLongSwipeRepeatIntervalMs(BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS))
+        assertEquals(500L, resolveBallLongSwipeRepeatIntervalMs(500))
+        assertEquals(500L, resolveBallLongSwipeRepeatIntervalMs(9999))
+        assertEquals(260L, resolveBallLongSwipeRepeatInitialDelayMs(180L))
+        assertEquals(240L, resolveBallLongSwipeRepeatInitialDelayMs(80L))
+        assertEquals(580L, resolveBallLongSwipeRepeatInitialDelayMs(500L))
+    }
+
+    @Test
+    fun releaseActionIsSuppressedOnlyAfterRepeatFired() {
+        assertTrue(shouldSuppressBallReleaseActionAfterRepeat(true))
+        assertFalse(shouldSuppressBallReleaseActionAfterRepeat(false))
+    }
+
+    private fun perDirectionTracker(): BallSwipeTracker =
+        BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f).apply {
+            configurePerDirection(
+                swipeThresholdPx = 25f,
+                cancelThresholdPx = 12f,
+                longUpPx = 120f,
+                retractUpPx = 90f,
+                longDownPx = 70f,
+                retractDownPx = 50f,
+                longLeftPx = 100f,
+                retractLeftPx = 75f,
+                longRightPx = 60f,
+                retractRightPx = 40f,
+            )
+        }
+
+    @Test
+    fun configurePerDirectionStoresIndependentThresholds() {
+        val tracker = perDirectionTracker()
+        assertEquals(120f, tracker.longThresholdFor(SwipeDirection.UP), 0.001f)
+        assertEquals(70f, tracker.longThresholdFor(SwipeDirection.DOWN), 0.001f)
+        assertEquals(100f, tracker.longThresholdFor(SwipeDirection.LEFT), 0.001f)
+        assertEquals(60f, tracker.longThresholdFor(SwipeDirection.RIGHT), 0.001f)
+        assertEquals(90f, tracker.retractThresholdFor(SwipeDirection.UP), 0.001f)
+        assertEquals(50f, tracker.retractThresholdFor(SwipeDirection.DOWN), 0.001f)
+        assertEquals(75f, tracker.retractThresholdFor(SwipeDirection.LEFT), 0.001f)
+        assertEquals(40f, tracker.retractThresholdFor(SwipeDirection.RIGHT), 0.001f)
+        assertEquals(120f, tracker.longSwipeThresholdPx, 0.001f)
+        assertEquals(90f, tracker.longSwipeRetractThresholdPx, 0.001f)
+    }
+
+    @Test
+    fun configurePerDirectionClampsInvalidThresholds() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        tracker.configurePerDirection(
+            swipeThresholdPx = 25f,
+            cancelThresholdPx = 12f,
+            longUpPx = 10f,
+            retractUpPx = 5f,
+            longDownPx = 80f,
+            retractDownPx = 500f,
+            longLeftPx = 80f,
+            retractLeftPx = 60f,
+            longRightPx = 80f,
+            retractRightPx = 60f,
+        )
+        assertEquals(26f, tracker.longThresholdFor(SwipeDirection.UP), 0.001f)
+        assertEquals(25f, tracker.retractThresholdFor(SwipeDirection.UP), 0.001f)
+        assertEquals(80f, tracker.retractThresholdFor(SwipeDirection.DOWN), 0.001f)
+    }
+
+    @Test
+    fun perDirectionDistanceDecidesWhichDirectionEntersLong() {
+        val down = perDirectionTracker()
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            down.updateMove(75f, SwipeDirection.DOWN, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, down.stage)
+
+        val up = perDirectionTracker()
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            up.updateMove(75f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, up.stage)
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            up.updateMove(125f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+    }
+
+    @Test
+    fun switchingFromLongDownToShallowUpRetractsToShort() {
+        val tracker = perDirectionTracker()
+        tracker.updateMove(75f, SwipeDirection.DOWN, hasLongAction = true, allowDistanceLong = true)
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(75f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertEquals(SwipeDirection.UP, tracker.activeDirection)
+    }
+
+    @Test
+    fun switchingBetweenLongDirectionsReportsDirectionChangedInLong() {
+        val tracker = perDirectionTracker()
+        tracker.updateMove(130f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true)
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_LONG,
+            tracker.updateMove(110f, SwipeDirection.LEFT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+    }
+
+    @Test
+    fun retractHysteresisUsesEachDirectionsOwnRetractThreshold() {
+        val up = perDirectionTracker()
+        up.updateMove(125f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            up.updateMove(95f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            up.updateMove(up.retractThresholdFor(SwipeDirection.UP), SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+
+        val down = perDirectionTracker()
+        down.updateMove(75f, SwipeDirection.DOWN, hasLongAction = true, allowDistanceLong = true)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            down.updateMove(60f, SwipeDirection.DOWN, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            down.updateMove(50f, SwipeDirection.DOWN, hasLongAction = true, allowDistanceLong = true),
+        )
+
+        val right = perDirectionTracker()
+        right.updateMove(65f, SwipeDirection.RIGHT, hasLongAction = true, allowDistanceLong = true)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            right.updateMove(45f, SwipeDirection.RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            right.updateMove(40f, SwipeDirection.RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+    }
+
+    @Test
+    fun singleThresholdConfigureFillsAllDirectionsIdentically() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        tracker.configure(25f, 12f, 100f, 70f)
+        SwipeDirection.entries.forEach {
+            assertEquals(it.name, 100f, tracker.longThresholdFor(it), 0.001f)
+            assertEquals(it.name, 70f, tracker.retractThresholdFor(it), 0.001f)
+        }
+        assertEquals(100f, tracker.longSwipeThresholdPx, 0.001f)
+        assertEquals(70f, tracker.longSwipeRetractThresholdPx, 0.001f)
+        // default constructor thresholds are also uniform
+        val fresh = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        SwipeDirection.entries.forEach {
+            assertEquals(fresh.longSwipeThresholdPx, fresh.longThresholdFor(it), 0.001f)
+            assertEquals(fresh.longSwipeRetractThresholdPx, fresh.retractThresholdFor(it), 0.001f)
+        }
+    }
 }

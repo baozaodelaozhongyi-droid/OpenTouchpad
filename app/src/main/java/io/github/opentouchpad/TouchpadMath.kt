@@ -833,6 +833,35 @@ internal const val BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP = 92
 internal const val BALL_LONG_SWIPE_MIN_GAP_DP = 28
 internal const val BALL_LONG_SWIPE_EDGE_MARGIN_DP = 24
 
+internal const val BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS = 80
+internal const val BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS = 500
+internal const val BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS = 180
+
+/** 仅允许音量加减与返回在长滑不松手时连续触发，避免最小化/截图/电源等动作失控重复。 */
+internal fun isBallLongSwipeRepeatableAction(action: PadAction): Boolean = when (action) {
+    PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.BACK -> true
+    else -> false
+}
+
+/** 音量加减默认开启持续触发（开箱即用）；返回键需用户手动开启。 */
+internal fun defaultBallLongSwipeRepeatEnabled(action: PadAction): Boolean = when (action) {
+    PadAction.VOLUME_UP, PadAction.VOLUME_DOWN -> true
+    else -> false
+}
+
+internal fun isBallLongSwipeRepeatEffective(action: PadAction, enabled: Boolean): Boolean =
+    enabled && isBallLongSwipeRepeatableAction(action)
+
+internal fun resolveBallLongSwipeRepeatIntervalMs(configuredMs: Int): Long =
+    configuredMs.coerceIn(BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS, BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS).toLong()
+
+/** 进入 LONG 立即触发第 1 次后，给第 2 次触发留出缓冲，避免单步快速抬手时误连发。 */
+internal fun resolveBallLongSwipeRepeatInitialDelayMs(intervalMs: Long): Long =
+    maxOf(intervalMs + 80L, 240L)
+
+/** 持续触发会话已至少触发一次时，抬手不得再补发长滑/短滑动作。 */
+internal fun shouldSuppressBallReleaseActionAfterRepeat(repeatFired: Boolean): Boolean = repeatFired
+
 internal const val BALL_HEAVY_PRESS_MIN_MS = 150L
 internal const val BALL_HEAVY_PRESS_MAX_MS = 700L
 internal const val BALL_HEAVY_PRESS_DEFAULT_MS = 260
@@ -1035,6 +1064,8 @@ internal class BallSwipeTracker(
         private set
     var longSwipeRetractThresholdPx: Float = resolveBallLongSwipeRetractThresholdPx(swipeThresholdPx, longSwipeThresholdPx)
         private set
+    private val longThresholdsByDir = FloatArray(4)
+    private val retractThresholdsByDir = FloatArray(4)
     var stage: BallSwipeStage = BallSwipeStage.IDLE
         private set
     var activeDirection: SwipeDirection? = null
@@ -1045,6 +1076,15 @@ internal class BallSwipeTracker(
         private set
     var isCancelledByReturn: Boolean = false
         private set
+
+    init {
+        longThresholdsByDir.fill(longSwipeThresholdPx)
+        retractThresholdsByDir.fill(longSwipeRetractThresholdPx)
+    }
+
+    fun longThresholdFor(direction: SwipeDirection): Float = longThresholdsByDir[direction.ordinal]
+
+    fun retractThresholdFor(direction: SwipeDirection): Float = retractThresholdsByDir[direction.ordinal]
 
     fun configure(swipeThresholdPx: Float, cancelThresholdPx: Float) {
         val defaultLong = resolveBallLongSwipeThresholdPx(swipeThresholdPx, swipeThresholdPx + 56f, 28f)
@@ -1062,7 +1102,41 @@ internal class BallSwipeTracker(
         this.cancelThresholdPx = cancelThresholdPx
         this.longSwipeThresholdPx = maxOf(longSwipeThresholdPx, swipeThresholdPx + 1f)
         this.longSwipeRetractThresholdPx = longSwipeRetractThresholdPx.coerceIn(swipeThresholdPx, this.longSwipeThresholdPx)
+        longThresholdsByDir.fill(this.longSwipeThresholdPx)
+        retractThresholdsByDir.fill(this.longSwipeRetractThresholdPx)
         reset()
+    }
+
+    /**
+     * 上/下/左/右各自独立的长滑触发距离与回拉迟滞阈值。
+     */
+    fun configurePerDirection(
+        swipeThresholdPx: Float,
+        cancelThresholdPx: Float,
+        longUpPx: Float,
+        retractUpPx: Float,
+        longDownPx: Float,
+        retractDownPx: Float,
+        longLeftPx: Float,
+        retractLeftPx: Float,
+        longRightPx: Float,
+        retractRightPx: Float,
+    ) {
+        this.swipeThresholdPx = swipeThresholdPx
+        this.cancelThresholdPx = cancelThresholdPx
+        setDirectionThresholds(SwipeDirection.UP, longUpPx, retractUpPx)
+        setDirectionThresholds(SwipeDirection.DOWN, longDownPx, retractDownPx)
+        setDirectionThresholds(SwipeDirection.LEFT, longLeftPx, retractLeftPx)
+        setDirectionThresholds(SwipeDirection.RIGHT, longRightPx, retractRightPx)
+        this.longSwipeThresholdPx = longThresholdsByDir[SwipeDirection.UP.ordinal]
+        this.longSwipeRetractThresholdPx = retractThresholdsByDir[SwipeDirection.UP.ordinal]
+        reset()
+    }
+
+    private fun setDirectionThresholds(direction: SwipeDirection, rawLongPx: Float, rawRetractPx: Float) {
+        val longPx = maxOf(rawLongPx, swipeThresholdPx + 1f)
+        longThresholdsByDir[direction.ordinal] = longPx
+        retractThresholdsByDir[direction.ordinal] = rawRetractPx.coerceIn(swipeThresholdPx, longPx)
     }
 
     /**
@@ -1095,7 +1169,7 @@ internal class BallSwipeTracker(
             isLongLatchedByHold = false
             isCancelledByReturn = false
             hasArmedSwipe = true
-            return if (hasLongAction && allowDistanceLong && distPx >= longSwipeThresholdPx) {
+            return if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[direction.ordinal]) {
                 stage = BallSwipeStage.LONG
                 BallSwipeTransition.ENTERED_LONG_BY_DISTANCE
             } else {
@@ -1116,7 +1190,7 @@ internal class BallSwipeTracker(
         val dirChanged = activeDirection != direction
         if (stage == BallSwipeStage.SHORT) {
             activeDirection = direction
-            if (hasLongAction && allowDistanceLong && distPx >= longSwipeThresholdPx) {
+            if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[direction.ordinal]) {
                 stage = BallSwipeStage.LONG
                 isLongLatchedByHold = false
                 return BallSwipeTransition.ENTERED_LONG_BY_DISTANCE
@@ -1132,7 +1206,7 @@ internal class BallSwipeTracker(
         if (dirChanged) {
             activeDirection = direction
             isLongLatchedByHold = false
-            if (hasLongAction && allowDistanceLong && distPx >= longSwipeThresholdPx) {
+            if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[direction.ordinal]) {
                 return BallSwipeTransition.DIRECTION_CHANGED_IN_LONG
             }
             stage = BallSwipeStage.SHORT
@@ -1145,7 +1219,7 @@ internal class BallSwipeTracker(
             return BallSwipeTransition.RETRACTED_TO_SHORT
         }
 
-        if (!isLongLatchedByHold && (!allowDistanceLong || distPx <= longSwipeRetractThresholdPx)) {
+        if (!isLongLatchedByHold && (!allowDistanceLong || distPx <= retractThresholdsByDir[direction.ordinal])) {
             stage = BallSwipeStage.SHORT
             return BallSwipeTransition.RETRACTED_TO_SHORT
         }

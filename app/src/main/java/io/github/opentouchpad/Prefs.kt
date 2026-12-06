@@ -437,6 +437,114 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeDistanceDp", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
             .apply()
 
+    /** Up 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    var ballLongSwipeHoldMsUp: Int
+        get() = sp.getInt("ballLongSwipeHoldMsUp", ballLongSwipeHoldMs)
+            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeHoldMsUp", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
+            .apply()
+
+    /** Down 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    var ballLongSwipeHoldMsDown: Int
+        get() = sp.getInt("ballLongSwipeHoldMsDown", ballLongSwipeHoldMs)
+            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeHoldMsDown", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
+            .apply()
+
+    /** Left 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    var ballLongSwipeHoldMsLeft: Int
+        get() = sp.getInt("ballLongSwipeHoldMsLeft", ballLongSwipeHoldMs)
+            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeHoldMsLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
+            .apply()
+
+    /** Right 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    var ballLongSwipeHoldMsRight: Int
+        get() = sp.getInt("ballLongSwipeHoldMsRight", ballLongSwipeHoldMs)
+            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeHoldMsRight", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
+            .apply()
+
+    /** Up 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
+    var ballLongSwipeDistanceDpUp: Int
+        get() = sp.getInt("ballLongSwipeDistanceDpUp", ballLongSwipeDistanceDp)
+            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeDistanceDpUp", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
+            .apply()
+
+    /** Down 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
+    var ballLongSwipeDistanceDpDown: Int
+        get() = sp.getInt("ballLongSwipeDistanceDpDown", ballLongSwipeDistanceDp)
+            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeDistanceDpDown", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
+            .apply()
+
+    /** Left 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
+    var ballLongSwipeDistanceDpLeft: Int
+        get() = sp.getInt("ballLongSwipeDistanceDpLeft", ballLongSwipeDistanceDp)
+            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeDistanceDpLeft", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
+            .apply()
+
+    /** Right 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
+    var ballLongSwipeDistanceDpRight: Int
+        get() = sp.getInt("ballLongSwipeDistanceDpRight", ballLongSwipeDistanceDp)
+            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeDistanceDpRight", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
+            .apply()
+
+    /** Up 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
+    var ballLongSwipeRepeatUp: Boolean
+        get() = if (sp.contains("ballLongSwipeRepeatUp")) {
+            sp.getBoolean("ballLongSwipeRepeatUp", false)
+        } else {
+            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeUp)
+        }
+        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatUp", v).apply()
+
+    /** Down 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
+    var ballLongSwipeRepeatDown: Boolean
+        get() = if (sp.contains("ballLongSwipeRepeatDown")) {
+            sp.getBoolean("ballLongSwipeRepeatDown", false)
+        } else {
+            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeDown)
+        }
+        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatDown", v).apply()
+
+    /** Left 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
+    var ballLongSwipeRepeatLeft: Boolean
+        get() = if (sp.contains("ballLongSwipeRepeatLeft")) {
+            sp.getBoolean("ballLongSwipeRepeatLeft", false)
+        } else {
+            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeLeft)
+        }
+        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatLeft", v).apply()
+
+    /** Right 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
+    var ballLongSwipeRepeatRight: Boolean
+        get() = if (sp.contains("ballLongSwipeRepeatRight")) {
+            sp.getBoolean("ballLongSwipeRepeatRight", false)
+        } else {
+            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeRight)
+        }
+        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatRight", v).apply()
+
+    /** 长滑持续触发间隔，单位 ms。默认 180ms（80..500ms）。 */
+    var ballLongSwipeRepeatIntervalMs: Int
+        get() = sp.getInt("ballLongSwipeRepeatIntervalMs", BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS)
+            .coerceIn(BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS, BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeRepeatIntervalMs", v.coerceIn(BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS, BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS))
+            .apply()
+
     /** 悬浮球长重按（二阶长按 / 移动悬浮球）识别时长，单位 ms。默认 450ms（200..1500ms）。 */
     var ballLongPressMs: Int
         get() = sp.getInt("ballLongPressMs", BALL_LONG_PRESS_DEFAULT_MS)
@@ -463,6 +571,19 @@ class Prefs(ctx: Context) {
             .remove("ballLongSwipeMode")
             .remove("ballLongSwipeHoldMs")
             .remove("ballLongSwipeDistanceDp")
+            .remove("ballLongSwipeHoldMsUp")
+            .remove("ballLongSwipeHoldMsDown")
+            .remove("ballLongSwipeHoldMsLeft")
+            .remove("ballLongSwipeHoldMsRight")
+            .remove("ballLongSwipeDistanceDpUp")
+            .remove("ballLongSwipeDistanceDpDown")
+            .remove("ballLongSwipeDistanceDpLeft")
+            .remove("ballLongSwipeDistanceDpRight")
+            .remove("ballLongSwipeRepeatUp")
+            .remove("ballLongSwipeRepeatDown")
+            .remove("ballLongSwipeRepeatLeft")
+            .remove("ballLongSwipeRepeatRight")
+            .remove("ballLongSwipeRepeatIntervalMs")
             .remove("ballLongPressMs")
             .apply()
     }

@@ -141,8 +141,19 @@ class TouchpadService : AccessibilityService() {
     private var cachedBallActionLongSwipeLeft = PadAction.NONE
     private var cachedBallActionLongSwipeRight = PadAction.NONE
     private var cachedBallLongSwipeMode = BallLongSwipeMode.HYBRID
-    private var cachedBallLongSwipeHoldMs = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
-    private var cachedBallLongSwipeDistanceDp = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeHoldMsUp = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsDown = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsLeft = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsRight = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeDistanceDpUp = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpDown = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpLeft = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpRight = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeRepeatUp = false
+    private var cachedBallLongSwipeRepeatDown = false
+    private var cachedBallLongSwipeRepeatLeft = false
+    private var cachedBallLongSwipeRepeatRight = false
+    private var cachedBallLongSwipeRepeatIntervalMs = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
 
     // VSync 合并提交 WindowManager.updateViewLayout，消除 240Hz/360Hz 触控下的冗余 Binder IPC 风暴
     private var pendingCursorLayout = false
@@ -314,8 +325,19 @@ class TouchpadService : AccessibilityService() {
         cachedBallActionLongSwipeLeft = prefs.ballActionLongSwipeLeft
         cachedBallActionLongSwipeRight = prefs.ballActionLongSwipeRight
         cachedBallLongSwipeMode = prefs.ballLongSwipeMode
-        cachedBallLongSwipeHoldMs = prefs.ballLongSwipeHoldMs
-        cachedBallLongSwipeDistanceDp = prefs.ballLongSwipeDistanceDp
+        cachedBallLongSwipeHoldMsUp = prefs.ballLongSwipeHoldMsUp
+        cachedBallLongSwipeHoldMsDown = prefs.ballLongSwipeHoldMsDown
+        cachedBallLongSwipeHoldMsLeft = prefs.ballLongSwipeHoldMsLeft
+        cachedBallLongSwipeHoldMsRight = prefs.ballLongSwipeHoldMsRight
+        cachedBallLongSwipeDistanceDpUp = prefs.ballLongSwipeDistanceDpUp
+        cachedBallLongSwipeDistanceDpDown = prefs.ballLongSwipeDistanceDpDown
+        cachedBallLongSwipeDistanceDpLeft = prefs.ballLongSwipeDistanceDpLeft
+        cachedBallLongSwipeDistanceDpRight = prefs.ballLongSwipeDistanceDpRight
+        cachedBallLongSwipeRepeatUp = prefs.ballLongSwipeRepeatUp
+        cachedBallLongSwipeRepeatDown = prefs.ballLongSwipeRepeatDown
+        cachedBallLongSwipeRepeatLeft = prefs.ballLongSwipeRepeatLeft
+        cachedBallLongSwipeRepeatRight = prefs.ballLongSwipeRepeatRight
+        cachedBallLongSwipeRepeatIntervalMs = prefs.ballLongSwipeRepeatIntervalMs
         (cursorView as? CursorArrowView)?.dynamicsEnabled = cachedPressFeedback
     }
 
@@ -808,6 +830,30 @@ class TouchpadService : AccessibilityService() {
             rightAction = cachedBallActionLongSwipeRight,
         )
 
+    private fun resolveCachedBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
+        SwipeDirection.UP -> cachedBallLongSwipeHoldMsUp
+        SwipeDirection.DOWN -> cachedBallLongSwipeHoldMsDown
+        SwipeDirection.LEFT -> cachedBallLongSwipeHoldMsLeft
+        SwipeDirection.RIGHT -> cachedBallLongSwipeHoldMsRight
+    }
+
+    private fun resolveCachedBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
+        SwipeDirection.UP -> cachedBallLongSwipeDistanceDpUp
+        SwipeDirection.DOWN -> cachedBallLongSwipeDistanceDpDown
+        SwipeDirection.LEFT -> cachedBallLongSwipeDistanceDpLeft
+        SwipeDirection.RIGHT -> cachedBallLongSwipeDistanceDpRight
+    }
+
+    private fun isCachedBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
+        val enabled = when (dir) {
+            SwipeDirection.UP -> cachedBallLongSwipeRepeatUp
+            SwipeDirection.DOWN -> cachedBallLongSwipeRepeatDown
+            SwipeDirection.LEFT -> cachedBallLongSwipeRepeatLeft
+            SwipeDirection.RIGHT -> cachedBallLongSwipeRepeatRight
+        }
+        return isBallLongSwipeRepeatEffective(action, enabled)
+    }
+
     private fun isBallHoldUpgradeAllowed(dir: SwipeDirection, ballSizePx: Int, density: Float): Boolean {
         val halfSize = ballSizePx * 0.5f
         val edgeConstrained = isBallLongSwipeEdgeConstrained(
@@ -816,7 +862,7 @@ class TouchpadService : AccessibilityService() {
             anchorCenterY = ballAnchorY + halfSize,
             screenW = screenW,
             screenH = screenH,
-            longThresholdPx = ballSwipeTracker.longSwipeThresholdPx,
+            longThresholdPx = ballSwipeTracker.longThresholdFor(dir),
             marginPx = BALL_LONG_SWIPE_EDGE_MARGIN_DP * density,
         )
         return shouldAllowBallLongSwipeHold(cachedBallLongSwipeMode, edgeConstrained)
@@ -945,6 +991,45 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
+    private var ballLongSwipeRepeatFired = false
+
+    private val ballLongSwipeRepeatRunnable: Runnable = Runnable {
+        if (!ballTouchDown ||
+            isPassThroughActive ||
+            isDraggingBall ||
+            ballLongPressTriggered ||
+            ballHeavyPressArmed ||
+            ballHeavyPressCancelled ||
+            ballSwipeTracker.stage != BallSwipeStage.LONG
+        ) {
+            return@Runnable
+        }
+        val dir = ballSwipeTracker.activeDirection ?: return@Runnable
+        val longAct = resolveCachedBallLongSwipeAction(dir)
+        if (!isCachedBallLongSwipeRepeatEffective(dir, longAct)) return@Runnable
+        ballLongSwipeRepeatFired = true
+        hapticEdgeTick(miniBallView)
+        performAction(longAct, withHaptic = false)
+        val intervalMs = resolveBallLongSwipeRepeatIntervalMs(cachedBallLongSwipeRepeatIntervalMs)
+        main.postDelayed(ballLongSwipeRepeatRunnable, intervalMs)
+    }
+
+    /**
+     * 进入 LONG 阶段后启动持续触发：立即执行第 1 次（调用方已震动 latch），随后经缓冲延迟进入稳定节奏。
+     * 若进入的是不可重复的 LONG 方向，则清除先前方向遗留的已触发标记，保证抬手时正常执行该方向的长滑动作。
+     */
+    private fun startBallLongSwipeRepeatIfEnabled(dir: SwipeDirection, longAct: PadAction) {
+        main.removeCallbacks(ballLongSwipeRepeatRunnable)
+        if (isCachedBallLongSwipeRepeatEffective(dir, longAct)) {
+            ballLongSwipeRepeatFired = true
+            performAction(longAct, withHaptic = false)
+            val intervalMs = resolveBallLongSwipeRepeatIntervalMs(cachedBallLongSwipeRepeatIntervalMs)
+            main.postDelayed(ballLongSwipeRepeatRunnable, resolveBallLongSwipeRepeatInitialDelayMs(intervalMs))
+        } else {
+            ballLongSwipeRepeatFired = false
+        }
+    }
+
     private val ballLongSwipeHoldRunnable: Runnable = Runnable {
         if (!ballTouchDown ||
             isPassThroughActive ||
@@ -981,6 +1066,7 @@ class TouchpadService : AccessibilityService() {
             ?.scaleY(1.08f)
             ?.setDuration(140L)
             ?.start()
+        startBallLongSwipeRepeatIfEnabled(dir, longAct)
     }
 
     private fun ballHapticLongPress() {
@@ -1187,6 +1273,8 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
         main.removeCallbacks(ballLongSwipeHoldRunnable)
+        main.removeCallbacks(ballLongSwipeRepeatRunnable)
+        ballLongSwipeRepeatFired = false
         main.removeCallbacks(ballSingleTapRunnable)
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -1306,6 +1394,8 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
         main.removeCallbacks(ballLongSwipeHoldRunnable)
+        main.removeCallbacks(ballLongSwipeRepeatRunnable)
+        ballLongSwipeRepeatFired = false
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         activeButtonCancelCallback?.invoke()
@@ -2059,6 +2149,8 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
         main.removeCallbacks(ballLongSwipeHoldRunnable)
+        main.removeCallbacks(ballLongSwipeRepeatRunnable)
+        ballLongSwipeRepeatFired = false
         main.removeCallbacks(ballSingleTapRunnable)
         ballSnapAnimator?.cancel()
         ballSnapAnimator = null
@@ -3697,6 +3789,8 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
         main.removeCallbacks(ballLongSwipeHoldRunnable)
+        main.removeCallbacks(ballLongSwipeRepeatRunnable)
+        ballLongSwipeRepeatFired = false
         main.removeCallbacks(ballSingleTapRunnable)
         flushPendingLayoutsNow()
         ballTouchDown = false
@@ -3829,6 +3923,8 @@ class TouchpadService : AccessibilityService() {
                 main.removeCallbacks(ballHeavyPressRunnable)
                 main.removeCallbacks(ballLongPressRunnable)
                 main.removeCallbacks(ballLongSwipeHoldRunnable)
+                main.removeCallbacks(ballLongSwipeRepeatRunnable)
+                ballLongSwipeRepeatFired = false
                 ballSnapAnimator?.cancel()
                 ballSnapAnimator = null
                 ballHeavyPressArmed = false
@@ -3855,14 +3951,27 @@ class TouchpadService : AccessibilityService() {
                 val ballSize = miniBallView?.width ?: (cachedFloatingBallSizeDp * density).roundToInt()
                 val swipeThreshold = maxOf(16f * density, ballSize * 0.4f)
                 val cancelThreshold = resolveBallCancelThreshold(swipeThreshold, 8f * density)
-                val configuredLongDistPx = cachedBallLongSwipeDistanceDp * density
-                val longThreshold = resolveBallLongSwipeThresholdPx(
-                    shortThresholdPx = swipeThreshold,
-                    configuredDistancePx = configuredLongDistPx,
-                    minGapPx = BALL_LONG_SWIPE_MIN_GAP_DP * density,
+                val minGapPx = BALL_LONG_SWIPE_MIN_GAP_DP * density
+                val longUpPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpUp * density, minGapPx)
+                val retractUpPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpPx)
+                val longDownPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpDown * density, minGapPx)
+                val retractDownPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownPx)
+                val longLeftPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpLeft * density, minGapPx)
+                val retractLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longLeftPx)
+                val longRightPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpRight * density, minGapPx)
+                val retractRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longRightPx)
+                ballSwipeTracker.configurePerDirection(
+                    swipeThresholdPx = swipeThreshold,
+                    cancelThresholdPx = cancelThreshold,
+                    longUpPx = longUpPx,
+                    retractUpPx = retractUpPx,
+                    longDownPx = longDownPx,
+                    retractDownPx = retractDownPx,
+                    longLeftPx = longLeftPx,
+                    retractLeftPx = retractLeftPx,
+                    longRightPx = longRightPx,
+                    retractRightPx = retractRightPx,
                 )
-                val retractThreshold = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longThreshold)
-                ballSwipeTracker.configure(swipeThreshold, cancelThreshold, longThreshold, retractThreshold)
 
                 isDraggingBall = false
                 ballDragHoverSettled = true
@@ -4034,12 +4143,13 @@ class TouchpadService : AccessibilityService() {
                         BallSwipeTransition.ENTERED_SHORT,
                         BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT -> {
                             main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            main.removeCallbacks(ballLongSwipeRepeatRunnable)
                             ballLongSwipeScaleBoost = 1f
                             setBallRingHighlight(BALL_RING_ALPHA_REST)
                             val shortAct = resolveCachedBallShortSwipeAction(dir)
                             setBallIconRes(if (shortAct != PadAction.NONE) shortAct.iconRes else R.drawable.ic_lu_touchpad)
                             if (hasLongAct && isBallHoldUpgradeAllowed(dir, size, density)) {
-                                main.postDelayed(ballLongSwipeHoldRunnable, cachedBallLongSwipeHoldMs.toLong())
+                                main.postDelayed(ballLongSwipeHoldRunnable, resolveCachedBallLongSwipeHoldMs(dir).toLong())
                             }
                         }
                         BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
@@ -4049,20 +4159,23 @@ class TouchpadService : AccessibilityService() {
                             setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
                             setBallIconRes(longAct.iconRes)
                             hapticLatch(miniBallView)
+                            startBallLongSwipeRepeatIfEnabled(dir, longAct)
                         }
                         BallSwipeTransition.RETRACTED_TO_SHORT -> {
                             main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            main.removeCallbacks(ballLongSwipeRepeatRunnable)
                             ballLongSwipeScaleBoost = 1f
                             setBallRingHighlight(BALL_RING_ALPHA_REST)
                             val shortAct = resolveCachedBallShortSwipeAction(dir)
                             setBallIconRes(if (shortAct != PadAction.NONE) shortAct.iconRes else R.drawable.ic_lu_touchpad)
                             hapticEdgeTick(miniBallView)
                             if (hasLongAct && isBallHoldUpgradeAllowed(dir, size, density)) {
-                                main.postDelayed(ballLongSwipeHoldRunnable, cachedBallLongSwipeHoldMs.toLong())
+                                main.postDelayed(ballLongSwipeHoldRunnable, resolveCachedBallLongSwipeHoldMs(dir).toLong())
                             }
                         }
                         BallSwipeTransition.CANCELLED_BY_RETURN -> {
                             main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            main.removeCallbacks(ballLongSwipeRepeatRunnable)
                             ballLongSwipeScaleBoost = 1f
                             setBallRingHighlight(BALL_RING_ALPHA_REST)
                             setBallIconRes(R.drawable.ic_lu_touchpad)
@@ -4094,6 +4207,9 @@ class TouchpadService : AccessibilityService() {
                 main.removeCallbacks(ballHeavyPressRunnable)
                 main.removeCallbacks(ballLongPressRunnable)
                 main.removeCallbacks(ballLongSwipeHoldRunnable)
+                main.removeCallbacks(ballLongSwipeRepeatRunnable)
+                val repeatFiredBeforeRelease = ballLongSwipeRepeatFired
+                ballLongSwipeRepeatFired = false
                 val wasDown = ballTouchDown
                 ballTouchDown = false
                 flushPendingLayoutsNow()
@@ -4182,7 +4298,9 @@ class TouchpadService : AccessibilityService() {
                     val longAct = resolveCachedBallLongSwipeAction(dir)
                     ballSwipeTracker.reset()
                     snapBallBackToAnchor()
-                    if (longAct != PadAction.NONE) {
+                    if (shouldSuppressBallReleaseActionAfterRepeat(repeatFiredBeforeRelease)) {
+                        // 持续触发会话已执行过动作：抬手不再补发，避免重复
+                    } else if (longAct != PadAction.NONE) {
                         if (longAct != PadAction.DRAG_LOCK) hapticRelease(miniBallView)
                         performAction(longAct, withHaptic = false)
                     }
@@ -4191,13 +4309,21 @@ class TouchpadService : AccessibilityService() {
                     isWaitingForBallDoubleTap = false
                     ballDoubleTapArmed = false
 
+                    if (shouldSuppressBallReleaseActionAfterRepeat(repeatFiredBeforeRelease)) {
+                        // 持续触发后抬手时手指微回拉回 SHORT：不得误触短滑或补发长滑
+                        ballSwipeTracker.reset()
+                        snapBallBackToAnchor()
+                        flushCancelledTapsIfIdle()
+                        flushPendingBoundsRebuild()
+                        return true
+                    }
                     val dir = resolveSwipeDirection(dx, dy)
                     val longAct = resolveCachedBallLongSwipeAction(dir)
                     val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
                         mode = cachedBallLongSwipeMode,
                         hasLongAction = longAct != PadAction.NONE,
                         distPx = dist,
-                        longThresholdPx = ballSwipeTracker.longSwipeThresholdPx,
+                        longThresholdPx = ballSwipeTracker.longThresholdFor(dir),
                     )
                     val act = if (promoteLong) longAct else resolveCachedBallShortSwipeAction(dir)
                     ballSwipeTracker.reset()
@@ -4370,6 +4496,8 @@ class TouchpadService : AccessibilityService() {
             main.removeCallbacks(ballHeavyPressRunnable)
             main.removeCallbacks(ballLongPressRunnable)
             main.removeCallbacks(ballLongSwipeHoldRunnable)
+            main.removeCallbacks(ballLongSwipeRepeatRunnable)
+            ballLongSwipeRepeatFired = false
         }
         // 先同步拦截标记：即使此刻没有面板窗口（收起且隐藏悬浮球 / 横屏隐藏），恢复时也要清掉，
         // 否则之后重建出来的面板会一直处于「穿透中」而忽略所有触摸。
