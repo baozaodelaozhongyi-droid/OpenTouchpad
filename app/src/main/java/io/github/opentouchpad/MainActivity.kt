@@ -1239,6 +1239,17 @@ class MainActivity : Activity() {
                     slider(getString(R.string.set_long_press), 200, 1500, prefs.longPressMs, unit = "ms", hint = getString(R.string.custom_swipe_hint), onChange = { prefs.longPressMs = it }),
                     slider(getString(R.string.set_cursor_hold), CURSOR_HOLD_MIN_MS, CURSOR_HOLD_MAX_MS, prefs.cursorHoldMs, unit = "ms",
                         hint = getString(R.string.cursor_hold_hint), onChange = { prefs.cursorHoldMs = it }),
+                    slider(
+                        getString(R.string.set_drag_lock_hold),
+                        0,
+                        DRAG_LOCK_HOLD_MAX_MS / DRAG_LOCK_HOLD_STEP_MS,
+                        (prefs.dragLockHoldMs.toFloat() / DRAG_LOCK_HOLD_STEP_MS).roundToInt()
+                            .coerceIn(0, DRAG_LOCK_HOLD_MAX_MS / DRAG_LOCK_HOLD_STEP_MS),
+                        offLabel = getString(R.string.label_off),
+                        hint = getString(R.string.drag_lock_hold_hint),
+                        format = { "${it * DRAG_LOCK_HOLD_STEP_MS} ms" },
+                        onChange = { prefs.dragLockHoldMs = it * DRAG_LOCK_HOLD_STEP_MS },
+                    ),
                     slider(getString(R.string.set_scroll_distance), 60, 500, prefs.scrollDistanceDp, unit = "dp", hint = getString(R.string.scroll_distance_hint), onChange = { prefs.scrollDistanceDp = it }),
                     switchRow(getString(R.string.switch_press_feedback), prefs.pressFeedback, onChange = { prefs.pressFeedback = it; reload() }),
                     switchRow(getString(R.string.switch_haptics), prefs.haptics, onChange = { enabled ->

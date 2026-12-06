@@ -20,6 +20,13 @@ internal const val DEFAULT_BUTTON_SPACING_DP = 3
 internal const val CURSOR_HOLD_MIN_MS = 300
 internal const val CURSOR_HOLD_MAX_MS = 3000
 internal const val CURSOR_HOLD_DEFAULT_MS = 800
+internal const val DRAG_LOCK_HOLD_MIN_MS = 0
+internal const val DRAG_LOCK_HOLD_MAX_MS = 3000
+internal const val DRAG_LOCK_HOLD_DEFAULT_MS = 600
+internal const val DRAG_LOCK_HOLD_STEP_MS = 50
+internal const val DRAG_LOCK_END_SETTLE_MS = 160L
+internal const val DRAG_LOCK_MICRO_SHIFT_PX = 2f
+internal const val DRAG_LOCK_SETTLE_SHIFT_PX = 0.5f
 internal const val DRAG_TRAIL_MAX_POINTS = 120
 internal const val PAD_EDGE_DEAD_ZONE_DEFAULT_DP = 10
 internal const val PAD_EDGE_DEAD_ZONE_MAX_DP = 32
@@ -490,6 +497,225 @@ internal fun trailLength(trail: List<TrailPoint>): Float =
 /** 拖拽移动段时长：按路径长度 ≈ 1.2 px/ms，限制在 250–1500 ms。 */
 internal fun dragMoveDurationMs(lengthPx: Float): Long =
     (lengthPx * 5f / 6f).roundToLong().coerceIn(250L, 1500L)
+
+internal fun resolveDragLockHoldMs(rawMs: Int): Int =
+    rawMs.coerceIn(DRAG_LOCK_HOLD_MIN_MS, DRAG_LOCK_HOLD_MAX_MS)
+
+internal fun computeMicroHoldEndpoint(
+    anchorX: Float,
+    anchorY: Float,
+    towardX: Float,
+    towardY: Float,
+    shiftPx: Float,
+    screenWidth: Int,
+    screenHeight: Int,
+): TrailPoint {
+    val ax = clampGestureCoord(anchorX, screenWidth)
+    val ay = clampGestureCoord(anchorY, screenHeight)
+    if (!shiftPx.isFinite() || shiftPx <= 0f || (screenWidth <= 1 && screenHeight <= 1)) {
+        return TrailPoint(ax, ay)
+    }
+    val minShift = minOf(0.25f, shiftPx * 0.5f)
+    val candidates = ArrayList<TrailPoint>(5)
+    if (towardX.isFinite() && towardY.isFinite()) {
+        val dx = towardX - ax
+        val dy = towardY - ay
+        val dist = kotlin.math.hypot(dx, dy)
+        if (dist > 1e-4f) {
+            val ux = dx / dist
+            val uy = dy / dist
+            candidates += TrailPoint(
+                clampGestureCoord(ax + ux * shiftPx, screenWidth),
+                clampGestureCoord(ay + uy * shiftPx, screenHeight),
+            )
+        }
+    }
+    candidates += TrailPoint(clampGestureCoord(ax + shiftPx, screenWidth), ay)
+    candidates += TrailPoint(clampGestureCoord(ax - shiftPx, screenWidth), ay)
+    candidates += TrailPoint(ax, clampGestureCoord(ay + shiftPx, screenHeight))
+    candidates += TrailPoint(ax, clampGestureCoord(ay - shiftPx, screenHeight))
+
+    var best = TrailPoint(ax, ay)
+    var bestDist = 0f
+    for (candidate in candidates) {
+        val dist = kotlin.math.hypot(candidate.x - ax, candidate.y - ay)
+        if (dist >= minShift) return candidate
+        if (dist > bestDist) {
+            bestDist = dist
+            best = candidate
+        }
+    }
+    return best
+}
+
+internal data class DragLockGesturePlan(
+    val startX: Float,
+    val startY: Float,
+    val holdEndX: Float,
+    val holdEndY: Float,
+    val holdDurationMs: Long,
+    val movePoints: List<TrailPoint>,
+    val moveDurationMs: Long,
+    val settleEndX: Float,
+    val settleEndY: Float,
+    val settleDurationMs: Long,
+    val checkPoints: FloatArray,
+    val startPoints: FloatArray,
+) {
+    val hasHold: Boolean get() = holdDurationMs > 0L
+    val hasSettle: Boolean get() = settleDurationMs > 0L
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DragLockGesturePlan) return false
+        return startX == other.startX &&
+            startY == other.startY &&
+            holdEndX == other.holdEndX &&
+            holdEndY == other.holdEndY &&
+            holdDurationMs == other.holdDurationMs &&
+            movePoints == other.movePoints &&
+            moveDurationMs == other.moveDurationMs &&
+            settleEndX == other.settleEndX &&
+            settleEndY == other.settleEndY &&
+            settleDurationMs == other.settleDurationMs &&
+            checkPoints.contentEquals(other.checkPoints) &&
+            startPoints.contentEquals(other.startPoints)
+    }
+
+    override fun hashCode(): Int {
+        var result = startX.hashCode()
+        result = 31 * result + startY.hashCode()
+        result = 31 * result + holdEndX.hashCode()
+        result = 31 * result + holdEndY.hashCode()
+        result = 31 * result + holdDurationMs.hashCode()
+        result = 31 * result + movePoints.hashCode()
+        result = 31 * result + moveDurationMs.hashCode()
+        result = 31 * result + settleEndX.hashCode()
+        result = 31 * result + settleEndY.hashCode()
+        result = 31 * result + settleDurationMs.hashCode()
+        result = 31 * result + checkPoints.contentHashCode()
+        result = 31 * result + startPoints.contentHashCode()
+        return result
+    }
+}
+
+internal fun planDragLockGesture(
+    rawTrail: List<TrailPoint>,
+    holdMs: Int,
+    minDistancePx: Float,
+    screenWidth: Int,
+    screenHeight: Int,
+): DragLockGesturePlan? {
+    if (rawTrail.size < 2 || screenWidth <= 0 || screenHeight <= 0) return null
+
+    val clamped = ArrayList<TrailPoint>(rawTrail.size)
+    for (pt in rawTrail) {
+        val cx = clampGestureCoord(pt.x, screenWidth)
+        val cy = clampGestureCoord(pt.y, screenHeight)
+        val prev = clamped.lastOrNull()
+        if (prev == null || cx != prev.x || cy != prev.y) {
+            clamped += TrailPoint(cx, cy)
+        }
+    }
+    if (clamped.size < 2 || trailLength(clamped) < minDistancePx) return null
+
+    val resolvedHoldMs = resolveDragLockHoldMs(holdMs)
+    val start = clamped.first()
+    val end = clamped.last()
+    val startPoints = floatArrayOf(start.x, start.y)
+
+    if (resolvedHoldMs == 0) {
+        val checkPoints = FloatArray(clamped.size * 2)
+        clamped.forEachIndexed { idx, pt ->
+            checkPoints[idx * 2] = pt.x
+            checkPoints[idx * 2 + 1] = pt.y
+        }
+        return DragLockGesturePlan(
+            startX = start.x,
+            startY = start.y,
+            holdEndX = start.x,
+            holdEndY = start.y,
+            holdDurationMs = 0L,
+            movePoints = clamped,
+            moveDurationMs = dragMoveDurationMs(trailLength(clamped)),
+            settleEndX = end.x,
+            settleEndY = end.y,
+            settleDurationMs = 0L,
+            checkPoints = checkPoints,
+            startPoints = startPoints,
+        )
+    }
+
+    val holdEnd = computeMicroHoldEndpoint(
+        anchorX = start.x,
+        anchorY = start.y,
+        towardX = clamped[1].x,
+        towardY = clamped[1].y,
+        shiftPx = DRAG_LOCK_MICRO_SHIFT_PX,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+    )
+
+    val movePoints = ArrayList<TrailPoint>(clamped.size)
+    movePoints += holdEnd
+    for (idx in 1..clamped.lastIndex) {
+        val pt = clamped[idx]
+        val distFromLast = kotlin.math.hypot(pt.x - movePoints.last().x, pt.y - movePoints.last().y)
+        if (idx < clamped.lastIndex) {
+            val distFromStart = kotlin.math.hypot(pt.x - start.x, pt.y - start.y)
+            if (distFromStart <= DRAG_LOCK_MICRO_SHIFT_PX || distFromLast < 0.5f) {
+                continue
+            }
+            movePoints += pt
+        } else {
+            if (distFromLast >= 0.5f) {
+                movePoints += pt
+            } else if (movePoints.size == 1) {
+                return null
+            }
+        }
+    }
+    if (movePoints.size < 2) return null
+
+    val moveDurationMs = dragMoveDurationMs(trailLength(movePoints))
+    val moveEnd = movePoints.last()
+    val prevBeforeEnd = movePoints[movePoints.lastIndex - 1]
+    val settleEnd = computeMicroHoldEndpoint(
+        anchorX = moveEnd.x,
+        anchorY = moveEnd.y,
+        towardX = prevBeforeEnd.x,
+        towardY = prevBeforeEnd.y,
+        shiftPx = DRAG_LOCK_SETTLE_SHIFT_PX,
+        screenWidth = screenWidth,
+        screenHeight = screenHeight,
+    )
+
+    val checkPoints = FloatArray((1 + movePoints.size + 1) * 2)
+    var ci = 0
+    checkPoints[ci++] = start.x
+    checkPoints[ci++] = start.y
+    for (pt in movePoints) {
+        checkPoints[ci++] = pt.x
+        checkPoints[ci++] = pt.y
+    }
+    checkPoints[ci++] = settleEnd.x
+    checkPoints[ci] = settleEnd.y
+
+    return DragLockGesturePlan(
+        startX = start.x,
+        startY = start.y,
+        holdEndX = holdEnd.x,
+        holdEndY = holdEnd.y,
+        holdDurationMs = resolvedHoldMs.toLong(),
+        movePoints = movePoints,
+        moveDurationMs = moveDurationMs,
+        settleEndX = settleEnd.x,
+        settleEndY = settleEnd.y,
+        settleDurationMs = DRAG_LOCK_END_SETTLE_MS,
+        checkPoints = checkPoints,
+        startPoints = startPoints,
+    )
+}
 
 /**
  * 触控板边缘防误触。坐标相对触控板自身：触控板是 (0,0)-(w,h)、圆角半径 [radius] 的圆角矩形。

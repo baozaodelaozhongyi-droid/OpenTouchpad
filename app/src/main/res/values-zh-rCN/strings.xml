@@ -148,8 +148,10 @@
     </string-array>
     <string name="pad_height_hint">面板总宽度决定外围功能键的基础尺寸。额外高度为 0 时呈最紧凑等距网格；增加高度仅纵向拉伸触控滑动区域，按键尺寸与间距保持恒定。</string>
     <string name="set_cursor_hold">光标长按触发时长</string>
-    <string name="cursor_hold_hint">执行「原地长按」动作时在屏幕上保持按压的持续时间；「拖拽锁定」手势在起点锚定时亦采用此时长。</string>
-    <string name="drag_lock_hint">拖拽锁定操作指南：点击按键锁定当前坐标为起始点，光标处显示锚定反馈光圈；滑动光标至目标位置后再次点击按键执行拖拽手势。若未移动光标再次点击则直接取消本次操作。</string>
+    <string name="cursor_hold_hint">执行「原地长按」动作时在屏幕上保持按压的持续时间。</string>
+    <string name="set_drag_lock_hold">拖拽锁定长按时长</string>
+    <string name="drag_lock_hold_hint">执行「拖拽锁定」时先在起点按住的持续时间（默认 600ms），用于抓起桌面应用图标、列表项后再拖动；设为关闭（0ms）时不长按直接滑动拖拽。</string>
+    <string name="drag_lock_hint">拖拽锁定操作指南：点击按键锁定当前坐标为起始点；滑动光标至目标位置后再次点击按键，即自动执行「起点长按 → 滑动 → 落位松手」（可在「操作手感与反馈 → 拖拽锁定长按时长」中自定义时长或关闭起点长按）。若未移动光标再次点击则直接取消。</string>
     <string name="switch_show_panel">显示触控板面板</string>
     <string name="switch_show_panel_hint">关闭后将面板最小化收起并显示悬浮球；点击悬浮球可随时重新展开。</string>
     <string name="act_move_panel">移动触控板</string>

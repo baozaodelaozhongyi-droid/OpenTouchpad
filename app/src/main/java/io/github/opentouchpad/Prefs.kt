@@ -486,10 +486,15 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("longPressMs", 600)
         set(v) = sp.edit().putInt("longPressMs", v).apply()
 
-    /** 「光标处长按」按住多久；拖拽锁定也先在起点按住这么久再开始移动。300–3000 ms。 */
+    /** 「光标处长按」（LONG_PRESS）在屏幕上保持按压的时长（300–3000 ms）。 */
     var cursorHoldMs: Int
         get() = sp.getInt("cursorHoldMs", CURSOR_HOLD_DEFAULT_MS).coerceIn(CURSOR_HOLD_MIN_MS, CURSOR_HOLD_MAX_MS)
         set(v) = sp.edit().putInt("cursorHoldMs", v.coerceIn(CURSOR_HOLD_MIN_MS, CURSOR_HOLD_MAX_MS)).apply()
+
+    /** 「拖拽锁定」执行前在起点长按的时长（0–3000 ms）；0 表示不长按直接拖动。默认 600 ms。 */
+    var dragLockHoldMs: Int
+        get() = resolveDragLockHoldMs(sp.getInt("dragLockHoldMs", DRAG_LOCK_HOLD_DEFAULT_MS))
+        set(v) = sp.edit().putInt("dragLockHoldMs", resolveDragLockHoldMs(v)).apply()
 
     /** 边缘触发宽度（dp）：从触控板边缘这一圈（含圆角外侧）开始的触摸整段忽略。0 = 关闭。 */
     var padEdgeDeadZoneDp: Int

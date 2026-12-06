@@ -3716,6 +3716,7 @@ class TouchpadService : AccessibilityService() {
         val isCoalescedReplay: Boolean = false,
         val tapX: Float = 0f,
         val tapY: Float = 0f,
+        val onCancel: (() -> Unit)? = null,
         val onComplete: (() -> Unit)? = null,
     )
 
@@ -3831,6 +3832,7 @@ class TouchpadService : AccessibilityService() {
         isCoalescedReplay: Boolean = false,
         tapX: Float = 0f,
         tapY: Float = 0f,
+        onCancel: (() -> Unit)? = null,
         onComplete: (() -> Unit)? = null,
     ) {
         if (gestureQueue.size >= MAX_GESTURE_QUEUE_SIZE) {
@@ -3853,6 +3855,7 @@ class TouchpadService : AccessibilityService() {
                 isCoalescedReplay = isCoalescedReplay,
                 tapX = tapX,
                 tapY = tapY,
+                onCancel = onCancel,
                 onComplete = onComplete,
             ),
         )
@@ -3865,6 +3868,9 @@ class TouchpadService : AccessibilityService() {
         checkPoints: FloatArray,
         startPoints: FloatArray,
         expectedMs: Long = 500L,
+        keepPassThroughAfterComplete: Boolean = false,
+        onCancel: (() -> Unit)? = null,
+        onComplete: (() -> Unit)? = null,
     ) {
         gestureQueue.addFirst(
             QueuedGesture(
@@ -3872,9 +3878,10 @@ class TouchpadService : AccessibilityService() {
                 checkPoints = checkPoints,
                 startPoints = startPoints,
                 expectedMs = expectedMs,
-                keepPassThroughAfterComplete = false,
+                keepPassThroughAfterComplete = keepPassThroughAfterComplete,
                 isContinuation = true,
-                onComplete = null,
+                onCancel = onCancel,
+                onComplete = onComplete,
             ),
         )
         drainGestureQueue()
@@ -3887,6 +3894,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun handleGestureCancelled(item: QueuedGesture) {
+        runCatching { item.onCancel?.invoke() }
         recordCancelledTapIfNeeded(item)
         if (!cleanedUp && !isUserTouchingOverlay()) {
             (cursorView as? CursorArrowView)?.triggerBlockedShake()
@@ -3982,6 +3990,7 @@ class TouchpadService : AccessibilityService() {
                     cancelGestureWatchdog()
                     activeGestureItem = null
                     isDispatching = false
+                    runCatching { item.onCancel?.invoke() }
                     if (gestureQueue.isNotEmpty()) {
                         drainGestureQueue()
                     } else {
@@ -4082,6 +4091,7 @@ class TouchpadService : AccessibilityService() {
                     setOverlayTouchable(true)
                     activeGestureItem = null
                     isDispatching = false
+                    runCatching { item.onCancel?.invoke() }
                     drainGestureQueue()
                 }
             }
@@ -4126,6 +4136,7 @@ class TouchpadService : AccessibilityService() {
                 cancelGestureWatchdog()
                 activeGestureItem = null
                 isDispatching = false
+                runCatching { item.onCancel?.invoke() }
                 drainGestureQueue()
             }
         }
@@ -4302,63 +4313,145 @@ class TouchpadService : AccessibilityService() {
     }
 
     /**
-     * 第二次按下拖拽锁定：在起点按住 [Prefs.cursorHoldMs]，再沿记录的轨迹拖到当前光标，松开。
-     * 两段用 continueStroke 连成同一根手指，目标应用看到的是「长按后拖动」。
-     * 跟随光标的圆环在终点收缩。
+     * 第二次按下拖拽锁定：在起点按住 [Prefs.dragLockHoldMs]（带微移终点确保 AOSP MotionEventInjector 持续派发按压事件），
+     * 再沿记录的轨迹拖到目标点并短暂停留落位后松开；若设定的长按时长为 0 ms，则直接平滑滑动拖拽。
      */
     private fun endDrag() {
         appendTrailPoint(dragTrail, cursorX, cursorY, 0.5f)
         val trail = dragTrail.toList()
-        if (cachedTouchRingEnabled) {
-            showTouchRing(cursorX, cursorY, 180)
-        }
         cancelDrag()
         hapticRelease()
-        val start = trail.firstOrNull() ?: return
-        // 没移动就再按一次 = 取消
-        if (trailLength(trail) < dp(8)) return
-        val startX = clampGestureCoord(start.x, screenW)
-        val startY = clampGestureCoord(start.y, screenH)
-        val dragPoints = FloatArray(trail.size * 2)
-        trail.forEachIndexed { idx, pt ->
-            dragPoints[idx * 2] = clampGestureCoord(pt.x, screenW)
-            dragPoints[idx * 2 + 1] = clampGestureCoord(pt.y, screenH)
+        val plan = planDragLockGesture(trail, prefs.dragLockHoldMs, dp(8).toFloat(), screenW, screenH)
+        if (plan == null) {
+            if (cachedTouchRingEnabled) {
+                showTouchRing(cursorX, cursorY, 0L)
+            }
+            return
         }
-        val startPoints = floatArrayOf(startX, startY)
-        val hold = prefs.cursorHoldMs.toLong()
-        val moveMs = dragMoveDurationMs(trailLength(trail))
-        val holdPath = Path().apply { moveTo(startX, startY) }
-        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0, hold, true)
         val movePath = Path().apply {
-            moveTo(startX, startY)
-            trail.drop(1).forEach {
-                lineTo(clampGestureCoord(it.x, screenW), clampGestureCoord(it.y, screenH))
+            val first = plan.movePoints.first()
+            moveTo(first.x, first.y)
+            for (i in 1 until plan.movePoints.size) {
+                val pt = plan.movePoints[i]
+                lineTo(pt.x, pt.y)
             }
         }
-        val moveStroke = runCatching { holdStroke.continueStroke(movePath, 0, moveMs, false) }.getOrNull()
-        if (moveStroke == null) {
-            // 极少数机型不支持续接：退化为一笔「慢速拖动」
+        val endPoint = plan.movePoints.last()
+        if (!plan.hasHold) {
+            if (cachedTouchRingEnabled) {
+                showTouchRing(endPoint.x, endPoint.y, 0L)
+            }
             dispatch(
                 GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(movePath, 0, hold + moveMs)).build(),
-                checkPoints = dragPoints,
-                startPoints = startPoints,
-                expectedMs = hold + moveMs,
+                    .addStroke(GestureDescription.StrokeDescription(movePath, 0, plan.moveDurationMs, false))
+                    .build(),
+                checkPoints = plan.checkPoints,
+                startPoints = plan.startPoints,
+                expectedMs = plan.moveDurationMs,
             )
             return
         }
-        dispatch(
-            GestureDescription.Builder().addStroke(holdStroke).build(),
-            checkPoints = dragPoints,
-            startPoints = startPoints,
-            expectedMs = hold,
-            keepPassThroughAfterComplete = true,
-        ) {
-            dispatchFront(
-                GestureDescription.Builder().addStroke(moveStroke).build(),
-                checkPoints = dragPoints,
-                startPoints = startPoints,
-                expectedMs = moveMs,
+
+        val holdPath = Path().apply {
+            moveTo(plan.startX, plan.startY)
+            lineTo(plan.holdEndX, plan.holdEndY)
+        }
+        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0, plan.holdDurationMs, true)
+        val settlePath = Path().apply {
+            moveTo(endPoint.x, endPoint.y)
+            lineTo(plan.settleEndX, plan.settleEndY)
+        }
+        if (cachedTouchRingEnabled) {
+            showTouchRing(plan.startX, plan.startY, plan.holdDurationMs)
+        }
+        val moveStroke = runCatching {
+            holdStroke.continueStroke(movePath, 0, plan.moveDurationMs, plan.hasSettle)
+        }.getOrNull()
+        val settleStroke = if (moveStroke != null && plan.hasSettle) {
+            runCatching {
+                moveStroke.continueStroke(settlePath, 0, plan.settleDurationMs, false)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (moveStroke != null && settleStroke != null) {
+            dispatch(
+                GestureDescription.Builder().addStroke(holdStroke).build(),
+                checkPoints = plan.checkPoints,
+                startPoints = plan.startPoints,
+                expectedMs = plan.holdDurationMs,
+                keepPassThroughAfterComplete = true,
+                onCancel = { touchRing?.release() },
+            ) {
+                dispatchFront(
+                    GestureDescription.Builder().addStroke(moveStroke).build(),
+                    checkPoints = plan.checkPoints,
+                    startPoints = plan.startPoints,
+                    expectedMs = plan.moveDurationMs,
+                    keepPassThroughAfterComplete = true,
+                    onCancel = { touchRing?.release() },
+                ) {
+                    dispatchFront(
+                        GestureDescription.Builder().addStroke(settleStroke).build(),
+                        checkPoints = plan.checkPoints,
+                        startPoints = plan.startPoints,
+                        expectedMs = plan.settleDurationMs,
+                        keepPassThroughAfterComplete = false,
+                        onCancel = { touchRing?.release() },
+                        onComplete = {
+                            if (cachedTouchRingEnabled) {
+                                showTouchRing(endPoint.x, endPoint.y, 0L)
+                            }
+                        },
+                    )
+                }
+            }
+        } else if (moveStroke != null) {
+            val moveFinal = runCatching {
+                holdStroke.continueStroke(movePath, 0, plan.moveDurationMs, false)
+            }.getOrNull() ?: moveStroke
+            dispatch(
+                GestureDescription.Builder().addStroke(holdStroke).build(),
+                checkPoints = plan.checkPoints,
+                startPoints = plan.startPoints,
+                expectedMs = plan.holdDurationMs,
+                keepPassThroughAfterComplete = true,
+                onCancel = { touchRing?.release() },
+            ) {
+                dispatchFront(
+                    GestureDescription.Builder().addStroke(moveFinal).build(),
+                    checkPoints = plan.checkPoints,
+                    startPoints = plan.startPoints,
+                    expectedMs = plan.moveDurationMs,
+                    keepPassThroughAfterComplete = false,
+                    onCancel = { touchRing?.release() },
+                    onComplete = {
+                        if (cachedTouchRingEnabled) {
+                            showTouchRing(endPoint.x, endPoint.y, 0L)
+                        }
+                    },
+                )
+            }
+        } else {
+            val fullPath = Path().apply {
+                moveTo(plan.startX, plan.startY)
+                plan.movePoints.forEach { lineTo(it.x, it.y) }
+            }
+            dispatch(
+                GestureDescription.Builder()
+                    .addStroke(
+                        GestureDescription.StrokeDescription(
+                            fullPath,
+                            0,
+                            plan.holdDurationMs + plan.moveDurationMs,
+                        ),
+                    )
+                    .build(),
+                checkPoints = plan.checkPoints,
+                startPoints = plan.startPoints,
+                expectedMs = plan.holdDurationMs + plan.moveDurationMs,
+                onCancel = { touchRing?.release() },
             )
         }
     }

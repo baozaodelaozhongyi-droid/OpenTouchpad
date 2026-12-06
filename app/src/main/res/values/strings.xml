@@ -148,8 +148,10 @@
     </string-array>
     <string name="pad_height_hint">Panel width sets the button scale. At 0 extra height, buttons form a compact equidistant grid; extra height expands the touchpad surface vertically while keeping button size constant.</string>
     <string name="set_cursor_hold">Cursor Long-Press Duration</string>
-    <string name="cursor_hold_hint">Hold duration for the "Long Press" action on the screen; also used as anchor hold time before dragging in Drag Lock.</string>
-    <string name="drag_lock_hint">Drag Lock guide: Tap the button to lock the starting point and show an anchor halo at the cursor; slide to the destination and tap again to perform drag. Tap without moving to cancel.</string>
+    <string name="cursor_hold_hint">Hold duration on screen when executing the "Long Press" action.</string>
+    <string name="set_drag_lock_hold">Drag Lock Long-Press Duration</string>
+    <string name="drag_lock_hold_hint">Duration to hold at the starting point before sliding during Drag Lock (default 600ms), enabling dragging app icons or reorderable items; set to Disabled (0ms) for immediate dragging without holding.</string>
+    <string name="drag_lock_hint">Drag Lock guide: Tap the button to lock the starting point, move the cursor to the destination, and tap again to execute "long-press at start → slide → settle &amp; release" (customize or disable the hold duration under Handling &amp; Feedback → Drag Lock Long-Press Duration). Tap without moving to cancel.</string>
     <string name="switch_show_panel">Show Touchpad Panel</string>
     <string name="switch_show_panel_hint">When disabled, minimizes the panel into a floating ball; tap the floating ball to expand at any time.</string>
     <string name="act_move_panel">Move Touchpad</string>
