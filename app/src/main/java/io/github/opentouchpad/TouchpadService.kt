@@ -1294,6 +1294,7 @@ class TouchpadService : AccessibilityService() {
         updateKeepAliveNotification()
 
         registerSystemListeners()
+        registerTorchCallbackIfNeeded()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -5564,6 +5565,19 @@ class TouchpadService : AccessibilityService() {
         return fallbackId
     }
 
+    private fun registerTorchCallbackIfNeeded() {
+        if (torchCallbackRegistered) return
+        val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
+        if (torchCameraId == null) {
+            torchCameraId = findFlashCameraId(cm)
+        }
+        if (torchCameraId == null) return
+        runCatching {
+            cm.registerTorchCallback(torchCallback, main)
+            torchCallbackRegistered = true
+        }
+    }
+
     private fun toggleFlashlight() {
         val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
         if (cm == null) {
@@ -5575,12 +5589,7 @@ class TouchpadService : AccessibilityService() {
             toast(getString(R.string.flashlight_unavailable))
             return
         }
-        if (!torchCallbackRegistered) {
-            runCatching {
-                cm.registerTorchCallback(torchCallback, main)
-                torchCallbackRegistered = true
-            }
-        }
+        registerTorchCallbackIfNeeded()
         val nextEnabled = !torchEnabled
         val ok = runCatching {
             cm.setTorchMode(cameraId, nextEnabled)
@@ -5675,11 +5684,15 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
+            gravity = Gravity.TOP or Gravity.START
             screenOrientation = targetOrientation
         }
+        val previousMode = activeRotationLockMode
+        activeRotationLockMode = mode
         val existing = rotationGuardView
         val applied = if (existing == null) {
             val guard = View(this)
@@ -5702,8 +5715,10 @@ class TouchpadService : AccessibilityService() {
                 }.getOrDefault(false)
             }
         }
-        if (!applied) return
-        activeRotationLockMode = mode
+        if (!applied) {
+            activeRotationLockMode = previousMode
+            return
+        }
         val toastRes = when (mode) {
             ScreenRotationLockMode.PORTRAIT -> R.string.rotation_mode_portrait
             ScreenRotationLockMode.LANDSCAPE -> R.string.rotation_mode_landscape
