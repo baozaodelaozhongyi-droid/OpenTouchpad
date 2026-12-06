@@ -3458,17 +3458,22 @@ class TouchpadMathTest {
         val density = 3f
         val velOut = FloatArray(2)
 
-        // 1. Below deadzone (280 dp/s = 840 px/s) -> no glide, zero drift
-        assertFalse(computePanelReleaseGlideVelocityInto(velOut, 700f, 300f, density))
+        // 1. Below deadzone (110 dp/s = 330 px/s) -> no glide, zero drift for careful placement
+        assertFalse(computePanelReleaseGlideVelocityInto(velOut, 240f, 180f, density))
         assertEquals(0f, velOut[0], 1e-6f)
         assertEquals(0f, velOut[1], 1e-6f)
 
-        // 2. Brisk flick above deadzone -> smooth ramped glide velocity preserving direction
+        // 2. Normal drag release above ramp knee (250 dp/s = 750 px/s) retains 88% speed without mud-brake
+        assertTrue(computePanelReleaseGlideVelocityInto(velOut, 750f, 0f, density))
+        assertEquals(750f * PANEL_GLIDE_VELOCITY_GAIN, velOut[0], 1e-2f)
+        assertEquals(0f, velOut[1], 1e-6f)
+
+        // 3. Brisk flick above deadzone -> smooth velocity continuity preserving direction
         assertTrue(computePanelReleaseGlideVelocityInto(velOut, 1800f, 0f, density))
         assertEquals(1800f * PANEL_GLIDE_VELOCITY_GAIN, velOut[0], 1e-2f)
         assertEquals(0f, velOut[1], 1e-6f)
 
-        // 3. Extreme flick caps at PANEL_GLIDE_MAX_SPEED_DP_PER_SEC and glides bounded distance (<= maxSpeed * tau)
+        // 4. Extreme flick caps at PANEL_GLIDE_MAX_SPEED_DP_PER_SEC and glides bounded distance (<= maxSpeed * tau)
         assertTrue(computePanelReleaseGlideVelocityInto(velOut, 20_000f, 0f, density))
         val maxSpeedPx = PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density
         assertEquals(maxSpeedPx, velOut[0], 1e-2f)
@@ -3482,13 +3487,13 @@ class TouchpadMathTest {
         }
         val totalDist = state[0] - 100f
         val theoreticalMaxDist = maxSpeedPx * PANEL_GLIDE_TAU_SEC
-        assertTrue("Glide should settle quickly (< 40 frames), took $steps", steps < 40)
+        assertTrue("Glide should settle quickly (< 30 frames), took $steps", steps < 30)
         assertTrue(
             "Bounded glide distance must be positive and <= theoretical max ($totalDist vs $theoreticalMaxDist)",
             totalDist > theoreticalMaxDist * 0.85f && totalDist <= theoreticalMaxDist + 0.5f,
         )
 
-        // 4. Wall collision reports exact edge bitmask and zeroes colliding axis velocity while preserving parallel axis
+        // 5. Wall collision reports exact edge bitmask and zeroes colliding axis velocity while preserving parallel axis
         val cornerHitState = floatArrayOf(995f, 5f, 1500f, -1500f)
         val hits = stepPanelGlideInPlace(cornerHitState, dtSec = 1f / 60f, maxX = 1000f, maxY = 1000f, density = density)
         assertEquals(PANEL_GLIDE_HIT_RIGHT or PANEL_GLIDE_HIT_TOP, hits)
@@ -3503,5 +3508,69 @@ class TouchpadMathTest {
         assertEquals(0f, singleWallState[0], 1e-4f)
         assertEquals(0f, singleWallState[2], 1e-4f)
         assertTrue("Parallel Y axis should keep gliding smoothly after left wall bump", singleWallState[3] > 500f)
+    }
+
+    @Test
+    fun panelReleaseReboundIsSmoothWithoutScaleBonkOrFinalPop() {
+        val m = FloatArray(9)
+        val w = 300f
+        val h = 420f
+        val ax = -0.45f
+        val ay = -0.88f
+
+        fun effectiveScale(mat: FloatArray): Float {
+            val tl = projectMatrixPoint(mat, 0f, 0f)
+            val tr = projectMatrixPoint(mat, w, 0f)
+            val br = projectMatrixPoint(mat, w, h)
+            val bl = projectMatrixPoint(mat, 0f, h)
+            val tri1 = kotlin.math.abs((tr.first - tl.first) * (bl.second - tl.second) - (tr.second - tl.second) * (bl.first - tl.first)) * 0.5f
+            val tri2 = kotlin.math.abs((br.first - tr.first) * (bl.second - tr.second) - (br.second - tr.second) * (bl.first - tr.first)) * 0.5f
+            return kotlin.math.sqrt((tri1 + tri2) / (w * h))
+        }
+
+        // 1. Near-rest matrix must approach 1.000 smoothly (no 0.992 permanent squeeze / final pop)
+        assertTrue(computePanelDragMatrix(m, w, h, springX = 0.002f, springY = 0f, grabProgress = 0f, anchorX = ax, anchorY = ay, swing = 0.002f))
+        val nearRestScale = effectiveScale(m)
+        assertTrue("Near-rest scale must be >= 0.9985 to avoid visible final pop, got $nearRestScale", nearRestScale >= 0.9985f)
+
+        // 2. Full release rebound from right drag -> no backward scale dip (> 0.003), no corner yank after grab clears, settles crisply
+        var state = PanelSpringState(x = 0.75f, y = 0f, vx = 0f, vy = 0f, grab = 1f, grabVel = 0f, swing = 0.70f, swingVel = 0f)
+        var peakScaleSoFar = 0f
+        var maxScaleDip = 0f
+        var settledFrame = -1
+        for (frame in 0 until 48) {
+            val active = computePanelDragMatrix(
+                outMatrix = m,
+                widthPx = w,
+                heightPx = h,
+                springX = state.x,
+                springY = state.y,
+                grabProgress = state.grab,
+                anchorX = ax,
+                anchorY = ay,
+                swing = state.swing,
+            )
+            val sc = if (active) effectiveScale(m) else 1f
+            if (sc > peakScaleSoFar) {
+                peakScaleSoFar = sc
+            } else {
+                maxScaleDip = maxOf(maxScaleDip, peakScaleSoFar - sc)
+            }
+            if (active && state.grab < 0.02f) {
+                val tl = projectMatrixPoint(m, 0f, 0f)
+                val tr = projectMatrixPoint(m, w, 0f)
+                val br = projectMatrixPoint(m, w, h)
+                val bl = projectMatrixPoint(m, 0f, h)
+                val centerY = (tl.second + tr.second + br.second + bl.second) * 0.25f
+                assertTrue(
+                    "Released rebound must oscillate around panel center without corner yank (centerY=$centerY vs ${h * 0.5f})",
+                    kotlin.math.abs(centerY - h * 0.5f) < 0.8f,
+                )
+            }
+            state = stepPanelDragSpring(state, targetX = 0f, targetY = 0f, targetGrab = 0f, dtSec = 1f / 60f, isDragging = false, targetSwing = 0f)
+            if (settledFrame < 0 && state.isSettled) settledFrame = frame + 1
+        }
+        assertTrue("Rebound scale must recover smoothly without wall-bonk dip (> 0.003), maxDip=$maxScaleDip", maxScaleDip <= 0.003f)
+        assertTrue("Crisp release rebound must settle within 48 frames (< 800ms), settledFrame=$settledFrame", settledFrame in 1..48)
     }
 }

@@ -3034,10 +3034,6 @@ class TouchpadService : AccessibilityService() {
                     panelGlideActive = false
                     panelGlideState[2] = 0f
                     panelGlideState[3] = 0f
-                    moveSubPixelX = 0f
-                    moveSubPixelY = 0f
-                    pendingTouchableRegionUpdate = true
-                    flushPendingLayoutsNow()
                     if (lp != null) {
                         prefs.setPadPosition(isLandscape(), lp.x, lp.y)
                     }
@@ -3045,16 +3041,18 @@ class TouchpadService : AccessibilityService() {
                 } else {
                     moveSubPixelX = gx - nextX
                     moveSubPixelY = gy - nextY
-                    computePanelDragTargetInto(panelDragTargetOut, gvx * 0.72f, gvy * 0.72f, density)
-                    targetX = panelDragTargetOut[0]
-                    targetY = panelDragTargetOut[1]
-                    val baseTorque = moveAnchorX * targetY - moveAnchorY * targetX
-                    val whipTorque = moveAnchorX * (targetY - panelSpringState.y) - moveAnchorY * (targetX - panelSpringState.x)
-                    targetSwing = (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
                 }
+                // 松手滑行期间不再拉住形变目标，让果冻拉伸与钟摆摆角在抬手首帧即刻自由回弹，与短距滑行同步轻盈收尾
             } else {
                 moveSmoothedVx = 0f
                 moveSmoothedVy = 0f
+                if (moveSubPixelX != 0f || moveSubPixelY != 0f) {
+                    val subDecay = kotlin.math.exp(-frameDt / 0.030f)
+                    moveSubPixelX *= subDecay
+                    moveSubPixelY *= subDecay
+                    if (abs(moveSubPixelX) < 0.02f) moveSubPixelX = 0f
+                    if (abs(moveSubPixelY) < 0.02f) moveSubPixelY = 0f
+                }
             }
 
             val targetGrab = if (movingPanel) 1f else 0f
@@ -3110,7 +3108,9 @@ class TouchpadService : AccessibilityService() {
                 movingHandleView?.let { setBubbleViewTilt(it, tiltX, tiltY) }
             }
 
-            if (!movingPanel && !panelGlideActive && panelSpringState.isSettled) {
+            if (!movingPanel && !panelGlideActive && panelSpringState.isSettled &&
+                abs(moveSubPixelX) < 0.02f && abs(moveSubPixelY) < 0.02f
+            ) {
                 stopPanelDeformation(resetVisuals = true)
                 scheduleTouchableRegionUpdate()
                 return
@@ -3284,16 +3284,17 @@ class TouchpadService : AccessibilityService() {
                     if (startedGlide) {
                         startPanelDeformationLoop()
                     } else {
-                        moveSubPixelX = 0f
-                        moveSubPixelY = 0f
-                        pendingTouchableRegionUpdate = true
-                        flushPendingLayoutsNow()
                         panelParams?.let { lp ->
                             prefs.setPadPosition(isLandscape(), lp.x, lp.y)
                         }
                         if (animatorsEnabled) {
+                            if (pendingPanelLayout) scheduleLayoutFlush()
                             startPanelDeformationLoop()
                         } else {
+                            moveSubPixelX = 0f
+                            moveSubPixelY = 0f
+                            pendingTouchableRegionUpdate = true
+                            flushPendingLayoutsNow()
                             stopPanelDeformation(resetVisuals = true)
                         }
                     }

@@ -1786,21 +1786,21 @@ internal fun stepPanelDragSpring(
     targetSwing: Float = 0f,
 ): PanelSpringState {
     val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = if (clampedDt > 0.016f) 2 else 1
+    val subSteps = if (clampedDt > 0.012f) 2 else 1
     val stepDt = clampedDt / subSteps
 
-    val motionOmega = if (isDragging) 21f else 18f
-    val motionZeta = if (isDragging) 0.60f else 0.48f
+    val motionOmega = if (isDragging) 22f else 25f
+    val motionZeta = if (isDragging) 0.62f else 0.50f
     val motionK = motionOmega * motionOmega
     val motionC = 2f * motionZeta * motionOmega
 
-    val grabOmega = if (isDragging) 26f else 20f
-    val grabZeta = if (isDragging) 0.80f else 0.86f
+    val grabOmega = if (isDragging) 28f else 26f
+    val grabZeta = if (isDragging) 0.82f else 0.80f
     val grabK = grabOmega * grabOmega
     val grabC = 2f * grabZeta * grabOmega
 
-    val swingOmega = if (isDragging) 16f else 15.5f
-    val swingZeta = if (isDragging) 0.50f else 0.46f
+    val swingOmega = if (isDragging) 17.5f else 21f
+    val swingZeta = if (isDragging) 0.52f else 0.48f
     val swingK = swingOmega * swingOmega
     val swingC = 2f * swingZeta * swingOmega
 
@@ -1885,14 +1885,14 @@ internal fun computePanelDragMatrix(
     grabProgress: Float,
     anchorX: Float = 0f,
     anchorY: Float = 0f,
-    grabShrink: Float = 0.048f,
+    grabShrink: Float = 0.044f,
     maxStretch: Float = 0.056f,
     maxSquash: Float = 0.058f,
     maxSwingDeg: Float = 3.2f,
     maxTiltDeg: Float = 8.0f,
     cameraDistNorm: Float = 3.8f,
     maxLagNorm: Float = 0.009f,
-    safeLimit: Float = 0.992f,
+    safeLimit: Float = 0.9995f,
     swing: Float = Float.NaN,
     subPixelX: Float = 0f,
     subPixelY: Float = 0f,
@@ -1922,7 +1922,16 @@ internal fun computePanelDragMatrix(
         return false
     }
 
-    val baseScale = (1f - grabShrink * clampedGrab).coerceIn(0.80f, 1f)
+    // 按当前有效形变能量平滑预留柔和内收余量：回弹越过零点时不再撞击窗口边界导致中途倒缩，归零时无缝回归 1.000
+    val aspectHarmonic = (2f * minOf(widthPx, heightPx)) / (widthPx + heightPx)
+    val swingRad = Math.toRadians((resolvedSwing * maxSwingDeg * aspectHarmonic).toDouble())
+    val safeCam = cameraDistNorm.coerceAtLeast(2.0f)
+    val tiltRad = Math.toRadians((maxTiltDeg * mag.coerceAtMost(1.25f)).toDouble())
+    val perspFlare = kotlin.math.sin(tiltRad).toFloat() / safeCam
+    val rotExpand = (maxOf(widthPx, heightPx) / minOf(widthPx, heightPx).coerceAtLeast(1f)) *
+        kotlin.math.abs(kotlin.math.sin(swingRad).toFloat())
+    val deformHeadroom = (maxStretch * mag + perspFlare + rotExpand * 0.55f).coerceAtMost(0.11f)
+    val baseScale = ((1f - grabShrink * clampedGrab) / (1f + 0.65f * deformHeadroom)).coerceIn(0.80f, 1f)
 
     // 1. 像素居中空间各向异性果冻拉伸/挤压 M_strain * baseScale
     val s00: Float
@@ -1947,8 +1956,6 @@ internal fun computePanelDragMatrix(
     }
 
     // 2. 像素居中空间纯欧氏旋转 R(phi) * (M_strain * baseScale)，无任何非均匀坐标错切
-    val aspectHarmonic = (2f * minOf(widthPx, heightPx)) / (widthPx + heightPx)
-    val swingRad = Math.toRadians((resolvedSwing * maxSwingDeg * aspectHarmonic).toDouble())
     val cosPhi = kotlin.math.cos(swingRad).toFloat()
     val sinPhi = kotlin.math.sin(swingRad).toFloat()
 
@@ -1967,10 +1974,8 @@ internal fun computePanelDragMatrix(
     val p20: Float
     val p21: Float
     if (mag > 1e-4f) {
-        val tiltRad = Math.toRadians((maxTiltDeg * mag.coerceAtMost(1.25f)).toDouble())
         val cosAlpha = kotlin.math.cos(tiltRad).toFloat()
         val sinAlpha = kotlin.math.sin(tiltRad).toFloat()
-        val safeCam = cameraDistNorm.coerceAtLeast(2.0f)
         val camDist = maxOf(maxOf(hw, hh) * safeCam, 1f)
         p00 = cosAlpha * dirX * dirX + dirY * dirY
         p01 = (cosAlpha - 1f) * dirX * dirY
@@ -2002,16 +2007,17 @@ internal fun computePanelDragMatrix(
     val m21 = b21
     val m22 = 1f - b20 * hw - b21 * hh
 
-    // 5. 把手铆钉：把移动把手中心投影回原始锚点，叠加轻微弹性牵引与亚像素残差
+    // 5. 把手铆钉：按住时将移动把手锚点锁回指尖；松手后随 grab 平滑释放回质心自由回弹，避免角落拉扯
     val hx = (anchorX.coerceIn(-1f, 1f) + 1f) * hw
     val hy = (anchorY.coerceIn(-1f, 1f) + 1f) * hh
     val hwDenom = m20 * hx + m21 * hy + m22
     val invHwDenom = if (kotlin.math.abs(hwDenom) > 1e-5f) 1f / hwDenom else 1f
     val mhx = (m00 * hx + m01 * hy + m02) * invHwDenom
     val mhy = (m10 * hx + m11 * hy + m12) * invHwDenom
+    val pinWeight = if (clampedGrab > 0f) clampedGrab.toDouble().pow(0.7).toFloat().coerceIn(0f, 1f) else 0f
     val tetherPx = minOf(widthPx, heightPx) * maxLagNorm
-    val pinTx = (hx - mhx) - springX * tetherPx + clampedSubX
-    val pinTy = (hy - mhy) - springY * tetherPx + clampedSubY
+    val pinTx = (hx - mhx) * pinWeight - springX * tetherPx + clampedSubX
+    val pinTy = (hy - mhy) * pinWeight - springY * tetherPx + clampedSubY
 
     m00 += pinTx * m20
     m01 += pinTx * m21
@@ -2020,7 +2026,7 @@ internal fun computePanelDragMatrix(
     m11 += pinTy * m21
     m12 += pinTy * m22
 
-    // 6. 四角精确跨度适配（仅跨度超限时围绕把手等比微缩）+ 最小位移钳制入安全框
+    // 6. 四角精确跨度适配（围绕混合枢轴等比微缩）+ 最小位移钳制入安全框
     val clampedSafeLimit = safeLimit.coerceIn(0.5f, 1f)
     val padX = widthPx * (1f - clampedSafeLimit) * 0.5f
     val padY = heightPx * (1f - clampedSafeLimit) * 0.5f
@@ -2060,8 +2066,10 @@ internal fun computePanelDragMatrix(
 
     if (fit < 1f) {
         val oneMinusFit = 1f - fit
-        val ox = hx * oneMinusFit
-        val oy = hy * oneMinusFit
+        val pivX = hw + (hx - hw) * pinWeight
+        val pivY = hh + (hy - hh) * pinWeight
+        val ox = pivX * oneMinusFit
+        val oy = pivY * oneMinusFit
         m00 = fit * m00 + ox * m20
         m01 = fit * m01 + ox * m21
         m02 = fit * m02 + ox * m22
@@ -2289,11 +2297,12 @@ internal fun computePanelChildParallaxInto(
     outOffset[1] = rawDy * maxT
 }
 
-internal const val PANEL_GLIDE_MIN_SPEED_DP_PER_SEC = 280f
-internal const val PANEL_GLIDE_MAX_SPEED_DP_PER_SEC = 1100f
-internal const val PANEL_GLIDE_VELOCITY_GAIN = 0.65f
-internal const val PANEL_GLIDE_TAU_SEC = 0.072f
-internal const val PANEL_GLIDE_STOP_SPEED_DP_PER_SEC = 18f
+internal const val PANEL_GLIDE_MIN_SPEED_DP_PER_SEC = 110f
+internal const val PANEL_GLIDE_RAMP_SPAN_DP_PER_SEC = 80f
+internal const val PANEL_GLIDE_MAX_SPEED_DP_PER_SEC = 1350f
+internal const val PANEL_GLIDE_VELOCITY_GAIN = 0.88f
+internal const val PANEL_GLIDE_TAU_SEC = 0.052f
+internal const val PANEL_GLIDE_STOP_SPEED_DP_PER_SEC = 10f
 internal const val PANEL_GLIDE_HIT_LEFT = 1
 internal const val PANEL_GLIDE_HIT_RIGHT = 2
 internal const val PANEL_GLIDE_HIT_TOP = 4
@@ -2301,8 +2310,9 @@ internal const val PANEL_GLIDE_HIT_BOTTOM = 8
 
 /**
  * 面板抬手惯性滑行初速度解析（零分配）：
- * 低于 [PANEL_GLIDE_MIN_SPEED_DP_PER_SEC] 返回 false 保持原地稳停；
- * 超出死区后平滑斜坡过渡并封顶至 [PANEL_GLIDE_MAX_SPEED_DP_PER_SEC]。
+ * - 低于 [PANEL_GLIDE_MIN_SPEED_DP_PER_SEC]（慢速精准放置）返回 false 零漂移稳停；
+ * - 超出死区后经 C¹ smoothstep 快速过渡至 88% 速度衔接，彻底消除抬手瞬间的突兀急刹钝感；
+ * - 配合较短衰减时间常数（52ms）将最大滑行距离控制在 ~70dp 内，兼顾顺滑与可控。
  */
 internal fun computePanelReleaseGlideVelocityInto(
     out: FloatArray,
@@ -2324,8 +2334,9 @@ internal fun computePanelReleaseGlideVelocityInto(
         return false
     }
     val maxSpeed = PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * safeDensity
-    val ramp = ((speed - minSpeed) / (140f * safeDensity)).coerceIn(0f, 1f)
-    val glideSpeed = (speed * PANEL_GLIDE_VELOCITY_GAIN * ramp).coerceAtMost(maxSpeed)
+    val t = ((speed - minSpeed) / (PANEL_GLIDE_RAMP_SPAN_DP_PER_SEC * safeDensity)).coerceIn(0f, 1f)
+    val smoothRamp = t * t * (3f - 2f * t)
+    val glideSpeed = (speed * PANEL_GLIDE_VELOCITY_GAIN * smoothRamp).coerceAtMost(maxSpeed)
     val invSpeed = 1f / speed
     out[0] = vxPxPerSec * invSpeed * glideSpeed
     out[1] = vyPxPerSec * invSpeed * glideSpeed
@@ -2865,21 +2876,21 @@ internal fun stepPanelDragSpringInPlace(
     targetSwing: Float = 0f,
 ) {
     val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = if (clampedDt > 0.016f) 2 else 1
+    val subSteps = if (clampedDt > 0.012f) 2 else 1
     val stepDt = clampedDt / subSteps
 
-    val motionOmega = if (isDragging) 21f else 18f
-    val motionZeta = if (isDragging) 0.60f else 0.48f
+    val motionOmega = if (isDragging) 22f else 25f
+    val motionZeta = if (isDragging) 0.62f else 0.50f
     val motionK = motionOmega * motionOmega
     val motionC = 2f * motionZeta * motionOmega
 
-    val grabOmega = if (isDragging) 26f else 20f
-    val grabZeta = if (isDragging) 0.80f else 0.86f
+    val grabOmega = if (isDragging) 28f else 26f
+    val grabZeta = if (isDragging) 0.82f else 0.80f
     val grabK = grabOmega * grabOmega
     val grabC = 2f * grabZeta * grabOmega
 
-    val swingOmega = if (isDragging) 16f else 15.5f
-    val swingZeta = if (isDragging) 0.50f else 0.46f
+    val swingOmega = if (isDragging) 17.5f else 21f
+    val swingZeta = if (isDragging) 0.52f else 0.48f
     val swingK = swingOmega * swingOmega
     val swingC = 2f * swingZeta * swingOmega
 
