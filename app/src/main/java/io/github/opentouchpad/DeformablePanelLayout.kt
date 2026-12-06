@@ -18,36 +18,107 @@ internal class DeformablePanelLayout(context: Context) : FrameLayout(context) {
 
     private val deformMatrix = Matrix()
     private val appliedValues = FloatArray(9)
+    private val childParallaxScratch = FloatArray(2)
     private var deformActive = false
     private var hardwareLayersApplied = false
+    private var activeHandleView: View? = null
+    private var deformSpringX = 0f
+    private var deformSpringY = 0f
+    private var deformGrabProgress = 0f
+    private var deformHandleCx = 0f
+    private var deformHandleCy = 0f
+    private var deformMaxChildLagPx = 0f
 
     init {
         clipChildren = false
         clipToPadding = false
     }
 
-    /** 应用由 [computePanelDragMatrix] 产出的 3×3 矩阵；非激活时自动复原恒等绘制。 */
-    fun setDeformationMatrix(values: FloatArray, active: Boolean, activeHandle: View? = null) {
+    /** 应用由 [computePanelDragMatrix] 产出的 3×3 矩阵与分层视差/把手微浮状态；非激活时自动复原恒等绘制。 */
+    fun setDeformationState(
+        values: FloatArray,
+        active: Boolean,
+        activeHandle: View?,
+        springX: Float,
+        springY: Float,
+        grabProgress: Float,
+        handleCx: Float,
+        handleCy: Float,
+        maxChildLagPx: Float,
+    ) {
         if (!active) {
             clearDeformation()
             return
         }
-        if (deformActive && isNearlyEqual(appliedValues, values)) {
+        val stateUnchanged = deformActive &&
+            activeHandleView === activeHandle &&
+            isNearlyEqual(appliedValues, values) &&
+            abs(deformSpringX - springX) <= 1e-3f &&
+            abs(deformSpringY - springY) <= 1e-3f &&
+            abs(deformGrabProgress - grabProgress) <= 1e-3f &&
+            abs(deformHandleCx - handleCx) <= 0.25f &&
+            abs(deformHandleCy - handleCy) <= 0.25f &&
+            abs(deformMaxChildLagPx - maxChildLagPx) <= 0.1f
+        if (stateUnchanged) {
             return
         }
+
         System.arraycopy(values, 0, appliedValues, 0, 9)
         deformMatrix.setValues(values)
+        deformSpringX = springX
+        deformSpringY = springY
+        deformGrabProgress = grabProgress
+        deformHandleCx = handleCx
+        deformHandleCy = handleCy
+        deformMaxChildLagPx = maxChildLagPx
+
         if (!deformActive) {
             deformActive = true
+            activeHandleView = activeHandle
             enableStaticChildHardwareLayers(activeHandle)
+        } else if (activeHandleView !== activeHandle) {
+            val prevHandle = activeHandleView
+            activeHandleView = activeHandle
+            if (hardwareLayersApplied) {
+                if (prevHandle != null && prevHandle !is TouchpadSurfaceView && prevHandle.parent === this &&
+                    prevHandle.layerType != LAYER_TYPE_HARDWARE
+                ) {
+                    prevHandle.setLayerType(LAYER_TYPE_HARDWARE, null)
+                }
+                if (activeHandle != null && activeHandle.layerType == LAYER_TYPE_HARDWARE) {
+                    activeHandle.setLayerType(LAYER_TYPE_NONE, null)
+                }
+            }
         }
         invalidate()
     }
 
+    /** 应用由 [computePanelDragMatrix] 产出的 3×3 矩阵；非激活时自动复原恒等绘制。 */
+    fun setDeformationMatrix(values: FloatArray, active: Boolean, activeHandle: View? = null) {
+        setDeformationState(
+            values = values,
+            active = active,
+            activeHandle = activeHandle,
+            springX = 0f,
+            springY = 0f,
+            grabProgress = 0f,
+            handleCx = 0f,
+            handleCy = 0f,
+            maxChildLagPx = 0f,
+        )
+    }
+
     /** 立即清除形变并恢复 1:1 原始绘制，同时释放临时硬件层显存。 */
     fun clearDeformation() {
-        if (!deformActive && !hardwareLayersApplied) return
+        if (!deformActive && !hardwareLayersApplied && activeHandleView == null) return
         deformActive = false
+        activeHandleView = null
+        deformSpringX = 0f
+        deformSpringY = 0f
+        deformGrabProgress = 0f
+        deformHandleCx = 0f
+        deformHandleCy = 0f
+        deformMaxChildLagPx = 0f
         deformMatrix.reset()
         releaseChildHardwareLayers()
         invalidate()
@@ -79,6 +150,7 @@ internal class DeformablePanelLayout(context: Context) : FrameLayout(context) {
 
     override fun onDetachedFromWindow() {
         releaseChildHardwareLayers()
+        activeHandleView = null
         super.onDetachedFromWindow()
     }
 
@@ -91,6 +163,67 @@ internal class DeformablePanelLayout(context: Context) : FrameLayout(context) {
         } else {
             super.dispatchDraw(canvas)
         }
+    }
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (!deformActive) {
+            return super.drawChild(canvas, child, drawingTime)
+        }
+        val panelW = width.toFloat()
+        val panelH = height.toFloat()
+        if (panelW <= 0f || panelH <= 0f) {
+            return super.drawChild(canvas, child, drawingTime)
+        }
+        if (child === activeHandleView) {
+            val lift = computePanelHandleLiftScale(
+                childLeft = child.left.toFloat(),
+                childTop = child.top.toFloat(),
+                childWidth = child.width.toFloat(),
+                childHeight = child.height.toFloat(),
+                panelW = panelW,
+                panelH = panelH,
+                grabProgress = deformGrabProgress,
+                deformMatrix = appliedValues,
+            )
+            if (lift > 1.001f) {
+                val sc = canvas.save()
+                val childCx = child.left + child.width * 0.5f
+                val childCy = child.top + child.height * 0.5f
+                canvas.scale(lift, lift, childCx, childCy)
+                val res = super.drawChild(canvas, child, drawingTime)
+                canvas.restoreToCount(sc)
+                return res
+            }
+            return super.drawChild(canvas, child, drawingTime)
+        }
+
+        val weightFactor = if (child is TouchpadSurfaceView) 0.62f else 1.0f
+        computePanelChildParallaxInto(
+            outOffset = childParallaxScratch,
+            childLeft = child.left.toFloat(),
+            childTop = child.top.toFloat(),
+            childWidth = child.width.toFloat(),
+            childHeight = child.height.toFloat(),
+            handleCx = deformHandleCx,
+            handleCy = deformHandleCy,
+            panelW = panelW,
+            panelH = panelH,
+            springX = deformSpringX,
+            springY = deformSpringY,
+            maxLagPx = deformMaxChildLagPx,
+            weightFactor = weightFactor,
+            deformMatrix = appliedValues,
+        )
+        val dx = childParallaxScratch[0]
+        val dy = childParallaxScratch[1]
+        if (abs(dx) > 0.05f || abs(dy) > 0.05f) {
+            val sc = canvas.save()
+            canvas.translate(dx, dy)
+            val res = super.drawChild(canvas, child, drawingTime)
+            canvas.restoreToCount(sc)
+            return res
+        }
+        return super.drawChild(canvas, child, drawingTime)
     }
 
     private fun isNearlyEqual(a: FloatArray, b: FloatArray): Boolean {

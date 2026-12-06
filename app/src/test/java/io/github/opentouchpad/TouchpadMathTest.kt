@@ -1938,27 +1938,41 @@ class TouchpadMathTest {
         assertEquals(targetOrig.x, targetOut[0], 1e-6f)
         assertEquals(targetOrig.y, targetOut[1], 1e-6f)
 
-        // 7. stepPanelDragSpringInPlace vs stepPanelDragSpring over drag + rebound
+        // 7. stepPanelDragSpringInPlace vs stepPanelDragSpring over drag + rebound (including swing & impulses)
         var imm = PanelSpringState()
         val mut = MutablePanelSpringState()
+        mut.applyGrabImpulse()
+        assertEquals(6.0f, mut.grabVel, 1e-6f)
+        imm = imm.copy(grabVel = 6.0f)
         repeat(20) {
-            imm = stepPanelDragSpring(imm, 0.8f, -0.5f, 1f, 1f / 60f, isDragging = true)
-            stepPanelDragSpringInPlace(mut, 0.8f, -0.5f, 1f, 1f / 60f, isDragging = true)
+            imm = stepPanelDragSpring(imm, 0.8f, -0.5f, 1f, 1f / 60f, isDragging = true, targetSwing = 0.75f)
+            stepPanelDragSpringInPlace(mut, 0.8f, -0.5f, 1f, 1f / 60f, isDragging = true, targetSwing = 0.75f)
             assertEquals(imm.x, mut.x, 1e-6f)
             assertEquals(imm.y, mut.y, 1e-6f)
             assertEquals(imm.vx, mut.vx, 1e-6f)
             assertEquals(imm.vy, mut.vy, 1e-6f)
             assertEquals(imm.grab, mut.grab, 1e-6f)
             assertEquals(imm.grabVel, mut.grabVel, 1e-6f)
-            assertEquals(isPanelSpringAtRestForTarget(imm, 0.8f, -0.5f, 1f), mut.isAtRestForTarget(0.8f, -0.5f, 1f))
+            assertEquals(imm.swing, mut.swing, 1e-6f)
+            assertEquals(imm.swingVel, mut.swingVel, 1e-6f)
+            assertEquals(
+                isPanelSpringAtRestForTarget(imm, 0.8f, -0.5f, 1f, targetSwing = 0.75f),
+                mut.isAtRestForTarget(0.8f, -0.5f, 1f, targetSwing = 0.75f),
+            )
         }
         repeat(60) {
-            imm = stepPanelDragSpring(imm, 0f, 0f, 0f, 1f / 60f, isDragging = false)
-            stepPanelDragSpringInPlace(mut, 0f, 0f, 0f, 1f / 60f, isDragging = false)
+            imm = stepPanelDragSpring(imm, 0f, 0f, 0f, 1f / 60f, isDragging = false, targetSwing = 0f)
+            stepPanelDragSpringInPlace(mut, 0f, 0f, 0f, 1f / 60f, isDragging = false, targetSwing = 0f)
             assertEquals(imm.x, mut.x, 1e-6f)
             assertEquals(imm.y, mut.y, 1e-6f)
+            assertEquals(imm.swing, mut.swing, 1e-6f)
+            assertEquals(imm.swingVel, mut.swingVel, 1e-6f)
             assertEquals(imm.isSettled, mut.isSettled)
         }
+        mut.applyWallBumpImpulse(hitAxisX = 1f, hitAxisY = -1f, speedRatio = 1f)
+        assertTrue("Right wall hit should inject negative vx, got ${mut.vx}", mut.vx < -5f && mut.vx >= -14f)
+        assertTrue("Top wall hit should inject positive vy, got ${mut.vy}", mut.vy > 5f && mut.vy <= 14f)
+        assertFalse(mut.isSettled)
         mut.reset()
         assertTrue(mut.isSettled)
 
@@ -3115,5 +3129,379 @@ class TouchpadMathTest {
         assertEquals(TrailPoint(500f, 500f), moveEnd)
         val settleFromMoveEnd = kotlin.math.hypot(jitterPlan.settleEndX - moveEnd.x, jitterPlan.settleEndY - moveEnd.y)
         assertEquals(DRAG_LOCK_SETTLE_SHIFT_PX, settleFromMoveEnd, 1e-4f)
+    }
+
+    @Test
+    fun panelDragMatrixPurePendulumSwingHasZeroParallelogramShearAcrossAspectRatios() {
+        val m = FloatArray(9)
+        val sizes = listOf(
+            300f to 420f,
+            300f to 650f,
+            600f to 300f,
+        )
+        for ((w, h) in sizes) {
+            for (swingVal in listOf(-1.2f, -0.6f, 0.6f, 1.2f)) {
+                assertTrue(
+                    computePanelDragMatrix(
+                        outMatrix = m,
+                        widthPx = w,
+                        heightPx = h,
+                        springX = 0f,
+                        springY = 0f,
+                        grabProgress = 1f,
+                        anchorX = -0.83f,
+                        anchorY = -0.88f,
+                        swing = swingVal,
+                    ),
+                )
+                val tl = projectMatrixPoint(m, 0f, 0f)
+                val tr = projectMatrixPoint(m, w, 0f)
+                val bl = projectMatrixPoint(m, 0f, h)
+                val topVecX = tr.first - tl.first
+                val topVecY = tr.second - tl.second
+                val leftVecX = bl.first - tl.first
+                val leftVecY = bl.second - tl.second
+                val topLen = kotlin.math.hypot(topVecX, topVecY)
+                val leftLen = kotlin.math.hypot(leftVecX, leftVecY)
+                val cosAngle = (topVecX * leftVecX + topVecY * leftVecY) / (topLen * leftLen)
+                assertEquals(
+                    "Pure swing on ${w}x$h (swing=$swingVal) must preserve 90° corners with zero shear, cosAngle=$cosAngle",
+                    0f,
+                    cosAngle,
+                    1e-4f,
+                )
+                assertEquals(
+                    "Pure swing on ${w}x$h must preserve aspect ratio",
+                    w / h,
+                    topLen / leftLen,
+                    1e-4f,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun panelDragMatrixPinsHandleNearOriginalAnchorOnGrabIdleAndDirectionalDrags() {
+        val w = 300f
+        val h = 420f
+        val m = FloatArray(9)
+        // Top-left Move handle in 300x420 panel (similar to 12-button forensic layout)
+        val handleLeft = 3f
+        val handleTop = 3f
+        val handleSize = 46f
+        val hx = handleLeft + handleSize * 0.5f
+        val hy = handleTop + handleSize * 0.5f
+        val (ax, ay) = computePanelHandleAnchor(handleLeft, handleTop, handleSize, handleSize, w, h)
+
+        // 1. Grab-idle: handle must stay pinned directly under finger (< 0.5px drift)
+        assertTrue(
+            computePanelDragMatrix(
+                outMatrix = m,
+                widthPx = w,
+                heightPx = h,
+                springX = 0f,
+                springY = 0f,
+                grabProgress = 1f,
+                anchorX = ax,
+                anchorY = ay,
+                swing = 0f,
+            ),
+        )
+        val (idleHx, idleHy) = projectMatrixPoint(m, hx, hy)
+        val idleDrift = kotlin.math.hypot(idleHx - hx, idleHy - hy)
+        assertTrue("Grab-idle handle should stay pinned under thumb, drift=${idleDrift}px", idleDrift < 0.5f)
+
+        // 2. Dragging straight RIGHT: vertical drop must be tiny (< 6px vs legacy 36px bug) and total gap bounded
+        assertTrue(
+            computePanelDragMatrix(
+                outMatrix = m,
+                widthPx = w,
+                heightPx = h,
+                springX = 1f,
+                springY = 0f,
+                grabProgress = 1f,
+                anchorX = ax,
+                anchorY = ay,
+            ),
+        )
+        val (rightHx, rightHy) = projectMatrixPoint(m, hx, hy)
+        val vertDrop = kotlin.math.abs(rightHy - hy)
+        val rightDrift = kotlin.math.hypot(rightHx - hx, rightHy - hy)
+        assertTrue("Straight-right drag vertical drop must be tiny (< 6px), got ${vertDrop}px", vertDrop < 6f)
+        assertTrue("Straight-right drag handle must stay close to finger (< 12px), got ${rightDrift}px", rightDrift < 12f)
+
+        // 3. Cardinal directions stay < 16px and all 8 directions (including 394px-lever clockwise diagonal rotation) < 28px vs legacy 60px
+        for (deg in 0 until 360 step 45) {
+            val rad = Math.toRadians(deg.toDouble())
+            val sx = kotlin.math.cos(rad).toFloat()
+            val sy = kotlin.math.sin(rad).toFloat()
+            assertTrue(
+                computePanelDragMatrix(
+                    outMatrix = m,
+                    widthPx = w,
+                    heightPx = h,
+                    springX = sx,
+                    springY = sy,
+                    grabProgress = 1f,
+                    anchorX = ax,
+                    anchorY = ay,
+                ),
+            )
+            val (px, py) = projectMatrixPoint(m, hx, hy)
+            val drift = kotlin.math.hypot(px - hx, py - hy)
+            val maxAllowed = if (deg % 90 == 0) 16f else 28f
+            assertTrue("Handle drift at deg=$deg must stay < ${maxAllowed}px, got ${drift}px", drift < maxAllowed)
+        }
+    }
+
+    @Test
+    fun panelSpringPendulumSwingLagsWhipsOvershootsAndSettlesWithinOneSecond() {
+        var state = PanelSpringState()
+        // Phase 1: drag with positive swing target -> swing lags behind motion initially, then tracks & overshoots
+        state = stepPanelDragSpring(state, targetX = 1f, targetY = 0f, targetGrab = 1f, dtSec = 1f / 60f, isDragging = true, targetSwing = 1f)
+        assertTrue("Swing should lag behind stiffer motion spring on first step (${state.swing} vs ${state.x})", state.swing < state.x)
+
+        var sawDragOvershoot = false
+        repeat(24) {
+            state = stepPanelDragSpring(state, targetX = 1f, targetY = 0f, targetGrab = 1f, dtSec = 1f / 60f, isDragging = true, targetSwing = 1f)
+            if (state.swing > 1.02f) sawDragOvershoot = true
+        }
+        assertTrue("Under-damped drag pendulum should slightly overshoot targetSwing=1", sawDragOvershoot)
+
+        // Phase 2: abrupt reversal -> pendulum accelerates crisply into negative swing
+        val swingBeforeReversal = state.swing
+        repeat(15) {
+            state = stepPanelDragSpring(state, targetX = -1f, targetY = 0f, targetGrab = 1f, dtSec = 1f / 60f, isDragging = true, targetSwing = -1.2f)
+        }
+        assertTrue("Reversal should whip swing below 0 (from $swingBeforeReversal to ${state.swing})", state.swing < -0.5f)
+
+        // Phase 3: release -> pendulum overshoots past 0 and settles completely within 1.0s (60 frames)
+        var sawReleaseOvershoot = false
+        repeat(60) {
+            state = stepPanelDragSpring(state, targetX = 0f, targetY = 0f, targetGrab = 0f, dtSec = 1f / 60f, isDragging = false, targetSwing = 0f)
+            if (state.swing > 0.02f) sawReleaseOvershoot = true
+        }
+        assertTrue("Released pendulum should overshoot past 0", sawReleaseOvershoot)
+        assertTrue("Panel spring including swing must settle within 1s, state=$state", state.isSettled)
+    }
+
+    @Test
+    fun panelDragVelocityTrackerHandlesSteadyMotionPostPauseBurstDuplicatesAndTimeout() {
+        val tracker = PanelDragVelocityTracker()
+        val out = FloatArray(2)
+        val ms = 1_000_000L
+
+        // 1. Steady rightward+upward drag at (1000, -500) px/s over 80ms (exceeds 24-sample ring buffer)
+        for (i in 0 until 32) {
+            val tNs = i * 4L * ms // every 4ms -> 124ms total
+            tracker.addSample(tNs, i * 4f, -i * 2f)
+        }
+        tracker.computeVelocityInto(out, 31 * 4L * ms)
+        assertEquals(1000f, out[0], 10f)
+        assertEquals(-500f, out[1], 10f)
+
+        // 2. Post-pause burst (50ms pause followed by 2 frames at 1500 px/s) -> must NOT underestimate
+        tracker.reset()
+        tracker.addSample(0L, 100f, 200f)
+        tracker.addSample(8L * ms, 100f, 200f)
+        // 50ms pause, then 1500 px/s burst
+        tracker.addSample(58L * ms, 112f, 200f)
+        tracker.addSample(66L * ms, 124f, 200f)
+        tracker.computeVelocityInto(out, 66L * ms)
+        assertEquals("Post-pause burst must not be diluted by 50ms gap", 1500f, out[0], 20f)
+        assertEquals(0f, out[1], 1f)
+
+        // 3. <1ms duplicate burst coalesces safely and non-monotonic timestamps are ignored
+        tracker.reset()
+        tracker.addSample(10L * ms, 0f, 0f)
+        tracker.addSample(18L * ms, 8f, 0f)
+        tracker.addSample(18L * ms + 300_000L, 8.2f, 0f) // <1ms burst updates latest sample
+        tracker.addSample(15L * ms, 999f, 999f) // non-monotonic -> ignored
+        tracker.computeVelocityInto(out, 18L * ms + 300_000L)
+        assertTrue("Velocity after <1ms burst should stay near ~1025 px/s without spiking, got ${out[0]}", out[0] in 950f..1100f)
+        assertEquals(0f, out[1], 1f)
+
+        // 4. Stop timeout (>35ms since last sample) zeroes velocity cleanly
+        tracker.computeVelocityInto(out, 60L * ms)
+        assertEquals(0f, out[0], 1e-6f)
+        assertEquals(0f, out[1], 1e-6f)
+
+        // 5. Too-short dt (<4ms) returns zero instead of noisy spike
+        tracker.reset()
+        tracker.addSample(100L * ms, 0f, 0f)
+        tracker.addSample(102L * ms, 10f, 0f)
+        tracker.computeVelocityInto(out, 102L * ms)
+        assertEquals(0f, out[0], 1e-6f)
+        assertEquals(0f, out[1], 1e-6f)
+    }
+
+    @Test
+    fun panelChildParallaxAndHandleLiftNeverClipWindowBoundsAcrossAnglesSizesAndGaps() {
+        val m = FloatArray(9)
+        val parallaxOut = FloatArray(2)
+        // Valid panel geometries (height >= controlGridHeight for each width/density)
+        val configs = listOf(
+            Triple(300f, 420f, 3f),
+            Triple(504f, 420f, 3f),
+            Triple(600f, 300f, 1f),
+            Triple(300f, 650f, 3f),
+        )
+
+        var sawNonZeroParallax = false
+        var sawNonZeroLift = false
+
+        for ((w, rawH, density) in configs) {
+            val spacingOptions = listOf(0, (3f * density).toInt())
+            for (spacingPx in spacingOptions) {
+                val h = maxOf(rawH, controlGridHeight(w.toInt(), density, spacingPx, buttonCount = 12).toFloat())
+                val layout = computeControlLayout(w.toInt(), h.toInt(), density, spacingPx, buttonCount = 12)
+                val handle = layout.slots.first()
+                val handleCx = handle.x + handle.w * 0.5f
+                val handleCy = handle.y + handle.h * 0.5f
+                val (ax, ay) = computePanelHandleAnchor(
+                    handle.x.toFloat(), handle.y.toFloat(), handle.w.toFloat(), handle.h.toFloat(), w, h,
+                )
+                val maxLagPx = resolvePanelMaxChildLagPx(density, spacingPx)
+                assertTrue(maxLagPx > 0f)
+
+                for (deg in 0 until 360 step 30) {
+                    val rad = Math.toRadians(deg.toDouble())
+                    val sx = kotlin.math.cos(rad).toFloat()
+                    val sy = kotlin.math.sin(rad).toFloat()
+                    computePanelDragMatrix(
+                        outMatrix = m,
+                        widthPx = w,
+                        heightPx = h,
+                        springX = sx,
+                        springY = sy,
+                        grabProgress = 1f,
+                        anchorX = ax,
+                        anchorY = ay,
+                    )
+
+                    // Check handle lift stays strictly inside [0, w] x [0, h]
+                    val lift = computePanelHandleLiftScale(
+                        childLeft = handle.x.toFloat(),
+                        childTop = handle.y.toFloat(),
+                        childWidth = handle.w.toFloat(),
+                        childHeight = handle.h.toFloat(),
+                        panelW = w,
+                        panelH = h,
+                        grabProgress = 1f,
+                        deformMatrix = m,
+                    )
+                    assertTrue("Lift scale must stay in [1, 1.06], got $lift", lift in 1f..1.06f)
+                    if (lift > 1.005f) sawNonZeroLift = true
+                    val hHalfW = handle.w * 0.5f * lift
+                    val hHalfH = handle.h * 0.5f * lift
+                    val handleCorners = listOf(
+                        (handleCx - hHalfW) to (handleCy - hHalfH),
+                        (handleCx + hHalfW) to (handleCy - hHalfH),
+                        (handleCx + hHalfW) to (handleCy + hHalfH),
+                        (handleCx - hHalfW) to (handleCy + hHalfH),
+                    )
+                    for ((cx, cy) in handleCorners) {
+                        val (px, py) = projectMatrixPoint(m, cx, cy)
+                        assertTrue("Lifted handle corner clipped X: $px outside [0, $w]", px >= 0.45f && px <= w - 0.45f)
+                        assertTrue("Lifted handle corner clipped Y: $py outside [0, $h]", py >= 0.45f && py <= h - 0.45f)
+                    }
+
+                    // Check every surrounding button and touchpad surface stays strictly inside window bounds
+                    val children = layout.slots.drop(1).map { it to 1.0f } + (layout.pad to 0.62f)
+                    for ((rect, weight) in children) {
+                        computePanelChildParallaxInto(
+                            outOffset = parallaxOut,
+                            childLeft = rect.x.toFloat(),
+                            childTop = rect.y.toFloat(),
+                            childWidth = rect.w.toFloat(),
+                            childHeight = rect.h.toFloat(),
+                            handleCx = handleCx,
+                            handleCy = handleCy,
+                            panelW = w,
+                            panelH = h,
+                            springX = sx,
+                            springY = sy,
+                            maxLagPx = maxLagPx,
+                            weightFactor = weight,
+                            deformMatrix = m,
+                        )
+                        val dx = parallaxOut[0]
+                        val dy = parallaxOut[1]
+                        if (kotlin.math.hypot(dx, dy) > 0.5f) sawNonZeroParallax = true
+                        val shiftedCorners = listOf(
+                            (rect.x + dx) to (rect.y + dy),
+                            (rect.x + rect.w + dx) to (rect.y + dy),
+                            (rect.x + rect.w + dx) to (rect.y + rect.h + dy),
+                            (rect.x + dx) to (rect.y + rect.h + dy),
+                        )
+                        for ((cx, cy) in shiftedCorners) {
+                            val (px, py) = projectMatrixPoint(m, cx, cy)
+                            assertTrue(
+                                "Parallax child corner clipped X: $px outside [0.45, ${w - 0.45}] on ${w}x$h gap=$spacingPx deg=$deg",
+                                px >= 0.45f && px <= w - 0.45f,
+                            )
+                            assertTrue(
+                                "Parallax child corner clipped Y: $py outside [0.45, ${h - 0.45}] on ${w}x$h gap=$spacingPx deg=$deg",
+                                py >= 0.45f && py <= h - 0.45f,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Expected measurable tactile lift on handle", sawNonZeroLift)
+        assertTrue("Expected measurable layered parallax on surrounding children", sawNonZeroParallax)
+    }
+
+    @Test
+    fun panelReleaseGlideRespectsDeadzoneCapsDistanceAndReportsWallHits() {
+        val density = 3f
+        val velOut = FloatArray(2)
+
+        // 1. Below deadzone (280 dp/s = 840 px/s) -> no glide, zero drift
+        assertFalse(computePanelReleaseGlideVelocityInto(velOut, 700f, 300f, density))
+        assertEquals(0f, velOut[0], 1e-6f)
+        assertEquals(0f, velOut[1], 1e-6f)
+
+        // 2. Brisk flick above deadzone -> smooth ramped glide velocity preserving direction
+        assertTrue(computePanelReleaseGlideVelocityInto(velOut, 1800f, 0f, density))
+        assertEquals(1800f * PANEL_GLIDE_VELOCITY_GAIN, velOut[0], 1e-2f)
+        assertEquals(0f, velOut[1], 1e-6f)
+
+        // 3. Extreme flick caps at PANEL_GLIDE_MAX_SPEED_DP_PER_SEC and glides bounded distance (<= maxSpeed * tau)
+        assertTrue(computePanelReleaseGlideVelocityInto(velOut, 20_000f, 0f, density))
+        val maxSpeedPx = PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density
+        assertEquals(maxSpeedPx, velOut[0], 1e-2f)
+
+        val state = floatArrayOf(100f, 100f, velOut[0], velOut[1])
+        var steps = 0
+        while ((state[2] != 0f || state[3] != 0f) && steps < 120) {
+            val hits = stepPanelGlideInPlace(state, dtSec = 1f / 60f, maxX = 2000f, maxY = 2000f, density = density)
+            assertEquals(0, hits)
+            steps++
+        }
+        val totalDist = state[0] - 100f
+        val theoreticalMaxDist = maxSpeedPx * PANEL_GLIDE_TAU_SEC
+        assertTrue("Glide should settle quickly (< 40 frames), took $steps", steps < 40)
+        assertTrue(
+            "Bounded glide distance must be positive and <= theoretical max ($totalDist vs $theoreticalMaxDist)",
+            totalDist > theoreticalMaxDist * 0.85f && totalDist <= theoreticalMaxDist + 0.5f,
+        )
+
+        // 4. Wall collision reports exact edge bitmask and zeroes colliding axis velocity while preserving parallel axis
+        val cornerHitState = floatArrayOf(995f, 5f, 1500f, -1500f)
+        val hits = stepPanelGlideInPlace(cornerHitState, dtSec = 1f / 60f, maxX = 1000f, maxY = 1000f, density = density)
+        assertEquals(PANEL_GLIDE_HIT_RIGHT or PANEL_GLIDE_HIT_TOP, hits)
+        assertEquals(1000f, cornerHitState[0], 1e-4f)
+        assertEquals(0f, cornerHitState[1], 1e-4f)
+        assertEquals(0f, cornerHitState[2], 1e-4f)
+        assertEquals(0f, cornerHitState[3], 1e-4f)
+
+        val singleWallState = floatArrayOf(5f, 500f, -1500f, 1200f)
+        val leftHit = stepPanelGlideInPlace(singleWallState, dtSec = 1f / 60f, maxX = 1000f, maxY = 1000f, density = density)
+        assertEquals(PANEL_GLIDE_HIT_LEFT, leftHit)
+        assertEquals(0f, singleWallState[0], 1e-4f)
+        assertEquals(0f, singleWallState[2], 1e-4f)
+        assertTrue("Parallel Y axis should keep gliding smoothly after left wall bump", singleWallState[3] > 500f)
     }
 }

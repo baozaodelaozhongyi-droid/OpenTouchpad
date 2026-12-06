@@ -183,7 +183,7 @@ class TouchpadService : AccessibilityService() {
 
     private fun shouldDeferRebuildNow(): Boolean = shouldDeferPanelRebuild(
         padFingerDown = padFingerDown,
-        movingPanel = movingPanel,
+        movingPanel = movingPanel || panelGlideActive,
         resizingPanel = resizingPanel,
         isDraggingBall = isDraggingBall,
         ballTouchDown = ballTouchDown,
@@ -311,7 +311,9 @@ class TouchpadService : AccessibilityService() {
                 panelMovedOrResized = true
             }
         }
-        if (pendingTouchableRegionUpdate || (panelMovedOrResized && isFullPanelVisible())) {
+        if ((pendingTouchableRegionUpdate || (panelMovedOrResized && isFullPanelVisible())) &&
+            !movingPanel && !panelGlideActive
+        ) {
             flushPanelTouchableRegionNow()
         }
     }
@@ -646,14 +648,20 @@ class TouchpadService : AccessibilityService() {
     private var movingHandleView: View? = null
     private var moveAnchorX = 0f
     private var moveAnchorY = 0f
+    private var moveHandleCx = 0f
+    private var moveHandleCy = 0f
     private var moveLastClampedX = 0f
     private var moveLastClampedY = 0f
-    private var movePendingDx = 0f
-    private var movePendingDy = 0f
-    private var moveLastEventTimeMs = 0L
-    private var moveLastSampleNs = 0L
+    private var moveSubPixelX = 0f
+    private var moveSubPixelY = 0f
+    private var moveLastEventNs = 0L
+    private var moveLastEventUptimeMs = 0L
     private var moveSmoothedVx = 0f
     private var moveSmoothedVy = 0f
+    private val panelVelocityTracker = PanelDragVelocityTracker()
+    private val panelVelOut = FloatArray(2)
+    private val panelGlideState = FloatArray(4)
+    private var panelGlideActive = false
     private val panelSpringState = MutablePanelSpringState()
     private var panelDeformRunning = false
     private var panelDeformLastFrameNs = 0L
@@ -2418,6 +2426,7 @@ class TouchpadService : AccessibilityService() {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelPanelGlide(persistPosition = true)
                     syncScreenBoundsIfChanged(rebuildNow = false)
                     refreshPanelScreenLocation()
                     btnScreenLeft = panelLocationOnScreen[0] + v.left
@@ -2649,6 +2658,7 @@ class TouchpadService : AccessibilityService() {
         }
         val slop = dp(6).toFloat()
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelPanelGlide(persistPosition = true)
             syncScreenBoundsIfChanged(rebuildNow = false)
             refreshPanelScreenLocation()
             val pad = padArea
@@ -2917,6 +2927,11 @@ class TouchpadService : AccessibilityService() {
                 stopPanelDeformation(resetVisuals = false)
                 return
             }
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                cancelPanelGlide(persistPosition = true)
+                stopPanelDeformation(resetVisuals = true)
+                return
+            }
 
             val prevFrameNs = panelDeformLastFrameNs
             panelDeformLastFrameNs = frameTimeNanos
@@ -2926,49 +2941,123 @@ class TouchpadService : AccessibilityService() {
                 1f / 60f
             }
 
+            val density = resources.displayMetrics.density
             val nowMs = SystemClock.uptimeMillis()
-            val hasPendingMove = movingPanel && (movePendingDx != 0f || movePendingDy != 0f)
-            if (movingPanel) {
-                if (hasPendingMove) {
-                    val sampleGapNs = if (moveLastSampleNs > 0L) frameTimeNanos - moveLastSampleNs else 0L
-                    val sampleDt = resolveDeformSampleDt(sampleGapNs, frameDt)
-                    val rawVx = movePendingDx / sampleDt
-                    val rawVy = movePendingDy / sampleDt
-                    movePendingDx = 0f
-                    movePendingDy = 0f
-                    moveLastSampleNs = frameTimeNanos
+            var targetX = 0f
+            var targetY = 0f
+            var targetSwing = 0f
+            var hasRecentMotion = false
 
-                    val alpha = computeVrrEmaAlpha(sampleDt, 0.032f)
+            if (movingPanel) {
+                val elapsedSinceMoveMs = (nowMs - moveLastEventUptimeMs).coerceAtLeast(0L)
+                val pauseGraceMs = maxOf(20L, (frameDt * 1000f * 1.35f).toLong())
+                if (elapsedSinceMoveMs < pauseGraceMs) {
+                    // 使用 MotionEvent 同源时间戳叠加已流逝毫秒数，避免跨时钟域相减在 API 26–36 产生偏差
+                    val estimatedEventNowNs = moveLastEventNs + elapsedSinceMoveMs * 1_000_000L
+                    panelVelocityTracker.computeVelocityInto(panelVelOut, estimatedEventNowNs)
+                    val rawVx = panelVelOut[0]
+                    val rawVy = panelVelOut[1]
+                    val alpha = computeVrrEmaAlpha(frameDt, 0.018f)
                     moveSmoothedVx += (rawVx - moveSmoothedVx) * alpha
                     moveSmoothedVy += (rawVy - moveSmoothedVy) * alpha
-                } else if (nowMs - moveLastEventTimeMs >= resolveDeformDecayDelayMs(frameDt)) {
-                    val decay = kotlin.math.exp(-frameDt / 0.045f)
+                    hasRecentMotion = abs(rawVx) > 0.5f || abs(rawVy) > 0.5f
+                } else {
+                    val decay = kotlin.math.exp(-frameDt / 0.024f)
                     moveSmoothedVx *= decay
                     moveSmoothedVy *= decay
-                    if (abs(moveSmoothedVx) < 1f && abs(moveSmoothedVy) < 1f) {
-                        moveSmoothedVx = 0f
-                        moveSmoothedVy = 0f
+                }
+                if (abs(moveSmoothedVx) < 1f && abs(moveSmoothedVy) < 1f) {
+                    moveSmoothedVx = 0f
+                    moveSmoothedVy = 0f
+                }
+                computePanelDragTargetInto(panelDragTargetOut, moveSmoothedVx, moveSmoothedVy, density)
+                targetX = panelDragTargetOut[0]
+                targetY = panelDragTargetOut[1]
+                val baseTorque = moveAnchorX * targetY - moveAnchorY * targetX
+                val whipTorque = moveAnchorX * (targetY - panelSpringState.y) - moveAnchorY * (targetX - panelSpringState.x)
+                targetSwing = (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
+            } else if (panelGlideActive) {
+                val lp = panelParams
+                val panelW = root.width.takeIf { it > 0 } ?: (lp?.width ?: 0)
+                val panelH = root.height.takeIf { it > 0 } ?: (lp?.height ?: 0)
+                val maxX = (screenW - panelW.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
+                val maxY = (screenH - panelH.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
+
+                val prevVx = panelGlideState[2]
+                val prevVy = panelGlideState[3]
+                val hits = stepPanelGlideInPlace(
+                    posAndVel = panelGlideState,
+                    dtSec = frameDt,
+                    maxX = maxX,
+                    maxY = maxY,
+                    density = density,
+                )
+                if (hits != 0) {
+                    val maxGlideSpeed = (PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)).coerceAtLeast(1f)
+                    val hitAxisX = when {
+                        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
+                        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
+                        else -> 0f
                     }
+                    val hitAxisY = when {
+                        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
+                        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
+                        else -> 0f
+                    }
+                    val impactSpeed = kotlin.math.hypot(
+                        if (hitAxisX != 0f) prevVx else 0f,
+                        if (hitAxisY != 0f) prevVy else 0f,
+                    )
+                    panelSpringState.applyWallBumpImpulse(
+                        hitAxisX = hitAxisX,
+                        hitAxisY = hitAxisY,
+                        speedRatio = (impactSpeed / maxGlideSpeed).coerceIn(0f, 1f),
+                    )
+                }
+
+                val gx = panelGlideState[0]
+                val gy = panelGlideState[1]
+                val nextX = clampCoordToScreen(gx.roundToInt(), panelW, screenW)
+                val nextY = clampCoordToScreen(gy.roundToInt(), panelH, screenH)
+                if (lp != null && (lp.x != nextX || lp.y != nextY)) {
+                    lp.x = nextX
+                    lp.y = nextY
+                    pendingPanelLayout = true
+                    scheduleLayoutFlush()
+                }
+
+                val gvx = panelGlideState[2]
+                val gvy = panelGlideState[3]
+                val glideSpeed = kotlin.math.hypot(gvx, gvy)
+                val stopSpeed = PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
+                if (glideSpeed < stopSpeed) {
+                    panelGlideActive = false
+                    panelGlideState[2] = 0f
+                    panelGlideState[3] = 0f
+                    moveSubPixelX = 0f
+                    moveSubPixelY = 0f
+                    pendingTouchableRegionUpdate = true
+                    flushPendingLayoutsNow()
+                    if (lp != null) {
+                        prefs.setPadPosition(isLandscape(), lp.x, lp.y)
+                    }
+                    flushPendingBoundsRebuild()
+                } else {
+                    moveSubPixelX = gx - nextX
+                    moveSubPixelY = gy - nextY
+                    computePanelDragTargetInto(panelDragTargetOut, gvx * 0.72f, gvy * 0.72f, density)
+                    targetX = panelDragTargetOut[0]
+                    targetY = panelDragTargetOut[1]
+                    val baseTorque = moveAnchorX * targetY - moveAnchorY * targetX
+                    val whipTorque = moveAnchorX * (targetY - panelSpringState.y) - moveAnchorY * (targetX - panelSpringState.x)
+                    targetSwing = (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
                 }
             } else {
-                movePendingDx = 0f
-                movePendingDy = 0f
                 moveSmoothedVx = 0f
                 moveSmoothedVy = 0f
             }
 
-            val targetX: Float
-            val targetY: Float
-            if (movingPanel) {
-                computePanelDragTargetInto(panelDragTargetOut, moveSmoothedVx, moveSmoothedVy, resources.displayMetrics.density)
-                targetX = panelDragTargetOut[0]
-                targetY = panelDragTargetOut[1]
-            } else {
-                targetX = 0f
-                targetY = 0f
-            }
             val targetGrab = if (movingPanel) 1f else 0f
-
             stepPanelDragSpringInPlace(
                 state = panelSpringState,
                 targetX = targetX,
@@ -2976,6 +3065,7 @@ class TouchpadService : AccessibilityService() {
                 targetGrab = targetGrab,
                 dtSec = frameDt,
                 isDragging = movingPanel,
+                targetSwing = targetSwing,
             )
 
             val w = root.width.toFloat().takeIf { it > 0f } ?: (panelParams?.width?.toFloat() ?: 0f)
@@ -2989,8 +3079,21 @@ class TouchpadService : AccessibilityService() {
                 grabProgress = panelSpringState.grab,
                 anchorX = moveAnchorX,
                 anchorY = moveAnchorY,
+                swing = panelSpringState.swing,
+                subPixelX = moveSubPixelX,
+                subPixelY = moveSubPixelY,
             )
-            root.setDeformationMatrix(panelDeformMatrixValues, active, movingHandleView)
+            root.setDeformationState(
+                values = panelDeformMatrixValues,
+                active = active,
+                activeHandle = movingHandleView,
+                springX = panelSpringState.x,
+                springY = panelSpringState.y,
+                grabProgress = panelSpringState.grab,
+                handleCx = moveHandleCx,
+                handleCy = moveHandleCy,
+                maxChildLagPx = resolvePanelMaxChildLagPx(density, spacingPx()),
+            )
 
             // 同步更新触控板表面与移动把手的动态流光（移动前缘提亮、尾缘微暗）
             val mag = kotlin.math.hypot(panelSpringState.x, panelSpringState.y)
@@ -2999,16 +3102,17 @@ class TouchpadService : AccessibilityService() {
             if (!padFingerDown) {
                 (padArea as? TouchpadSurfaceView)?.setTilt(tiltX, tiltY, (mag * 0.65f).coerceIn(0f, 0.8f))
             }
-            val shouldPause = movingPanel && !hasPendingMove &&
+            val shouldPause = movingPanel && !hasRecentMotion &&
                 abs(moveSmoothedVx) < 0.5f && abs(moveSmoothedVy) < 0.5f &&
-                panelSpringState.isAtRestForTarget(targetX, targetY, targetGrab)
+                panelSpringState.isAtRestForTarget(targetX, targetY, targetGrab, targetSwing)
             if (shouldPause || shouldUpdateAmbientGlassShaders(nowMs, lastMoveHandleTiltMs, 1f, 1f, 13L)) {
                 lastMoveHandleTiltMs = nowMs
                 movingHandleView?.let { setBubbleViewTilt(it, tiltX, tiltY) }
             }
 
-            if (!movingPanel && panelSpringState.isSettled) {
+            if (!movingPanel && !panelGlideActive && panelSpringState.isSettled) {
                 stopPanelDeformation(resetVisuals = true)
+                scheduleTouchableRegionUpdate()
                 return
             }
             // 按住移动把手但手指完全停顿且弹簧已收敛时，暂停 Choreographer 空转，等待下次移动或松手再唤醒
@@ -3022,24 +3126,46 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun startPanelDeformationLoop() {
+        if (!ValueAnimator.areAnimatorsEnabled()) return
         if (panelDeformRunning) return
         panelDeformRunning = true
         panelDeformLastFrameNs = 0L
         Choreographer.getInstance().postFrameCallback(panelDeformFrameCallback)
     }
 
+    private fun cancelPanelGlide(persistPosition: Boolean) {
+        if (!panelGlideActive) return
+        panelGlideActive = false
+        panelGlideState[2] = 0f
+        panelGlideState[3] = 0f
+        moveSubPixelX = 0f
+        moveSubPixelY = 0f
+        if (persistPosition) {
+            pendingTouchableRegionUpdate = true
+            flushPendingLayoutsNow()
+            if (this::prefs.isInitialized) {
+                panelParams?.let { lp ->
+                    prefs.setPadPosition(isLandscape(), lp.x, lp.y)
+                }
+            }
+        }
+    }
+
     private fun stopPanelDeformation(resetVisuals: Boolean) {
+        cancelPanelGlide(persistPosition = resetVisuals)
         if (panelDeformRunning) {
             panelDeformRunning = false
             runCatching { Choreographer.getInstance().removeFrameCallback(panelDeformFrameCallback) }
         }
         panelDeformLastFrameNs = 0L
         lastMoveHandleTiltMs = -1000L
-        movePendingDx = 0f
-        movePendingDy = 0f
-        moveLastSampleNs = 0L
+        moveSubPixelX = 0f
+        moveSubPixelY = 0f
+        moveLastEventNs = 0L
+        moveLastEventUptimeMs = 0L
         moveSmoothedVx = 0f
         moveSmoothedVy = 0f
+        panelVelocityTracker.reset()
         panelSpringState.reset()
         if (resetVisuals) {
             (panel as? DeformablePanelLayout)?.clearDeformation()
@@ -3054,6 +3180,7 @@ class TouchpadService : AccessibilityService() {
     private fun handleMoveTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelPanelGlide(persistPosition = false)
                 syncScreenBoundsIfChanged(rebuildNow = false)
                 movingPanel = true
                 if (movingHandleView !== v) {
@@ -3065,14 +3192,20 @@ class TouchpadService : AccessibilityService() {
                 movingPanelY = panelParams?.y ?: 0
                 moveLastClampedX = movingPanelX.toFloat()
                 moveLastClampedY = movingPanelY.toFloat()
-                movePendingDx = 0f
-                movePendingDy = 0f
+                moveSubPixelX = 0f
+                moveSubPixelY = 0f
                 moveSmoothedVx = 0f
                 moveSmoothedVy = 0f
-                moveLastSampleNs = 0L
-                moveLastEventTimeMs = SystemClock.uptimeMillis()
+                val eventTimeNs = motionEventTimeNs(e)
+                panelVelocityTracker.reset()
+                panelVelocityTracker.addSample(eventTimeNs, moveLastClampedX, moveLastClampedY)
+                moveLastEventNs = eventTimeNs
+                moveLastEventUptimeMs = SystemClock.uptimeMillis()
+
                 val panelW = panel?.width?.toFloat()?.takeIf { it > 0f } ?: (panelParams?.width?.toFloat() ?: 0f)
                 val panelH = panel?.height?.toFloat()?.takeIf { it > 0f } ?: (panelParams?.height?.toFloat() ?: 0f)
+                moveHandleCx = v.left + v.width * 0.5f
+                moveHandleCy = v.top + v.height * 0.5f
                 val (ax, ay) = computePanelHandleAnchor(
                     handleLeft = v.left.toFloat(),
                     handleTop = v.top.toFloat(),
@@ -3083,7 +3216,12 @@ class TouchpadService : AccessibilityService() {
                 )
                 moveAnchorX = ax
                 moveAnchorY = ay
-                startPanelDeformationLoop()
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    panelSpringState.applyGrabImpulse()
+                    startPanelDeformationLoop()
+                } else {
+                    stopPanelDeformation(resetVisuals = true)
+                }
             }
             MotionEvent.ACTION_MOVE -> if (movingPanel) {
                 val lp = panelParams ?: return true
@@ -3102,29 +3240,63 @@ class TouchpadService : AccessibilityService() {
                     scheduleLayoutFlush()
                 }
 
-                val stepDx = clampedX - moveLastClampedX
-                val stepDy = clampedY - moveLastClampedY
+                val moved = clampedX != moveLastClampedX || clampedY != moveLastClampedY
                 moveLastClampedX = clampedX
                 moveLastClampedY = clampedY
-                if (stepDx != 0f || stepDy != 0f) {
-                    movePendingDx += stepDx
-                    movePendingDy += stepDy
-                    moveLastEventTimeMs = SystemClock.uptimeMillis()
-                    startPanelDeformationLoop()
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    moveSubPixelX = clampedX - nextX
+                    moveSubPixelY = clampedY - nextY
+                    val eventTimeNs = motionEventTimeNs(e)
+                    panelVelocityTracker.addSample(eventTimeNs, clampedX, clampedY)
+                    moveLastEventNs = eventTimeNs
+                    if (moved) {
+                        moveLastEventUptimeMs = SystemClock.uptimeMillis()
+                        startPanelDeformationLoop()
+                    }
+                } else {
+                    moveSubPixelX = 0f
+                    moveSubPixelY = 0f
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (movingPanel) {
                     movingPanel = false
-                    movePendingDx = 0f
-                    movePendingDy = 0f
                     moveSmoothedVx = 0f
                     moveSmoothedVy = 0f
-                    flushPendingLayoutsNow()
-                    panelParams?.let { lp ->
-                        prefs.setPadPosition(isLandscape(), lp.x, lp.y)
+                    val isUp = e.actionMasked == MotionEvent.ACTION_UP
+                    val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
+                    val startedGlide = if (isUp && animatorsEnabled) {
+                        panelVelocityTracker.computeVelocityInto(panelVelOut, motionEventTimeNs(e))
+                        val density = resources.displayMetrics.density
+                        if (computePanelReleaseGlideVelocityInto(panelVelOut, panelVelOut[0], panelVelOut[1], density)) {
+                            panelGlideState[0] = moveLastClampedX
+                            panelGlideState[1] = moveLastClampedY
+                            panelGlideState[2] = panelVelOut[0]
+                            panelGlideState[3] = panelVelOut[1]
+                            panelGlideActive = true
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
                     }
-                    startPanelDeformationLoop()
+                    if (startedGlide) {
+                        startPanelDeformationLoop()
+                    } else {
+                        moveSubPixelX = 0f
+                        moveSubPixelY = 0f
+                        pendingTouchableRegionUpdate = true
+                        flushPendingLayoutsNow()
+                        panelParams?.let { lp ->
+                            prefs.setPadPosition(isLandscape(), lp.x, lp.y)
+                        }
+                        if (animatorsEnabled) {
+                            startPanelDeformationLoop()
+                        } else {
+                            stopPanelDeformation(resetVisuals = true)
+                        }
+                    }
                 }
                 flushCancelledTapsIfIdle()
                 flushPendingBoundsRebuild()
@@ -3136,6 +3308,7 @@ class TouchpadService : AccessibilityService() {
     private fun handleResizeTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelPanelGlide(persistPosition = true)
                 syncScreenBoundsIfChanged(rebuildNow = false)
                 stopPanelDeformation(resetVisuals = true)
                 resizingPanel = true
