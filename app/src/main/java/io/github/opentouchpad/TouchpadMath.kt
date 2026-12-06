@@ -810,7 +810,134 @@ enum class BallLongSwipeMode(val id: String) {
     }
 }
 
-internal enum class SwipeDirection { UP, DOWN, LEFT, RIGHT }
+enum class ScreenRotationLockMode(val id: String) {
+    SYSTEM("system"),
+    PORTRAIT("portrait"),
+    LANDSCAPE("landscape"),
+    REVERSE_PORTRAIT("reverse_portrait"),
+    REVERSE_LANDSCAPE("reverse_landscape"),
+    FULL_SENSOR("full_sensor"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): ScreenRotationLockMode =
+            entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+/**
+ * 沿标准 4 方向 90° 循环（竖屏 0° → 左横 90° → 倒竖 180° → 右横 270° → 竖屏 0°）步进至下一方向。
+ * 若当前处于系统默认或四向自由传感器模式，则以 [currentSurfaceRotation]（0=0°, 1=90°, 2=180°, 3=270°）作为起点。
+ */
+internal fun nextClockwiseRotationMode(
+    currentLockMode: ScreenRotationLockMode,
+    currentSurfaceRotation: Int,
+): ScreenRotationLockMode {
+    val current = when (currentLockMode) {
+        ScreenRotationLockMode.PORTRAIT,
+        ScreenRotationLockMode.LANDSCAPE,
+        ScreenRotationLockMode.REVERSE_PORTRAIT,
+        ScreenRotationLockMode.REVERSE_LANDSCAPE,
+        -> currentLockMode
+        ScreenRotationLockMode.SYSTEM,
+        ScreenRotationLockMode.FULL_SENSOR,
+        -> when (currentSurfaceRotation) {
+            1 -> ScreenRotationLockMode.LANDSCAPE
+            2 -> ScreenRotationLockMode.REVERSE_PORTRAIT
+            3 -> ScreenRotationLockMode.REVERSE_LANDSCAPE
+            else -> ScreenRotationLockMode.PORTRAIT
+        }
+    }
+    return when (current) {
+        ScreenRotationLockMode.PORTRAIT -> ScreenRotationLockMode.LANDSCAPE
+        ScreenRotationLockMode.LANDSCAPE -> ScreenRotationLockMode.REVERSE_PORTRAIT
+        ScreenRotationLockMode.REVERSE_PORTRAIT -> ScreenRotationLockMode.REVERSE_LANDSCAPE
+        ScreenRotationLockMode.REVERSE_LANDSCAPE -> ScreenRotationLockMode.PORTRAIT
+        else -> ScreenRotationLockMode.LANDSCAPE
+    }
+}
+
+/** 横屏自动隐藏判断：用户主动锁定屏幕方向时豁免自动隐藏，避免锁横屏后悬浮球随之消失。 */
+internal fun shouldAutoHideInLandscape(
+    isLandscape: Boolean,
+    autoHideLandscape: Boolean,
+    forcedRotationActive: Boolean,
+): Boolean = isLandscape && autoHideLandscape && !forcedRotationActive
+
+internal enum class SwipeDirection {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT,
+    UP_LEFT,
+    UP_RIGHT,
+    DOWN_LEFT,
+    DOWN_RIGHT,
+    ;
+
+    val isDiagonal: Boolean get() = ordinal >= 4
+
+    companion object {
+        val CARDINAL_DIRECTIONS: List<SwipeDirection> = listOf(UP, DOWN, LEFT, RIGHT)
+        val DIAGONAL_DIRECTIONS: List<SwipeDirection> = listOf(UP_LEFT, UP_RIGHT, DOWN_LEFT, DOWN_RIGHT)
+    }
+}
+
+internal data class ScreenStroke(val startX: Float, val startY: Float, val endX: Float, val endY: Float)
+
+/**
+ * 计算屏幕居中四向翻页手势起止坐标（无需展开触控板即可直接翻页）：
+ * - UP（上一屏）：手指向下划（0.26H → 0.74H）
+ * - DOWN（下一屏）：手指向上划（0.74H → 0.26H）
+ * - LEFT（左一屏）：手指向右划（0.20W → 0.80W）
+ * - RIGHT（右一屏）：手指向左划（0.80W → 0.20W）
+ */
+internal fun computePageTurnStroke(
+    direction: SwipeDirection,
+    screenWidth: Int,
+    screenHeight: Int,
+): ScreenStroke? {
+    if (screenWidth <= 0 || screenHeight <= 0) return null
+    val w = screenWidth.toFloat()
+    val h = screenHeight.toFloat()
+    val sx: Float
+    val sy: Float
+    val ex: Float
+    val ey: Float
+    when (direction) {
+        SwipeDirection.UP -> {
+            sx = 0.5f * w
+            sy = 0.26f * h
+            ex = 0.5f * w
+            ey = 0.74f * h
+        }
+        SwipeDirection.DOWN -> {
+            sx = 0.5f * w
+            sy = 0.74f * h
+            ex = 0.5f * w
+            ey = 0.26f * h
+        }
+        SwipeDirection.LEFT -> {
+            sx = 0.20f * w
+            sy = 0.5f * h
+            ex = 0.80f * w
+            ey = 0.5f * h
+        }
+        SwipeDirection.RIGHT -> {
+            sx = 0.80f * w
+            sy = 0.5f * h
+            ex = 0.20f * w
+            ey = 0.5f * h
+        }
+        else -> return null
+    }
+    return ScreenStroke(
+        startX = clampGestureCoord(sx, screenWidth),
+        startY = clampGestureCoord(sy, screenHeight),
+        endX = clampGestureCoord(ex, screenWidth),
+        endY = clampGestureCoord(ey, screenHeight),
+    )
+}
 
 internal enum class BallSwipeStage { IDLE, SHORT, LONG, CANCELLED }
 
@@ -832,12 +959,13 @@ internal const val BALL_LONG_SWIPE_DISTANCE_MAX_DP = 160
 internal const val BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP = 92
 internal const val BALL_LONG_SWIPE_MIN_GAP_DP = 28
 internal const val BALL_LONG_SWIPE_EDGE_MARGIN_DP = 24
+private const val SQRT2 = 1.4142135f
 
 internal const val BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS = 80
 internal const val BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS = 500
 internal const val BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS = 180
 
-/** 仅允许音量加减与返回在长滑不松手时连续触发，避免最小化/截图/电源等动作失控重复。 */
+/** 仅允许音量加减与返回在长滑不松手时连续触发，避免最小化/截图/电源/翻页等动作失控重复或被触控打断。 */
 internal fun isBallLongSwipeRepeatableAction(action: PadAction): Boolean = when (action) {
     PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.BACK -> true
     else -> false
@@ -878,6 +1006,27 @@ internal fun resolveSwipeDirection(dx: Float, dy: Float): SwipeDirection {
     }
 }
 
+/**
+ * 解析悬浮球滑动方向：
+ * - [diagonalEnabled] == false：4 方向（上下左右，更高防误触容差）；
+ * - [diagonalEnabled] == true：将 360° 均分为 8 个 45° 扇区（±22.5° 归属对应主方向或斜方向）。
+ */
+internal fun resolveSwipeDirection(dx: Float, dy: Float, diagonalEnabled: Boolean): SwipeDirection {
+    if (!diagonalEnabled) return resolveSwipeDirection(dx, dy)
+    if (dx == 0f && dy == 0f) return SwipeDirection.RIGHT
+    val deg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble()))
+    return when {
+        deg >= -22.5 && deg < 22.5 -> SwipeDirection.RIGHT
+        deg >= 22.5 && deg < 67.5 -> SwipeDirection.DOWN_RIGHT
+        deg >= 67.5 && deg < 112.5 -> SwipeDirection.DOWN
+        deg >= 112.5 && deg < 157.5 -> SwipeDirection.DOWN_LEFT
+        deg >= 157.5 || deg < -157.5 -> SwipeDirection.LEFT
+        deg >= -157.5 && deg < -112.5 -> SwipeDirection.UP_LEFT
+        deg >= -112.5 && deg < -67.5 -> SwipeDirection.UP
+        else -> SwipeDirection.UP_RIGHT
+    }
+}
+
 internal fun isSwipeGesture(dx: Float, dy: Float, thresholdPx: Float): Boolean {
     return kotlin.math.hypot(dx, dy) >= thresholdPx
 }
@@ -888,11 +1037,19 @@ internal fun resolveBallSwipeAction(
     downAction: PadAction,
     leftAction: PadAction,
     rightAction: PadAction,
+    upLeftAction: PadAction = PadAction.NONE,
+    upRightAction: PadAction = PadAction.NONE,
+    downLeftAction: PadAction = PadAction.NONE,
+    downRightAction: PadAction = PadAction.NONE,
 ): PadAction = when (direction) {
     SwipeDirection.UP -> upAction
     SwipeDirection.DOWN -> downAction
     SwipeDirection.LEFT -> leftAction
     SwipeDirection.RIGHT -> rightAction
+    SwipeDirection.UP_LEFT -> upLeftAction
+    SwipeDirection.UP_RIGHT -> upRightAction
+    SwipeDirection.DOWN_LEFT -> downLeftAction
+    SwipeDirection.DOWN_RIGHT -> downRightAction
 }
 
 internal fun resolveBallLongSwipeAction(
@@ -901,11 +1058,19 @@ internal fun resolveBallLongSwipeAction(
     downAction: PadAction,
     leftAction: PadAction,
     rightAction: PadAction,
+    upLeftAction: PadAction = PadAction.NONE,
+    upRightAction: PadAction = PadAction.NONE,
+    downLeftAction: PadAction = PadAction.NONE,
+    downRightAction: PadAction = PadAction.NONE,
 ): PadAction = when (direction) {
     SwipeDirection.UP -> upAction
     SwipeDirection.DOWN -> downAction
     SwipeDirection.LEFT -> leftAction
     SwipeDirection.RIGHT -> rightAction
+    SwipeDirection.UP_LEFT -> upLeftAction
+    SwipeDirection.UP_RIGHT -> upRightAction
+    SwipeDirection.DOWN_LEFT -> downLeftAction
+    SwipeDirection.DOWN_RIGHT -> downRightAction
 }
 
 internal fun resolveBallLongSwipeThresholdPx(
@@ -946,6 +1111,10 @@ internal fun isBallLongSwipeEdgeConstrained(
         SwipeDirection.RIGHT -> screenW - anchorCenterX
         SwipeDirection.UP -> anchorCenterY
         SwipeDirection.DOWN -> screenH - anchorCenterY
+        SwipeDirection.UP_LEFT -> minOf(anchorCenterX, anchorCenterY) * SQRT2
+        SwipeDirection.UP_RIGHT -> minOf(screenW - anchorCenterX, anchorCenterY) * SQRT2
+        SwipeDirection.DOWN_LEFT -> minOf(anchorCenterX, screenH - anchorCenterY) * SQRT2
+        SwipeDirection.DOWN_RIGHT -> minOf(screenW - anchorCenterX, screenH - anchorCenterY) * SQRT2
     }
     val requiredRoom = longThresholdPx.coerceAtLeast(0f) + marginPx.coerceAtLeast(0f)
     return availableRoom < requiredRoom
@@ -1064,8 +1233,8 @@ internal class BallSwipeTracker(
         private set
     var longSwipeRetractThresholdPx: Float = resolveBallLongSwipeRetractThresholdPx(swipeThresholdPx, longSwipeThresholdPx)
         private set
-    private val longThresholdsByDir = FloatArray(4)
-    private val retractThresholdsByDir = FloatArray(4)
+    private val longThresholdsByDir = FloatArray(SwipeDirection.entries.size)
+    private val retractThresholdsByDir = FloatArray(SwipeDirection.entries.size)
     var stage: BallSwipeStage = BallSwipeStage.IDLE
         private set
     var activeDirection: SwipeDirection? = null
@@ -1108,7 +1277,7 @@ internal class BallSwipeTracker(
     }
 
     /**
-     * 上/下/左/右各自独立的长滑触发距离与回拉迟滞阈值。
+     * 上/下/左/右各自独立的长滑触发距离与回拉迟滞阈值（斜方向默认回退至 UP 阈值以保持向后兼容）。
      */
     fun configurePerDirection(
         swipeThresholdPx: Float,
@@ -1122,12 +1291,61 @@ internal class BallSwipeTracker(
         longRightPx: Float,
         retractRightPx: Float,
     ) {
+        configurePerDirection8(
+            swipeThresholdPx = swipeThresholdPx,
+            cancelThresholdPx = cancelThresholdPx,
+            longUpPx = longUpPx,
+            retractUpPx = retractUpPx,
+            longDownPx = longDownPx,
+            retractDownPx = retractDownPx,
+            longLeftPx = longLeftPx,
+            retractLeftPx = retractLeftPx,
+            longRightPx = longRightPx,
+            retractRightPx = retractRightPx,
+            longUpLeftPx = longUpPx,
+            retractUpLeftPx = retractUpPx,
+            longUpRightPx = longUpPx,
+            retractUpRightPx = retractUpPx,
+            longDownLeftPx = longUpPx,
+            retractDownLeftPx = retractUpPx,
+            longDownRightPx = longUpPx,
+            retractDownRightPx = retractUpPx,
+        )
+    }
+
+    /**
+     * 八方向（四正 + 四斜）各自独立的长滑触发距离与回拉迟滞阈值，热路径零分配。
+     */
+    fun configurePerDirection8(
+        swipeThresholdPx: Float,
+        cancelThresholdPx: Float,
+        longUpPx: Float,
+        retractUpPx: Float,
+        longDownPx: Float,
+        retractDownPx: Float,
+        longLeftPx: Float,
+        retractLeftPx: Float,
+        longRightPx: Float,
+        retractRightPx: Float,
+        longUpLeftPx: Float,
+        retractUpLeftPx: Float,
+        longUpRightPx: Float,
+        retractUpRightPx: Float,
+        longDownLeftPx: Float,
+        retractDownLeftPx: Float,
+        longDownRightPx: Float,
+        retractDownRightPx: Float,
+    ) {
         this.swipeThresholdPx = swipeThresholdPx
         this.cancelThresholdPx = cancelThresholdPx
         setDirectionThresholds(SwipeDirection.UP, longUpPx, retractUpPx)
         setDirectionThresholds(SwipeDirection.DOWN, longDownPx, retractDownPx)
         setDirectionThresholds(SwipeDirection.LEFT, longLeftPx, retractLeftPx)
         setDirectionThresholds(SwipeDirection.RIGHT, longRightPx, retractRightPx)
+        setDirectionThresholds(SwipeDirection.UP_LEFT, longUpLeftPx, retractUpLeftPx)
+        setDirectionThresholds(SwipeDirection.UP_RIGHT, longUpRightPx, retractUpRightPx)
+        setDirectionThresholds(SwipeDirection.DOWN_LEFT, longDownLeftPx, retractDownLeftPx)
+        setDirectionThresholds(SwipeDirection.DOWN_RIGHT, longDownRightPx, retractDownRightPx)
         this.longSwipeThresholdPx = longThresholdsByDir[SwipeDirection.UP.ordinal]
         this.longSwipeRetractThresholdPx = retractThresholdsByDir[SwipeDirection.UP.ordinal]
         reset()

@@ -5,6 +5,8 @@
     <!-- 后台保活：忽略电池优化与通知栏常驻权限（Android 13+） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 全局强制屏幕方向控制悬浮层权限（仅在用户主动使用屏幕方向锁定时按需申请） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:allowBackup="true"

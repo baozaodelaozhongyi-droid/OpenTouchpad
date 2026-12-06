@@ -1062,19 +1062,31 @@ class MainActivity : Activity() {
                             detailBox.visibility = View.GONE
                             return@withUiContext
                         }
+                        val dirCount = SwipeDirection.entries.size
                         var heavyPressSliderRow: View? = null
+                        var shortSwipeHeaderView: TextView? = null
+                        var longSwipeHeaderView: TextView? = null
                         var longSwipeModeRowView: View? = null
-                        val longSwipeDistanceRows = arrayOfNulls<View>(4)
-                        val longSwipeHoldRows = arrayOfNulls<View>(4)
-                        val longSwipeRepeatRows = arrayOfNulls<View>(4)
-                        val longSwipeRepeatSwitches = arrayOfNulls<Switch>(4)
+                        val diagonalShortSwipeRows = ArrayList<View>(4)
+                        val longSwipePickerRows = arrayOfNulls<View>(dirCount)
+                        val longSwipeDistanceRows = arrayOfNulls<View>(dirCount)
+                        val longSwipeHoldRows = arrayOfNulls<View>(dirCount)
+                        val longSwipeRepeatRows = arrayOfNulls<View>(dirCount)
+                        val longSwipeRepeatSwitches = arrayOfNulls<Switch>(dirCount)
                         var longSwipeRepeatIntervalRow: View? = null
+
+                        fun activeDirections(): List<SwipeDirection> =
+                            if (prefs.ballDiagonalSwipesEnabled) SwipeDirection.entries else SwipeDirection.CARDINAL_DIRECTIONS
 
                         fun longSwipeAction(d: SwipeDirection): PadAction = when (d) {
                             SwipeDirection.UP -> prefs.ballActionLongSwipeUp
                             SwipeDirection.DOWN -> prefs.ballActionLongSwipeDown
                             SwipeDirection.LEFT -> prefs.ballActionLongSwipeLeft
                             SwipeDirection.RIGHT -> prefs.ballActionLongSwipeRight
+                            SwipeDirection.UP_LEFT -> prefs.ballActionLongSwipeUpLeft
+                            SwipeDirection.UP_RIGHT -> prefs.ballActionLongSwipeUpRight
+                            SwipeDirection.DOWN_LEFT -> prefs.ballActionLongSwipeDownLeft
+                            SwipeDirection.DOWN_RIGHT -> prefs.ballActionLongSwipeDownRight
                         }
 
                         fun setLongSwipeAction(d: SwipeDirection, action: PadAction) {
@@ -1083,6 +1095,10 @@ class MainActivity : Activity() {
                                 SwipeDirection.DOWN -> prefs.ballActionLongSwipeDown = action
                                 SwipeDirection.LEFT -> prefs.ballActionLongSwipeLeft = action
                                 SwipeDirection.RIGHT -> prefs.ballActionLongSwipeRight = action
+                                SwipeDirection.UP_LEFT -> prefs.ballActionLongSwipeUpLeft = action
+                                SwipeDirection.UP_RIGHT -> prefs.ballActionLongSwipeUpRight = action
+                                SwipeDirection.DOWN_LEFT -> prefs.ballActionLongSwipeDownLeft = action
+                                SwipeDirection.DOWN_RIGHT -> prefs.ballActionLongSwipeDownRight = action
                             }
                         }
 
@@ -1091,6 +1107,10 @@ class MainActivity : Activity() {
                             SwipeDirection.DOWN -> prefs.ballLongSwipeRepeatDown
                             SwipeDirection.LEFT -> prefs.ballLongSwipeRepeatLeft
                             SwipeDirection.RIGHT -> prefs.ballLongSwipeRepeatRight
+                            SwipeDirection.UP_LEFT -> prefs.ballLongSwipeRepeatUpLeft
+                            SwipeDirection.UP_RIGHT -> prefs.ballLongSwipeRepeatUpRight
+                            SwipeDirection.DOWN_LEFT -> prefs.ballLongSwipeRepeatDownLeft
+                            SwipeDirection.DOWN_RIGHT -> prefs.ballLongSwipeRepeatDownRight
                         }
 
                         fun setLongSwipeRepeat(d: SwipeDirection, enabled: Boolean) {
@@ -1099,23 +1119,39 @@ class MainActivity : Activity() {
                                 SwipeDirection.DOWN -> prefs.ballLongSwipeRepeatDown = enabled
                                 SwipeDirection.LEFT -> prefs.ballLongSwipeRepeatLeft = enabled
                                 SwipeDirection.RIGHT -> prefs.ballLongSwipeRepeatRight = enabled
+                                SwipeDirection.UP_LEFT -> prefs.ballLongSwipeRepeatUpLeft = enabled
+                                SwipeDirection.UP_RIGHT -> prefs.ballLongSwipeRepeatUpRight = enabled
+                                SwipeDirection.DOWN_LEFT -> prefs.ballLongSwipeRepeatDownLeft = enabled
+                                SwipeDirection.DOWN_RIGHT -> prefs.ballLongSwipeRepeatDownRight = enabled
                             }
                         }
 
                         fun hasAnyLongSwipeConfigured(): Boolean =
-                            SwipeDirection.entries.any { longSwipeAction(it) != PadAction.NONE }
+                            activeDirections().any { longSwipeAction(it) != PadAction.NONE }
 
                         fun hasAnyLongSwipeRepeatEffective(): Boolean =
-                            SwipeDirection.entries.any {
+                            activeDirections().any {
                                 isBallLongSwipeRepeatEffective(longSwipeAction(it), longSwipeRepeat(it))
                             }
 
                         fun syncLongSwipeTuningVisibility() {
+                            val diagEnabled = prefs.ballDiagonalSwipesEnabled
+                            shortSwipeHeaderView?.text = getString(
+                                if (diagEnabled) R.string.ball_group_short_swipe_8 else R.string.ball_group_short_swipe,
+                            )
+                            longSwipeHeaderView?.text = getString(
+                                if (diagEnabled) R.string.ball_group_long_swipe_8 else R.string.ball_group_long_swipe,
+                            )
+                            diagonalShortSwipeRows.forEach { setCardRowVisibility(it, diagEnabled) }
                             val anyLong = hasAnyLongSwipeConfigured()
                             val mode = prefs.ballLongSwipeMode
                             longSwipeModeRowView?.let { setCardRowVisibility(it, anyLong) }
                             SwipeDirection.entries.forEach { d ->
-                                val configured = longSwipeAction(d) != PadAction.NONE
+                                val dirActive = !d.isDiagonal || diagEnabled
+                                if (d.isDiagonal) {
+                                    longSwipePickerRows[d.ordinal]?.let { setCardRowVisibility(it, dirActive) }
+                                }
+                                val configured = dirActive && longSwipeAction(d) != PadAction.NONE
                                 longSwipeDistanceRows[d.ordinal]?.let {
                                     setCardRowVisibility(it, configured && shouldAllowBallLongSwipeDistance(mode))
                                 }
@@ -1126,7 +1162,7 @@ class MainActivity : Activity() {
                                     )
                                 }
                                 longSwipeRepeatRows[d.ordinal]?.let {
-                                    setCardRowVisibility(it, isBallLongSwipeRepeatableAction(longSwipeAction(d)))
+                                    setCardRowVisibility(it, dirActive && isBallLongSwipeRepeatableAction(longSwipeAction(d)))
                                 }
                             }
                             longSwipeRepeatIntervalRow?.let { setCardRowVisibility(it, hasAnyLongSwipeRepeatEffective()) }
@@ -1155,7 +1191,7 @@ class MainActivity : Activity() {
                         ): List<View> = listOf(
                             actionPickerRow(getString(pickerTitleRes), longSwipeAction(d), PadAction.BALL_ACTIONS) {
                                 onLongSwipeActionPicked(d, it)
-                            },
+                            }.also { longSwipePickerRows[d.ordinal] = it },
                             slider(
                                 getString(distanceTitleRes),
                                 BALL_LONG_SWIPE_DISTANCE_MIN_DP,
@@ -1165,6 +1201,10 @@ class MainActivity : Activity() {
                                     SwipeDirection.DOWN -> prefs.ballLongSwipeDistanceDpDown
                                     SwipeDirection.LEFT -> prefs.ballLongSwipeDistanceDpLeft
                                     SwipeDirection.RIGHT -> prefs.ballLongSwipeDistanceDpRight
+                                    SwipeDirection.UP_LEFT -> prefs.ballLongSwipeDistanceDpUpLeft
+                                    SwipeDirection.UP_RIGHT -> prefs.ballLongSwipeDistanceDpUpRight
+                                    SwipeDirection.DOWN_LEFT -> prefs.ballLongSwipeDistanceDpDownLeft
+                                    SwipeDirection.DOWN_RIGHT -> prefs.ballLongSwipeDistanceDpDownRight
                                 },
                                 unit = "dp",
                                 onChange = {
@@ -1173,6 +1213,10 @@ class MainActivity : Activity() {
                                         SwipeDirection.DOWN -> prefs.ballLongSwipeDistanceDpDown = it
                                         SwipeDirection.LEFT -> prefs.ballLongSwipeDistanceDpLeft = it
                                         SwipeDirection.RIGHT -> prefs.ballLongSwipeDistanceDpRight = it
+                                        SwipeDirection.UP_LEFT -> prefs.ballLongSwipeDistanceDpUpLeft = it
+                                        SwipeDirection.UP_RIGHT -> prefs.ballLongSwipeDistanceDpUpRight = it
+                                        SwipeDirection.DOWN_LEFT -> prefs.ballLongSwipeDistanceDpDownLeft = it
+                                        SwipeDirection.DOWN_RIGHT -> prefs.ballLongSwipeDistanceDpDownRight = it
                                     }
                                 },
                             ).also { longSwipeDistanceRows[d.ordinal] = it },
@@ -1185,6 +1229,10 @@ class MainActivity : Activity() {
                                     SwipeDirection.DOWN -> prefs.ballLongSwipeHoldMsDown
                                     SwipeDirection.LEFT -> prefs.ballLongSwipeHoldMsLeft
                                     SwipeDirection.RIGHT -> prefs.ballLongSwipeHoldMsRight
+                                    SwipeDirection.UP_LEFT -> prefs.ballLongSwipeHoldMsUpLeft
+                                    SwipeDirection.UP_RIGHT -> prefs.ballLongSwipeHoldMsUpRight
+                                    SwipeDirection.DOWN_LEFT -> prefs.ballLongSwipeHoldMsDownLeft
+                                    SwipeDirection.DOWN_RIGHT -> prefs.ballLongSwipeHoldMsDownRight
                                 },
                                 unit = "ms",
                                 onChange = {
@@ -1193,6 +1241,10 @@ class MainActivity : Activity() {
                                         SwipeDirection.DOWN -> prefs.ballLongSwipeHoldMsDown = it
                                         SwipeDirection.LEFT -> prefs.ballLongSwipeHoldMsLeft = it
                                         SwipeDirection.RIGHT -> prefs.ballLongSwipeHoldMsRight = it
+                                        SwipeDirection.UP_LEFT -> prefs.ballLongSwipeHoldMsUpLeft = it
+                                        SwipeDirection.UP_RIGHT -> prefs.ballLongSwipeHoldMsUpRight = it
+                                        SwipeDirection.DOWN_LEFT -> prefs.ballLongSwipeHoldMsDownLeft = it
+                                        SwipeDirection.DOWN_RIGHT -> prefs.ballLongSwipeHoldMsDownRight = it
                                     }
                                 },
                             ).also { longSwipeHoldRows[d.ordinal] = it },
@@ -1237,17 +1289,43 @@ class MainActivity : Activity() {
                                 hint = getString(R.string.ball_hold_hint),
                                 onChange = { prefs.ballLongPressMs = it },
                             ),
-                            cardSubHeaderRow(getString(R.string.ball_group_short_swipe)),
+                            switchRow(
+                                getString(R.string.switch_ball_diagonal_swipes),
+                                prefs.ballDiagonalSwipesEnabled,
+                                hint = getString(R.string.switch_ball_diagonal_swipes_hint),
+                                onChange = { enabled ->
+                                    prefs.ballDiagonalSwipesEnabled = enabled
+                                    reload()
+                                    syncLongSwipeTuningVisibility()
+                                },
+                            ),
+                            cardSubHeaderRow(
+                                getString(
+                                    if (prefs.ballDiagonalSwipesEnabled) R.string.ball_group_short_swipe_8 else R.string.ball_group_short_swipe,
+                                ),
+                            ).also { shortSwipeHeaderView = it as? TextView },
                             actionPickerRow(getString(R.string.gesture_swipe_up), prefs.ballActionSwipeUp, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeUp = it },
                             actionPickerRow(getString(R.string.gesture_swipe_down), prefs.ballActionSwipeDown, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeDown = it },
                             actionPickerRow(getString(R.string.gesture_swipe_left), prefs.ballActionSwipeLeft, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeLeft = it },
                             actionPickerRow(getString(R.string.gesture_swipe_right), prefs.ballActionSwipeRight, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeRight = it },
-                            cardSubHeaderRow(getString(R.string.ball_group_long_swipe)),
+                            actionPickerRow(getString(R.string.gesture_swipe_up_left), prefs.ballActionSwipeUpLeft, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeUpLeft = it }
+                                .also { diagonalShortSwipeRows += it },
+                            actionPickerRow(getString(R.string.gesture_swipe_up_right), prefs.ballActionSwipeUpRight, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeUpRight = it }
+                                .also { diagonalShortSwipeRows += it },
+                            actionPickerRow(getString(R.string.gesture_swipe_down_left), prefs.ballActionSwipeDownLeft, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeDownLeft = it }
+                                .also { diagonalShortSwipeRows += it },
+                            actionPickerRow(getString(R.string.gesture_swipe_down_right), prefs.ballActionSwipeDownRight, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeDownRight = it }
+                                .also { diagonalShortSwipeRows += it },
+                            cardSubHeaderRow(
+                                getString(
+                                    if (prefs.ballDiagonalSwipesEnabled) R.string.ball_group_long_swipe_8 else R.string.ball_group_long_swipe,
+                                ),
+                            ).also { longSwipeHeaderView = it as? TextView },
                             ballLongSwipeModeRow(bindings) {
                                 syncLongSwipeTuningVisibility()
                             }.also { longSwipeModeRowView = it },
                         )
-                        val rowsDirections = ArrayList<View>(20)
+                        val rowsDirections = ArrayList<View>(36)
                         rowsDirections.addAll(
                             longSwipeDirectionRows(
                                 SwipeDirection.UP,
@@ -1282,6 +1360,42 @@ class MainActivity : Activity() {
                                 R.string.set_ball_long_swipe_distance_right,
                                 R.string.set_ball_long_swipe_hold_right,
                                 R.string.set_ball_long_swipe_repeat_right,
+                            ),
+                        )
+                        rowsDirections.addAll(
+                            longSwipeDirectionRows(
+                                SwipeDirection.UP_LEFT,
+                                R.string.gesture_long_swipe_up_left,
+                                R.string.set_ball_long_swipe_distance_up_left,
+                                R.string.set_ball_long_swipe_hold_up_left,
+                                R.string.set_ball_long_swipe_repeat_up_left,
+                            ),
+                        )
+                        rowsDirections.addAll(
+                            longSwipeDirectionRows(
+                                SwipeDirection.UP_RIGHT,
+                                R.string.gesture_long_swipe_up_right,
+                                R.string.set_ball_long_swipe_distance_up_right,
+                                R.string.set_ball_long_swipe_hold_up_right,
+                                R.string.set_ball_long_swipe_repeat_up_right,
+                            ),
+                        )
+                        rowsDirections.addAll(
+                            longSwipeDirectionRows(
+                                SwipeDirection.DOWN_LEFT,
+                                R.string.gesture_long_swipe_down_left,
+                                R.string.set_ball_long_swipe_distance_down_left,
+                                R.string.set_ball_long_swipe_hold_down_left,
+                                R.string.set_ball_long_swipe_repeat_down_left,
+                            ),
+                        )
+                        rowsDirections.addAll(
+                            longSwipeDirectionRows(
+                                SwipeDirection.DOWN_RIGHT,
+                                R.string.gesture_long_swipe_down_right,
+                                R.string.set_ball_long_swipe_distance_down_right,
+                                R.string.set_ball_long_swipe_hold_down_right,
+                                R.string.set_ball_long_swipe_repeat_down_right,
                             ),
                         )
                         val rowsTail = listOf(

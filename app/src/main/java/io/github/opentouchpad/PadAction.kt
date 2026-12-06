@@ -31,15 +31,31 @@ enum class PadAction(
     SWIPE_RIGHT("swiperight", R.string.act_swipe_right, "⇥", R.drawable.ic_lu_arrow_right_to_line),
 
     NOTIFICATIONS("notifications", R.string.act_notifications, "☰", R.drawable.ic_lu_bell),
+    QUICK_SETTINGS("quicksettings", R.string.act_quick_settings, "☷", R.drawable.ic_lu_sliders_horizontal),
+    LOCK_SCREEN("lockscreen", R.string.act_lock_screen, "🔒", R.drawable.ic_lu_lock),
     POWER("power", R.string.act_power, "⏻", R.drawable.ic_lu_power),
+    FLASHLIGHT("flashlight", R.string.act_flashlight, "☀", R.drawable.ic_lu_flashlight),
     VOLUME_UP("volup", R.string.act_volume_up, "＋", R.drawable.ic_lu_volume_2),
     VOLUME_DOWN("voldown", R.string.act_volume_down, "－", R.drawable.ic_lu_volume_1),
+    VOLUME_MUTE("volmute", R.string.act_volume_mute, "🔇", R.drawable.ic_lu_volume_x),
+    VOLUME_PANEL("volpanel", R.string.act_volume_panel, "🔊", R.drawable.ic_lu_audio_lines),
+    MEDIA_PLAY_PAUSE("mediaplaypause", R.string.act_media_play_pause, "⏯", R.drawable.ic_lu_play),
+    MEDIA_PREVIOUS("mediaprev", R.string.act_media_previous, "⏮", R.drawable.ic_lu_skip_back),
+    MEDIA_NEXT("medianext", R.string.act_media_next, "⏭", R.drawable.ic_lu_skip_forward),
     SCREENSHOT("screenshot", R.string.act_screenshot, "▣", R.drawable.ic_lu_scan),
     KEYBOARD("keyboard", R.string.act_keyboard, "⌨", R.drawable.ic_lu_keyboard),
+    ROTATION_CONTROL("rotcontrol", R.string.act_rotation_control, "↻", R.drawable.ic_lu_smartphone),
+    ROTATE_CLOCKWISE("rotatecw", R.string.act_rotate_cw, "⟳", R.drawable.ic_lu_rotate_cw),
+
+    PAGE_UP("pageup", R.string.act_page_up, "⇞", R.drawable.ic_lu_chevrons_up),
+    PAGE_DOWN("pagedown", R.string.act_page_down, "⇟", R.drawable.ic_lu_chevrons_down),
+    PAGE_LEFT("pageleft", R.string.act_page_left, "⇇", R.drawable.ic_lu_chevrons_left),
+    PAGE_RIGHT("pageright", R.string.act_page_right, "⇉", R.drawable.ic_lu_chevrons_right),
 
     BACK("back", R.string.act_back, "◀", R.drawable.ic_lu_undo_2),
     HOME("home", R.string.act_home, "⌂", R.drawable.ic_lu_house),
     RECENTS("recents", R.string.act_recents, "▢", R.drawable.ic_lu_layers_2),
+    LAST_APP("lastapp", R.string.act_last_app, "⇄", R.drawable.ic_lu_arrow_left_right),
 
     /** 按住拖动这个键移动整个触控板（不是点一下触发）。至少要保留一个。 */
     MOVE_PANEL("movepanel", R.string.act_move_panel, "✥", R.drawable.ic_lu_move),
@@ -61,38 +77,39 @@ enum class PadAction(
 
         val ALL: List<PadAction> = entries.toList()
 
-        /** 悬浮球点击与滑动手势专属候选动作（过滤触控板光标操作，仅展示对悬浮球有意义的全局系统操作与触控板开关） */
+        /** 悬浮球点击与滑动手势专属候选动作（过滤触控板光标操作，仅展示对悬浮球有意义的全局系统操作、翻页、媒体与触控板开关） */
         val BALL_ACTIONS: List<PadAction> = listOf(
             BACK,
             HOME,
             RECENTS,
+            LAST_APP,
             MINIMIZE,
             NOTIFICATIONS,
+            QUICK_SETTINGS,
             SCREENSHOT,
+            LOCK_SCREEN,
             POWER,
+            FLASHLIGHT,
+            ROTATION_CONTROL,
+            ROTATE_CLOCKWISE,
             KEYBOARD,
             VOLUME_UP,
             VOLUME_DOWN,
+            VOLUME_MUTE,
+            VOLUME_PANEL,
+            MEDIA_PLAY_PAUSE,
+            MEDIA_PREVIOUS,
+            MEDIA_NEXT,
+            PAGE_UP,
+            PAGE_DOWN,
+            PAGE_LEFT,
+            PAGE_RIGHT,
             SETTINGS,
             NONE,
         )
 
         /** 悬浮球长按手势专属候选动作（置顶「拖动悬浮球」，并提供全套悬浮球可用动作） */
-        val BALL_LONG_PRESS_ACTIONS: List<PadAction> = listOf(
-            MOVE_BALL,
-            BACK,
-            HOME,
-            RECENTS,
-            MINIMIZE,
-            NOTIFICATIONS,
-            SCREENSHOT,
-            POWER,
-            KEYBOARD,
-            VOLUME_UP,
-            VOLUME_DOWN,
-            SETTINGS,
-            NONE,
-        )
+        val BALL_LONG_PRESS_ACTIONS: List<PadAction> = listOf(MOVE_BALL) + BALL_ACTIONS
 
         /** 触控板按钮槽位专用动作（排除仅限悬浮球长按拖动的 MOVE_BALL） */
         val TOUCHPAD_ACTIONS: List<PadAction> = entries.filter { it != MOVE_BALL }

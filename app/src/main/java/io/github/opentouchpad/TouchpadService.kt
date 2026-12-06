@@ -19,6 +19,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -26,21 +27,30 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Region
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Choreographer
+import android.view.Display
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import android.view.accessibility.AccessibilityEvent
@@ -48,6 +58,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -124,6 +136,7 @@ class TouchpadService : AccessibilityService() {
     private var cachedScaledTouchSlopPx = 0f
     private var cachedFloatingBallSizeDp = 64
     private var cachedBallGesturesEnabled = true
+    private var cachedBallDiagonalSwipesEnabled = false
     private var cachedBallActionSingleTap = PadAction.BACK
     private var cachedBallActionDoubleTap = PadAction.MINIMIZE
     private var cachedBallActionHeavyPress = PadAction.NONE
@@ -136,23 +149,43 @@ class TouchpadService : AccessibilityService() {
     private var cachedBallActionSwipeDown = PadAction.NOTIFICATIONS
     private var cachedBallActionSwipeLeft = PadAction.RECENTS
     private var cachedBallActionSwipeRight = PadAction.RECENTS
+    private var cachedBallActionSwipeUpLeft = PadAction.NONE
+    private var cachedBallActionSwipeUpRight = PadAction.NONE
+    private var cachedBallActionSwipeDownLeft = PadAction.NONE
+    private var cachedBallActionSwipeDownRight = PadAction.NONE
     private var cachedBallActionLongSwipeUp = PadAction.NONE
     private var cachedBallActionLongSwipeDown = PadAction.NONE
     private var cachedBallActionLongSwipeLeft = PadAction.NONE
     private var cachedBallActionLongSwipeRight = PadAction.NONE
+    private var cachedBallActionLongSwipeUpLeft = PadAction.NONE
+    private var cachedBallActionLongSwipeUpRight = PadAction.NONE
+    private var cachedBallActionLongSwipeDownLeft = PadAction.NONE
+    private var cachedBallActionLongSwipeDownRight = PadAction.NONE
     private var cachedBallLongSwipeMode = BallLongSwipeMode.HYBRID
     private var cachedBallLongSwipeHoldMsUp = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
     private var cachedBallLongSwipeHoldMsDown = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
     private var cachedBallLongSwipeHoldMsLeft = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
     private var cachedBallLongSwipeHoldMsRight = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsUpLeft = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsUpRight = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsDownLeft = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeHoldMsDownRight = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
     private var cachedBallLongSwipeDistanceDpUp = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
     private var cachedBallLongSwipeDistanceDpDown = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
     private var cachedBallLongSwipeDistanceDpLeft = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
     private var cachedBallLongSwipeDistanceDpRight = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpUpLeft = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpUpRight = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpDownLeft = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+    private var cachedBallLongSwipeDistanceDpDownRight = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
     private var cachedBallLongSwipeRepeatUp = false
     private var cachedBallLongSwipeRepeatDown = false
     private var cachedBallLongSwipeRepeatLeft = false
     private var cachedBallLongSwipeRepeatRight = false
+    private var cachedBallLongSwipeRepeatUpLeft = false
+    private var cachedBallLongSwipeRepeatUpRight = false
+    private var cachedBallLongSwipeRepeatDownLeft = false
+    private var cachedBallLongSwipeRepeatDownRight = false
     private var cachedBallLongSwipeRepeatIntervalMs = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
 
     // VSync 合并提交 WindowManager.updateViewLayout，消除 240Hz/360Hz 触控下的冗余 Binder IPC 风暴
@@ -302,6 +335,7 @@ class TouchpadService : AccessibilityService() {
         }
         cachedFloatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
         cachedBallGesturesEnabled = prefs.ballGesturesEnabled
+        cachedBallDiagonalSwipesEnabled = prefs.ballDiagonalSwipesEnabled
         cachedBallActionSingleTap = prefs.ballActionSingleTap
         cachedBallActionDoubleTap = prefs.ballActionDoubleTap
         cachedBallActionHeavyPress = prefs.ballActionHeavyPress
@@ -320,23 +354,43 @@ class TouchpadService : AccessibilityService() {
         cachedBallActionSwipeDown = prefs.ballActionSwipeDown
         cachedBallActionSwipeLeft = prefs.ballActionSwipeLeft
         cachedBallActionSwipeRight = prefs.ballActionSwipeRight
+        cachedBallActionSwipeUpLeft = prefs.ballActionSwipeUpLeft
+        cachedBallActionSwipeUpRight = prefs.ballActionSwipeUpRight
+        cachedBallActionSwipeDownLeft = prefs.ballActionSwipeDownLeft
+        cachedBallActionSwipeDownRight = prefs.ballActionSwipeDownRight
         cachedBallActionLongSwipeUp = prefs.ballActionLongSwipeUp
         cachedBallActionLongSwipeDown = prefs.ballActionLongSwipeDown
         cachedBallActionLongSwipeLeft = prefs.ballActionLongSwipeLeft
         cachedBallActionLongSwipeRight = prefs.ballActionLongSwipeRight
+        cachedBallActionLongSwipeUpLeft = prefs.ballActionLongSwipeUpLeft
+        cachedBallActionLongSwipeUpRight = prefs.ballActionLongSwipeUpRight
+        cachedBallActionLongSwipeDownLeft = prefs.ballActionLongSwipeDownLeft
+        cachedBallActionLongSwipeDownRight = prefs.ballActionLongSwipeDownRight
         cachedBallLongSwipeMode = prefs.ballLongSwipeMode
         cachedBallLongSwipeHoldMsUp = prefs.ballLongSwipeHoldMsUp
         cachedBallLongSwipeHoldMsDown = prefs.ballLongSwipeHoldMsDown
         cachedBallLongSwipeHoldMsLeft = prefs.ballLongSwipeHoldMsLeft
         cachedBallLongSwipeHoldMsRight = prefs.ballLongSwipeHoldMsRight
+        cachedBallLongSwipeHoldMsUpLeft = prefs.ballLongSwipeHoldMsUpLeft
+        cachedBallLongSwipeHoldMsUpRight = prefs.ballLongSwipeHoldMsUpRight
+        cachedBallLongSwipeHoldMsDownLeft = prefs.ballLongSwipeHoldMsDownLeft
+        cachedBallLongSwipeHoldMsDownRight = prefs.ballLongSwipeHoldMsDownRight
         cachedBallLongSwipeDistanceDpUp = prefs.ballLongSwipeDistanceDpUp
         cachedBallLongSwipeDistanceDpDown = prefs.ballLongSwipeDistanceDpDown
         cachedBallLongSwipeDistanceDpLeft = prefs.ballLongSwipeDistanceDpLeft
         cachedBallLongSwipeDistanceDpRight = prefs.ballLongSwipeDistanceDpRight
+        cachedBallLongSwipeDistanceDpUpLeft = prefs.ballLongSwipeDistanceDpUpLeft
+        cachedBallLongSwipeDistanceDpUpRight = prefs.ballLongSwipeDistanceDpUpRight
+        cachedBallLongSwipeDistanceDpDownLeft = prefs.ballLongSwipeDistanceDpDownLeft
+        cachedBallLongSwipeDistanceDpDownRight = prefs.ballLongSwipeDistanceDpDownRight
         cachedBallLongSwipeRepeatUp = prefs.ballLongSwipeRepeatUp
         cachedBallLongSwipeRepeatDown = prefs.ballLongSwipeRepeatDown
         cachedBallLongSwipeRepeatLeft = prefs.ballLongSwipeRepeatLeft
         cachedBallLongSwipeRepeatRight = prefs.ballLongSwipeRepeatRight
+        cachedBallLongSwipeRepeatUpLeft = prefs.ballLongSwipeRepeatUpLeft
+        cachedBallLongSwipeRepeatUpRight = prefs.ballLongSwipeRepeatUpRight
+        cachedBallLongSwipeRepeatDownLeft = prefs.ballLongSwipeRepeatDownLeft
+        cachedBallLongSwipeRepeatDownRight = prefs.ballLongSwipeRepeatDownRight
         cachedBallLongSwipeRepeatIntervalMs = prefs.ballLongSwipeRepeatIntervalMs
         (cursorView as? CursorArrowView)?.dynamicsEnabled = cachedPressFeedback
     }
@@ -812,6 +866,32 @@ class TouchpadService : AccessibilityService() {
         ballBgView?.invalidate()
     }
 
+    private var torchCameraId: String? = null
+    private var torchEnabled = false
+    private var torchCallbackRegistered = false
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (torchCameraId == null || cameraId == torchCameraId) {
+                torchCameraId = cameraId
+                torchEnabled = enabled
+            }
+        }
+
+        override fun onTorchModeUnavailable(cameraId: String) {
+            if (cameraId == torchCameraId) {
+                torchEnabled = false
+            }
+        }
+    }
+
+    private val lastAppSecondRecentsRunnable: Runnable = Runnable {
+        global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+    }
+
+    private var activeRotationLockMode = ScreenRotationLockMode.SYSTEM
+    private var rotationGuardView: View? = null
+    private var rotationMenuOverlay: View? = null
+
     private fun resolveCachedBallShortSwipeAction(dir: SwipeDirection): PadAction =
         resolveBallSwipeAction(
             direction = dir,
@@ -819,6 +899,10 @@ class TouchpadService : AccessibilityService() {
             downAction = cachedBallActionSwipeDown,
             leftAction = cachedBallActionSwipeLeft,
             rightAction = cachedBallActionSwipeRight,
+            upLeftAction = cachedBallActionSwipeUpLeft,
+            upRightAction = cachedBallActionSwipeUpRight,
+            downLeftAction = cachedBallActionSwipeDownLeft,
+            downRightAction = cachedBallActionSwipeDownRight,
         )
 
     private fun resolveCachedBallLongSwipeAction(dir: SwipeDirection): PadAction =
@@ -828,6 +912,10 @@ class TouchpadService : AccessibilityService() {
             downAction = cachedBallActionLongSwipeDown,
             leftAction = cachedBallActionLongSwipeLeft,
             rightAction = cachedBallActionLongSwipeRight,
+            upLeftAction = cachedBallActionLongSwipeUpLeft,
+            upRightAction = cachedBallActionLongSwipeUpRight,
+            downLeftAction = cachedBallActionLongSwipeDownLeft,
+            downRightAction = cachedBallActionLongSwipeDownRight,
         )
 
     private fun resolveCachedBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
@@ -835,6 +923,10 @@ class TouchpadService : AccessibilityService() {
         SwipeDirection.DOWN -> cachedBallLongSwipeHoldMsDown
         SwipeDirection.LEFT -> cachedBallLongSwipeHoldMsLeft
         SwipeDirection.RIGHT -> cachedBallLongSwipeHoldMsRight
+        SwipeDirection.UP_LEFT -> cachedBallLongSwipeHoldMsUpLeft
+        SwipeDirection.UP_RIGHT -> cachedBallLongSwipeHoldMsUpRight
+        SwipeDirection.DOWN_LEFT -> cachedBallLongSwipeHoldMsDownLeft
+        SwipeDirection.DOWN_RIGHT -> cachedBallLongSwipeHoldMsDownRight
     }
 
     private fun resolveCachedBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
@@ -842,6 +934,10 @@ class TouchpadService : AccessibilityService() {
         SwipeDirection.DOWN -> cachedBallLongSwipeDistanceDpDown
         SwipeDirection.LEFT -> cachedBallLongSwipeDistanceDpLeft
         SwipeDirection.RIGHT -> cachedBallLongSwipeDistanceDpRight
+        SwipeDirection.UP_LEFT -> cachedBallLongSwipeDistanceDpUpLeft
+        SwipeDirection.UP_RIGHT -> cachedBallLongSwipeDistanceDpUpRight
+        SwipeDirection.DOWN_LEFT -> cachedBallLongSwipeDistanceDpDownLeft
+        SwipeDirection.DOWN_RIGHT -> cachedBallLongSwipeDistanceDpDownRight
     }
 
     private fun isCachedBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
@@ -850,6 +946,10 @@ class TouchpadService : AccessibilityService() {
             SwipeDirection.DOWN -> cachedBallLongSwipeRepeatDown
             SwipeDirection.LEFT -> cachedBallLongSwipeRepeatLeft
             SwipeDirection.RIGHT -> cachedBallLongSwipeRepeatRight
+            SwipeDirection.UP_LEFT -> cachedBallLongSwipeRepeatUpLeft
+            SwipeDirection.UP_RIGHT -> cachedBallLongSwipeRepeatUpRight
+            SwipeDirection.DOWN_LEFT -> cachedBallLongSwipeRepeatDownLeft
+            SwipeDirection.DOWN_RIGHT -> cachedBallLongSwipeRepeatDownRight
         }
         return isBallLongSwipeRepeatEffective(action, enabled)
     }
@@ -1210,14 +1310,26 @@ class TouchpadService : AccessibilityService() {
         if (cleanedUp) return
         cleanedUp = true
         unregisterSystemListeners()
+        if (torchCallbackRegistered) {
+            runCatching {
+                (getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.unregisterTorchCallback(torchCallback)
+            }
+            torchCallbackRegistered = false
+        }
+        torchCameraId = null
+        torchEnabled = false
         if (this::prefs.isInitialized) {
             runCatching { prefs.unregisterChangeListener(prefChangeListener) }
         }
         dismissActiveDialog()
+        dismissRotationControlMenu(immediate = true)
+        removeRotationGuardView(immediate = true)
+        activeRotationLockMode = ScreenRotationLockMode.SYSTEM
         cancelKeepAliveNotification()
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
+        main.removeCallbacks(lastAppSecondRecentsRunnable)
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         resetGestureDispatchState(clearQueue = true)
@@ -1276,6 +1388,7 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(ballLongSwipeRepeatRunnable)
         ballLongSwipeRepeatFired = false
         main.removeCallbacks(ballSingleTapRunnable)
+        main.removeCallbacks(lastAppSecondRecentsRunnable)
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
         main.removeCallbacks(bgUpsampleRunnable)
@@ -1333,6 +1446,7 @@ class TouchpadService : AccessibilityService() {
             (cursorView as? CursorArrowView)?.releaseCachedBitmap()
         }
         dismissActiveDialog()
+        dismissRotationControlMenu()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -1391,6 +1505,7 @@ class TouchpadService : AccessibilityService() {
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
+        main.removeCallbacks(lastAppSecondRecentsRunnable)
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
         main.removeCallbacks(ballLongSwipeHoldRunnable)
@@ -1420,6 +1535,7 @@ class TouchpadService : AccessibilityService() {
         stopPanelDeformation(resetVisuals = true)
         resetPointerTouchTrackers()
         resetGestureDispatchState(clearQueue = true)
+        dismissRotationControlMenu()
         main.removeCallbacksAndMessages(null)
         cancelDrag()
     }
@@ -1896,8 +2012,8 @@ class TouchpadService : AccessibilityService() {
         removePanel(dismissDialog = dismissDialog)
         // 新窗口在 addView 之前就设为透明，第一帧不会以完整样子闪一下
         enteringWithTransition = outgoing != null
-        // 横屏时按设置自动隐藏整块触控板（光标保留）
-        if (isLandscape() && prefs.autoHideLandscape) {
+        // 横屏时按设置自动隐藏整块触控板（光标保留）；若用户主动锁定屏幕方向则豁免自动隐藏
+        if (shouldAutoHideInLandscape(isLandscape(), prefs.autoHideLandscape, activeRotationLockMode != ScreenRotationLockMode.SYSTEM)) {
             cursorView?.visibility = View.VISIBLE
             outgoing?.let { finishOutgoing(it) }
             enteringWithTransition = false
@@ -2091,7 +2207,10 @@ class TouchpadService : AccessibilityService() {
 
     private fun removePanel(immediate: Boolean = false, dismissDialog: Boolean = true) {
         stopPanelDeformation(resetVisuals = false)
-        if (dismissDialog) dismissActiveDialog()
+        if (dismissDialog) {
+            dismissActiveDialog()
+            dismissRotationControlMenu(immediate = immediate)
+        }
         pendingPanelLayout = false
         main.removeCallbacks(bgUpsampleRunnable)
         activeButtonCancelCallback?.invoke()
@@ -3960,7 +4079,15 @@ class TouchpadService : AccessibilityService() {
                 val retractLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longLeftPx)
                 val longRightPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpRight * density, minGapPx)
                 val retractRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longRightPx)
-                ballSwipeTracker.configurePerDirection(
+                val longUpLeftPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpUpLeft * density, minGapPx)
+                val retractUpLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpLeftPx)
+                val longUpRightPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpUpRight * density, minGapPx)
+                val retractUpRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpRightPx)
+                val longDownLeftPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpDownLeft * density, minGapPx)
+                val retractDownLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownLeftPx)
+                val longDownRightPx = resolveBallLongSwipeThresholdPx(swipeThreshold, cachedBallLongSwipeDistanceDpDownRight * density, minGapPx)
+                val retractDownRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownRightPx)
+                ballSwipeTracker.configurePerDirection8(
                     swipeThresholdPx = swipeThreshold,
                     cancelThresholdPx = cancelThreshold,
                     longUpPx = longUpPx,
@@ -3971,6 +4098,14 @@ class TouchpadService : AccessibilityService() {
                     retractLeftPx = retractLeftPx,
                     longRightPx = longRightPx,
                     retractRightPx = retractRightPx,
+                    longUpLeftPx = longUpLeftPx,
+                    retractUpLeftPx = retractUpLeftPx,
+                    longUpRightPx = longUpRightPx,
+                    retractUpRightPx = retractUpRightPx,
+                    longDownLeftPx = longDownLeftPx,
+                    retractDownLeftPx = retractDownLeftPx,
+                    longDownRightPx = longDownRightPx,
+                    retractDownRightPx = retractDownRightPx,
                 )
 
                 isDraggingBall = false
@@ -4135,7 +4270,7 @@ class TouchpadService : AccessibilityService() {
                     }
 
                     val size = miniBallView?.width ?: (cachedFloatingBallSizeDp * density).roundToInt()
-                    val dir = resolveSwipeDirection(dx, dy)
+                    val dir = resolveSwipeDirection(dx, dy, cachedBallDiagonalSwipesEnabled)
                     val longAct = resolveCachedBallLongSwipeAction(dir)
                     val hasLongAct = longAct != PadAction.NONE
                     val allowDistanceLong = shouldAllowBallLongSwipeDistance(cachedBallLongSwipeMode)
@@ -4294,7 +4429,7 @@ class TouchpadService : AccessibilityService() {
                     main.removeCallbacks(ballSingleTapRunnable)
                     isWaitingForBallDoubleTap = false
                     ballDoubleTapArmed = false
-                    val dir = ballSwipeTracker.activeDirection ?: resolveSwipeDirection(dx, dy)
+                    val dir = ballSwipeTracker.activeDirection ?: resolveSwipeDirection(dx, dy, cachedBallDiagonalSwipesEnabled)
                     val longAct = resolveCachedBallLongSwipeAction(dir)
                     ballSwipeTracker.reset()
                     snapBallBackToAnchor()
@@ -4317,7 +4452,7 @@ class TouchpadService : AccessibilityService() {
                         flushPendingBoundsRebuild()
                         return true
                     }
-                    val dir = resolveSwipeDirection(dx, dy)
+                    val dir = resolveSwipeDirection(dx, dy, cachedBallDiagonalSwipesEnabled)
                     val longAct = resolveCachedBallLongSwipeAction(dir)
                     val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
                         mode = cachedBallLongSwipeMode,
@@ -5333,11 +5468,20 @@ class TouchpadService : AccessibilityService() {
             PadAction.SWIPE_LEFT -> swipeBy(-dp(prefs.swipeDistanceDp).toFloat(), 0f, 320)
             PadAction.SWIPE_RIGHT -> swipeBy(dp(prefs.swipeDistanceDp).toFloat(), 0f, 320)
 
+            PadAction.PAGE_UP -> performPageTurn(SwipeDirection.UP)
+            PadAction.PAGE_DOWN -> performPageTurn(SwipeDirection.DOWN)
+            PadAction.PAGE_LEFT -> performPageTurn(SwipeDirection.LEFT)
+            PadAction.PAGE_RIGHT -> performPageTurn(SwipeDirection.RIGHT)
+
             PadAction.NOTIFICATIONS -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+            PadAction.QUICK_SETTINGS -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+            PadAction.LOCK_SCREEN -> lockScreen()
             PadAction.POWER -> global(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)
+            PadAction.FLASHLIGHT -> toggleFlashlight()
             PadAction.BACK -> global(AccessibilityService.GLOBAL_ACTION_BACK)
             PadAction.HOME -> global(AccessibilityService.GLOBAL_ACTION_HOME)
             PadAction.RECENTS -> global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            PadAction.LAST_APP -> switchToLastApp()
             PadAction.SCREENSHOT -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
@@ -5347,6 +5491,13 @@ class TouchpadService : AccessibilityService() {
             }
             PadAction.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE)
             PadAction.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER)
+            PadAction.VOLUME_MUTE -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+            PadAction.VOLUME_PANEL -> adjustVolume(AudioManager.ADJUST_SAME)
+            PadAction.MEDIA_PLAY_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            PadAction.MEDIA_PREVIOUS -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            PadAction.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            PadAction.ROTATION_CONTROL -> toggleRotationControlMenu()
+            PadAction.ROTATE_CLOCKWISE -> rotateClockwise()
             PadAction.KEYBOARD -> focusEditable()
             PadAction.SETTINGS -> openSettings()
             PadAction.MINIMIZE -> toggleMinimize()
@@ -5360,6 +5511,342 @@ class TouchpadService : AccessibilityService() {
 
     private fun global(action: Int) {
         runCatching { performGlobalAction(action) }
+    }
+
+    private fun lockScreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+        } else {
+            toast(getString(R.string.lock_screen_needs_p))
+        }
+    }
+
+    private fun performPageTurn(direction: SwipeDirection) {
+        val stroke = computePageTurnStroke(direction, screenW, screenH) ?: return
+        val path = Path().apply {
+            moveTo(stroke.startX, stroke.startY)
+            lineTo(stroke.endX, stroke.endY)
+        }
+        val midX = (stroke.startX + stroke.endX) * 0.5f
+        val midY = (stroke.startY + stroke.endY) * 0.5f
+        dispatch(
+            GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 220L))
+                .build(),
+            checkPoints = floatArrayOf(stroke.startX, stroke.startY, midX, midY, stroke.endX, stroke.endY),
+            startPoints = floatArrayOf(stroke.startX, stroke.startY),
+            expectedMs = 220L,
+        )
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val now = SystemClock.uptimeMillis()
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        }
+    }
+
+    private fun findFlashCameraId(cm: CameraManager): String? {
+        var fallbackId: String? = null
+        val ids = runCatching { cm.cameraIdList }.getOrNull() ?: return null
+        for (id in ids) {
+            val chars = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: continue
+            val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            if (!hasFlash) continue
+            if (fallbackId == null) fallbackId = id
+            val facing = chars.get(CameraCharacteristics.LENS_FACING)
+            if (facing == CameraCharacteristics.LENS_FACING_BACK) {
+                return id
+            }
+        }
+        return fallbackId
+    }
+
+    private fun toggleFlashlight() {
+        val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        if (cm == null) {
+            toast(getString(R.string.flashlight_unavailable))
+            return
+        }
+        val cameraId = torchCameraId ?: findFlashCameraId(cm)?.also { torchCameraId = it }
+        if (cameraId == null) {
+            toast(getString(R.string.flashlight_unavailable))
+            return
+        }
+        if (!torchCallbackRegistered) {
+            runCatching {
+                cm.registerTorchCallback(torchCallback, main)
+                torchCallbackRegistered = true
+            }
+        }
+        val nextEnabled = !torchEnabled
+        val ok = runCatching {
+            cm.setTorchMode(cameraId, nextEnabled)
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            torchEnabled = nextEnabled
+        } else {
+            toast(getString(R.string.flashlight_busy))
+        }
+    }
+
+    private fun switchToLastApp() {
+        main.removeCallbacks(lastAppSecondRecentsRunnable)
+        global(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        main.postDelayed(lastAppSecondRecentsRunnable, 160L)
+    }
+
+    private fun currentDisplayRotation(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { display?.rotation }.getOrNull()?.let { return it }
+        }
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        return runCatching { dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation }
+            .getOrNull() ?: Surface.ROTATION_0
+    }
+
+    private fun rotateClockwise() {
+        val next = nextClockwiseRotationMode(activeRotationLockMode, currentDisplayRotation())
+        applyRotationLockMode(next)
+    }
+
+    private fun removeRotationGuardView(immediate: Boolean = false) {
+        rotationGuardView?.let { v ->
+            if (immediate) {
+                runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
+            } else {
+                runCatching { wm.removeView(v) }
+            }
+        }
+        rotationGuardView = null
+    }
+
+    private fun dismissRotationControlMenu(immediate: Boolean = false) {
+        rotationMenuOverlay?.let { v ->
+            v.animate().cancel()
+            if (immediate) {
+                runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
+            } else {
+                runCatching { wm.removeView(v) }
+            }
+        }
+        rotationMenuOverlay = null
+    }
+
+    private fun applyRotationLockMode(mode: ScreenRotationLockMode) {
+        if (mode == ScreenRotationLockMode.SYSTEM) {
+            val wasForced = activeRotationLockMode != ScreenRotationLockMode.SYSTEM
+            removeRotationGuardView()
+            activeRotationLockMode = ScreenRotationLockMode.SYSTEM
+            toast(getString(R.string.rotation_mode_system))
+            if (wasForced && isLandscape() && prefs.autoHideLandscape) {
+                if (shouldDeferRebuildNow()) {
+                    pendingBoundsRebuild = true
+                } else {
+                    buildPanel()
+                }
+            }
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            toast(getString(R.string.rotation_needs_overlay_permission))
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        val targetOrientation = when (mode) {
+            ScreenRotationLockMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            ScreenRotationLockMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            ScreenRotationLockMode.REVERSE_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            ScreenRotationLockMode.REVERSE_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            ScreenRotationLockMode.FULL_SENSOR -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            ScreenRotationLockMode.SYSTEM -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        val lp = WindowManager.LayoutParams(
+            0,
+            0,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            screenOrientation = targetOrientation
+        }
+        val existing = rotationGuardView
+        val applied = if (existing == null) {
+            val guard = View(this)
+            runCatching {
+                wm.addView(guard, lp)
+                rotationGuardView = guard
+                true
+            }.getOrDefault(false)
+        } else {
+            runCatching {
+                wm.updateViewLayout(existing, lp)
+                true
+            }.getOrElse {
+                removeRotationGuardView()
+                val guard = View(this)
+                runCatching {
+                    wm.addView(guard, lp)
+                    rotationGuardView = guard
+                    true
+                }.getOrDefault(false)
+            }
+        }
+        if (!applied) return
+        activeRotationLockMode = mode
+        val toastRes = when (mode) {
+            ScreenRotationLockMode.PORTRAIT -> R.string.rotation_mode_portrait
+            ScreenRotationLockMode.LANDSCAPE -> R.string.rotation_mode_landscape
+            ScreenRotationLockMode.REVERSE_PORTRAIT -> R.string.rotation_mode_reverse_portrait
+            ScreenRotationLockMode.REVERSE_LANDSCAPE -> R.string.rotation_mode_reverse_landscape
+            ScreenRotationLockMode.FULL_SENSOR -> R.string.rotation_mode_full_sensor
+            ScreenRotationLockMode.SYSTEM -> R.string.rotation_mode_system
+        }
+        toast(getString(toastRes))
+    }
+
+    private fun toggleRotationControlMenu() {
+        if (rotationMenuOverlay != null) {
+            dismissRotationControlMenu()
+            return
+        }
+        val dark = isDarkTheme()
+        val theme = resolveSettingsTheme(this, dark, prefs.dynamicColor, prefs.uiAccentColor)
+        val strokePx = maxOf(1, dp(1))
+        val serif = runCatching { resources.getFont(R.font.serif_medium) }.getOrDefault(Typeface.SERIF)
+        val sansMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val rippleCsl = rippleColorStateList(theme.rippleColor)
+
+        fun roundedRect(color: Int, radiusDp: Int, strokeColor: Int = 0, strokeWidth: Int = 0): GradientDrawable =
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(radiusDp).toFloat()
+                setColor(color)
+                if (strokeWidth > 0 && strokeColor != 0) {
+                    setStroke(strokeWidth, strokeColor)
+                }
+            }
+
+        val cardWidth = minOf(dp(320), (screenW * 0.90f).roundToInt().coerceAtLeast(dp(220)))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedRect(theme.surfaceColor, 24, theme.borderColor, strokePx)
+            elevation = dp(10).toFloat()
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            isClickable = true
+            isFocusable = false
+        }
+
+        val titleView = TextView(this).apply {
+            text = getString(R.string.rotation_menu_title)
+            textSize = 17f
+            typeface = serif
+            setTextColor(theme.textColor)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(12))
+        }
+        card.addView(titleView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val rows = listOf(
+            listOf(
+                ScreenRotationLockMode.PORTRAIT to R.string.rotation_btn_portrait,
+                ScreenRotationLockMode.LANDSCAPE to R.string.rotation_btn_landscape,
+                ScreenRotationLockMode.REVERSE_LANDSCAPE to R.string.rotation_btn_reverse_landscape,
+            ),
+            listOf(
+                ScreenRotationLockMode.REVERSE_PORTRAIT to R.string.rotation_btn_reverse_portrait,
+                ScreenRotationLockMode.FULL_SENSOR to R.string.rotation_btn_full_sensor,
+                ScreenRotationLockMode.SYSTEM to R.string.rotation_btn_system,
+            ),
+        )
+
+        rows.forEachIndexed { rowIdx, items ->
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            items.forEachIndexed { colIdx, (mode, labelRes) ->
+                val selected = mode == activeRotationLockMode
+                val tileBg = roundedRect(
+                    color = if (selected) theme.accentSoftColor else theme.trackColor,
+                    radiusDp = 14,
+                    strokeColor = if (selected) theme.accentSoftStrongColor else theme.borderColor,
+                    strokeWidth = strokePx,
+                )
+                val tileMask = roundedRect(Color.WHITE, 14)
+                val btn = TextView(this).apply {
+                    text = getString(labelRes)
+                    textSize = 13f
+                    typeface = if (selected) sansMedium else Typeface.DEFAULT
+                    setTextColor(if (selected) theme.accentColor else theme.textColor)
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    minimumHeight = dp(52)
+                    setPadding(dp(6), dp(10), dp(6), dp(10))
+                    background = RippleDrawable(rippleCsl, tileBg, tileMask)
+                    isClickable = true
+                    setOnClickListener { view ->
+                        haptic(view)
+                        dismissRotationControlMenu()
+                        applyRotationLockMode(mode)
+                    }
+                }
+                rowLayout.addView(
+                    btn,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (colIdx > 0) marginStart = dp(8)
+                    },
+                )
+            }
+            card.addView(
+                rowLayout,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (rowIdx > 0) topMargin = dp(8)
+                },
+            )
+        }
+
+        val backdrop = FrameLayout(this).apply {
+            setBackgroundColor(if (dark) 0x4C000000 else 0x2E000000)
+            isClickable = true
+            setOnClickListener { dismissRotationControlMenu() }
+            addView(
+                card,
+                FrameLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+            )
+        }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.CENTER
+            windowAnimations = 0
+            applyCutoutMode(this)
+        }
+        val added = runCatching {
+            wm.addView(backdrop, lp)
+            true
+        }.getOrDefault(false)
+        if (!added) return
+        rotationMenuOverlay = backdrop
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            backdrop.alpha = 0f
+            backdrop.animate().alpha(1f).setDuration(140L).start()
+        }
     }
 
     private fun adjustVolume(dir: Int) {

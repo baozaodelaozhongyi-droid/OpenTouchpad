@@ -4205,4 +4205,412 @@ class TouchpadMathTest {
             assertEquals(fresh.longSwipeRetractThresholdPx, fresh.retractThresholdFor(it), 0.001f)
         }
     }
+
+    @Test
+    fun resolveSwipeDirectionEightWaySectorsAndBoundaries() {
+        fun vecForDeg(deg: Double): Pair<Float, Float> {
+            val rad = Math.toRadians(deg)
+            return kotlin.math.cos(rad).toFloat() to kotlin.math.sin(rad).toFloat()
+        }
+
+        // diagonalEnabled = false matches 4-way cardinal behavior
+        assertEquals(SwipeDirection.RIGHT, resolveSwipeDirection(10f, 9f, diagonalEnabled = false))
+        assertEquals(SwipeDirection.DOWN, resolveSwipeDirection(9f, 10f, diagonalEnabled = false))
+        assertEquals(SwipeDirection.LEFT, resolveSwipeDirection(-10f, -9f, diagonalEnabled = false))
+        assertEquals(SwipeDirection.UP, resolveSwipeDirection(-9f, -10f, diagonalEnabled = false))
+
+        // diagonalEnabled = true: centers of all 8 sectors
+        val centers = listOf(
+            0.0 to SwipeDirection.RIGHT,
+            45.0 to SwipeDirection.DOWN_RIGHT,
+            90.0 to SwipeDirection.DOWN,
+            135.0 to SwipeDirection.DOWN_LEFT,
+            180.0 to SwipeDirection.LEFT,
+            -180.0 to SwipeDirection.LEFT,
+            -135.0 to SwipeDirection.UP_LEFT,
+            -90.0 to SwipeDirection.UP,
+            -45.0 to SwipeDirection.UP_RIGHT,
+        )
+        for ((deg, expected) in centers) {
+            val (dx, dy) = vecForDeg(deg)
+            assertEquals("center ${deg}deg", expected, resolveSwipeDirection(dx, dy, diagonalEnabled = true))
+        }
+
+        // Boundary angles ±22.5°, ±67.5°, ±112.5°, ±157.5° (half-open [lower, upper))
+        val boundaries = listOf(
+            -22.4 to SwipeDirection.RIGHT,
+            22.4 to SwipeDirection.RIGHT,
+            22.6 to SwipeDirection.DOWN_RIGHT,
+            67.4 to SwipeDirection.DOWN_RIGHT,
+            67.6 to SwipeDirection.DOWN,
+            112.4 to SwipeDirection.DOWN,
+            112.6 to SwipeDirection.DOWN_LEFT,
+            157.4 to SwipeDirection.DOWN_LEFT,
+            157.6 to SwipeDirection.LEFT,
+            -157.6 to SwipeDirection.LEFT,
+            -157.4 to SwipeDirection.UP_LEFT,
+            -112.6 to SwipeDirection.UP_LEFT,
+            -112.4 to SwipeDirection.UP,
+            -67.6 to SwipeDirection.UP,
+            -67.4 to SwipeDirection.UP_RIGHT,
+            -22.6 to SwipeDirection.UP_RIGHT,
+        )
+        for ((deg, expected) in boundaries) {
+            val (dx, dy) = vecForDeg(deg)
+            assertEquals("boundary ${deg}deg", expected, resolveSwipeDirection(dx, dy, diagonalEnabled = true))
+        }
+
+        // Zero vector guard
+        assertEquals(SwipeDirection.RIGHT, resolveSwipeDirection(0f, 0f, diagonalEnabled = true))
+
+        // Cardinal / diagonal metadata invariants
+        assertEquals(listOf(SwipeDirection.UP, SwipeDirection.DOWN, SwipeDirection.LEFT, SwipeDirection.RIGHT), SwipeDirection.CARDINAL_DIRECTIONS)
+        assertEquals(
+            listOf(SwipeDirection.UP_LEFT, SwipeDirection.UP_RIGHT, SwipeDirection.DOWN_LEFT, SwipeDirection.DOWN_RIGHT),
+            SwipeDirection.DIAGONAL_DIRECTIONS,
+        )
+        SwipeDirection.CARDINAL_DIRECTIONS.forEach { assertFalse(it.name, it.isDiagonal) }
+        SwipeDirection.DIAGONAL_DIRECTIONS.forEach { assertTrue(it.name, it.isDiagonal) }
+    }
+
+    @Test
+    fun resolveBallSwipeAndLongSwipeActionsSupportAllEightDirections() {
+        // Default 5-arg call leaves diagonals as NONE
+        SwipeDirection.DIAGONAL_DIRECTIONS.forEach { dir ->
+            assertEquals(
+                PadAction.NONE,
+                resolveBallSwipeAction(dir, PadAction.HOME, PadAction.NOTIFICATIONS, PadAction.BACK, PadAction.RECENTS),
+            )
+            assertEquals(
+                PadAction.NONE,
+                resolveBallLongSwipeAction(dir, PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.LAST_APP, PadAction.SCREENSHOT),
+            )
+        }
+
+        // Full 8-direction mapping
+        val expectedShort = mapOf(
+            SwipeDirection.UP to PadAction.HOME,
+            SwipeDirection.DOWN to PadAction.NOTIFICATIONS,
+            SwipeDirection.LEFT to PadAction.BACK,
+            SwipeDirection.RIGHT to PadAction.RECENTS,
+            SwipeDirection.UP_LEFT to PadAction.LOCK_SCREEN,
+            SwipeDirection.UP_RIGHT to PadAction.FLASHLIGHT,
+            SwipeDirection.DOWN_LEFT to PadAction.PAGE_LEFT,
+            SwipeDirection.DOWN_RIGHT to PadAction.PAGE_RIGHT,
+        )
+        for ((dir, expected) in expectedShort) {
+            assertEquals(
+                dir.name,
+                expected,
+                resolveBallSwipeAction(
+                    direction = dir,
+                    upAction = PadAction.HOME,
+                    downAction = PadAction.NOTIFICATIONS,
+                    leftAction = PadAction.BACK,
+                    rightAction = PadAction.RECENTS,
+                    upLeftAction = PadAction.LOCK_SCREEN,
+                    upRightAction = PadAction.FLASHLIGHT,
+                    downLeftAction = PadAction.PAGE_LEFT,
+                    downRightAction = PadAction.PAGE_RIGHT,
+                ),
+            )
+        }
+
+        val expectedLong = mapOf(
+            SwipeDirection.UP to PadAction.VOLUME_UP,
+            SwipeDirection.DOWN to PadAction.VOLUME_DOWN,
+            SwipeDirection.LEFT to PadAction.MEDIA_PREVIOUS,
+            SwipeDirection.RIGHT to PadAction.MEDIA_NEXT,
+            SwipeDirection.UP_LEFT to PadAction.ROTATION_CONTROL,
+            SwipeDirection.UP_RIGHT to PadAction.ROTATE_CLOCKWISE,
+            SwipeDirection.DOWN_LEFT to PadAction.QUICK_SETTINGS,
+            SwipeDirection.DOWN_RIGHT to PadAction.MEDIA_PLAY_PAUSE,
+        )
+        for ((dir, expected) in expectedLong) {
+            assertEquals(
+                dir.name,
+                expected,
+                resolveBallLongSwipeAction(
+                    direction = dir,
+                    upAction = PadAction.VOLUME_UP,
+                    downAction = PadAction.VOLUME_DOWN,
+                    leftAction = PadAction.MEDIA_PREVIOUS,
+                    rightAction = PadAction.MEDIA_NEXT,
+                    upLeftAction = PadAction.ROTATION_CONTROL,
+                    upRightAction = PadAction.ROTATE_CLOCKWISE,
+                    downLeftAction = PadAction.QUICK_SETTINGS,
+                    downRightAction = PadAction.MEDIA_PLAY_PAUSE,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun diagonalEdgeConstraintUsesExactRayBoxDistance() {
+        // Ball at (100, 100) on 1000x2000 screen:
+        // UP_LEFT ray-box distance = min(100, 100) * sqrt(2) ≈ 141.42 px
+        assertFalse(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.UP_LEFT,
+                anchorCenterX = 100f,
+                anchorCenterY = 100f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 120f,
+                marginPx = 20f, // required 140 < 141.42
+            ),
+        )
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.UP_LEFT,
+                anchorCenterX = 100f,
+                anchorCenterY = 100f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 125f,
+                marginPx = 20f, // required 145 > 141.42
+            ),
+        )
+
+        // Ball docked near right edge (920, 500): UP_RIGHT room = min(80, 500) * sqrt(2) ≈ 113.14 px
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.UP_RIGHT,
+                anchorCenterX = 920f,
+                anchorCenterY = 500f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 100f,
+                marginPx = 20f,
+            ),
+        )
+        assertFalse(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.UP_RIGHT,
+                anchorCenterX = 920f,
+                anchorCenterY = 500f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 90f,
+                marginPx = 20f, // required 110 < 113.14
+            ),
+        )
+
+        // Ball near bottom-left (80, 1900): DOWN_LEFT room = min(80, 100) * sqrt(2) ≈ 113.14 px
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.DOWN_LEFT,
+                anchorCenterX = 80f,
+                anchorCenterY = 1900f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 100f,
+                marginPx = 20f,
+            ),
+        )
+        // DOWN_RIGHT room = min(920, 100) * sqrt(2) ≈ 141.42 px
+        assertFalse(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.DOWN_RIGHT,
+                anchorCenterX = 80f,
+                anchorCenterY = 1900f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 120f,
+                marginPx = 20f,
+            ),
+        )
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.DOWN_RIGHT,
+                anchorCenterX = 80f,
+                anchorCenterY = 1900f,
+                screenW = 1000,
+                screenH = 2000,
+                longThresholdPx = 130f,
+                marginPx = 20f,
+            ),
+        )
+    }
+
+    @Test
+    fun ballSwipeTrackerEightIndependentThresholdsAndTransitions() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        tracker.configurePerDirection8(
+            swipeThresholdPx = 25f,
+            cancelThresholdPx = 12f,
+            longUpPx = 120f,
+            retractUpPx = 90f,
+            longDownPx = 70f,
+            retractDownPx = 50f,
+            longLeftPx = 100f,
+            retractLeftPx = 75f,
+            longRightPx = 60f,
+            retractRightPx = 40f,
+            longUpLeftPx = 85f,
+            retractUpLeftPx = 62f,
+            longUpRightPx = 140f,
+            retractUpRightPx = 108f,
+            longDownLeftPx = 95f,
+            retractDownLeftPx = 70f,
+            longDownRightPx = 110f,
+            retractDownRightPx = 82f,
+        )
+
+        assertEquals(85f, tracker.longThresholdFor(SwipeDirection.UP_LEFT), 0.001f)
+        assertEquals(62f, tracker.retractThresholdFor(SwipeDirection.UP_LEFT), 0.001f)
+        assertEquals(140f, tracker.longThresholdFor(SwipeDirection.UP_RIGHT), 0.001f)
+        assertEquals(108f, tracker.retractThresholdFor(SwipeDirection.UP_RIGHT), 0.001f)
+        assertEquals(95f, tracker.longThresholdFor(SwipeDirection.DOWN_LEFT), 0.001f)
+        assertEquals(70f, tracker.retractThresholdFor(SwipeDirection.DOWN_LEFT), 0.001f)
+        assertEquals(110f, tracker.longThresholdFor(SwipeDirection.DOWN_RIGHT), 0.001f)
+        assertEquals(82f, tracker.retractThresholdFor(SwipeDirection.DOWN_RIGHT), 0.001f)
+
+        // Enter LONG on UP_LEFT at 90px (>= 85px)
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(90f, SwipeDirection.UP_LEFT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertEquals(SwipeDirection.UP_LEFT, tracker.activeDirection)
+
+        // Switch from UP_LEFT LONG (90px) to UP_RIGHT (threshold 140px) -> retracts to SHORT
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(90f, SwipeDirection.UP_RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertEquals(SwipeDirection.UP_RIGHT, tracker.activeDirection)
+
+        // Pull further in UP_RIGHT (145px) -> LONG
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(145f, SwipeDirection.UP_RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+
+        // Switch from UP_RIGHT LONG to cardinal UP at 130px (>= 120px) -> DIRECTION_CHANGED_IN_LONG
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_LONG,
+            tracker.updateMove(130f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertEquals(SwipeDirection.UP, tracker.activeDirection)
+
+        // Switch to DOWN_RIGHT at 115px (>= 110px) and verify its own retract threshold (82px)
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_LONG,
+            tracker.updateMove(115f, SwipeDirection.DOWN_RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(85f, SwipeDirection.DOWN_RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(82f, SwipeDirection.DOWN_RIGHT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+    }
+
+    @Test
+    fun computePageTurnStrokeMatchesExpectedDirectionsAndGuards() {
+        // Invalid screen bounds return null
+        assertNull(computePageTurnStroke(SwipeDirection.UP, 0, 2400))
+        assertNull(computePageTurnStroke(SwipeDirection.UP, 1080, 0))
+        assertNull(computePageTurnStroke(SwipeDirection.UP, -100, 2400))
+        // Diagonal directions are not page-turn strokes
+        assertNull(computePageTurnStroke(SwipeDirection.UP_LEFT, 1080, 2400))
+        assertNull(computePageTurnStroke(SwipeDirection.DOWN_RIGHT, 1080, 2400))
+
+        // Page Up (previous screen): centered downward finger stroke (0.26H -> 0.74H)
+        val up = computePageTurnStroke(SwipeDirection.UP, 1080, 2400)!!
+        assertEquals(540f, up.startX, 0.01f)
+        assertEquals(540f, up.endX, 0.01f)
+        assertEquals(2400f * 0.26f, up.startY, 0.01f)
+        assertEquals(2400f * 0.74f, up.endY, 0.01f)
+        assertTrue("Page Up finger stroke moves top to bottom", up.endY > up.startY)
+
+        // Page Down (next screen): centered upward finger stroke (0.74H -> 0.26H)
+        val down = computePageTurnStroke(SwipeDirection.DOWN, 1080, 2400)!!
+        assertEquals(540f, down.startX, 0.01f)
+        assertEquals(540f, down.endX, 0.01f)
+        assertEquals(2400f * 0.74f, down.startY, 0.01f)
+        assertEquals(2400f * 0.26f, down.endY, 0.01f)
+        assertTrue("Page Down finger stroke moves bottom to top", down.endY < down.startY)
+
+        // Page Left: centered rightward finger stroke (0.20W -> 0.80W)
+        val left = computePageTurnStroke(SwipeDirection.LEFT, 1080, 2400)!!
+        assertEquals(1200f, left.startY, 0.01f)
+        assertEquals(1200f, left.endY, 0.01f)
+        assertEquals(1080f * 0.20f, left.startX, 0.01f)
+        assertEquals(1080f * 0.80f, left.endX, 0.01f)
+        assertTrue("Page Left finger stroke moves left to right", left.endX > left.startX)
+
+        // Page Right: centered leftward finger stroke (0.80W -> 0.20W)
+        val right = computePageTurnStroke(SwipeDirection.RIGHT, 1080, 2400)!!
+        assertEquals(1200f, right.startY, 0.01f)
+        assertEquals(1200f, right.endY, 0.01f)
+        assertEquals(1080f * 0.80f, right.startX, 0.01f)
+        assertEquals(1080f * 0.20f, right.endX, 0.01f)
+        assertTrue("Page Right finger stroke moves right to left", right.endX < right.startX)
+    }
+
+    @Test
+    fun screenRotationLockModeRoundTripCycleAndLandscapeAutoHideExemption() {
+        // fromId round-trip + fallback
+        val ids = ScreenRotationLockMode.entries.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        for (mode in ScreenRotationLockMode.entries) {
+            assertEquals(mode, ScreenRotationLockMode.fromId(mode.id))
+        }
+        assertEquals(ScreenRotationLockMode.SYSTEM, ScreenRotationLockMode.fromId(null))
+        assertEquals(ScreenRotationLockMode.SYSTEM, ScreenRotationLockMode.fromId("unknown"))
+
+        // Cycling from SYSTEM / FULL_SENSOR uses currentSurfaceRotation (0..3)
+        assertEquals(ScreenRotationLockMode.LANDSCAPE, nextClockwiseRotationMode(ScreenRotationLockMode.SYSTEM, 0))
+        assertEquals(ScreenRotationLockMode.REVERSE_PORTRAIT, nextClockwiseRotationMode(ScreenRotationLockMode.SYSTEM, 1))
+        assertEquals(ScreenRotationLockMode.REVERSE_LANDSCAPE, nextClockwiseRotationMode(ScreenRotationLockMode.SYSTEM, 2))
+        assertEquals(ScreenRotationLockMode.PORTRAIT, nextClockwiseRotationMode(ScreenRotationLockMode.SYSTEM, 3))
+        assertEquals(ScreenRotationLockMode.REVERSE_PORTRAIT, nextClockwiseRotationMode(ScreenRotationLockMode.FULL_SENSOR, 1))
+
+        // Cycling from explicit lock modes ignores currentSurfaceRotation
+        assertEquals(ScreenRotationLockMode.LANDSCAPE, nextClockwiseRotationMode(ScreenRotationLockMode.PORTRAIT, 3))
+        assertEquals(ScreenRotationLockMode.REVERSE_PORTRAIT, nextClockwiseRotationMode(ScreenRotationLockMode.LANDSCAPE, 0))
+        assertEquals(ScreenRotationLockMode.REVERSE_LANDSCAPE, nextClockwiseRotationMode(ScreenRotationLockMode.REVERSE_PORTRAIT, 0))
+        assertEquals(ScreenRotationLockMode.PORTRAIT, nextClockwiseRotationMode(ScreenRotationLockMode.REVERSE_LANDSCAPE, 0))
+
+        // Landscape auto-hide is bypassed when forced rotation lock is active
+        assertTrue(shouldAutoHideInLandscape(isLandscape = true, autoHideLandscape = true, forcedRotationActive = false))
+        assertFalse(shouldAutoHideInLandscape(isLandscape = true, autoHideLandscape = true, forcedRotationActive = true))
+        assertFalse(shouldAutoHideInLandscape(isLandscape = true, autoHideLandscape = false, forcedRotationActive = false))
+        assertFalse(shouldAutoHideInLandscape(isLandscape = false, autoHideLandscape = true, forcedRotationActive = false))
+    }
+
+    @Test
+    fun newBallActionsAreNotLongSwipeRepeatable() {
+        assertTrue(isBallLongSwipeRepeatableAction(PadAction.VOLUME_UP))
+        assertTrue(isBallLongSwipeRepeatableAction(PadAction.VOLUME_DOWN))
+        assertTrue(isBallLongSwipeRepeatableAction(PadAction.BACK))
+        listOf(
+            PadAction.PAGE_UP,
+            PadAction.PAGE_DOWN,
+            PadAction.PAGE_LEFT,
+            PadAction.PAGE_RIGHT,
+            PadAction.LOCK_SCREEN,
+            PadAction.FLASHLIGHT,
+            PadAction.ROTATION_CONTROL,
+            PadAction.ROTATE_CLOCKWISE,
+            PadAction.MEDIA_PLAY_PAUSE,
+            PadAction.MEDIA_PREVIOUS,
+            PadAction.MEDIA_NEXT,
+            PadAction.LAST_APP,
+            PadAction.QUICK_SETTINGS,
+            PadAction.VOLUME_MUTE,
+            PadAction.VOLUME_PANEL,
+        ).forEach { action ->
+            assertFalse("${action.name} must not be repeatable", isBallLongSwipeRepeatableAction(action))
+            assertFalse("${action.name} must not default to repeat", defaultBallLongSwipeRepeatEnabled(action))
+        }
+    }
 }
