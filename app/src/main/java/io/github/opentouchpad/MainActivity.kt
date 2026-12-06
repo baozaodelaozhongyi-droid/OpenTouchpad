@@ -1062,23 +1062,116 @@ class MainActivity : Activity() {
                             detailBox.visibility = View.GONE
                             return@withUiContext
                         }
+                        var heavyPressSliderRow: View? = null
+                        var longSwipeModeRowView: View? = null
+                        var longSwipeDistanceRow: View? = null
+                        var longSwipeHoldRow: View? = null
+
+                        fun hasAnyLongSwipeConfigured(): Boolean =
+                            prefs.ballActionLongSwipeUp != PadAction.NONE ||
+                                prefs.ballActionLongSwipeDown != PadAction.NONE ||
+                                prefs.ballActionLongSwipeLeft != PadAction.NONE ||
+                                prefs.ballActionLongSwipeRight != PadAction.NONE
+
+                        fun syncLongSwipeTuningVisibility() {
+                            val anyLong = hasAnyLongSwipeConfigured()
+                            val mode = prefs.ballLongSwipeMode
+                            longSwipeModeRowView?.let { setCardRowVisibility(it, anyLong) }
+                            longSwipeDistanceRow?.let {
+                                setCardRowVisibility(it, anyLong && shouldAllowBallLongSwipeDistance(mode))
+                            }
+                            longSwipeHoldRow?.let {
+                                setCardRowVisibility(
+                                    it,
+                                    anyLong && (mode == BallLongSwipeMode.HYBRID || mode == BallLongSwipeMode.HOLD),
+                                )
+                            }
+                        }
+
+                        val anyLongInitial = hasAnyLongSwipeConfigured()
+                        val initialMode = prefs.ballLongSwipeMode
                         val rows = listOf(
+                            cardSubHeaderRow(getString(R.string.ball_group_press)),
                             actionPickerRow(getString(R.string.gesture_single_tap), prefs.ballActionSingleTap, PadAction.BALL_ACTIONS) { prefs.ballActionSingleTap = it },
                             actionPickerRow(getString(R.string.gesture_double_tap), prefs.ballActionDoubleTap, PadAction.BALL_ACTIONS) { prefs.ballActionDoubleTap = it },
+                            actionPickerRow(getString(R.string.gesture_heavy_press), prefs.ballActionHeavyPress, PadAction.BALL_ACTIONS) { picked ->
+                                prefs.ballActionHeavyPress = picked
+                                heavyPressSliderRow?.let { setCardRowVisibility(it, picked != PadAction.NONE) }
+                            },
+                            slider(
+                                getString(R.string.set_ball_heavy_press),
+                                BALL_HEAVY_PRESS_MIN_MS.toInt(),
+                                BALL_HEAVY_PRESS_MAX_MS.toInt(),
+                                prefs.ballHeavyPressMs,
+                                unit = "ms",
+                                hint = getString(R.string.ball_heavy_press_hint),
+                                onChange = { prefs.ballHeavyPressMs = it },
+                            ).also { heavyPressSliderRow = it }.apply {
+                                visibility = if (prefs.ballActionHeavyPress != PadAction.NONE) View.VISIBLE else View.GONE
+                            },
                             actionPickerRow(getString(R.string.gesture_long_press), prefs.ballActionLongPress, PadAction.BALL_LONG_PRESS_ACTIONS) { prefs.ballActionLongPress = it },
                             slider(
                                 getString(R.string.set_ball_hold),
-                                200,
-                                1200,
+                                BALL_LONG_PRESS_MIN_MS,
+                                BALL_LONG_PRESS_MAX_MS,
                                 prefs.ballLongPressMs,
                                 unit = "ms",
                                 hint = getString(R.string.ball_hold_hint),
                                 onChange = { prefs.ballLongPressMs = it },
                             ),
+                            cardSubHeaderRow(getString(R.string.ball_group_short_swipe)),
                             actionPickerRow(getString(R.string.gesture_swipe_up), prefs.ballActionSwipeUp, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeUp = it },
                             actionPickerRow(getString(R.string.gesture_swipe_down), prefs.ballActionSwipeDown, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeDown = it },
                             actionPickerRow(getString(R.string.gesture_swipe_left), prefs.ballActionSwipeLeft, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeLeft = it },
                             actionPickerRow(getString(R.string.gesture_swipe_right), prefs.ballActionSwipeRight, PadAction.BALL_ACTIONS) { prefs.ballActionSwipeRight = it },
+                            cardSubHeaderRow(getString(R.string.ball_group_long_swipe)),
+                            actionPickerRow(getString(R.string.gesture_long_swipe_up), prefs.ballActionLongSwipeUp, PadAction.BALL_ACTIONS) {
+                                prefs.ballActionLongSwipeUp = it
+                                syncLongSwipeTuningVisibility()
+                            },
+                            actionPickerRow(getString(R.string.gesture_long_swipe_down), prefs.ballActionLongSwipeDown, PadAction.BALL_ACTIONS) {
+                                prefs.ballActionLongSwipeDown = it
+                                syncLongSwipeTuningVisibility()
+                            },
+                            actionPickerRow(getString(R.string.gesture_long_swipe_left), prefs.ballActionLongSwipeLeft, PadAction.BALL_ACTIONS) {
+                                prefs.ballActionLongSwipeLeft = it
+                                syncLongSwipeTuningVisibility()
+                            },
+                            actionPickerRow(getString(R.string.gesture_long_swipe_right), prefs.ballActionLongSwipeRight, PadAction.BALL_ACTIONS) {
+                                prefs.ballActionLongSwipeRight = it
+                                syncLongSwipeTuningVisibility()
+                            },
+                            ballLongSwipeModeRow(bindings) {
+                                syncLongSwipeTuningVisibility()
+                            }.also { longSwipeModeRowView = it }.apply {
+                                visibility = if (anyLongInitial) View.VISIBLE else View.GONE
+                            },
+                            slider(
+                                getString(R.string.set_ball_long_swipe_distance),
+                                BALL_LONG_SWIPE_DISTANCE_MIN_DP,
+                                BALL_LONG_SWIPE_DISTANCE_MAX_DP,
+                                prefs.ballLongSwipeDistanceDp,
+                                unit = "dp",
+                                hint = getString(R.string.ball_long_swipe_distance_hint),
+                                onChange = { prefs.ballLongSwipeDistanceDp = it },
+                            ).also { longSwipeDistanceRow = it }.apply {
+                                visibility = if (anyLongInitial && shouldAllowBallLongSwipeDistance(initialMode)) View.VISIBLE else View.GONE
+                            },
+                            slider(
+                                getString(R.string.set_ball_long_swipe_hold),
+                                BALL_LONG_SWIPE_HOLD_MIN_MS,
+                                BALL_LONG_SWIPE_HOLD_MAX_MS,
+                                prefs.ballLongSwipeHoldMs,
+                                unit = "ms",
+                                hint = getString(R.string.ball_long_swipe_hold_hint),
+                                onChange = { prefs.ballLongSwipeHoldMs = it },
+                            ).also { longSwipeHoldRow = it }.apply {
+                                visibility = if (anyLongInitial && (initialMode == BallLongSwipeMode.HYBRID || initialMode == BallLongSwipeMode.HOLD)) {
+                                    View.VISIBLE
+                                } else {
+                                    View.GONE
+                                }
+                            },
                             actionRow(getString(R.string.btn_reset_ball_gestures)) {
                                 prefs.resetBallActions()
                                 reload()
@@ -2555,6 +2648,96 @@ class MainActivity : Activity() {
             })
         }
         renderSelection(prefs.buttonCount)
+
+        col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(16), 0, dp(16), 0)
+        })
+        col.addView(descView)
+
+        return col
+    }
+
+    private fun cardSubHeaderRow(title: String): View = TextView(this).apply {
+        text = title
+        textSize = 12.5f
+        typeface = sansMedium
+        setTextColor(accentColor)
+        setPadding(dp(16), dp(12), dp(16), dp(4))
+    }
+
+    private fun ballLongSwipeModeRow(
+        bindings: UiBindings,
+        onModeChanged: (BallLongSwipeMode) -> Unit,
+    ): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
+        col.addView(titleText(getString(R.string.set_ball_long_swipe_mode)).apply {
+            setPadding(dp(16), 0, dp(16), dp(8))
+        })
+
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedSurface(trackColor, 12)
+        }
+        val modes = listOf(
+            BallLongSwipeMode.HYBRID to R.string.ball_long_swipe_mode_hybrid,
+            BallLongSwipeMode.DISTANCE to R.string.ball_long_swipe_mode_distance,
+            BallLongSwipeMode.HOLD to R.string.ball_long_swipe_mode_hold,
+        )
+
+        fun descResFor(mode: BallLongSwipeMode): Int = when (mode) {
+            BallLongSwipeMode.HYBRID -> R.string.ball_long_swipe_mode_hybrid_desc
+            BallLongSwipeMode.DISTANCE -> R.string.ball_long_swipe_mode_distance_desc
+            BallLongSwipeMode.HOLD -> R.string.ball_long_swipe_mode_hold_desc
+        }
+
+        val modeViews = ArrayList<Pair<BallLongSwipeMode, TextView>>(modes.size)
+        val descView = hintText(getString(descResFor(prefs.ballLongSwipeMode))).apply {
+            setPadding(dp(16), dp(6), dp(16), 0)
+        }
+
+        fun renderSelection(selectedMode: BallLongSwipeMode) {
+            withUiContext(bindings) {
+                modeViews.forEach { (mode, tv) ->
+                    val selected = selectedMode == mode
+                    tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
+                    tv.setTextColor(if (selected) textColor else secondaryTextColor)
+                    tv.background = if (selected) {
+                        roundedSurface(elevatedColor, 9).apply { setStroke(maxOf(1, dp(1)), borderColor) }
+                    } else {
+                        ripple(null, rippleColor, 9)
+                    }
+                    tv.elevation = if (selected) dp(1).toFloat() else 0f
+                }
+                descView.text = getString(descResFor(selectedMode))
+            }
+        }
+
+        modes.forEach { (mode, labelRes) ->
+            val tv = TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 14f
+                gravity = Gravity.CENTER
+                isClickable = true
+                contentDescription = getString(labelRes)
+                setOnClickListener {
+                    haptic(this)
+                    if (prefs.ballLongSwipeMode != mode) {
+                        prefs.ballLongSwipeMode = mode
+                        renderSelection(mode)
+                        onModeChanged(mode)
+                    }
+                }
+            }
+            modeViews.add(mode to tv)
+            track.addView(tv, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        renderSelection(prefs.ballLongSwipeMode)
 
         col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(16), 0, dp(16), 0)

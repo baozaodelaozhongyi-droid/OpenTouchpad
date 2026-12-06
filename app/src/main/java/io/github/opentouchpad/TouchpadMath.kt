@@ -799,7 +799,47 @@ internal fun resolveRevealSystemBarDark(
     return if (radius >= dist) revealDark else baseDark
 }
 
+enum class BallLongSwipeMode(val id: String) {
+    HYBRID("hybrid"),
+    DISTANCE("distance"),
+    HOLD("hold"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BallLongSwipeMode = entries.firstOrNull { it.id == id } ?: HYBRID
+    }
+}
+
 internal enum class SwipeDirection { UP, DOWN, LEFT, RIGHT }
+
+internal enum class BallSwipeStage { IDLE, SHORT, LONG, CANCELLED }
+
+internal enum class BallSwipeTransition {
+    NONE,
+    ENTERED_SHORT,
+    DIRECTION_CHANGED_IN_SHORT,
+    ENTERED_LONG_BY_DISTANCE,
+    DIRECTION_CHANGED_IN_LONG,
+    RETRACTED_TO_SHORT,
+    CANCELLED_BY_RETURN,
+}
+
+internal const val BALL_LONG_SWIPE_HOLD_MIN_MS = 200
+internal const val BALL_LONG_SWIPE_HOLD_MAX_MS = 800
+internal const val BALL_LONG_SWIPE_HOLD_DEFAULT_MS = 340
+internal const val BALL_LONG_SWIPE_DISTANCE_MIN_DP = 56
+internal const val BALL_LONG_SWIPE_DISTANCE_MAX_DP = 160
+internal const val BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP = 92
+internal const val BALL_LONG_SWIPE_MIN_GAP_DP = 28
+internal const val BALL_LONG_SWIPE_EDGE_MARGIN_DP = 24
+
+internal const val BALL_HEAVY_PRESS_MIN_MS = 150L
+internal const val BALL_HEAVY_PRESS_MAX_MS = 700L
+internal const val BALL_HEAVY_PRESS_DEFAULT_MS = 260
+internal const val BALL_HEAVY_TO_LONG_MIN_GAP_MS = 240L
+internal const val BALL_LONG_PRESS_MIN_MS = 200
+internal const val BALL_LONG_PRESS_MAX_MS = 1500
+internal const val BALL_LONG_PRESS_DEFAULT_MS = 450
 
 internal fun resolveSwipeDirection(dx: Float, dy: Float): SwipeDirection {
     return if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
@@ -826,9 +866,112 @@ internal fun resolveBallSwipeAction(
     SwipeDirection.RIGHT -> rightAction
 }
 
+internal fun resolveBallLongSwipeAction(
+    direction: SwipeDirection,
+    upAction: PadAction,
+    downAction: PadAction,
+    leftAction: PadAction,
+    rightAction: PadAction,
+): PadAction = when (direction) {
+    SwipeDirection.UP -> upAction
+    SwipeDirection.DOWN -> downAction
+    SwipeDirection.LEFT -> leftAction
+    SwipeDirection.RIGHT -> rightAction
+}
+
+internal fun resolveBallLongSwipeThresholdPx(
+    shortThresholdPx: Float,
+    configuredDistancePx: Float,
+    minGapPx: Float,
+): Float {
+    val safeShort = shortThresholdPx.coerceAtLeast(0f)
+    val safeGap = minGapPx.coerceAtLeast(1f)
+    return maxOf(configuredDistancePx, safeShort + safeGap)
+}
+
+internal fun resolveBallLongSwipeRetractThresholdPx(
+    shortThresholdPx: Float,
+    longThresholdPx: Float,
+): Float {
+    val safeShort = shortThresholdPx.coerceAtLeast(0f)
+    val span = longThresholdPx - safeShort
+    if (span <= 0f) return safeShort
+    val minBound = safeShort + span * 0.15f
+    val maxBound = longThresholdPx - span * 0.12f
+    val preferred = maxOf(safeShort * 1.15f, longThresholdPx * 0.78f)
+    return preferred.coerceIn(minBound, maxBound)
+}
+
+internal fun isBallLongSwipeEdgeConstrained(
+    direction: SwipeDirection,
+    anchorCenterX: Float,
+    anchorCenterY: Float,
+    screenW: Int,
+    screenH: Int,
+    longThresholdPx: Float,
+    marginPx: Float,
+): Boolean {
+    if (screenW <= 0 || screenH <= 0) return false
+    val availableRoom = when (direction) {
+        SwipeDirection.LEFT -> anchorCenterX
+        SwipeDirection.RIGHT -> screenW - anchorCenterX
+        SwipeDirection.UP -> anchorCenterY
+        SwipeDirection.DOWN -> screenH - anchorCenterY
+    }
+    val requiredRoom = longThresholdPx.coerceAtLeast(0f) + marginPx.coerceAtLeast(0f)
+    return availableRoom < requiredRoom
+}
+
+internal fun shouldAllowBallLongSwipeHold(
+    mode: BallLongSwipeMode,
+    isEdgeConstrained: Boolean,
+): Boolean = when (mode) {
+    BallLongSwipeMode.HYBRID -> true
+    BallLongSwipeMode.HOLD -> true
+    BallLongSwipeMode.DISTANCE -> isEdgeConstrained
+}
+
+internal fun shouldAllowBallLongSwipeDistance(mode: BallLongSwipeMode): Boolean = when (mode) {
+    BallLongSwipeMode.HYBRID, BallLongSwipeMode.DISTANCE -> true
+    BallLongSwipeMode.HOLD -> false
+}
+
 internal fun resolveBallLongPressHoldMs(configuredLongPressMs: Int, minSafeMs: Long = 200L): Long {
     return maxOf(configuredLongPressMs.toLong(), minSafeMs)
 }
+
+internal data class BallPressSchedule(
+    val heavyPressMs: Long,
+    val longHeavyPressMs: Long,
+)
+
+internal fun resolveBallPressSchedule(
+    heavyAction: PadAction,
+    longHeavyAction: PadAction,
+    configuredHeavyPressMs: Int,
+    configuredLongPressMs: Int,
+): BallPressSchedule {
+    if (heavyAction == PadAction.NONE) {
+        val longMs = if (longHeavyAction != PadAction.NONE) {
+            resolveBallLongPressHoldMs(configuredLongPressMs)
+        } else {
+            0L
+        }
+        return BallPressSchedule(heavyPressMs = 0L, longHeavyPressMs = longMs)
+    }
+    val heavyMs = configuredHeavyPressMs.toLong().coerceIn(BALL_HEAVY_PRESS_MIN_MS, BALL_HEAVY_PRESS_MAX_MS)
+    val longMs = if (longHeavyAction != PadAction.NONE) {
+        maxOf(resolveBallLongPressHoldMs(configuredLongPressMs), heavyMs + BALL_HEAVY_TO_LONG_MIN_GAP_MS)
+    } else {
+        0L
+    }
+    return BallPressSchedule(heavyPressMs = heavyMs, longHeavyPressMs = longMs)
+}
+
+internal fun resolveBallArmedPressCancelSlopPx(
+    baseSlopPx: Float,
+    minArmedSlopPx: Float,
+): Float = maxOf(baseSlopPx.coerceAtLeast(0f) * 1.45f, minArmedSlopPx.coerceAtLeast(0f))
 
 internal fun shouldCancelBallLongPress(distPx: Float, slopPx: Float): Boolean {
     return distPx > slopPx
@@ -860,10 +1003,10 @@ internal fun resolveBallCancelThreshold(swipeThresholdPx: Float, minCancelPx: Fl
 }
 
 /**
- * 悬浮球手势打断与取消状态判定。
- * 具备迟滞区间（Hysteresis）：滑动划出阈值进入 Armed 状态，
- * 用户拖回中心判定圈（<= cancelThreshold）时触发打断并震动反馈；
- * 若未松手重新向外滑，可再次 Armed，有效防止误触并支持后悔撤销。
+ * 悬浮球两阶段（短滑 / 长滑）手势追踪与回退打断状态机。
+ * - 兼容单阶段短滑与中心迟滞取消（<= cancelThreshold）；
+ * - 支持距离触发二阶长滑、回拉迟滞降回短滑（<= longSwipeRetractThresholdPx）、悬停升级锁定与方向切换重评估；
+ * - 当目标方向未绑定长滑动作（NONE）时绝不进入 LONG 阶段，对原有短滑零干扰。
  */
 internal class BallSwipeTracker(
     swipeThresholdPx: Float,
@@ -873,36 +1016,142 @@ internal class BallSwipeTracker(
         private set
     var cancelThresholdPx: Float = cancelThresholdPx
         private set
+    var longSwipeThresholdPx: Float = resolveBallLongSwipeThresholdPx(swipeThresholdPx, swipeThresholdPx + 56f, 28f)
+        private set
+    var longSwipeRetractThresholdPx: Float = resolveBallLongSwipeRetractThresholdPx(swipeThresholdPx, longSwipeThresholdPx)
+        private set
+    var stage: BallSwipeStage = BallSwipeStage.IDLE
+        private set
+    var activeDirection: SwipeDirection? = null
+        private set
+    var isLongLatchedByHold: Boolean = false
+        private set
     var hasArmedSwipe: Boolean = false
         private set
     var isCancelledByReturn: Boolean = false
         private set
 
     fun configure(swipeThresholdPx: Float, cancelThresholdPx: Float) {
+        val defaultLong = resolveBallLongSwipeThresholdPx(swipeThresholdPx, swipeThresholdPx + 56f, 28f)
+        val defaultRetract = resolveBallLongSwipeRetractThresholdPx(swipeThresholdPx, defaultLong)
+        configure(swipeThresholdPx, cancelThresholdPx, defaultLong, defaultRetract)
+    }
+
+    fun configure(
+        swipeThresholdPx: Float,
+        cancelThresholdPx: Float,
+        longSwipeThresholdPx: Float,
+        longSwipeRetractThresholdPx: Float,
+    ) {
         this.swipeThresholdPx = swipeThresholdPx
         this.cancelThresholdPx = cancelThresholdPx
+        this.longSwipeThresholdPx = maxOf(longSwipeThresholdPx, swipeThresholdPx + 1f)
+        this.longSwipeRetractThresholdPx = longSwipeRetractThresholdPx.coerceIn(swipeThresholdPx, this.longSwipeThresholdPx)
         reset()
     }
 
     /**
-     * 根据当前与触摸起点的欧氏距离更新状态。
+     * 根据当前与触摸起点的欧氏距离更新单阶段状态（保持向后兼容）。
      * @return true 当且仅当本次移动刚跨入中心打断圈，需要立即派发震动提示手势已打断。
      */
     fun onMove(distPx: Float): Boolean {
-        if (distPx >= swipeThresholdPx) {
-            hasArmedSwipe = true
+        val dir = activeDirection ?: SwipeDirection.RIGHT
+        val transition = updateMove(
+            distPx = distPx,
+            direction = dir,
+            hasLongAction = false,
+            allowDistanceLong = false,
+        )
+        return transition == BallSwipeTransition.CANCELLED_BY_RETURN
+    }
+
+    /**
+     * 两阶段（IDLE / SHORT / LONG / CANCELLED）状态更新，热路径零分配。
+     */
+    fun updateMove(
+        distPx: Float,
+        direction: SwipeDirection,
+        hasLongAction: Boolean,
+        allowDistanceLong: Boolean,
+    ): BallSwipeTransition {
+        if (stage == BallSwipeStage.IDLE || stage == BallSwipeStage.CANCELLED) {
+            if (distPx < swipeThresholdPx) return BallSwipeTransition.NONE
+            activeDirection = direction
+            isLongLatchedByHold = false
             isCancelledByReturn = false
-            return false
+            hasArmedSwipe = true
+            return if (hasLongAction && allowDistanceLong && distPx >= longSwipeThresholdPx) {
+                stage = BallSwipeStage.LONG
+                BallSwipeTransition.ENTERED_LONG_BY_DISTANCE
+            } else {
+                stage = BallSwipeStage.SHORT
+                BallSwipeTransition.ENTERED_SHORT
+            }
         }
-        if (hasArmedSwipe && distPx <= cancelThresholdPx) {
+
+        if (distPx < swipeThresholdPx && distPx <= cancelThresholdPx) {
+            stage = BallSwipeStage.CANCELLED
+            activeDirection = null
+            isLongLatchedByHold = false
             hasArmedSwipe = false
             isCancelledByReturn = true
-            return true
+            return BallSwipeTransition.CANCELLED_BY_RETURN
         }
-        return false
+
+        val dirChanged = activeDirection != direction
+        if (stage == BallSwipeStage.SHORT) {
+            activeDirection = direction
+            if (hasLongAction && allowDistanceLong && distPx >= longSwipeThresholdPx) {
+                stage = BallSwipeStage.LONG
+                isLongLatchedByHold = false
+                return BallSwipeTransition.ENTERED_LONG_BY_DISTANCE
+            }
+            return if (dirChanged) {
+                BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT
+            } else {
+                BallSwipeTransition.NONE
+            }
+        }
+
+        // stage == BallSwipeStage.LONG
+        if (dirChanged) {
+            activeDirection = direction
+            isLongLatchedByHold = false
+            if (hasLongAction && allowDistanceLong && distPx >= longSwipeThresholdPx) {
+                return BallSwipeTransition.DIRECTION_CHANGED_IN_LONG
+            }
+            stage = BallSwipeStage.SHORT
+            return BallSwipeTransition.RETRACTED_TO_SHORT
+        }
+
+        if (!hasLongAction) {
+            isLongLatchedByHold = false
+            stage = BallSwipeStage.SHORT
+            return BallSwipeTransition.RETRACTED_TO_SHORT
+        }
+
+        if (!isLongLatchedByHold && (!allowDistanceLong || distPx <= longSwipeRetractThresholdPx)) {
+            stage = BallSwipeStage.SHORT
+            return BallSwipeTransition.RETRACTED_TO_SHORT
+        }
+
+        return BallSwipeTransition.NONE
+    }
+
+    /**
+     * 悬停计时器到期时将 SHORT 阶段升级锁定为 LONG 阶段。
+     */
+    fun upgradeToLongByHold(hasLongAction: Boolean): Boolean {
+        if (stage != BallSwipeStage.SHORT || !hasLongAction) return false
+        stage = BallSwipeStage.LONG
+        isLongLatchedByHold = true
+        return true
     }
 
     fun reset() {
+        stage = BallSwipeStage.IDLE
+        activeDirection = null
+        isLongLatchedByHold = false
         hasArmedSwipe = false
         isCancelledByReturn = false
     }

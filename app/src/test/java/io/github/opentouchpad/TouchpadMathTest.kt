@@ -3573,4 +3573,354 @@ class TouchpadMathTest {
         assertTrue("Rebound scale must recover smoothly without wall-bonk dip (> 0.005), maxDip=$maxScaleDip", maxScaleDip <= 0.005f)
         assertTrue("Crisp release rebound must settle within 48 frames (< 800ms), settledFrame=$settledFrame", settledFrame in 1..48)
     }
+
+    @Test
+    fun ballLongSwipeModeIdsRoundTripAndUnknownValuesDefaultToHybrid() {
+        val ids = BallLongSwipeMode.entries.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        assertEquals(BallLongSwipeMode.HYBRID, BallLongSwipeMode.fromId("hybrid"))
+        assertEquals(BallLongSwipeMode.DISTANCE, BallLongSwipeMode.fromId("distance"))
+        assertEquals(BallLongSwipeMode.HOLD, BallLongSwipeMode.fromId("hold"))
+        assertEquals(BallLongSwipeMode.HYBRID, BallLongSwipeMode.fromId(null))
+        assertEquals(BallLongSwipeMode.HYBRID, BallLongSwipeMode.fromId("unknown"))
+    }
+
+    @Test
+    fun ballLongSwipeActionResolvesAllFourDirections() {
+        assertEquals(
+            PadAction.SCREENSHOT,
+            resolveBallLongSwipeAction(SwipeDirection.UP, PadAction.SCREENSHOT, PadAction.POWER, PadAction.VOLUME_DOWN, PadAction.VOLUME_UP),
+        )
+        assertEquals(
+            PadAction.POWER,
+            resolveBallLongSwipeAction(SwipeDirection.DOWN, PadAction.SCREENSHOT, PadAction.POWER, PadAction.VOLUME_DOWN, PadAction.VOLUME_UP),
+        )
+        assertEquals(
+            PadAction.VOLUME_DOWN,
+            resolveBallLongSwipeAction(SwipeDirection.LEFT, PadAction.SCREENSHOT, PadAction.POWER, PadAction.VOLUME_DOWN, PadAction.VOLUME_UP),
+        )
+        assertEquals(
+            PadAction.VOLUME_UP,
+            resolveBallLongSwipeAction(SwipeDirection.RIGHT, PadAction.SCREENSHOT, PadAction.POWER, PadAction.VOLUME_DOWN, PadAction.VOLUME_UP),
+        )
+    }
+
+    @Test
+    fun ballLongSwipeThresholdsEnforceMinGapAndStrictHysteresisBounds() {
+        // Configured distance (276px) already exceeds short (76px) + minGap (84px) = 160px
+        val standardLong = resolveBallLongSwipeThresholdPx(shortThresholdPx = 76f, configuredDistancePx = 276f, minGapPx = 84f)
+        assertEquals(276f, standardLong, 0.001f)
+
+        // Large floating ball where short (160px) + minGap (84px) = 244px exceeds configured (180px)
+        val clampedLong = resolveBallLongSwipeThresholdPx(shortThresholdPx = 160f, configuredDistancePx = 180f, minGapPx = 84f)
+        assertEquals(244f, clampedLong, 0.001f)
+
+        // Retract hysteresis stays strictly between short and long for both wide and narrow spans
+        val retractWide = resolveBallLongSwipeRetractThresholdPx(shortThresholdPx = 76f, longThresholdPx = 276f)
+        assertTrue("Expected 76 < $retractWide < 276", retractWide > 76f && retractWide < 276f)
+        assertEquals(215.28f, retractWide, 0.05f)
+
+        val retractTight = resolveBallLongSwipeRetractThresholdPx(shortThresholdPx = 80f, longThresholdPx = 90f)
+        assertTrue("Expected 80 < $retractTight < 90", retractTight > 80f && retractTight < 90f)
+    }
+
+    @Test
+    fun ballLongSwipeEdgeConstraintAndModePoliciesHandleEdgeDockedBall() {
+        // Default right-docked 64dp ball on 1080x1920 @ 3x: size=192, x=834, center=(930, 960)
+        val longThresholdPx = 276f
+        val marginPx = 72f
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.RIGHT,
+                anchorCenterX = 930f,
+                anchorCenterY = 960f,
+                screenW = 1080,
+                screenH = 1920,
+                longThresholdPx = longThresholdPx,
+                marginPx = marginPx,
+            )
+        )
+        assertFalse(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.LEFT,
+                anchorCenterX = 930f,
+                anchorCenterY = 960f,
+                screenW = 1080,
+                screenH = 1920,
+                longThresholdPx = longThresholdPx,
+                marginPx = marginPx,
+            )
+        )
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.LEFT,
+                anchorCenterX = 140f,
+                anchorCenterY = 960f,
+                screenW = 1080,
+                screenH = 1920,
+                longThresholdPx = longThresholdPx,
+                marginPx = marginPx,
+            )
+        )
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.UP,
+                anchorCenterX = 540f,
+                anchorCenterY = 180f,
+                screenW = 1080,
+                screenH = 1920,
+                longThresholdPx = longThresholdPx,
+                marginPx = marginPx,
+            )
+        )
+        assertTrue(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.DOWN,
+                anchorCenterX = 540f,
+                anchorCenterY = 1780f,
+                screenW = 1080,
+                screenH = 1920,
+                longThresholdPx = longThresholdPx,
+                marginPx = marginPx,
+            )
+        )
+        assertFalse(
+            isBallLongSwipeEdgeConstrained(
+                direction = SwipeDirection.RIGHT,
+                anchorCenterX = 930f,
+                anchorCenterY = 960f,
+                screenW = 0,
+                screenH = 0,
+                longThresholdPx = longThresholdPx,
+                marginPx = marginPx,
+            )
+        )
+
+        // Mode policies
+        assertTrue(shouldAllowBallLongSwipeDistance(BallLongSwipeMode.HYBRID))
+        assertTrue(shouldAllowBallLongSwipeDistance(BallLongSwipeMode.DISTANCE))
+        assertFalse(shouldAllowBallLongSwipeDistance(BallLongSwipeMode.HOLD))
+
+        assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.HYBRID, isEdgeConstrained = false))
+        assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.HYBRID, isEdgeConstrained = true))
+        assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.HOLD, isEdgeConstrained = false))
+        assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.HOLD, isEdgeConstrained = true))
+        assertFalse(shouldAllowBallLongSwipeHold(BallLongSwipeMode.DISTANCE, isEdgeConstrained = false))
+        assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.DISTANCE, isEdgeConstrained = true))
+    }
+
+    @Test
+    fun ballSwipeTrackerMultiStageDistanceRetractCancelAndReArm() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        val longThreshold = resolveBallLongSwipeThresholdPx(25f, 100f, 28f) // 100f
+        val retractThreshold = resolveBallLongSwipeRetractThresholdPx(25f, longThreshold) // 78f
+        tracker.configure(25f, 12f, longThreshold, retractThreshold)
+
+        assertEquals(BallSwipeStage.IDLE, tracker.stage)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(10f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.IDLE, tracker.stage)
+
+        // Cross short threshold -> SHORT
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(35f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertTrue(tracker.hasArmedSwipe)
+        assertEquals(SwipeDirection.UP, tracker.activeDirection)
+
+        // Cross long threshold -> LONG (distance)
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(108f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertFalse(tracker.isLongLatchedByHold)
+
+        // Slight pullback above retractThreshold (85f > 78f) -> stays LONG without jitter
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(85f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+
+        // Pull back to <= retractThreshold (75f <= 78f) -> steps back to SHORT
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(75f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertTrue(tracker.hasArmedSwipe)
+
+        // Pull all the way inside cancelThreshold (<= 12f) -> CANCELLED
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_RETURN,
+            tracker.updateMove(9f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertFalse(tracker.hasArmedSwipe)
+        assertTrue(tracker.isCancelledByReturn)
+
+        // Re-arm directly to LONG on fast big push, then cancel directly from LONG -> CANCELLED
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(120f, SwipeDirection.LEFT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_RETURN,
+            tracker.updateMove(8f, SwipeDirection.LEFT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertTrue(tracker.isCancelledByReturn)
+    }
+
+    @Test
+    fun ballSwipeTrackerHoldUpgradeLocksLongAndUnboundDirectionNeverUpgrades() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        tracker.configure(25f, 12f, 100f, 78f)
+
+        // 1. Unbound direction (hasLongAction = false) stays in SHORT regardless of distance or hold
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(40f, SwipeDirection.DOWN, hasLongAction = false, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(250f, SwipeDirection.DOWN, hasLongAction = false, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertFalse(tracker.upgradeToLongByHold(hasLongAction = false))
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+
+        // 2. Switch direction to UP (which has long action bound) at 40f -> DIRECTION_CHANGED_IN_SHORT
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT,
+            tracker.updateMove(40f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertEquals(SwipeDirection.UP, tracker.activeDirection)
+
+        // 3. Hold timer upgrades SHORT -> LONG and locks it even below retractThreshold (40f < 78f)
+        assertTrue(tracker.upgradeToLongByHold(hasLongAction = true))
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertTrue(tracker.isLongLatchedByHold)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(32f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+
+        // 4. Switching direction while in LONG to an unbound direction downgrades LONG -> SHORT
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(120f, SwipeDirection.RIGHT, hasLongAction = false, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertFalse(tracker.isLongLatchedByHold)
+        assertEquals(SwipeDirection.RIGHT, tracker.activeDirection)
+
+        // 5. Re-enter LONG in LEFT, then switch to UP at long distance (both bound) -> DIRECTION_CHANGED_IN_LONG
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(120f, SwipeDirection.LEFT, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_LONG,
+            tracker.updateMove(125f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = true),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+        assertEquals(SwipeDirection.UP, tracker.activeDirection)
+
+        // 6. Cancel by return from hold-locked LONG
+        tracker.reset()
+        tracker.updateMove(38f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = false)
+        assertTrue(tracker.upgradeToLongByHold(hasLongAction = true))
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_RETURN,
+            tracker.updateMove(10f, SwipeDirection.UP, hasLongAction = true, allowDistanceLong = false),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+    }
+
+    @Test
+    fun ballPressSchedulePreservesBackwardCompatAndEnforcesStageSeparation() {
+        // Stage 1 unbound (NONE): 100% identical to v0.6.9
+        val legacyDefault = resolveBallPressSchedule(
+            heavyAction = PadAction.NONE,
+            longHeavyAction = PadAction.MOVE_BALL,
+            configuredHeavyPressMs = 260,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(0L, legacyDefault.heavyPressMs)
+        assertEquals(450L, legacyDefault.longHeavyPressMs)
+
+        val bothNone = resolveBallPressSchedule(
+            heavyAction = PadAction.NONE,
+            longHeavyAction = PadAction.NONE,
+            configuredHeavyPressMs = 260,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(0L, bothNone.heavyPressMs)
+        assertEquals(0L, bothNone.longHeavyPressMs)
+
+        // Both Stage 1 & Stage 2 bound with configuredLongPressMs too close -> enforces +240ms gap
+        val closeConfigured = resolveBallPressSchedule(
+            heavyAction = PadAction.SCREENSHOT,
+            longHeavyAction = PadAction.MOVE_BALL,
+            configuredHeavyPressMs = 300,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(300L, closeConfigured.heavyPressMs)
+        assertEquals(540L, closeConfigured.longHeavyPressMs)
+
+        // Both bound with generous gap -> preserves configuredLongPressMs
+        val wideConfigured = resolveBallPressSchedule(
+            heavyAction = PadAction.RECENTS,
+            longHeavyAction = PadAction.MOVE_BALL,
+            configuredHeavyPressMs = 240,
+            configuredLongPressMs = 720,
+        )
+        assertEquals(240L, wideConfigured.heavyPressMs)
+        assertEquals(720L, wideConfigured.longHeavyPressMs)
+
+        // Clamping bounds (150..700ms) for Stage 1
+        val clampedLow = resolveBallPressSchedule(
+            heavyAction = PadAction.HOME,
+            longHeavyAction = PadAction.MOVE_BALL,
+            configuredHeavyPressMs = 80,
+            configuredLongPressMs = 200,
+        )
+        assertEquals(150L, clampedLow.heavyPressMs)
+        assertEquals(390L, clampedLow.longHeavyPressMs)
+
+        val clampedHigh = resolveBallPressSchedule(
+            heavyAction = PadAction.HOME,
+            longHeavyAction = PadAction.MOVE_BALL,
+            configuredHeavyPressMs = 999,
+            configuredLongPressMs = 600,
+        )
+        assertEquals(700L, clampedHigh.heavyPressMs)
+        assertEquals(940L, clampedHigh.longHeavyPressMs)
+
+        // Stage 1 bound, Stage 2 unbound (NONE)
+        val stage1Only = resolveBallPressSchedule(
+            heavyAction = PadAction.SCREENSHOT,
+            longHeavyAction = PadAction.NONE,
+            configuredHeavyPressMs = 260,
+            configuredLongPressMs = 450,
+        )
+        assertEquals(260L, stage1Only.heavyPressMs)
+        assertEquals(0L, stage1Only.longHeavyPressMs)
+    }
+
+    @Test
+    fun ballArmedPressCancelSlopWidensStationaryToleranceSafely() {
+        assertEquals(54f, resolveBallArmedPressCancelSlopPx(baseSlopPx = 24f, minArmedSlopPx = 54f), 0.001f)
+        assertEquals(58f, resolveBallArmedPressCancelSlopPx(baseSlopPx = 40f, minArmedSlopPx = 54f), 0.001f)
+        assertEquals(18f, resolveBallArmedPressCancelSlopPx(baseSlopPx = -5f, minArmedSlopPx = 18f), 0.001f)
+    }
 }

@@ -84,6 +84,9 @@ class TouchpadService : AccessibilityService() {
         private const val TOUCHPAD_BG_RELEASE_DELAY_MS = 4000L
         /** 滑块调整面板尺寸停止后按需升采样触控板底图的防抖时长。 */
         private const val TOUCHPAD_BG_UPSAMPLE_DEBOUNCE_MS = 200L
+        private const val BALL_RING_ALPHA_REST = 0x40
+        private const val BALL_RING_ALPHA_STAGE1 = 0x78
+        private const val BALL_RING_ALPHA_STAGE2 = 0x90
 
         private val OVERSHOOT_125 = OvershootInterpolator(1.25f)
         private val OVERSHOOT_130 = OvershootInterpolator(1.3f)
@@ -119,6 +122,27 @@ class TouchpadService : AccessibilityService() {
     private var cachedEdgeHaptics = true
     private var cachedHasTouchpadBg = false
     private var cachedScaledTouchSlopPx = 0f
+    private var cachedFloatingBallSizeDp = 64
+    private var cachedBallGesturesEnabled = true
+    private var cachedBallActionSingleTap = PadAction.BACK
+    private var cachedBallActionDoubleTap = PadAction.MINIMIZE
+    private var cachedBallActionHeavyPress = PadAction.NONE
+    private var cachedBallHeavyPressMs = BALL_HEAVY_PRESS_DEFAULT_MS
+    private var cachedBallActionLongPress = PadAction.MOVE_BALL
+    private var cachedBallLongPressMs = BALL_LONG_PRESS_DEFAULT_MS
+    private var cachedBallScheduledHeavyPressMs = 0L
+    private var cachedBallScheduledLongPressMs = BALL_LONG_PRESS_DEFAULT_MS.toLong()
+    private var cachedBallActionSwipeUp = PadAction.HOME
+    private var cachedBallActionSwipeDown = PadAction.NOTIFICATIONS
+    private var cachedBallActionSwipeLeft = PadAction.RECENTS
+    private var cachedBallActionSwipeRight = PadAction.RECENTS
+    private var cachedBallActionLongSwipeUp = PadAction.NONE
+    private var cachedBallActionLongSwipeDown = PadAction.NONE
+    private var cachedBallActionLongSwipeLeft = PadAction.NONE
+    private var cachedBallActionLongSwipeRight = PadAction.NONE
+    private var cachedBallLongSwipeMode = BallLongSwipeMode.HYBRID
+    private var cachedBallLongSwipeHoldMs = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+    private var cachedBallLongSwipeDistanceDp = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
 
     // VSync 合并提交 WindowManager.updateViewLayout，消除 240Hz/360Hz 触控下的冗余 Binder IPC 风暴
     private var pendingCursorLayout = false
@@ -265,6 +289,33 @@ class TouchpadService : AccessibilityService() {
         if (!cachedHaptics || !cachedEdgeHaptics) {
             edgeHapticTracker.reset()
         }
+        cachedFloatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
+        cachedBallGesturesEnabled = prefs.ballGesturesEnabled
+        cachedBallActionSingleTap = prefs.ballActionSingleTap
+        cachedBallActionDoubleTap = prefs.ballActionDoubleTap
+        cachedBallActionHeavyPress = prefs.ballActionHeavyPress
+        cachedBallHeavyPressMs = prefs.ballHeavyPressMs
+        cachedBallActionLongPress = prefs.ballActionLongPress
+        cachedBallLongPressMs = prefs.ballLongPressMs
+        val pressSchedule = resolveBallPressSchedule(
+            heavyAction = cachedBallActionHeavyPress,
+            longHeavyAction = cachedBallActionLongPress,
+            configuredHeavyPressMs = cachedBallHeavyPressMs,
+            configuredLongPressMs = cachedBallLongPressMs,
+        )
+        cachedBallScheduledHeavyPressMs = pressSchedule.heavyPressMs
+        cachedBallScheduledLongPressMs = pressSchedule.longHeavyPressMs
+        cachedBallActionSwipeUp = prefs.ballActionSwipeUp
+        cachedBallActionSwipeDown = prefs.ballActionSwipeDown
+        cachedBallActionSwipeLeft = prefs.ballActionSwipeLeft
+        cachedBallActionSwipeRight = prefs.ballActionSwipeRight
+        cachedBallActionLongSwipeUp = prefs.ballActionLongSwipeUp
+        cachedBallActionLongSwipeDown = prefs.ballActionLongSwipeDown
+        cachedBallActionLongSwipeLeft = prefs.ballActionLongSwipeLeft
+        cachedBallActionLongSwipeRight = prefs.ballActionLongSwipeRight
+        cachedBallLongSwipeMode = prefs.ballLongSwipeMode
+        cachedBallLongSwipeHoldMs = prefs.ballLongSwipeHoldMs
+        cachedBallLongSwipeDistanceDp = prefs.ballLongSwipeDistanceDp
         (cursorView as? CursorArrowView)?.dynamicsEnabled = cachedPressFeedback
     }
 
@@ -682,12 +733,18 @@ class TouchpadService : AccessibilityService() {
     private var ballTouchDown = false
     private var isDraggingBall = false
     private var ballLongPressTriggered = false
+    private var ballHeavyPressArmed = false
+    private var ballHeavyPressCancelled = false
     private var ballMoved = false
     private var lastBallTapTime = 0L
     private var isWaitingForBallDoubleTap = false
     private var ballDoubleTapArmed = false
     private var ballFromX = 0f
     private var ballFromY = 0f
+    private var lastBallSwipeDx = 0f
+    private var lastBallSwipeDy = 0f
+    private var ballLongSwipeScaleBoost = 1f
+    private var ballSwipePopAnimating = false
     private var ballX = 0
     private var ballY = 0
     private var ballAnchorX = 0
@@ -706,6 +763,8 @@ class TouchpadService : AccessibilityService() {
     private var ballCachedColor = 0
     private var ballCachedSize = 0
     private var ballCachedHalo = -1
+    private var ballDisplayedIconRes = R.drawable.ic_lu_touchpad
+    private var ballCurrentRingAlpha = BALL_RING_ALPHA_REST
     private var lastMoveHandleTiltMs = -1000L
     private var lastDragRawX = 0f
     private var lastDragRawY = 0f
@@ -714,6 +773,54 @@ class TouchpadService : AccessibilityService() {
     private var ballDragVelocityY = 0f
     private var ballDragCurrentRotation = 0f
     private var ballDragHoverSettled = true
+
+    private fun setBallIconRes(iconRes: Int) {
+        val icon = ballIconView ?: return
+        if (ballDisplayedIconRes == iconRes) return
+        ballDisplayedIconRes = iconRes
+        icon.setImageResource(iconRes)
+    }
+
+    private fun setBallRingHighlight(alphaByte: Int) {
+        val ring = ballRingDrawable ?: return
+        val clamped = alphaByte.coerceIn(0, 255)
+        if (ballCurrentRingAlpha == clamped) return
+        ballCurrentRingAlpha = clamped
+        ring.setColor((clamped shl 24) or (ballCachedColor and 0x00FFFFFF))
+        ballBgView?.invalidate()
+    }
+
+    private fun resolveCachedBallShortSwipeAction(dir: SwipeDirection): PadAction =
+        resolveBallSwipeAction(
+            direction = dir,
+            upAction = cachedBallActionSwipeUp,
+            downAction = cachedBallActionSwipeDown,
+            leftAction = cachedBallActionSwipeLeft,
+            rightAction = cachedBallActionSwipeRight,
+        )
+
+    private fun resolveCachedBallLongSwipeAction(dir: SwipeDirection): PadAction =
+        resolveBallLongSwipeAction(
+            direction = dir,
+            upAction = cachedBallActionLongSwipeUp,
+            downAction = cachedBallActionLongSwipeDown,
+            leftAction = cachedBallActionLongSwipeLeft,
+            rightAction = cachedBallActionLongSwipeRight,
+        )
+
+    private fun isBallHoldUpgradeAllowed(dir: SwipeDirection, ballSizePx: Int, density: Float): Boolean {
+        val halfSize = ballSizePx * 0.5f
+        val edgeConstrained = isBallLongSwipeEdgeConstrained(
+            direction = dir,
+            anchorCenterX = ballAnchorX + halfSize,
+            anchorCenterY = ballAnchorY + halfSize,
+            screenW = screenW,
+            screenH = screenH,
+            longThresholdPx = ballSwipeTracker.longSwipeThresholdPx,
+            marginPx = BALL_LONG_SWIPE_EDGE_MARGIN_DP * density,
+        )
+        return shouldAllowBallLongSwipeHold(cachedBallLongSwipeMode, edgeConstrained)
+    }
 
     private fun motionEventTimeNs(e: MotionEvent): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -725,7 +832,7 @@ class TouchpadService : AccessibilityService() {
     private val ballSingleTapRunnable = Runnable {
         if (isWaitingForBallDoubleTap) {
             isWaitingForBallDoubleTap = false
-            val act = prefs.ballActionSingleTap
+            val act = cachedBallActionSingleTap
             if (act != PadAction.NONE) {
                 performAction(act, withHaptic = false)
             }
@@ -733,9 +840,45 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
+    private val ballHeavyPressRunnable = Runnable {
+        if (ballMoved ||
+            !ballTouchDown ||
+            isPassThroughActive ||
+            isDraggingBall ||
+            ballLongPressTriggered ||
+            ballHeavyPressCancelled
+        ) {
+            return@Runnable
+        }
+        val act = cachedBallActionHeavyPress
+        if (act == PadAction.NONE) return@Runnable
+        ballHeavyPressArmed = true
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        main.removeCallbacks(ballSingleTapRunnable)
+        haptic(miniBallView)
+        setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
+        setBallIconRes(act.iconRes)
+        ballBgView?.animate()?.cancel()
+        ballIconView?.animate()?.cancel()
+        ballBgView?.animate()
+            ?.scaleX(0.90f)
+            ?.scaleY(0.90f)
+            ?.setDuration(110L)
+            ?.start()
+        ballIconView?.animate()
+            ?.scaleX(0.92f)
+            ?.scaleY(0.92f)
+            ?.setDuration(110L)
+            ?.start()
+    }
+
     private val ballLongPressRunnable = Runnable {
-        if (ballMoved || !ballTouchDown || isPassThroughActive) return@Runnable
-        val act = prefs.ballActionLongPress
+        if (ballMoved || !ballTouchDown || isPassThroughActive || ballHeavyPressCancelled) return@Runnable
+        main.removeCallbacks(ballHeavyPressRunnable)
+        ballHeavyPressArmed = false
+        val act = cachedBallActionLongPress
+        if (act == PadAction.NONE) return@Runnable
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
         main.removeCallbacks(ballSingleTapRunnable)
@@ -750,22 +893,80 @@ class TouchpadService : AccessibilityService() {
             ballDragLastTimeNs = 0L
             lastDragRawX = ballFromX
             lastDragRawY = ballFromY
+            setBallIconRes(R.drawable.ic_lu_touchpad)
+            setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
             ballBgView?.animate()?.cancel()
             ballIconView?.animate()?.cancel()
             ballBgView?.animate()
+                ?.rotation(0f)
                 ?.scaleX(1.18f)
                 ?.scaleY(1.18f)
-                ?.setDuration(180)
+                ?.setDuration(180L)
                 ?.setInterpolator(OVERSHOOT_130)
                 ?.start()
             ballIconView?.animate()
+                ?.translationX(0f)
+                ?.translationY(0f)
                 ?.scaleX(1.10f)
                 ?.scaleY(1.10f)
-                ?.setDuration(180)
+                ?.setDuration(180L)
                 ?.start()
-        } else if (act != PadAction.NONE) {
+        } else {
+            setBallIconRes(act.iconRes)
+            setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
+            ballBgView?.animate()?.cancel()
+            ballIconView?.animate()?.cancel()
+            ballBgView?.animate()
+                ?.scaleX(1.10f)
+                ?.scaleY(1.10f)
+                ?.setDuration(150L)
+                ?.setInterpolator(OVERSHOOT_130)
+                ?.start()
+            ballIconView?.animate()
+                ?.scaleX(1.06f)
+                ?.scaleY(1.06f)
+                ?.setDuration(150L)
+                ?.start()
             performAction(act, withHaptic = false)
         }
+    }
+
+    private val ballLongSwipeHoldRunnable = Runnable {
+        if (!ballTouchDown ||
+            isPassThroughActive ||
+            isDraggingBall ||
+            ballLongPressTriggered ||
+            ballHeavyPressArmed ||
+            ballHeavyPressCancelled
+        ) {
+            return@Runnable
+        }
+        val dir = ballSwipeTracker.activeDirection ?: return@Runnable
+        val longAct = resolveCachedBallLongSwipeAction(dir)
+        if (!ballSwipeTracker.upgradeToLongByHold(longAct != PadAction.NONE)) return@Runnable
+        ballLongSwipeScaleBoost = 1.08f
+        setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
+        setBallIconRes(longAct.iconRes)
+        hapticLatch(miniBallView)
+
+        val density = resources.displayMetrics.density
+        val size = miniBallView?.width ?: (cachedFloatingBallSizeDp * density).roundToInt()
+        val maxOffset = size * 0.45f
+        computeBallDeformationInto(ballDeformOut, lastBallSwipeDx, lastBallSwipeDy, maxOffset)
+        ballSwipePopAnimating = true
+        ballBgView?.animate()?.cancel()
+        ballIconView?.animate()?.cancel()
+        ballBgView?.animate()
+            ?.scaleX(ballDeformOut[0] * 1.08f)
+            ?.scaleY(ballDeformOut[1] * 1.08f)
+            ?.setDuration(140L)
+            ?.setInterpolator(OVERSHOOT_130)
+            ?.start()
+        ballIconView?.animate()
+            ?.scaleX(1.08f)
+            ?.scaleY(1.08f)
+            ?.setDuration(140L)
+            ?.start()
     }
 
     private fun ballHapticLongPress() {
@@ -791,16 +992,30 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun applyBallDeformation(dx: Float, dy: Float, maxOffset: Float) {
+        if (ballSwipePopAnimating) {
+            ballSwipePopAnimating = false
+            ballBgView?.animate()?.cancel()
+            ballIconView?.animate()?.cancel()
+        }
         computeBallDeformationInto(ballDeformOut, dx, dy, maxOffset)
+        val boost = ballLongSwipeScaleBoost
         ballBgView?.rotation = ballDeformOut[2]
-        ballBgView?.scaleX = ballDeformOut[0]
-        ballBgView?.scaleY = ballDeformOut[1]
+        ballBgView?.scaleX = ballDeformOut[0] * boost
+        ballBgView?.scaleY = ballDeformOut[1] * boost
         ballIconView?.translationX = ballDeformOut[3]
         ballIconView?.translationY = ballDeformOut[4]
+        ballIconView?.scaleX = boost
+        ballIconView?.scaleY = boost
     }
 
     private fun resetBallDeformation(animated: Boolean = true, duration: Long = 220L) {
+        ballLongSwipeScaleBoost = 1f
+        ballSwipePopAnimating = false
+        setBallIconRes(R.drawable.ic_lu_touchpad)
+        setBallRingHighlight(BALL_RING_ALPHA_REST)
         if (animated) {
+            ballBgView?.animate()?.cancel()
+            ballIconView?.animate()?.cancel()
             ballBgView?.animate()
                 ?.rotation(0f)
                 ?.scaleX(1f)
@@ -955,7 +1170,9 @@ class TouchpadService : AccessibilityService() {
 
     private fun onScreenTurnedOff() {
         main.removeCallbacks(longPressRunnable)
+        main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
+        main.removeCallbacks(ballLongSwipeHoldRunnable)
         main.removeCallbacks(ballSingleTapRunnable)
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -973,6 +1190,10 @@ class TouchpadService : AccessibilityService() {
         ballTouchDown = false
         isDraggingBall = false
         ballLongPressTriggered = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipePopAnimating = false
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
         ballMoved = false
@@ -1068,6 +1289,9 @@ class TouchpadService : AccessibilityService() {
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
+        main.removeCallbacks(ballHeavyPressRunnable)
+        main.removeCallbacks(ballLongPressRunnable)
+        main.removeCallbacks(ballLongSwipeHoldRunnable)
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         activeButtonCancelCallback?.invoke()
@@ -1079,8 +1303,16 @@ class TouchpadService : AccessibilityService() {
         resizingPanel = false
         ballTouchDown = false
         isDraggingBall = false
+        ballLongPressTriggered = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipePopAnimating = false
+        ballMoved = false
+        ballSwipeTracker.reset()
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
+        resetBallDeformation(animated = false)
         stopPanelDeformation(resetVisuals = true)
         resetPointerTouchTrackers()
         resetGestureDispatchState(clearQueue = true)
@@ -1314,6 +1546,7 @@ class TouchpadService : AccessibilityService() {
         val sizeChanged = size != ballCachedSize
         val colorChanged = ballColor != ballCachedColor
         if (!sizeChanged && !colorChanged && ballRippleDrawable != null) {
+            setBallRingHighlight(BALL_RING_ALPHA_REST)
             return
         }
 
@@ -1328,6 +1561,7 @@ class TouchpadService : AccessibilityService() {
         if (ring != null && disc != null && layer != null && ripple != null) {
             if (colorChanged) {
                 ring.setColor((ballColor and 0x00FFFFFF) or 0x40000000)
+                ballCurrentRingAlpha = BALL_RING_ALPHA_REST
                 ballDiscColors[0] = lighten(ballColor, 0.18f)
                 ballDiscColors[1] = ballColor
                 ballDiscColors[2] = darken(ballColor, 0.06f)
@@ -1336,6 +1570,8 @@ class TouchpadService : AccessibilityService() {
                 ripple.setColor(ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5))
                 ballIconView?.imageTintList = ColorStateList.valueOf(if (light) 0xFF141413.toInt() else 0xFFFAF9F5.toInt())
                 ballCachedColor = ballColor
+            } else {
+                setBallRingHighlight(BALL_RING_ALPHA_REST)
             }
             if (halo != ballCachedHalo) {
                 layer.setLayerInset(1, halo, halo, halo, halo)
@@ -1374,6 +1610,7 @@ class TouchpadService : AccessibilityService() {
             ballRippleDrawable = newRipple
             ballCachedColor = ballColor
             ballCachedHalo = halo
+            ballCurrentRingAlpha = BALL_RING_ALPHA_REST
             ballBgView?.background = newRipple
             ballIconView?.imageTintList = ColorStateList.valueOf(if (light) 0xFF141413.toInt() else 0xFFFAF9F5.toInt())
         }
@@ -1785,6 +2022,8 @@ class TouchpadService : AccessibilityService() {
         ballCachedColor = 0
         ballCachedSize = 0
         ballCachedHalo = -1
+        ballCurrentRingAlpha = BALL_RING_ALPHA_REST
+        ballDisplayedIconRes = R.drawable.ic_lu_touchpad
         padArea = null
         padControlRect = ControlRect(0, 0, 0, 0)
         actionViews.clear()
@@ -1803,13 +2042,19 @@ class TouchpadService : AccessibilityService() {
                 main.post { drainGestureQueue() }
             }
         }
+        main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
+        main.removeCallbacks(ballLongSwipeHoldRunnable)
         main.removeCallbacks(ballSingleTapRunnable)
         ballSnapAnimator?.cancel()
         ballSnapAnimator = null
         ballTouchDown = false
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipePopAnimating = false
         isDraggingBall = false
         ballLongPressTriggered = false
         ballMoved = false
@@ -2133,6 +2378,8 @@ class TouchpadService : AccessibilityService() {
         ballCachedColor = ballColor
         ballCachedSize = size
         ballCachedHalo = halo
+        ballCurrentRingAlpha = BALL_RING_ALPHA_REST
+        ballDisplayedIconRes = R.drawable.ic_lu_touchpad
 
         val bg = View(this).apply {
             background = rippleBg
@@ -3433,12 +3680,18 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun cancelBallTouchState() {
+        main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
+        main.removeCallbacks(ballLongSwipeHoldRunnable)
         main.removeCallbacks(ballSingleTapRunnable)
         flushPendingLayoutsNow()
         ballTouchDown = false
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipePopAnimating = false
         ballSwipeTracker.reset()
         resetBallDeformation(animated = true, duration = 180L)
         if (isDraggingBall) {
@@ -3485,7 +3738,7 @@ class TouchpadService : AccessibilityService() {
                     ballMoved = true
                 }
                 if (ballMoved) {
-                    val size = miniBallView?.width ?: dp(prefs.floatingBallSizeDp)
+                    val size = miniBallView?.width ?: dp(cachedFloatingBallSizeDp)
                     val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, screenW)
                     val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, screenH)
                     panelParams?.let { lp ->
@@ -3530,7 +3783,14 @@ class TouchpadService : AccessibilityService() {
         if (isPassThroughActive) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (ballTouchDown || isDraggingBall || ballLongPressTriggered || isWaitingForBallDoubleTap || ballDoubleTapArmed) {
+                    if (ballTouchDown ||
+                        isDraggingBall ||
+                        ballLongPressTriggered ||
+                        ballHeavyPressArmed ||
+                        ballHeavyPressCancelled ||
+                        isWaitingForBallDoubleTap ||
+                        ballDoubleTapArmed
+                    ) {
                         cancelBallTouchState()
                         flushCancelledTapsIfIdle()
                         flushPendingBoundsRebuild()
@@ -3546,14 +3806,23 @@ class TouchpadService : AccessibilityService() {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             syncScreenBoundsIfChanged(rebuildNow = false)
         }
-        if (!prefs.ballGesturesEnabled) {
+        if (!cachedBallGesturesEnabled) {
             return handleSimpleBallTouch(v, e)
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 ballTouchDown = true
+                main.removeCallbacks(ballHeavyPressRunnable)
+                main.removeCallbacks(ballLongPressRunnable)
+                main.removeCallbacks(ballLongSwipeHoldRunnable)
                 ballSnapAnimator?.cancel()
                 ballSnapAnimator = null
+                ballHeavyPressArmed = false
+                ballHeavyPressCancelled = false
+                ballLongSwipeScaleBoost = 1f
+                ballSwipePopAnimating = false
+                lastBallSwipeDx = 0f
+                lastBallSwipeDy = 0f
                 resetBallDeformation(animated = false)
                 if (ballAnchorX == 0 && ballAnchorY == 0 && (panelParams?.x ?: 0) != 0) {
                     val land = isLandscape()
@@ -3568,10 +3837,18 @@ class TouchpadService : AccessibilityService() {
                     }
                 }
 
-                val ballSize = miniBallView?.width ?: dp(prefs.floatingBallSizeDp)
-                val swipeThreshold = maxOf(dp(16).toFloat(), ballSize * 0.4f)
-                val cancelThreshold = resolveBallCancelThreshold(swipeThreshold, dp(8).toFloat())
-                ballSwipeTracker.configure(swipeThreshold, cancelThreshold)
+                val density = resources.displayMetrics.density
+                val ballSize = miniBallView?.width ?: (cachedFloatingBallSizeDp * density).roundToInt()
+                val swipeThreshold = maxOf(16f * density, ballSize * 0.4f)
+                val cancelThreshold = resolveBallCancelThreshold(swipeThreshold, 8f * density)
+                val configuredLongDistPx = cachedBallLongSwipeDistanceDp * density
+                val longThreshold = resolveBallLongSwipeThresholdPx(
+                    shortThresholdPx = swipeThreshold,
+                    configuredDistancePx = configuredLongDistPx,
+                    minGapPx = BALL_LONG_SWIPE_MIN_GAP_DP * density,
+                )
+                val retractThreshold = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longThreshold)
+                ballSwipeTracker.configure(swipeThreshold, cancelThreshold, longThreshold, retractThreshold)
 
                 isDraggingBall = false
                 ballDragHoverSettled = true
@@ -3603,26 +3880,27 @@ class TouchpadService : AccessibilityService() {
                     main.removeCallbacks(ballSingleTapRunnable)
                     isWaitingForBallDoubleTap = false
                 }
-                main.removeCallbacks(ballLongPressRunnable)
-                val holdDuration = resolveBallLongPressHoldMs(prefs.ballLongPressMs)
-                main.postDelayed(ballLongPressRunnable, holdDuration)
+                if (cachedBallScheduledHeavyPressMs > 0L) {
+                    main.postDelayed(ballHeavyPressRunnable, cachedBallScheduledHeavyPressMs)
+                }
+                if (cachedBallScheduledLongPressMs > 0L) {
+                    main.postDelayed(ballLongPressRunnable, cachedBallScheduledLongPressMs)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!ballTouchDown) return true
                 val dx = e.rawX - ballFromX
                 val dy = e.rawY - ballFromY
+                lastBallSwipeDx = dx
+                lastBallSwipeDy = dy
                 val dist = kotlin.math.hypot(dx, dy)
-                val rawSlop = resolveBallTapSlopPx(cachedScaledTouchSlopPx, dp(10).toFloat())
+                val density = resources.displayMetrics.density
+                val rawSlop = resolveBallTapSlopPx(cachedScaledTouchSlopPx, 10f * density)
                 val swipeThreshold = ballSwipeTracker.swipeThresholdPx
                 val slop = if (swipeThreshold > 0f) minOf(rawSlop, swipeThreshold * 0.8f) else rawSlop
 
-                if (shouldCancelBallLongPress(dist, slop) && !ballMoved) {
-                    ballMoved = true
-                    main.removeCallbacks(ballLongPressRunnable)
-                }
-
                 if (isDraggingBall) {
-                    val size = miniBallView?.width ?: dp(prefs.floatingBallSizeDp)
+                    val size = miniBallView?.width ?: (cachedFloatingBallSizeDp * density).roundToInt()
                     val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, screenW)
                     val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, screenH)
                     panelParams?.let { lp ->
@@ -3658,7 +3936,7 @@ class TouchpadService : AccessibilityService() {
                             ballDragVelocityY += (rawVy - ballDragVelocityY) * velAlpha
 
                             val speed = kotlin.math.hypot(ballDragVelocityX, ballDragVelocityY)
-                            if (speed > dp(30)) {
+                            if (speed > 30f * density) {
                                 if (ballDragHoverSettled) {
                                     ballDragHoverSettled = false
                                     ballBgView?.animate()?.cancel()
@@ -3672,10 +3950,10 @@ class TouchpadService : AccessibilityService() {
                                     dirX = dirX,
                                     dirY = dirY,
                                     baseScale = 1.16f,
-                                    refSpeedPxPerSec = dp(500).toFloat(),
+                                    refSpeedPxPerSec = 500f * density,
                                     maxExtraStretch = 0.22f,
                                     maxSquash = 0.18f,
-                                    maxParallaxPx = dp(5).toFloat(),
+                                    maxParallaxPx = 5f * density,
                                 )
                                 val rotAlpha = computeVrrEmaAlpha(dt, 0.028f)
                                 ballDragCurrentRotation = lerpAngleDeg(ballDragCurrentRotation, ballDeformOut[2], rotAlpha)
@@ -3694,13 +3972,73 @@ class TouchpadService : AccessibilityService() {
                             }
                         }
                     }
-                } else {
-                    if (ballSwipeTracker.onMove(dist)) {
+                } else if (ballLongPressTriggered || ballHeavyPressCancelled) {
+                    // 二阶非拖拽动作已触发或一阶重按已滑出取消：保持静默等待抬手
+                } else if (ballHeavyPressArmed) {
+                    val armedSlop = resolveBallArmedPressCancelSlopPx(slop, 18f * density)
+                    if (dist > armedSlop) {
+                        ballHeavyPressArmed = false
+                        ballHeavyPressCancelled = true
+                        ballMoved = true
+                        main.removeCallbacks(ballLongPressRunnable)
                         ballHapticCancel()
+                        resetBallDeformation(animated = true, duration = 140L)
                     }
+                } else {
+                    if (shouldCancelBallLongPress(dist, slop) && !ballMoved) {
+                        ballMoved = true
+                        main.removeCallbacks(ballHeavyPressRunnable)
+                        main.removeCallbacks(ballLongPressRunnable)
+                    }
+
+                    val size = miniBallView?.width ?: (cachedFloatingBallSizeDp * density).roundToInt()
+                    val dir = resolveSwipeDirection(dx, dy)
+                    val longAct = resolveCachedBallLongSwipeAction(dir)
+                    val hasLongAct = longAct != PadAction.NONE
+                    val allowDistanceLong = shouldAllowBallLongSwipeDistance(cachedBallLongSwipeMode)
+                    when (ballSwipeTracker.updateMove(dist, dir, hasLongAct, allowDistanceLong)) {
+                        BallSwipeTransition.ENTERED_SHORT,
+                        BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT -> {
+                            main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            ballLongSwipeScaleBoost = 1f
+                            setBallRingHighlight(BALL_RING_ALPHA_REST)
+                            val shortAct = resolveCachedBallShortSwipeAction(dir)
+                            setBallIconRes(if (shortAct != PadAction.NONE) shortAct.iconRes else R.drawable.ic_lu_touchpad)
+                            if (hasLongAct && isBallHoldUpgradeAllowed(dir, size, density)) {
+                                main.postDelayed(ballLongSwipeHoldRunnable, cachedBallLongSwipeHoldMs.toLong())
+                            }
+                        }
+                        BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+                        BallSwipeTransition.DIRECTION_CHANGED_IN_LONG -> {
+                            main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            ballLongSwipeScaleBoost = 1.08f
+                            setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
+                            setBallIconRes(longAct.iconRes)
+                            hapticLatch(miniBallView)
+                        }
+                        BallSwipeTransition.RETRACTED_TO_SHORT -> {
+                            main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            ballLongSwipeScaleBoost = 1f
+                            setBallRingHighlight(BALL_RING_ALPHA_REST)
+                            val shortAct = resolveCachedBallShortSwipeAction(dir)
+                            setBallIconRes(if (shortAct != PadAction.NONE) shortAct.iconRes else R.drawable.ic_lu_touchpad)
+                            hapticEdgeTick(miniBallView)
+                            if (hasLongAct && isBallHoldUpgradeAllowed(dir, size, density)) {
+                                main.postDelayed(ballLongSwipeHoldRunnable, cachedBallLongSwipeHoldMs.toLong())
+                            }
+                        }
+                        BallSwipeTransition.CANCELLED_BY_RETURN -> {
+                            main.removeCallbacks(ballLongSwipeHoldRunnable)
+                            ballLongSwipeScaleBoost = 1f
+                            setBallRingHighlight(BALL_RING_ALPHA_REST)
+                            setBallIconRes(R.drawable.ic_lu_touchpad)
+                            ballHapticCancel()
+                        }
+                        BallSwipeTransition.NONE -> Unit
+                    }
+
                     if (ballMoved) {
                         // 滑动手势滑动动效：以阻尼弹性位移跟手，直观展现滑动方向与距离感
-                        val size = miniBallView?.width ?: dp(prefs.floatingBallSizeDp)
                         val maxOffset = size * 0.45f
                         computeDampedSwipeOffsetInto(ballOffsetOut, dx, dy, maxOffset)
                         val cx = clampCoordToScreen((ballAnchorX + ballOffsetOut[0]).roundToInt(), size, screenW)
@@ -3719,12 +4057,18 @@ class TouchpadService : AccessibilityService() {
                 }
             }
             MotionEvent.ACTION_UP -> {
+                main.removeCallbacks(ballHeavyPressRunnable)
                 main.removeCallbacks(ballLongPressRunnable)
+                main.removeCallbacks(ballLongSwipeHoldRunnable)
                 val wasDown = ballTouchDown
                 ballTouchDown = false
                 flushPendingLayoutsNow()
                 if (!wasDown) {
+                    ballHeavyPressArmed = false
+                    ballHeavyPressCancelled = false
                     ballDoubleTapArmed = false
+                    setBallIconRes(R.drawable.ic_lu_touchpad)
+                    setBallRingHighlight(BALL_RING_ALPHA_REST)
                     flushCancelledTapsIfIdle()
                     flushPendingBoundsRebuild()
                     return true
@@ -3736,10 +4080,16 @@ class TouchpadService : AccessibilityService() {
 
                 if (isDraggingBall) {
                     isDraggingBall = false
+                    ballHeavyPressArmed = false
+                    ballHeavyPressCancelled = false
                     isWaitingForBallDoubleTap = false
                     ballDoubleTapArmed = false
+                    ballLongSwipeScaleBoost = 1f
+                    ballSwipePopAnimating = false
                     ballDragLastTimeNs = 0L
                     ballDragHoverSettled = true
+                    setBallIconRes(R.drawable.ic_lu_touchpad)
+                    setBallRingHighlight(BALL_RING_ALPHA_REST)
                     ballBgView?.animate()?.cancel()
                     ballIconView?.animate()?.cancel()
                     ballBgView?.animate()
@@ -3759,31 +4109,59 @@ class TouchpadService : AccessibilityService() {
                     keepBallInBounds()
                 } else if (ballLongPressTriggered) {
                     ballLongPressTriggered = false
+                    ballHeavyPressArmed = false
+                    ballHeavyPressCancelled = false
                     isWaitingForBallDoubleTap = false
                     ballDoubleTapArmed = false
                     snapBallBackToAnchor()
+                } else if (ballHeavyPressCancelled) {
+                    ballHeavyPressCancelled = false
+                    ballHeavyPressArmed = false
+                    main.removeCallbacks(ballSingleTapRunnable)
+                    isWaitingForBallDoubleTap = false
+                    ballDoubleTapArmed = false
+                    snapBallBackToAnchor()
+                } else if (ballHeavyPressArmed) {
+                    ballHeavyPressArmed = false
+                    main.removeCallbacks(ballSingleTapRunnable)
+                    isWaitingForBallDoubleTap = false
+                    ballDoubleTapArmed = false
+                    val act = cachedBallActionHeavyPress
+                    snapBallBackToAnchor()
+                    if (act != PadAction.NONE) {
+                        if (act != PadAction.DRAG_LOCK) hapticRelease(miniBallView)
+                        performAction(act, withHaptic = false)
+                    }
                 } else if (ballSwipeTracker.isCancelledByReturn) {
                     // 用户拖回中心打断手势：不触发滑动动作，也不触发点击，平滑复位
                     main.removeCallbacks(ballSingleTapRunnable)
                     isWaitingForBallDoubleTap = false
                     ballDoubleTapArmed = false
+                    ballSwipeTracker.reset()
                     snapBallBackToAnchor()
+                } else if (ballSwipeTracker.stage == BallSwipeStage.LONG) {
+                    main.removeCallbacks(ballSingleTapRunnable)
+                    isWaitingForBallDoubleTap = false
+                    ballDoubleTapArmed = false
+                    val dir = ballSwipeTracker.activeDirection ?: resolveSwipeDirection(dx, dy)
+                    val longAct = resolveCachedBallLongSwipeAction(dir)
+                    ballSwipeTracker.reset()
+                    snapBallBackToAnchor()
+                    if (longAct != PadAction.NONE) {
+                        if (longAct != PadAction.DRAG_LOCK) hapticRelease(miniBallView)
+                        performAction(longAct, withHaptic = false)
+                    }
                 } else if (ballSwipeTracker.hasArmedSwipe || dist >= swipeThreshold) {
                     main.removeCallbacks(ballSingleTapRunnable)
                     isWaitingForBallDoubleTap = false
                     ballDoubleTapArmed = false
 
                     val dir = resolveSwipeDirection(dx, dy)
-                    val act = resolveBallSwipeAction(
-                        direction = dir,
-                        upAction = prefs.ballActionSwipeUp,
-                        downAction = prefs.ballActionSwipeDown,
-                        leftAction = prefs.ballActionSwipeLeft,
-                        rightAction = prefs.ballActionSwipeRight,
-                    )
+                    val act = resolveCachedBallShortSwipeAction(dir)
+                    ballSwipeTracker.reset()
                     snapBallBackToAnchor()
                     if (act != PadAction.NONE) {
-                        if (act != PadAction.DRAG_LOCK) haptic()
+                        if (act != PadAction.DRAG_LOCK) haptic(miniBallView)
                         performAction(act, withHaptic = false)
                     }
                 } else if (
@@ -3800,25 +4178,25 @@ class TouchpadService : AccessibilityService() {
                     main.removeCallbacks(ballSingleTapRunnable)
                     isWaitingForBallDoubleTap = false
                     snapBallBackToAnchor()
-                    val doubleAction = prefs.ballActionDoubleTap
+                    val doubleAction = cachedBallActionDoubleTap
                     if (doubleAction != PadAction.NONE) {
-                        if (doubleAction != PadAction.DRAG_LOCK) haptic()
+                        if (doubleAction != PadAction.DRAG_LOCK) haptic(miniBallView)
                         performAction(doubleAction, withHaptic = false)
                     }
                 } else if (!ballMoved) {
                     ballDoubleTapArmed = false
                     snapBallBackToAnchor()
-                    val doubleAction = prefs.ballActionDoubleTap
+                    val doubleAction = cachedBallActionDoubleTap
                     if (doubleAction == PadAction.NONE) {
                         // 未开启双击功能：单击完全零延迟，立即震动并触发动作
-                        val act = prefs.ballActionSingleTap
+                        val act = cachedBallActionSingleTap
                         if (act != PadAction.NONE) {
-                            if (act != PadAction.DRAG_LOCK) haptic()
+                            if (act != PadAction.DRAG_LOCK) haptic(miniBallView)
                             performAction(act, withHaptic = false)
                         }
                     } else {
                         // 第一次点击抬起：立即震动反馈（0ms 消除感知延迟），启动双击等待窗口
-                        haptic()
+                        haptic(miniBallView)
                         lastBallTapTime = SystemClock.uptimeMillis()
                         isWaitingForBallDoubleTap = true
                         main.removeCallbacks(ballSingleTapRunnable)
@@ -3945,7 +4323,9 @@ class TouchpadService : AccessibilityService() {
             // 切入穿透态瞬间主动取消当前活跃的按钮/触控板/悬浮球长按计时，防止被穿透吞掉抬手事件后延迟误弹 ActionPicker 或误触发长按
             activeButtonCancelCallback?.invoke()
             main.removeCallbacks(longPressRunnable)
+            main.removeCallbacks(ballHeavyPressRunnable)
             main.removeCallbacks(ballLongPressRunnable)
+            main.removeCallbacks(ballLongSwipeHoldRunnable)
         }
         // 先同步拦截标记：即使此刻没有面板窗口（收起且隐藏悬浮球 / 横屏隐藏），恢复时也要清掉，
         // 否则之后重建出来的面板会一直处于「穿透中」而忽略所有触摸。
@@ -4957,8 +5337,8 @@ class TouchpadService : AccessibilityService() {
         performHapticConstant(android.view.HapticFeedbackConstants.VIRTUAL_KEY, view)
     }
 
-    private fun hapticEdgeTick() {
-        performHapticConstant(android.view.HapticFeedbackConstants.CLOCK_TICK, padArea ?: panel)
+    private fun hapticEdgeTick(view: View? = null) {
+        performHapticConstant(android.view.HapticFeedbackConstants.CLOCK_TICK, view ?: padArea ?: panel)
     }
 
     private fun hapticLatch(view: View? = null) {

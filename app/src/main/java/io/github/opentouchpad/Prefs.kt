@@ -369,6 +369,18 @@ class Prefs(ctx: Context) {
         get() = PadAction.fromId(sp.getString("ballActionDoubleTap", null)) ?: PadAction.MINIMIZE
         set(v) = sp.edit().putString("ballActionDoubleTap", v.id).apply()
 
+    var ballActionHeavyPress: PadAction
+        get() = PadAction.fromId(sp.getString("ballActionHeavyPress", null)) ?: PadAction.NONE
+        set(v) = sp.edit().putString("ballActionHeavyPress", v.id).apply()
+
+    /** 悬浮球重按（一阶按压）识别时长，单位 ms。默认 260ms（150..700ms）。 */
+    var ballHeavyPressMs: Int
+        get() = sp.getInt("ballHeavyPressMs", BALL_HEAVY_PRESS_DEFAULT_MS)
+            .coerceIn(BALL_HEAVY_PRESS_MIN_MS.toInt(), BALL_HEAVY_PRESS_MAX_MS.toInt())
+        set(v) = sp.edit()
+            .putInt("ballHeavyPressMs", v.coerceIn(BALL_HEAVY_PRESS_MIN_MS.toInt(), BALL_HEAVY_PRESS_MAX_MS.toInt()))
+            .apply()
+
     var ballActionLongPress: PadAction
         get() = PadAction.fromId(sp.getString("ballActionLongPress", null)) ?: PadAction.MOVE_BALL
         set(v) = sp.edit().putString("ballActionLongPress", v.id).apply()
@@ -389,20 +401,68 @@ class Prefs(ctx: Context) {
         get() = PadAction.fromId(sp.getString("ballActionSwipeRight", null)) ?: PadAction.RECENTS
         set(v) = sp.edit().putString("ballActionSwipeRight", v.id).apply()
 
-    /** 悬浮球长按识别时长（移动悬浮球或触发长按手势），单位 ms。默认 450ms。 */
+    var ballActionLongSwipeUp: PadAction
+        get() = PadAction.fromId(sp.getString("ballActionLongSwipeUp", null)) ?: PadAction.NONE
+        set(v) = sp.edit().putString("ballActionLongSwipeUp", v.id).apply()
+
+    var ballActionLongSwipeDown: PadAction
+        get() = PadAction.fromId(sp.getString("ballActionLongSwipeDown", null)) ?: PadAction.NONE
+        set(v) = sp.edit().putString("ballActionLongSwipeDown", v.id).apply()
+
+    var ballActionLongSwipeLeft: PadAction
+        get() = PadAction.fromId(sp.getString("ballActionLongSwipeLeft", null)) ?: PadAction.NONE
+        set(v) = sp.edit().putString("ballActionLongSwipeLeft", v.id).apply()
+
+    var ballActionLongSwipeRight: PadAction
+        get() = PadAction.fromId(sp.getString("ballActionLongSwipeRight", null)) ?: PadAction.NONE
+        set(v) = sp.edit().putString("ballActionLongSwipeRight", v.id).apply()
+
+    var ballLongSwipeMode: BallLongSwipeMode
+        get() = BallLongSwipeMode.fromId(sp.getString("ballLongSwipeMode", null))
+        set(v) = sp.edit().putString("ballLongSwipeMode", v.id).apply()
+
+    /** 悬浮球长滑悬停升级时长，单位 ms。默认 340ms（200..800ms）。 */
+    var ballLongSwipeHoldMs: Int
+        get() = sp.getInt("ballLongSwipeHoldMs", BALL_LONG_SWIPE_HOLD_DEFAULT_MS)
+            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeHoldMs", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
+            .apply()
+
+    /** 悬浮球长滑距离阈值，单位 dp。默认 92dp（56..160dp）。 */
+    var ballLongSwipeDistanceDp: Int
+        get() = sp.getInt("ballLongSwipeDistanceDp", BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP)
+            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
+        set(v) = sp.edit()
+            .putInt("ballLongSwipeDistanceDp", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
+            .apply()
+
+    /** 悬浮球长重按（二阶长按 / 移动悬浮球）识别时长，单位 ms。默认 450ms（200..1500ms）。 */
     var ballLongPressMs: Int
-        get() = sp.getInt("ballLongPressMs", 450)
-        set(v) = sp.edit().putInt("ballLongPressMs", v).apply()
+        get() = sp.getInt("ballLongPressMs", BALL_LONG_PRESS_DEFAULT_MS)
+            .coerceIn(BALL_LONG_PRESS_MIN_MS, BALL_LONG_PRESS_MAX_MS)
+        set(v) = sp.edit()
+            .putInt("ballLongPressMs", v.coerceIn(BALL_LONG_PRESS_MIN_MS, BALL_LONG_PRESS_MAX_MS))
+            .apply()
 
     fun resetBallActions() {
         sp.edit()
             .remove("ballActionSingleTap")
             .remove("ballActionDoubleTap")
+            .remove("ballActionHeavyPress")
+            .remove("ballHeavyPressMs")
             .remove("ballActionLongPress")
             .remove("ballActionSwipeUp")
             .remove("ballActionSwipeDown")
             .remove("ballActionSwipeLeft")
             .remove("ballActionSwipeRight")
+            .remove("ballActionLongSwipeUp")
+            .remove("ballActionLongSwipeDown")
+            .remove("ballActionLongSwipeLeft")
+            .remove("ballActionLongSwipeRight")
+            .remove("ballLongSwipeMode")
+            .remove("ballLongSwipeHoldMs")
+            .remove("ballLongSwipeDistanceDp")
             .remove("ballLongPressMs")
             .apply()
     }
