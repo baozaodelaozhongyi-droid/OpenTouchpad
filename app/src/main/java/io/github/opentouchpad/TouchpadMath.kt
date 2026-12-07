@@ -4917,10 +4917,26 @@ enum class BallRadialInteractionMode(val id: String) {
 internal const val BALL_RADIAL_SLOT_MIN = 3
 internal const val BALL_RADIAL_SLOT_MAX = 8
 internal const val BALL_RADIAL_SLOT_DEFAULT_COUNT = 6
-internal const val BALL_RADIAL_RADIUS_MIN_DP = 72
+internal const val BALL_RADIAL_RADIUS_MIN_DP = 52
 internal const val BALL_RADIAL_RADIUS_MAX_DP = 140
 internal const val BALL_RADIAL_RADIUS_DEFAULT_DP = 96
 internal const val BALL_RADIAL_BUTTON_SIZE_DP = 46
+internal const val BALL_RADIAL_BUTTON_MIN_DP = 38
+
+/** 当用户调小展开半径（< 76dp）时平滑收紧卫星按钮直径（46dp -> 38dp），保证 6–8 槽位在小半径下仍紧凑且零重叠。 */
+internal fun resolveBallRadialButtonSizeDp(radiusDp: Int): Int {
+    if (radiusDp >= 76) return BALL_RADIAL_BUTTON_SIZE_DP
+    val t = ((radiusDp - BALL_RADIAL_RADIUS_MIN_DP).toFloat() / (76 - BALL_RADIAL_RADIUS_MIN_DP)).coerceIn(0f, 1f)
+    return kotlin.math.round(BALL_RADIAL_BUTTON_MIN_DP + (BALL_RADIAL_BUTTON_SIZE_DP - BALL_RADIAL_BUTTON_MIN_DP) * t).toInt()
+}
+
+/** 按展开半径自适应按钮最小间距（4dp..8dp），小半径更紧凑、大半径更舒展。 */
+internal fun resolveBallRadialMinGapDp(radiusDp: Int): Int {
+    if (radiusDp >= 84) return 8
+    if (radiusDp <= 56) return 4
+    val t = ((radiusDp - 56).toFloat() / (84 - 56)).coerceIn(0f, 1f)
+    return kotlin.math.round(4f + 4f * t).toInt()
+}
 
 internal val BALL_RADIAL_DEFAULT_SLOTS: List<PadAction> = listOf(
     PadAction.FLASHLIGHT,

@@ -5312,5 +5312,47 @@ class TouchpadMathTest {
         )
         assertEquals(topBounds.top + topBounds.height + 24, pillBelow.y)
     }
+
+    @Test
+    fun ballRadialCompactRadiusScalesButtonsSmoothlyWithoutOverlap() {
+        assertEquals(52, BALL_RADIAL_RADIUS_MIN_DP)
+        assertEquals(38, resolveBallRadialButtonSizeDp(52))
+        assertEquals(42, resolveBallRadialButtonSizeDp(64))
+        assertEquals(46, resolveBallRadialButtonSizeDp(76))
+        assertEquals(46, resolveBallRadialButtonSizeDp(120))
+        assertEquals(4, resolveBallRadialMinGapDp(52))
+        assertEquals(8, resolveBallRadialMinGapDp(96))
+
+        // At minimum radius (52dp @ 3x = 156px), 8 items stay tight (~165px) with zero overlap
+        val btnPx = resolveBallRadialButtonSizeDp(52) * 3f
+        val gapPx = resolveBallRadialMinGapDp(52) * 3f
+        val layout8 = computeRadialMenuLayout(
+            originX = 540f,
+            originY = 1200f,
+            itemCount = 8,
+            radiusPx = 52 * 3f,
+            buttonSizePx = btnPx,
+            minGapPx = gapPx,
+            screenW = 1080,
+            screenH = 2400,
+            edgeMarginPx = 42f,
+            topSafeMarginPx = 126f,
+            bottomSafeMarginPx = 126f,
+        )
+        assertTrue(layout8.isFullCircle)
+        assertEquals(8, layout8.items.size)
+        for (item in layout8.items) {
+            val r = kotlin.math.hypot(item.centerX - 540f, item.centerY - 1200f)
+            assertTrue("8-item compact radius should stay <= 170px (~57dp), got $r", r <= 170f)
+        }
+        for (i in layout8.items.indices) {
+            for (j in i + 1 until layout8.items.size) {
+                val a = layout8.items[i]
+                val b = layout8.items[j]
+                val d = kotlin.math.hypot(a.centerX - b.centerX, a.centerY - b.centerY)
+                assertTrue("No overlap at compact 52dp radius: d=$d vs min=${btnPx + gapPx}", d >= btnPx + gapPx - 1f)
+            }
+        }
+    }
 }
 

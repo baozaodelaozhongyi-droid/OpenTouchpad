@@ -722,7 +722,7 @@ class Prefs(ctx: Context) {
         get() = BallRadialInteractionMode.fromId(sp.getString("ballRadialInteractionMode", null))
         set(v) = sp.edit().putString("ballRadialInteractionMode", v.id).apply()
 
-    /** 环形快捷工具栏展开半径（72..140dp），默认 96dp。 */
+    /** 环形快捷工具栏展开半径（52..140dp），默认 96dp。 */
     var ballRadialRadiusDp: Int
         get() = sp.getInt("ballRadialRadiusDp", BALL_RADIAL_RADIUS_DEFAULT_DP)
             .coerceIn(BALL_RADIAL_RADIUS_MIN_DP, BALL_RADIAL_RADIUS_MAX_DP)

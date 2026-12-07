@@ -943,11 +943,7 @@ class TouchpadService : AccessibilityService() {
 
     private var radialMenuOverlay: FrameLayout? = null
     private var radialMenuOverlayParams: WindowManager.LayoutParams? = null
-    private var radialMenuExpandedInBall = false
-    private var radialHubTouchActive = false
-    private var radialHubDownX = 0f
-    private var radialHubDownY = 0f
-    private var radialHubDragged = false
+    private var radialMenuBoundToBall = false
     private var radialMenuWindowBounds: RadialMenuWindowBounds? = null
     private var radialMenuOpenedAtMs: Long = 0L
     private var radialMenuPassThroughActive = false
@@ -2280,7 +2276,7 @@ class TouchpadService : AccessibilityService() {
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
     fun updateBallAppearance() {
         if (!this::prefs.isInitialized) return
-        if (radialMenuExpandedInBall) {
+        if (radialMenuOverlay != null) {
             dismissRadialQuickTools(immediate = true)
         }
         val dot = miniBallView ?: return
@@ -3184,27 +3180,22 @@ class TouchpadService : AccessibilityService() {
             alpha = ballRestingAlpha()
             isClickable = true
             setOnTouchListener { v, e ->
-                if (!radialMenuExpandedInBall) {
-                    when (e.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            if (!isPassThroughActive) {
-                                v.isPressed = true
-                                bg.isPressed = true
-                            }
-                        }
-                        MotionEvent.ACTION_UP -> {
-                            v.isPressed = false
-                            bg.isPressed = false
-                            if (!isPassThroughActive) v.performClick()
-                        }
-                        MotionEvent.ACTION_CANCEL -> {
-                            v.isPressed = false
-                            bg.isPressed = false
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        if (!isPassThroughActive) {
+                            v.isPressed = true
+                            bg.isPressed = true
                         }
                     }
-                } else if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    v.isPressed = false
-                    bg.isPressed = false
+                    MotionEvent.ACTION_UP -> {
+                        v.isPressed = false
+                        bg.isPressed = false
+                        if (!isPassThroughActive) v.performClick()
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        bg.isPressed = false
+                    }
                 }
                 handleBallTouch(v, e)
             }
@@ -4408,10 +4399,6 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun snapBallBackToAnchor(onComplete: (() -> Unit)? = null) {
-        if (radialMenuExpandedInBall) {
-            onComplete?.invoke()
-            return
-        }
         ballSnapAnimator?.cancel()
         val lp = panelParams ?: return
         val startX = lp.x
@@ -4419,7 +4406,9 @@ class TouchpadService : AccessibilityService() {
         val targetX = ballAnchorX
         val targetY = ballAnchorY
 
-        resetBallDeformation(animated = true, duration = 220L)
+        if (!radialMenuBoundToBall) {
+            resetBallDeformation(animated = true, duration = 220L)
+        }
 
         if (startX == targetX && startY == targetY) {
             onComplete?.invoke()
@@ -4591,9 +4580,6 @@ class TouchpadService : AccessibilityService() {
                 }
             }
             return false
-        }
-        if (radialMenuExpandedInBall && !radialMenuDragSession) {
-            return handleExpandedBallRadialTouch(v, e)
         }
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             syncScreenBoundsIfChanged(rebuildNow = false)
@@ -4986,7 +4972,7 @@ class TouchpadService : AccessibilityService() {
                     ballDoubleTapArmed = false
                     ballLongSwipeScaleBoost = 1f
                     ballSwipePopAnimating = false
-                    if (!radialMenuExpandedInBall) {
+                    if (!radialMenuBoundToBall) {
                         resetBallDeformation(animated = true, duration = 180L)
                         setBallRingHighlight(BALL_RING_ALPHA_REST)
                         setBallIconRes(R.drawable.ic_lu_touchpad)
@@ -5215,7 +5201,6 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun keepBallInBounds() {
-        if (radialMenuExpandedInBall) return
         val lp = panelParams ?: return
         if (miniBallView == null) return
         val size = currentBallFrameSizePx()
@@ -6553,9 +6538,7 @@ class TouchpadService : AccessibilityService() {
     private fun clearRadialMenuRefs() {
         radialMenuOverlay = null
         radialMenuOverlayParams = null
-        radialMenuExpandedInBall = false
-        radialHubTouchActive = false
-        radialHubDragged = false
+        radialMenuBoundToBall = false
         radialMenuWindowBounds = null
         radialMenuOpenedAtMs = 0L
         radialMenuPassThroughActive = false
@@ -6582,149 +6565,47 @@ class TouchpadService : AccessibilityService() {
         radialMenuDismissing = false
     }
 
-    private fun finishNativeBallRadialCollapse(nativeDot: FrameLayout, containers: List<View>) {
-        containers.forEach { child ->
-            child.animate().cancel()
-            runCatching { nativeDot.removeView(child) }
-        }
-        val ballSize = currentBallFrameSizePx()
-        ballHubContainer?.let { hub ->
-            hub.animate().cancel()
-            hub.translationX = 0f
-            hub.translationY = 0f
-            val hubLp = (hub.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(ballSize, ballSize, Gravity.TOP or Gravity.START)
-            hubLp.width = ballSize
-            hubLp.height = ballSize
-            hubLp.leftMargin = 0
-            hubLp.topMargin = 0
-            hub.layoutParams = hubLp
-        }
-        nativeDot.animate().cancel()
-        nativeDot.alpha = ballRestingAlpha()
-        nativeDot.isClickable = true
-        resetBallDeformation(animated = false)
-        panelParams?.let { lp ->
-            lp.x = clampCoordToScreen(ballAnchorX, ballSize, screenW)
-            lp.y = clampCoordToScreen(ballAnchorY, ballSize, screenH)
-            lp.width = ballSize
-            lp.height = ballSize
-            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
-            if (!isPassThroughActive) {
-                lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+    private fun restoreNativeBallFromRadial(animated: Boolean) {
+        val dot = miniBallView ?: return
+        if (animated && ValueAnimator.areAnimatorsEnabled()) {
+            setBallRingHighlight(BALL_RING_ALPHA_REST)
+            ballHubContainer?.let { hub ->
+                hub.animate().cancel()
+                hub.animate().translationX(0f).translationY(0f).setDuration(120L).start()
             }
-            ballAnchorX = lp.x
-            ballAnchorY = lp.y
-            pendingPanelLayout = false
-            runCatching { wm.updateViewLayout(nativeDot, lp) }
-        }
-    }
-
-    private fun handleExpandedBallRadialTouch(v: View, e: MotionEvent): Boolean {
-        val bounds = radialMenuWindowBounds ?: return false
-        val layout = radialMenuLayout ?: return false
-        when (e.actionMasked) {
-            MotionEvent.ACTION_OUTSIDE -> {
-                if (!radialMenuPassThroughActive &&
-                    SystemClock.uptimeMillis() - radialMenuOpenedAtMs >= 160L
-                ) {
-                    dismissRadialQuickTools(immediate = false)
-                }
-                return true
+            ballBgView?.let { bg ->
+                bg.isPressed = false
+                bg.animate().cancel()
+                bg.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(120L).start()
             }
-            MotionEvent.ACTION_DOWN -> {
-                val ballSize = currentBallFrameSizePx()
-                val ballLocalCenterX = layout.originX - bounds.left
-                val ballLocalCenterY = layout.originY - bounds.top
-                val hitBallCenter = kotlin.math.hypot(e.x - ballLocalCenterX, e.y - ballLocalCenterY) <= ballSize * 0.56f
-                if (!hitBallCenter) {
-                    radialHubTouchActive = false
-                    radialHubDragged = false
-                    dismissRadialQuickTools(immediate = false)
-                    return true
-                }
-                radialHubTouchActive = true
-                radialHubDownX = e.rawX
-                radialHubDownY = e.rawY
-                radialHubDragged = false
-                radialMenuDragEnteredItem = false
-                radialMenuHoveredIndex = -1
-                ballBgView?.isPressed = true
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    ballBgView?.animate()?.cancel()
-                    ballBgView?.animate()?.scaleX(0.94f)?.scaleY(0.94f)?.setDuration(80L)?.start()
-                }
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (!radialHubTouchActive) return true
-                if (cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY) {
-                    val d = kotlin.math.hypot(e.rawX - radialHubDownX, e.rawY - radialHubDownY)
-                    val slop = resolveBallTapSlopPx(cachedScaledTouchSlopPx, dp(10).toFloat())
-                    if (!radialHubDragged && d > slop) {
-                        radialHubDragged = true
-                        setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
-                        updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
+            ballIconView?.let { iv ->
+                iv.animate().cancel()
+                iv.animate()
+                    .rotation(0f)
+                    .translationX(0f)
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(115L)
+                    .withEndAction {
+                        if (!radialMenuBoundToBall) {
+                            setBallIconRes(R.drawable.ic_lu_touchpad)
+                        }
                     }
-                    if (radialHubDragged) {
-                        updateRadialDragHover(e.rawX, e.rawY)
-                    }
-                }
-                return true
+                    .start()
             }
-            MotionEvent.ACTION_UP -> {
-                if (!radialHubTouchActive) return true
-                radialHubTouchActive = false
-                ballBgView?.isPressed = false
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    ballBgView?.animate()?.cancel()
-                    ballBgView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(100L)?.start()
-                    ballHubContainer?.animate()?.cancel()
-                    ballHubContainer?.animate()?.translationX(0f)?.translationY(0f)?.setDuration(120L)?.start()
-                } else {
-                    ballBgView?.scaleX = 1f
-                    ballBgView?.scaleY = 1f
-                    ballHubContainer?.translationX = 0f
-                    ballHubContainer?.translationY = 0f
-                }
-                if (radialHubDragged) {
-                    val idx = radialMenuHoveredIndex
-                    radialHubDragged = false
-                    if (idx in radialMenuActions.indices) {
-                        executeRadialMenuAction(
-                            action = radialMenuActions[idx],
-                            sourceView = radialMenuButtonViews.getOrNull(idx),
-                            fromDragRelease = true,
-                        )
-                    } else {
-                        ballHapticCancel()
-                        dismissRadialQuickTools(immediate = false)
-                    }
-                } else {
-                    haptic(v)
-                    dismissRadialQuickTools(immediate = false)
-                }
-                return true
+            dot.animate().cancel()
+            dot.animate().alpha(ballRestingAlpha()).setDuration(130L).start()
+        } else {
+            ballHubContainer?.let { hub ->
+                hub.animate().cancel()
+                hub.translationX = 0f
+                hub.translationY = 0f
             }
-            MotionEvent.ACTION_CANCEL -> {
-                radialHubTouchActive = false
-                ballBgView?.isPressed = false
-                if (radialHubDragged) {
-                    if (radialMenuHoveredIndex >= 0) {
-                        setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
-                        radialMenuHoveredIndex = -1
-                    }
-                    radialHubDragged = false
-                    setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
-                    removeRadialTitlePillWindow(immediate = false)
-                }
-                ballBgView?.scaleX = 1f
-                ballBgView?.scaleY = 1f
-                ballHubContainer?.translationX = 0f
-                ballHubContainer?.translationY = 0f
-                return true
-            }
-            else -> return false
+            ballBgView?.isPressed = false
+            dot.animate().cancel()
+            dot.alpha = ballRestingAlpha()
+            resetBallDeformation(animated = false)
         }
     }
 
@@ -6762,8 +6643,6 @@ class TouchpadService : AccessibilityService() {
         radialMenuDragSession = false
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
-        radialHubTouchActive = false
-        radialHubDragged = false
         radialMenuPassThroughActive = false
         pendingRadialPageTurnAction = null
         main.removeCallbacks(radialPageTurnDispatchRunnable)
@@ -6771,9 +6650,13 @@ class TouchpadService : AccessibilityService() {
 
         val overlay = radialMenuOverlay ?: run {
             removeRadialTitlePillWindow(immediate = true)
+            if (radialMenuBoundToBall) {
+                radialMenuBoundToBall = false
+                restoreNativeBallFromRadial(animated = false)
+            }
             return
         }
-        val inBall = radialMenuExpandedInBall
+        val boundToBall = radialMenuBoundToBall
         val layout = radialMenuLayout
         val containers = radialMenuItemContainers
         val hub = radialMenuHubView
@@ -6785,72 +6668,55 @@ class TouchpadService : AccessibilityService() {
             hub?.animate()?.cancel()
             removeRadialTitlePillWindow(immediate = true)
             clearRadialMenuRefs()
-            if (inBall) {
-                finishNativeBallRadialCollapse(overlay, containers)
-            } else {
-                runCatching { wm.removeViewImmediate(overlay) }.onFailure { runCatching { wm.removeView(overlay) } }
+            if (boundToBall) {
+                restoreNativeBallFromRadial(animated = false)
             }
+            runCatching { wm.removeViewImmediate(overlay) }.onFailure { runCatching { wm.removeView(overlay) } }
             return
         }
 
         if (radialMenuDismissing) return
         radialMenuDismissing = true
+        radialMenuBoundToBall = false
         val gen = ++radialMenuGeneration
+        overlay.isClickable = false
+        setRadialMenuOverlayTouchable(false)
         removeRadialTitlePillWindow(immediate = false)
 
+        if (boundToBall) {
+            restoreNativeBallFromRadial(animated = true)
+        } else {
+            hub?.animate()?.cancel()
+            hub?.animate()?.scaleX(0.65f)?.scaleY(0.65f)?.alpha(0f)?.setDuration(110L)?.start()
+        }
+
+        val retractFactor = if (boundToBall) 0.56f else 1f
         if (layout != null) {
             containers.forEachIndexed { idx, container ->
                 val item = layout.items.getOrNull(idx) ?: return@forEachIndexed
                 container.animate().cancel()
                 container.animate()
-                    .translationX(layout.originX - item.centerX)
-                    .translationY(layout.originY - item.centerY)
-                    .scaleX(0.35f)
-                    .scaleY(0.35f)
+                    .translationX((layout.originX - item.centerX) * retractFactor)
+                    .translationY((layout.originY - item.centerY) * retractFactor)
+                    .scaleX(0.42f)
+                    .scaleY(0.42f)
                     .alpha(0f)
                     .setDuration(115L)
                     .start()
             }
         }
 
-        if (inBall) {
-            setBallRingHighlight(BALL_RING_ALPHA_REST)
-            ballHubContainer?.animate()?.cancel()
-            ballHubContainer?.animate()?.translationX(0f)?.translationY(0f)?.setDuration(115L)?.start()
-            ballBgView?.animate()?.cancel()
-            ballBgView?.animate()?.rotation(0f)?.scaleX(1f)?.scaleY(1f)?.setDuration(120L)?.start()
-            ballIconView?.animate()?.cancel()
-            ballIconView?.animate()?.rotation(0f)?.scaleX(1f)?.scaleY(1f)?.setDuration(115L)?.start()
-
-            overlay.animate().cancel()
-            overlay.animate()
-                .alpha(ballRestingAlpha())
-                .setDuration(125L)
-                .withEndAction {
-                    if (radialMenuOverlay === overlay && radialMenuGeneration == gen) {
-                        clearRadialMenuRefs()
-                        finishNativeBallRadialCollapse(overlay, containers)
-                    }
+        overlay.animate().cancel()
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(120L)
+            .withEndAction {
+                if (radialMenuOverlay === overlay && radialMenuGeneration == gen) {
+                    clearRadialMenuRefs()
+                    runCatching { wm.removeView(overlay) }
                 }
-                .start()
-        } else {
-            overlay.isClickable = false
-            setRadialMenuOverlayTouchable(false)
-            hub?.animate()?.cancel()
-            hub?.animate()?.scaleX(0.65f)?.scaleY(0.65f)?.alpha(0f)?.setDuration(110L)?.start()
-
-            overlay.animate().cancel()
-            overlay.animate()
-                .alpha(0f)
-                .setDuration(115L)
-                .withEndAction {
-                    if (radialMenuOverlay === overlay && radialMenuGeneration == gen) {
-                        clearRadialMenuRefs()
-                        runCatching { wm.removeView(overlay) }
-                    }
-                }
-                .start()
-        }
+            }
+            .start()
     }
 
     private fun transitionRadialMenuToTapMode() {
@@ -6858,7 +6724,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuDragEnteredItem = false
         setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
         radialMenuHoveredIndex = -1
-        if (radialMenuExpandedInBall) {
+        if (radialMenuBoundToBall) {
             setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
             ballHubContainer?.animate()?.cancel()
             ballHubContainer?.animate()?.translationX(0f)?.translationY(0f)?.setDuration(120L)?.start()
@@ -6975,22 +6841,23 @@ class TouchpadService : AccessibilityService() {
         val localX = rawX - offsetX
         val localY = rawY - offsetY
         val ballSize = currentBallFrameSizePx()
-        if (radialMenuExpandedInBall) {
+        if (radialMenuBoundToBall) {
             val dxPull = localX - layout.originX
             val dyPull = localY - layout.originY
-            val maxPull = dp(5).toFloat()
-            computeDampedSwipeOffsetInto(ballOffsetOut, dxPull * 0.14f, dyPull * 0.14f, maxPull)
+            val maxPull = dp(4).toFloat()
+            computeDampedSwipeOffsetInto(ballOffsetOut, dxPull * 0.12f, dyPull * 0.12f, maxPull)
             ballHubContainer?.translationX = ballOffsetOut[0]
             ballHubContainer?.translationY = ballOffsetOut[1]
         }
-        val cancelDeadzonePx = maxOf(dp(24).toFloat(), ballSize * 0.42f)
-        val buttonHitRadiusPx = dp(BALL_RADIAL_BUTTON_SIZE_DP) * 0.72f
+        val btnSizePx = dp(resolveBallRadialButtonSizeDp(cachedBallRadialRadiusDp))
+        val cancelDeadzonePx = maxOf(dp(20).toFloat(), ballSize * 0.40f)
+        val buttonHitRadiusPx = btnSizePx * 0.72f
         val maxItemDist = layout.items.maxOfOrNull {
             kotlin.math.hypot(it.centerX - layout.originX, it.centerY - layout.originY)
         } ?: dp(cachedBallRadialRadiusDp).toFloat()
         val outerCaptureRadiusPx = maxOf(
-            dp(cachedBallRadialRadiusDp) + dp(BALL_RADIAL_BUTTON_SIZE_DP) * 2.2f,
-            maxItemDist + dp(BALL_RADIAL_BUTTON_SIZE_DP) * 1.5f,
+            dp(cachedBallRadialRadiusDp) + btnSizePx * 2.2f,
+            maxItemDist + btnSizePx * 1.5f,
         )
 
         val newIdx = hitTestRadialMenuItem(
@@ -7084,25 +6951,17 @@ class TouchpadService : AccessibilityService() {
             .filter { it != PadAction.NONE && it != PadAction.QUICK_TOOLS }
             .ifEmpty { BALL_RADIAL_DEFAULT_SLOTS.take(BALL_RADIAL_SLOT_DEFAULT_COUNT) }
 
-        val nativeDot = (miniBallView as? FrameLayout)?.takeIf {
-            panel === it && panelParams != null && ballHubContainer != null
+        val boundBallDot = miniBallView?.takeIf {
+            panel === it && panelParams != null
         }
         val ballFrameSize = currentBallFrameSizePx()
         val originX: Float
         val originY: Float
-        var displacedDx = 0f
-        var displacedDy = 0f
-        if (nativeDot != null) {
-            ballSnapAnimator?.cancel()
-            ballSnapAnimator = null
-            pendingPanelLayout = false
-            val curLp = panelParams!!
+        if (boundBallDot != null) {
             val safeAnchorX = clampCoordToScreen(ballAnchorX, ballFrameSize, screenW)
             val safeAnchorY = clampCoordToScreen(ballAnchorY, ballFrameSize, screenH)
             ballAnchorX = safeAnchorX
             ballAnchorY = safeAnchorY
-            displacedDx = (curLp.x - safeAnchorX).toFloat()
-            displacedDy = (curLp.y - safeAnchorY).toFloat()
             originX = safeAnchorX + ballFrameSize * 0.5f
             originY = safeAnchorY + ballFrameSize * 0.5f
         } else {
@@ -7110,14 +6969,17 @@ class TouchpadService : AccessibilityService() {
             originY = screenH * 0.5f
         }
 
-        val btnSizePx = dp(BALL_RADIAL_BUTTON_SIZE_DP)
+        val btnSizeDp = resolveBallRadialButtonSizeDp(cachedBallRadialRadiusDp)
+        val btnSizePx = dp(btnSizeDp)
+        val iconSizePx = (btnSizePx * 0.48f).roundToInt().coerceAtLeast(dp(16))
+        val minGapPx = dp(resolveBallRadialMinGapDp(cachedBallRadialRadiusDp)).toFloat()
         val layout = computeRadialMenuLayout(
             originX = originX,
             originY = originY,
             itemCount = actions.size,
             radiusPx = dp(cachedBallRadialRadiusDp).toFloat(),
             buttonSizePx = btnSizePx.toFloat(),
-            minGapPx = dp(10).toFloat(),
+            minGapPx = minGapPx,
             screenW = screenW,
             screenH = screenH,
             edgeMarginPx = dp(14).toFloat(),
@@ -7145,9 +7007,9 @@ class TouchpadService : AccessibilityService() {
         radialMenuHubBorderActive = hubAccentStroke
         radialMenuAccentColor = theme.accentColor
 
-        val hubSizePx = if (nativeDot != null) ballFrameSize else dp(52)
+        val hubSizePx = if (boundBallDot != null) ballFrameSize else dp(52)
         val showLabels = cachedBallRadialShowLabels
-        val containerW = maxOf(btnSizePx, dp(76))
+        val containerW = if (showLabels) maxOf(btnSizePx, dp(72)) else btnSizePx
         val labelHeightEst = dp(20)
         val labelGapPx = dp(4)
         val bottomLabelFlipMarginPx = dp(10)
@@ -7165,155 +7027,196 @@ class TouchpadService : AccessibilityService() {
             screenH = screenH,
         )
 
-        val host: FrameLayout
-        var standaloneHubView: FrameLayout? = null
+        // 独立紧凑卫星环窗（尺寸与位置创建后固定不变，彻底避免 Android SurfaceFlinger 缩放位移竞态造成的悬浮球乱飞）
+        val host = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
+            isClickable = true
+            isFocusable = false
+            setOnTouchListener { _, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                    if (!radialMenuDragSession &&
+                        !radialMenuPassThroughActive &&
+                        SystemClock.uptimeMillis() - radialMenuOpenedAtMs >= 160L
+                    ) {
+                        dismissRadialQuickTools(immediate = false)
+                    }
+                    return@setOnTouchListener true
+                }
+                false
+            }
+            setOnClickListener {
+                dismissRadialQuickTools(immediate = false)
+            }
+        }
+
+        // 中心交互热区：悬浮球可见时完全透明镂空（直接透出原地变身 × 的真实悬浮球，零重复遮盖）；触控板展开时回退为独立半透明中心环
         var standaloneHubBg: GradientDrawable? = null
-        if (nativeDot != null) {
-            host = nativeDot
-            val hubContainer = ballHubContainer!!
-            val hubLp = (hubContainer.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(ballFrameSize, ballFrameSize, Gravity.TOP or Gravity.START)
-            hubLp.width = ballFrameSize
-            hubLp.height = ballFrameSize
-            hubLp.leftMargin = ballAnchorX - bounds.left
-            hubLp.topMargin = ballAnchorY - bounds.top
-            hubContainer.layoutParams = hubLp
-        } else {
-            host = FrameLayout(this).apply {
-                setBackgroundColor(Color.TRANSPARENT)
-                clipChildren = false
-                clipToPadding = false
-                isClickable = true
-                isFocusable = false
-                setOnTouchListener { _, ev ->
-                    if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                        if (!radialMenuDragSession &&
-                            !radialMenuPassThroughActive &&
-                            SystemClock.uptimeMillis() - radialMenuOpenedAtMs >= 160L
-                        ) {
+        var hubDownX = 0f
+        var hubDownY = 0f
+        var hubDragged = false
+        val hubSlop = resolveBallTapSlopPx(cachedScaledTouchSlopPx, dp(10).toFloat())
+        val hubView = FrameLayout(this).apply {
+            isClickable = true
+            contentDescription = getString(R.string.radial_hub_close_desc)
+            if (boundBallDot == null) {
+                val hubBg = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(hubSurface)
+                    setStroke(
+                        if (dragSession) maxOf(strokePx, dp(2)) else strokePx,
+                        if (dragSession) hubAccentStroke else theme.borderColor,
+                    )
+                }
+                val hubMask = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.WHITE)
+                }
+                val hubIcon = ImageView(this@TouchpadService).apply {
+                    setImageResource(R.drawable.ic_lu_plus)
+                    rotation = 45f
+                    setColorFilter(theme.secondaryTextColor)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                background = RippleDrawable(rippleCsl, hubBg, hubMask)
+                elevation = dp(4).toFloat()
+                addView(hubIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+                standaloneHubBg = hubBg
+            } else {
+                background = null
+                elevation = 0f
+            }
+            setOnTouchListener { v, e ->
+                if (cachedBallRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
+                    if (boundBallDot != null) {
+                        when (e.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                ballBgView?.isPressed = true
+                                if (ValueAnimator.areAnimatorsEnabled()) {
+                                    ballBgView?.animate()?.cancel()
+                                    ballBgView?.animate()?.scaleX(0.94f)?.scaleY(0.94f)?.setDuration(80L)?.start()
+                                }
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                ballBgView?.isPressed = false
+                                ballBgView?.animate()?.cancel()
+                                ballBgView?.scaleX = 1f
+                                ballBgView?.scaleY = 1f
+                            }
+                        }
+                    }
+                    return@setOnTouchListener false
+                }
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        hubDownX = e.rawX
+                        hubDownY = e.rawY
+                        hubDragged = false
+                        radialMenuDragEnteredItem = false
+                        radialMenuHoveredIndex = -1
+                        if (boundBallDot != null) {
+                            ballBgView?.isPressed = true
+                            if (ValueAnimator.areAnimatorsEnabled()) {
+                                ballBgView?.animate()?.cancel()
+                                ballBgView?.animate()?.scaleX(0.94f)?.scaleY(0.94f)?.setDuration(80L)?.start()
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val d = kotlin.math.hypot(e.rawX - hubDownX, e.rawY - hubDownY)
+                        if (!hubDragged && d > hubSlop) {
+                            hubDragged = true
+                            if (boundBallDot != null) {
+                                setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
+                            } else {
+                                standaloneHubBg?.setStroke(maxOf(strokePx, dp(2)), hubAccentStroke)
+                            }
+                            updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
+                        }
+                        if (hubDragged) {
+                            updateRadialDragHover(e.rawX, e.rawY)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (boundBallDot != null) {
+                            ballBgView?.isPressed = false
+                            if (ValueAnimator.areAnimatorsEnabled()) {
+                                ballBgView?.animate()?.cancel()
+                                ballBgView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(100L)?.start()
+                                ballHubContainer?.animate()?.cancel()
+                                ballHubContainer?.animate()?.translationX(0f)?.translationY(0f)?.setDuration(120L)?.start()
+                            } else {
+                                ballBgView?.scaleX = 1f
+                                ballBgView?.scaleY = 1f
+                                ballHubContainer?.translationX = 0f
+                                ballHubContainer?.translationY = 0f
+                            }
+                        }
+                        if (hubDragged) {
+                            val idx = radialMenuHoveredIndex
+                            hubDragged = false
+                            if (idx in radialMenuActions.indices) {
+                                executeRadialMenuAction(
+                                    action = radialMenuActions[idx],
+                                    sourceView = radialMenuButtonViews.getOrNull(idx),
+                                    fromDragRelease = true,
+                                )
+                            } else {
+                                ballHapticCancel()
+                                dismissRadialQuickTools(immediate = false)
+                            }
+                        } else {
+                            haptic(v)
+                            v.performClick()
                             dismissRadialQuickTools(immediate = false)
                         }
-                        return@setOnTouchListener true
+                        true
                     }
-                    false
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (boundBallDot != null) {
+                            ballBgView?.isPressed = false
+                            ballBgView?.scaleX = 1f
+                            ballBgView?.scaleY = 1f
+                            ballHubContainer?.translationX = 0f
+                            ballHubContainer?.translationY = 0f
+                        }
+                        if (hubDragged && radialMenuHoveredIndex >= 0) {
+                            setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
+                            radialMenuHoveredIndex = -1
+                        }
+                        if (hubDragged) {
+                            if (boundBallDot != null) {
+                                setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
+                            } else {
+                                standaloneHubBg?.setStroke(strokePx, theme.borderColor)
+                            }
+                            removeRadialTitlePillWindow(immediate = false)
+                        }
+                        hubDragged = false
+                        true
+                    }
+                    else -> false
                 }
-                setOnClickListener {
+            }
+            setOnClickListener {
+                if (cachedBallRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
+                    haptic(it)
                     dismissRadialQuickTools(immediate = false)
                 }
             }
-
-            // 展开触控板时的独立回退中心环
-            val hubBg = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(hubSurface)
-                setStroke(
-                    if (dragSession) maxOf(strokePx, dp(2)) else strokePx,
-                    if (dragSession) hubAccentStroke else theme.borderColor,
-                )
-            }
-            val hubMask = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-            }
-            val hubIcon = ImageView(this).apply {
-                setImageResource(R.drawable.ic_lu_plus)
-                rotation = 45f
-                setColorFilter(theme.secondaryTextColor)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            var hubDownX = 0f
-            var hubDownY = 0f
-            var hubDragged = false
-            val hubSlop = resolveBallTapSlopPx(cachedScaledTouchSlopPx, dp(10).toFloat())
-            val hubView = FrameLayout(this).apply {
-                background = RippleDrawable(rippleCsl, hubBg, hubMask)
-                elevation = dp(4).toFloat()
-                isClickable = true
-                contentDescription = getString(R.string.radial_hub_close_desc)
-                addView(
-                    hubIcon,
-                    FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER),
-                )
-                setOnTouchListener { v, e ->
-                    if (cachedBallRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
-                        return@setOnTouchListener false
-                    }
-                    when (e.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            hubDownX = e.rawX
-                            hubDownY = e.rawY
-                            hubDragged = false
-                            radialMenuDragEnteredItem = false
-                            radialMenuHoveredIndex = -1
-                            true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            val d = kotlin.math.hypot(e.rawX - hubDownX, e.rawY - hubDownY)
-                            if (!hubDragged && d > hubSlop) {
-                                hubDragged = true
-                                hubBg.setStroke(maxOf(strokePx, dp(2)), hubAccentStroke)
-                                updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
-                            }
-                            if (hubDragged) {
-                                updateRadialDragHover(e.rawX, e.rawY)
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_UP -> {
-                            if (hubDragged) {
-                                val idx = radialMenuHoveredIndex
-                                hubDragged = false
-                                if (idx in radialMenuActions.indices) {
-                                    executeRadialMenuAction(
-                                        action = radialMenuActions[idx],
-                                        sourceView = radialMenuButtonViews.getOrNull(idx),
-                                        fromDragRelease = true,
-                                    )
-                                } else {
-                                    ballHapticCancel()
-                                    dismissRadialQuickTools(immediate = false)
-                                }
-                            } else {
-                                haptic(v)
-                                v.performClick()
-                                dismissRadialQuickTools(immediate = false)
-                            }
-                            true
-                        }
-                        MotionEvent.ACTION_CANCEL -> {
-                            if (hubDragged && radialMenuHoveredIndex >= 0) {
-                                setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
-                                radialMenuHoveredIndex = -1
-                            }
-                            if (hubDragged) {
-                                hubBg.setStroke(strokePx, theme.borderColor)
-                                removeRadialTitlePillWindow(immediate = false)
-                            }
-                            hubDragged = false
-                            true
-                        }
-                        else -> false
-                    }
-                }
-                setOnClickListener {
-                    if (cachedBallRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
-                        haptic(it)
-                        dismissRadialQuickTools(immediate = false)
-                    }
-                }
-            }
-            host.addView(
-                hubView,
-                FrameLayout.LayoutParams(hubSizePx, hubSizePx, Gravity.TOP or Gravity.START).apply {
-                    leftMargin = (layout.originX - hubSizePx * 0.5f).roundToInt() - bounds.left
-                    topMargin = (layout.originY - hubSizePx * 0.5f).roundToInt() - bounds.top
-                },
-            )
-            standaloneHubView = hubView
-            standaloneHubBg = hubBg
         }
+        host.addView(
+            hubView,
+            FrameLayout.LayoutParams(hubSizePx, hubSizePx, Gravity.TOP or Gravity.START).apply {
+                leftMargin = (layout.originX - hubSizePx * 0.5f).roundToInt() - bounds.left
+                topMargin = (layout.originY - hubSizePx * 0.5f).roundToInt() - bounds.top
+            },
+        )
 
-        // Radial Action Items (原生模式下插入 index 0，位于悬浮球本体背后，呈现从球后辐射弹出的原生观感)
+        // Radial Action Items
         val containers = ArrayList<View>(actions.size)
         val btnViews = ArrayList<FrameLayout>(actions.size)
         val iconViews = ArrayList<ImageView>(actions.size)
@@ -7348,7 +7251,7 @@ class TouchpadService : AccessibilityService() {
                 elevation = dp(6).toFloat()
                 isClickable = true
                 contentDescription = getString(action.labelRes)
-                addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+                addView(iv, FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER))
                 setOnClickListener { view ->
                     executeRadialMenuAction(action = action, sourceView = view, fromDragRelease = false)
                 }
@@ -7414,11 +7317,7 @@ class TouchpadService : AccessibilityService() {
                 this.leftMargin = leftMargin
                 this.topMargin = topMargin
             }
-            if (nativeDot != null) {
-                host.addView(itemCol, 0, itemLp)
-            } else {
-                host.addView(itemCol, itemLp)
-            }
+            host.addView(itemCol, itemLp)
 
             containers += itemCol
             btnViews += btn
@@ -7470,54 +7369,32 @@ class TouchpadService : AccessibilityService() {
             applyCutoutMode(this)
         }
 
-        val activeLp: WindowManager.LayoutParams
-        if (nativeDot != null) {
-            val lp = panelParams!!
-            lp.x = bounds.left
-            lp.y = bounds.top
-            lp.width = bounds.width
-            lp.height = bounds.height
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-            val updated = runCatching {
-                wm.updateViewLayout(nativeDot, lp)
-                true
-            }.getOrDefault(false)
-            if (!updated) {
-                finishNativeBallRadialCollapse(nativeDot, containers)
-                return
-            }
-            activeLp = lp
-        } else {
-            val lp = WindowManager.LayoutParams(
-                bounds.width,
-                bounds.height,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = bounds.left
-                y = bounds.top
-                windowAnimations = 0
-                applyCutoutMode(this)
-            }
-            val added = runCatching {
-                wm.addView(host, lp)
-                true
-            }.getOrDefault(false)
-            if (!added) return
-            activeLp = lp
+        val activeLp = WindowManager.LayoutParams(
+            bounds.width,
+            bounds.height,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = bounds.left
+            y = bounds.top
+            windowAnimations = 0
+            applyCutoutMode(this)
         }
+        val added = runCatching {
+            wm.addView(host, activeLp)
+            true
+        }.getOrDefault(false)
+        if (!added) return
 
         radialMenuGeneration++
         radialMenuOverlay = host
         radialMenuOverlayParams = activeLp
-        radialMenuExpandedInBall = nativeDot != null
-        radialHubTouchActive = false
-        radialHubDragged = false
+        radialMenuBoundToBall = boundBallDot != null
         radialMenuWindowBounds = bounds
         radialMenuOpenedAtMs = SystemClock.uptimeMillis()
         radialMenuLayout = layout
@@ -7527,7 +7404,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuIconViews = iconViews
         radialMenuButtonNormalBgs = normalBgs
         radialMenuButtonHoverBgs = hoverBgs
-        radialMenuHubView = if (nativeDot != null) ballHubContainer else standaloneHubView
+        radialMenuHubView = hubView
         radialMenuHubBg = standaloneHubBg
         radialMenuTitlePill = titlePill
         radialMenuTitlePillParams = titlePillLp
@@ -7549,29 +7426,13 @@ class TouchpadService : AccessibilityService() {
             updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
         }
 
-        if (nativeDot != null) {
+        if (boundBallDot != null) {
             setBallRingHighlight(if (dragSession) BALL_RING_ALPHA_STAGE2 else BALL_RING_ALPHA_STAGE1)
             setBallIconRes(R.drawable.ic_lu_plus)
             if (ValueAnimator.areAnimatorsEnabled()) {
-                nativeDot.animate().cancel()
-                nativeDot.animate().alpha(1f).setDuration(130L).start()
+                boundBallDot.animate().cancel()
+                boundBallDot.animate().alpha(1f).setDuration(130L).start()
 
-                ballHubContainer?.let { hub ->
-                    hub.animate().cancel()
-                    if (displacedDx != 0f || displacedDy != 0f) {
-                        hub.translationX = displacedDx
-                        hub.translationY = displacedDy
-                        hub.animate()
-                            .translationX(0f)
-                            .translationY(0f)
-                            .setDuration(160L)
-                            .setInterpolator(OVERSHOOT_125)
-                            .start()
-                    } else {
-                        hub.translationX = 0f
-                        hub.translationY = 0f
-                    }
-                }
                 ballBgView?.let { bg ->
                     bg.animate().cancel()
                     bg.animate()
@@ -7598,9 +7459,7 @@ class TouchpadService : AccessibilityService() {
                         .start()
                 }
             } else {
-                nativeDot.alpha = 1f
-                ballHubContainer?.translationX = 0f
-                ballHubContainer?.translationY = 0f
+                boundBallDot.alpha = 1f
                 ballBgView?.rotation = 0f
                 ballBgView?.scaleX = 1f
                 ballBgView?.scaleY = 1f
@@ -7613,30 +7472,29 @@ class TouchpadService : AccessibilityService() {
         } else if (ValueAnimator.areAnimatorsEnabled()) {
             host.alpha = 0f
             host.animate().alpha(1f).setDuration(120L).start()
-            standaloneHubView?.let { hv ->
-                hv.alpha = 0f
-                hv.scaleX = 0.6f
-                hv.scaleY = 0.6f
-                hv.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).start()
-            }
+            hubView.alpha = 0f
+            hubView.scaleX = 0.6f
+            hubView.scaleY = 0.6f
+            hubView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).start()
         }
 
+        val bloomFactor = if (boundBallDot != null) 0.56f else 1f
         if (ValueAnimator.areAnimatorsEnabled()) {
             containers.forEachIndexed { idx, container ->
                 val item = layout.items[idx]
-                container.translationX = layout.originX - item.centerX
-                container.translationY = layout.originY - item.centerY
+                container.translationX = (layout.originX - item.centerX) * bloomFactor
+                container.translationY = (layout.originY - item.centerY) * bloomFactor
                 container.alpha = 0f
-                container.scaleX = 0.35f
-                container.scaleY = 0.35f
+                container.scaleX = 0.42f
+                container.scaleY = 0.42f
                 container.animate()
                     .translationX(0f)
                     .translationY(0f)
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setStartDelay(14L * idx)
-                    .setDuration(170L)
+                    .setStartDelay(10L * idx)
+                    .setDuration(165L)
                     .setInterpolator(OVERSHOOT_130)
                     .start()
             }
