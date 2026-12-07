@@ -5349,3 +5349,93 @@ internal fun hitTestRadialMenuItem(
     }
     return bestIdx
 }
+
+internal data class RadialMenuWindowBounds(
+    val left: Int,
+    val top: Int,
+    val width: Int,
+    val height: Int,
+)
+
+/**
+ * 计算环形快捷工具栏紧凑局部悬浮窗的屏幕包围盒：
+ * 仅包裹中心环与各环形按钮（含可选微标签及阴影/悬停放大余量），不覆盖全屏、不拦截屏幕其余区域的交互。
+ */
+internal fun computeRadialMenuWindowBounds(
+    layout: RadialMenuLayout,
+    hubSizePx: Int,
+    buttonSizePx: Int,
+    itemContainerWidthPx: Int,
+    showLabels: Boolean,
+    labelHeightPx: Int,
+    labelGapPx: Int,
+    bottomLabelFlipMarginPx: Int,
+    shadowPadPx: Int,
+    screenW: Int,
+    screenH: Int,
+): RadialMenuWindowBounds {
+    val halfHub = hubSizePx * 0.5f
+    var minX = layout.originX - halfHub
+    var maxX = layout.originX + halfHub
+    var minY = layout.originY - halfHub
+    var maxY = layout.originY + halfHub
+
+    val halfContainerW = maxOf(buttonSizePx, itemContainerWidthPx) * 0.5f
+    val halfBtn = buttonSizePx * 0.5f
+    val labelExtra = if (showLabels) (labelGapPx + labelHeightPx).toFloat() else 0f
+
+    for (item in layout.items) {
+        val labelAbove = showLabels && (item.centerY + halfBtn + labelExtra > screenH - bottomLabelFlipMarginPx)
+        val itemLeft = item.centerX - halfContainerW
+        val itemRight = item.centerX + halfContainerW
+        val itemTop = item.centerY - halfBtn - if (labelAbove) labelExtra else 0f
+        val itemBottom = item.centerY + halfBtn + if (labelAbove) 0f else labelExtra
+        if (itemLeft < minX) minX = itemLeft
+        if (itemRight > maxX) maxX = itemRight
+        if (itemTop < minY) minY = itemTop
+        if (itemBottom > maxY) maxY = itemBottom
+    }
+
+    val safeScreenW = screenW.coerceAtLeast(1)
+    val safeScreenH = screenH.coerceAtLeast(1)
+    val left = kotlin.math.floor((minX - shadowPadPx).toDouble()).toInt().coerceIn(0, safeScreenW - 1)
+    val top = kotlin.math.floor((minY - shadowPadPx).toDouble()).toInt().coerceIn(0, safeScreenH - 1)
+    val right = kotlin.math.ceil((maxX + shadowPadPx).toDouble()).toInt().coerceIn(left + 1, safeScreenW)
+    val bottom = kotlin.math.ceil((maxY + shadowPadPx).toDouble()).toInt().coerceIn(top + 1, safeScreenH)
+    return RadialMenuWindowBounds(
+        left = left,
+        top = top,
+        width = right - left,
+        height = bottom - top,
+    )
+}
+
+/**
+ * 计算环形工具栏划选状态提示胶囊的屏幕左上角坐标（独立不可触控浮窗）：
+ * 优先紧贴环形包围盒正上方 [gapPx] 处，空间不足时翻转至包围盒正下方，水平居中于包围盒并钳制在屏幕安全边距内。
+ */
+internal fun computeRadialTitlePillPosition(
+    menuBounds: RadialMenuWindowBounds,
+    pillW: Int,
+    pillH: Int,
+    screenW: Int,
+    screenH: Int,
+    gapPx: Int,
+    edgeMarginPx: Int,
+    topSafeMarginPx: Int,
+): PanelPosition {
+    val maxX = (screenW - pillW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val maxY = (screenH - pillH - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val centerX = menuBounds.left + menuBounds.width / 2
+    val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
+    val aboveY = menuBounds.top - pillH - gapPx
+    val belowY = menuBounds.top + menuBounds.height + gapPx
+    val y = if (aboveY >= topSafeMarginPx) {
+        aboveY.coerceAtMost(maxY)
+    } else if (belowY <= maxY) {
+        belowY.coerceAtLeast(topSafeMarginPx)
+    } else {
+        aboveY.coerceIn(topSafeMarginPx, maxY)
+    }
+    return PanelPosition(x, y)
+}

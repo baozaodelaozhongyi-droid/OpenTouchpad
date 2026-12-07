@@ -5233,5 +5233,84 @@ class TouchpadMathTest {
             ),
         )
     }
+
+    @Test
+    fun computeRadialMenuWindowBoundsStaysCompactAndContainsAllElements() {
+        val screenW = 1080
+        val screenH = 2400
+        val btn = 138
+        val containerW = 228
+        val hub = 156
+        val labelH = 60
+        val labelGap = 12
+        val shadowPad = 42
+
+        // 1. Right-edge semicircle occupies only a small fraction of screen area
+        val rightLayout = computeRadialMenuLayout(
+            originX = 1040f,
+            originY = 1200f,
+            itemCount = 6,
+            radiusPx = 288f,
+            buttonSizePx = btn.toFloat(),
+            minGapPx = 30f,
+            screenW = screenW,
+            screenH = screenH,
+            edgeMarginPx = 42f,
+            topSafeMarginPx = 126f,
+            bottomSafeMarginPx = 126f,
+        )
+        val rightBounds = computeRadialMenuWindowBounds(
+            layout = rightLayout,
+            hubSizePx = hub,
+            buttonSizePx = btn,
+            itemContainerWidthPx = containerW,
+            showLabels = true,
+            labelHeightPx = labelH,
+            labelGapPx = labelGap,
+            bottomLabelFlipMarginPx = 30,
+            shadowPadPx = shadowPad,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        assertTrue("Compact right-edge menu should stay on right half, left=${rightBounds.left}", rightBounds.left > 400)
+        assertTrue("Compact right-edge menu should stay vertically compact, height=${rightBounds.height}", rightBounds.height < 1100)
+        assertTrue("Menu area must be far smaller than full screen", rightBounds.width.toLong() * rightBounds.height < screenW.toLong() * screenH / 3)
+        // Every item center & hub center strictly inside bounds
+        assertTrue(rightLayout.originX >= rightBounds.left && rightLayout.originX <= rightBounds.left + rightBounds.width)
+        assertTrue(rightLayout.originY >= rightBounds.top && rightLayout.originY <= rightBounds.top + rightBounds.height)
+        for (item in rightLayout.items) {
+            assertTrue(item.centerX - btn * 0.5f >= rightBounds.left)
+            assertTrue(item.centerX + btn * 0.5f <= rightBounds.left + rightBounds.width)
+            assertTrue(item.centerY - btn * 0.5f >= rightBounds.top)
+            assertTrue(item.centerY + btn * 0.5f <= rightBounds.top + rightBounds.height)
+        }
+
+        // 2. Title pill sits snugly above the compact menu bounds, and flips below near top edge
+        val pillAbove = computeRadialTitlePillPosition(
+            menuBounds = rightBounds,
+            pillW = 360,
+            pillH = 96,
+            screenW = screenW,
+            screenH = screenH,
+            gapPx = 24,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+        )
+        assertEquals(rightBounds.top - 96 - 24, pillAbove.y)
+        assertTrue(pillAbove.x in 36..(screenW - 360 - 36))
+
+        val topBounds = RadialMenuWindowBounds(left = 500, top = 40, width = 500, height = 600)
+        val pillBelow = computeRadialTitlePillPosition(
+            menuBounds = topBounds,
+            pillW = 360,
+            pillH = 96,
+            screenW = screenW,
+            screenH = screenH,
+            gapPx = 24,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+        )
+        assertEquals(topBounds.top + topBounds.height + 24, pillBelow.y)
+    }
 }
 
