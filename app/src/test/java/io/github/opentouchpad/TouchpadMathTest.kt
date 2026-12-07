@@ -5376,5 +5376,176 @@ class TouchpadMathTest {
         assertFalse(isBallRadialMenuAction(PadAction.ROTATE_PORTRAIT))
         assertFalse(isBallRadialMenuAction(PadAction.BACK))
     }
+
+    @Test
+    fun accessibilityWindowEventSubscriptionConvergesInIdleAndScreenOffStates() {
+        // Full panel visible with minimizeOnKeyboard enabled -> must subscribe
+        assertTrue(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = true,
+                minimized = false,
+                minimizedByKeyboard = false,
+                autoHiddenInLandscape = false,
+            ),
+        )
+
+        // Screen off -> always unsubscribe regardless of state
+        assertFalse(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = true,
+                minimizeOnKeyboard = true,
+                minimized = false,
+                minimizedByKeyboard = false,
+                autoHiddenInLandscape = false,
+            ),
+        )
+        assertFalse(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = true,
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = true,
+                autoHiddenInLandscape = false,
+            ),
+        )
+
+        // Manually minimized (floating ball mode) -> zero idle window wakeups
+        assertFalse(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = false,
+                autoHiddenInLandscape = false,
+            ),
+        )
+
+        // Auto-hidden in landscape (e.g., video/gaming) -> zero window wakeups
+        assertFalse(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = true,
+                minimized = false,
+                minimizedByKeyboard = false,
+                autoHiddenInLandscape = true,
+            ),
+        )
+
+        // Minimized by keyboard -> must stay subscribed while screen on so panel restores on IME dismiss
+        assertTrue(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = true,
+                autoHiddenInLandscape = false,
+            ),
+        )
+        assertTrue(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = false,
+                minimized = true,
+                minimizedByKeyboard = true,
+                autoHiddenInLandscape = false,
+            ),
+        )
+
+        // Feature disabled & not minimized by keyboard -> unsubscribed
+        assertFalse(
+            shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = false,
+                minimized = false,
+                minimizedByKeyboard = false,
+                autoHiddenInLandscape = false,
+            ),
+        )
+
+        // Flag bit toggle preserves unrelated flags cleanly
+        val flagDefault = 0x00000001
+        val flagRetrieveWindows = 0x00000040
+        val flagOther = 0x00000010
+        val initial = flagDefault or flagRetrieveWindows or flagOther
+        assertEquals(
+            flagDefault or flagOther,
+            resolveAccessibilityWindowSubscriptionFlags(initial, flagRetrieveWindows, subscribeWindowEvents = false),
+        )
+        assertEquals(
+            initial,
+            resolveAccessibilityWindowSubscriptionFlags(flagDefault or flagOther, flagRetrieveWindows, subscribeWindowEvents = true),
+        )
+    }
+
+    @Test
+    fun torchMonitoringModeAndLifecycleRespectBindingsAndScreenState() {
+        // Direct touchpad button -> always while screen on
+        val directPadMode = resolveTorchMonitoringMode(
+            touchpadButtons = listOf(PadAction.BACK, PadAction.FLASHLIGHT),
+            ballGesturesEnabled = false,
+            ballDirectActions = emptyList(),
+            radialSlotActions = emptyList(),
+            radialMenuReachable = false,
+        )
+        assertEquals(TorchMonitoringMode.ALWAYS_WHILE_SCREEN_ON, directPadMode)
+        assertTrue(shouldMonitorTorchNow(directPadMode, screenOff = false, radialQuickToolsOpen = false))
+        assertFalse(shouldMonitorTorchNow(directPadMode, screenOff = true, radialQuickToolsOpen = false))
+
+        // Direct floating ball gesture -> always while screen on (only if ball gestures enabled)
+        val directBallMode = resolveTorchMonitoringMode(
+            touchpadButtons = listOf(PadAction.BACK),
+            ballGesturesEnabled = true,
+            ballDirectActions = listOf(PadAction.HOME, PadAction.FLASHLIGHT),
+            radialSlotActions = emptyList(),
+            radialMenuReachable = false,
+        )
+        assertEquals(TorchMonitoringMode.ALWAYS_WHILE_SCREEN_ON, directBallMode)
+
+        val disabledBallMode = resolveTorchMonitoringMode(
+            touchpadButtons = listOf(PadAction.BACK),
+            ballGesturesEnabled = false,
+            ballDirectActions = listOf(PadAction.FLASHLIGHT),
+            radialSlotActions = listOf(PadAction.FLASHLIGHT),
+            radialMenuReachable = false,
+        )
+        assertEquals(TorchMonitoringMode.NONE, disabledBallMode)
+
+        // Flashlight only inside reachable radial menu -> RADIAL_ONLY
+        val radialOnlyMode = resolveTorchMonitoringMode(
+            touchpadButtons = listOf(PadAction.BACK),
+            ballGesturesEnabled = true,
+            ballDirectActions = listOf(PadAction.QUICK_TOOLS),
+            radialSlotActions = listOf(PadAction.FLASHLIGHT, PadAction.SCREENSHOT),
+            radialMenuReachable = true,
+        )
+        assertEquals(TorchMonitoringMode.RADIAL_ONLY, radialOnlyMode)
+        assertFalse(shouldMonitorTorchNow(radialOnlyMode, screenOff = false, radialQuickToolsOpen = false))
+        assertTrue(shouldMonitorTorchNow(radialOnlyMode, screenOff = false, radialQuickToolsOpen = true))
+        assertFalse(shouldMonitorTorchNow(radialOnlyMode, screenOff = true, radialQuickToolsOpen = true))
+
+        // Unbound anywhere -> NONE
+        val noneMode = resolveTorchMonitoringMode(
+            touchpadButtons = listOf(PadAction.BACK),
+            ballGesturesEnabled = true,
+            ballDirectActions = listOf(PadAction.HOME),
+            radialSlotActions = listOf(PadAction.SCREENSHOT),
+            radialMenuReachable = true,
+        )
+        assertEquals(TorchMonitoringMode.NONE, noneMode)
+        assertFalse(shouldMonitorTorchNow(noneMode, screenOff = false, radialQuickToolsOpen = true))
+    }
+
+    @Test
+    fun cursorChargeDelayRemainingMsPreventsPreChargeSpinLoop() {
+        assertEquals(CURSOR_LONG_PRESS_CHARGE_DELAY_MS, resolveCursorChargeDelayRemainingMs(0L, 600L))
+        assertEquals(50L, resolveCursorChargeDelayRemainingMs(100L, 600L))
+        assertEquals(0L, resolveCursorChargeDelayRemainingMs(150L, 600L))
+        assertEquals(0L, resolveCursorChargeDelayRemainingMs(250L, 600L))
+        assertEquals(CURSOR_LONG_PRESS_CHARGE_DELAY_MS, resolveCursorChargeDelayRemainingMs(-20L, 600L))
+        // When configured longPressMs <= delayMs, charge animation never runs -> 0ms remaining
+        assertEquals(0L, resolveCursorChargeDelayRemainingMs(0L, 150L))
+        assertEquals(0L, resolveCursorChargeDelayRemainingMs(0L, 100L))
+    }
 }
 

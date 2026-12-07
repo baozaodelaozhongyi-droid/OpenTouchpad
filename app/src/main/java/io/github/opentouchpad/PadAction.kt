@@ -77,7 +77,9 @@ enum class PadAction(
     ;
 
     companion object {
-        fun fromId(id: String?): PadAction? = entries.firstOrNull { it.id == id }
+        private val BY_ID: Map<String, PadAction> = entries.associateBy { it.id }
+
+        fun fromId(id: String?): PadAction? = if (id == null) null else BY_ID[id]
 
         /** 默认按钮布局（16 键位）。 */
         val DEFAULT: List<PadAction> get() = DEFAULT_BUTTONS_16

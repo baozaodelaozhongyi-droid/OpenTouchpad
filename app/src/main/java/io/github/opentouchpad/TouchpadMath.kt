@@ -5480,3 +5480,96 @@ internal fun computeRadialTitlePillPosition(
     }
     return PanelPosition(x, y)
 }
+
+// ───────────────────────── P0 功耗与系统唤醒收敛纯逻辑 ─────────────────────────
+
+/**
+ * 判定当前是否需要向系统订阅无障碍窗口变更事件（TYPE_WINDOWS_CHANGED）及交互窗口列表
+ * （FLAG_RETRIEVE_INTERACTIVE_WINDOWS）：
+ * - 息屏时一律退订（零待机/锁屏/AOD 唤醒）；
+ * - 处于键盘自动收起态时必须保留订阅，以便键盘收起后自动还原面板；
+ * - 其余场景仅当「键盘弹出自动收起」开启、且完整触控板面板当前处于可见状态（未手动收起为悬浮球、未横屏自动隐藏）时才订阅。
+ */
+internal fun shouldSubscribeAccessibilityWindowEvents(
+    screenOff: Boolean,
+    minimizeOnKeyboard: Boolean,
+    minimized: Boolean,
+    minimizedByKeyboard: Boolean,
+    autoHiddenInLandscape: Boolean,
+): Boolean {
+    if (screenOff) return false
+    if (minimizedByKeyboard) return true
+    return minimizeOnKeyboard && !minimized && !autoHiddenInLandscape
+}
+
+/**
+ * 按当前是否需要窗口事件动态置位或清除 [retrieveInteractiveWindowsFlag]，
+ * 确保不需要监听输入法时彻底释放 system_server 侧的交互窗口树同步开销，同时完整保留其余标志位。
+ */
+internal fun resolveAccessibilityWindowSubscriptionFlags(
+    currentFlags: Int,
+    retrieveInteractiveWindowsFlag: Int,
+    subscribeWindowEvents: Boolean,
+): Int = if (subscribeWindowEvents) {
+    currentFlags or retrieveInteractiveWindowsFlag
+} else {
+    currentFlags and retrieveInteractiveWindowsFlag.inv()
+}
+
+internal enum class TorchMonitoringMode {
+    NONE,
+    RADIAL_ONLY,
+    ALWAYS_WHILE_SCREEN_ON,
+}
+
+/**
+ * 根据当前所有可达动作绑定，判定手电筒状态监听（CameraManager.TorchCallback）的最小必要策略：
+ * - 直接绑定在触控板按键或悬浮球手势上：仅亮屏时监听；
+ * - 仅存在于环形快捷工具栏且环形菜单可达：仅环形菜单打开瞬间监听、关闭即注销；
+ * - 完全未绑定：永不连接 cameraserver。
+ */
+internal fun resolveTorchMonitoringMode(
+    touchpadButtons: List<PadAction>,
+    ballGesturesEnabled: Boolean,
+    ballDirectActions: List<PadAction>,
+    radialSlotActions: List<PadAction>,
+    radialMenuReachable: Boolean,
+): TorchMonitoringMode {
+    if (PadAction.FLASHLIGHT in touchpadButtons) {
+        return TorchMonitoringMode.ALWAYS_WHILE_SCREEN_ON
+    }
+    if (ballGesturesEnabled && PadAction.FLASHLIGHT in ballDirectActions) {
+        return TorchMonitoringMode.ALWAYS_WHILE_SCREEN_ON
+    }
+    if (radialMenuReachable && PadAction.FLASHLIGHT in radialSlotActions) {
+        return TorchMonitoringMode.RADIAL_ONLY
+    }
+    return TorchMonitoringMode.NONE
+}
+
+internal fun shouldMonitorTorchNow(
+    mode: TorchMonitoringMode,
+    screenOff: Boolean,
+    radialQuickToolsOpen: Boolean,
+): Boolean {
+    if (screenOff) return false
+    return when (mode) {
+        TorchMonitoringMode.NONE -> false
+        TorchMonitoringMode.RADIAL_ONLY -> radialQuickToolsOpen
+        TorchMonitoringMode.ALWAYS_WHILE_SCREEN_ON -> true
+    }
+}
+
+/**
+ * 计算光标长按蓄力前馈动画启动前的剩余延迟（ms）：
+ * 在前 [delayMs] (150ms) 内光标不发生任何视觉缩放，推迟启动 Choreographer 可避免常规轻点与立即滑动时的 120Hz 空转。
+ */
+internal fun resolveCursorChargeDelayRemainingMs(
+    elapsedMs: Long,
+    longPressMs: Long,
+    delayMs: Long = CURSOR_LONG_PRESS_CHARGE_DELAY_MS,
+): Long {
+    if (delayMs <= 0L || longPressMs <= delayMs) return 0L
+    val safeElapsed = elapsedMs.coerceAtLeast(0L)
+    return if (safeElapsed < delayMs) delayMs - safeElapsed else 0L
+}

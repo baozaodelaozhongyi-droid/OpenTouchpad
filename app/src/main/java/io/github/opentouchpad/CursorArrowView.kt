@@ -54,6 +54,14 @@ class CursorArrowView(context: Context) : View(context) {
     private var lastMotionEventNs = 0L
     private var frameLoopActive = false
     private var lastFrameNanos = 0L
+    private var chargeStartScheduled = false
+
+    private val startChargeRunnable = Runnable {
+        chargeStartScheduled = false
+        if (padFingerDown && !padMoved && !dragArmed && !longPressArmed && canAnimate()) {
+            ensureFrameLoopRunning()
+        }
+    }
 
     var dynamicsEnabled: Boolean = true
         set(value) {
@@ -118,6 +126,13 @@ class CursorArrowView(context: Context) : View(context) {
                 }
                 frameLoopActive = false
                 lastFrameNanos = 0L
+                if (padFingerDown && !padMoved && !dragArmed && !longPressArmed && padDownTimeNs > 0L) {
+                    val elapsedMs = ((frameTimeNanos - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
+                    val remainingMs = resolveCursorChargeDelayRemainingMs(elapsedMs, longPressDurationMs)
+                    if (remainingMs > 0L) {
+                        scheduleChargeStart(remainingMs)
+                    }
+                }
             } else {
                 Choreographer.getInstance().postFrameCallback(this)
             }
@@ -137,7 +152,23 @@ class CursorArrowView(context: Context) : View(context) {
         if (!padFingerDown || padMoved || dragArmed || longPressArmed) return false
         if (padDownTimeNs <= 0L || longPressDurationMs <= CURSOR_LONG_PRESS_CHARGE_DELAY_MS) return false
         val elapsedMs = ((nowNs - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-        return elapsedMs < longPressDurationMs + 50L
+        return elapsedMs in CURSOR_LONG_PRESS_CHARGE_DELAY_MS until (longPressDurationMs + 50L)
+    }
+
+    private fun scheduleChargeStart(delayMs: Long) {
+        if (!canAnimate()) return
+        if (chargeStartScheduled) {
+            removeCallbacks(startChargeRunnable)
+        }
+        chargeStartScheduled = true
+        postDelayed(startChargeRunnable, delayMs.coerceAtLeast(1L))
+    }
+
+    private fun cancelScheduledChargeStart() {
+        if (chargeStartScheduled) {
+            chargeStartScheduled = false
+            removeCallbacks(startChargeRunnable)
+        }
     }
 
     private fun resolveTargetScale(nowNs: Long): Float {
@@ -160,6 +191,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     private fun stopDynamics(resetVisuals: Boolean) {
+        cancelScheduledChargeStart()
         if (frameLoopActive) {
             frameLoopActive = false
             runCatching { Choreographer.getInstance().removeFrameCallback(dynamicsFrameCallback) }
@@ -181,6 +213,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     fun onPadTouchDown(eventTimeNs: Long, longPressMs: Long) {
+        cancelScheduledChargeStart()
         padFingerDown = true
         padMoved = false
         longPressArmed = false
@@ -194,14 +227,26 @@ class CursorArrowView(context: Context) : View(context) {
             stopDynamics(resetVisuals = true)
             return
         }
-        ensureFrameLoopRunning()
+        val targetScale = resolveTargetScale(eventTimeNs)
+        if (!dynamics.isSettled(targetScale, 0f, 0f, 0f)) {
+            ensureFrameLoopRunning()
+        } else if (!dragArmed) {
+            val remainingMs = resolveCursorChargeDelayRemainingMs(0L, longPressDurationMs)
+            if (remainingMs > 0L) {
+                scheduleChargeStart(remainingMs)
+            }
+        }
     }
 
     fun onPadMovedPastSlop() {
         if (!padFingerDown || padMoved) return
         padMoved = true
+        cancelScheduledChargeStart()
         if (canAnimate()) {
-            ensureFrameLoopRunning()
+            val restScale = if (dragArmed || longPressArmed) CURSOR_ARMED_GRIP_SCALE else 1f
+            if (!dynamics.isSettled(restScale, targetBankDeg, targetSquishX, targetSquishY)) {
+                ensureFrameLoopRunning()
+            }
         }
     }
 
@@ -225,6 +270,7 @@ class CursorArrowView(context: Context) : View(context) {
 
     fun onLongPressLatched() {
         if (!padFingerDown) return
+        cancelScheduledChargeStart()
         val wasCharging = !padMoved && !dragArmed && !longPressArmed
         longPressArmed = true
         if (!canAnimate()) return
@@ -234,6 +280,9 @@ class CursorArrowView(context: Context) : View(context) {
 
     fun setDragArmed(armed: Boolean, triggerPop: Boolean = false) {
         dragArmed = armed
+        if (armed) {
+            cancelScheduledChargeStart()
+        }
         if (!canAnimate()) {
             if (!armed) resetDynamics()
             return
@@ -245,6 +294,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     fun onPadTouchUp() {
+        cancelScheduledChargeStart()
         padFingerDown = false
         padMoved = false
         longPressArmed = false

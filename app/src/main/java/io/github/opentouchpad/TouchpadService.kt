@@ -40,6 +40,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
@@ -97,6 +98,10 @@ class TouchpadService : AccessibilityService() {
         private const val TOUCHPAD_BG_RELEASE_DELAY_MS = 4000L
         /** 滑块调整面板尺寸停止后按需升采样触控板底图的防抖时长。 */
         private const val TOUCHPAD_BG_UPSAMPLE_DEBOUNCE_MS = 200L
+        /** 输入法窗口变更突发事件合并防抖时长，消除动画逐帧 CHANGE_BOUNDS 引发的重复 getWindows() IPC。 */
+        private const val IME_WINDOW_EVENT_DEBOUNCE_MS = 50L
+        /** 亮屏恢复无障碍交互窗口订阅后的同步校验延迟，等待 AccessibilityManagerService 刷新窗口列表。 */
+        private const val SCREEN_ON_IME_SYNC_DELAY_MS = 80L
         private const val BALL_RING_ALPHA_REST = 0x40
         private const val BALL_RING_ALPHA_STAGE1 = 0x78
         private const val BALL_RING_ALPHA_STAGE2 = 0x90
@@ -220,9 +225,26 @@ class TouchpadService : AccessibilityService() {
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
         refreshHotPrefs()
-        if (key == "minimizeOnKeyboard" || key == "minimizedByKeyboard") {
+        if (key == null ||
+            key == "minimizeOnKeyboard" ||
+            key == "minimizedByKeyboard" ||
+            key == "minimized" ||
+            key == "autoHideLandscape"
+        ) {
             syncAccessibilityEventSubscription()
         }
+        if (key == null ||
+            key == "buttonCount" ||
+            key.startsWith("buttons") ||
+            key.startsWith("ball")
+        ) {
+            syncTorchCallbackSubscription()
+        }
+    }
+
+    private var isScreenOff = false
+    private val debouncedKeyboardMinimizeRunnable = Runnable {
+        syncKeyboardMinimize()
     }
 
     private var screenStateReceiverRegistered = false
@@ -230,7 +252,7 @@ class TouchpadService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> onScreenTurnedOff()
-                Intent.ACTION_SCREEN_ON -> syncScreenBoundsIfChanged(rebuildNow = true)
+                Intent.ACTION_SCREEN_ON -> onScreenTurnedOn()
             }
         }
     }
@@ -1166,7 +1188,8 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -1789,6 +1812,7 @@ class TouchpadService : AccessibilityService() {
         instance = this
 
         prefs = Prefs(this)
+        isScreenOff = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == false
         refreshHotPrefs()
         cachedScaledTouchSlopPx = runCatching { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }.getOrDefault(0f)
         cachedHasTouchpadBg = CustomBackgroundManager.hasTouchpadBg(this)
@@ -1803,11 +1827,13 @@ class TouchpadService : AccessibilityService() {
         updateCursor(immediate = true)
         buildPanel()
         // 服务被重启时可能正处于「键盘自动收起」状态：键盘已经不在了就立刻还原
-        syncKeyboardMinimize()
+        if (!isScreenOff) {
+            syncKeyboardMinimize()
+        }
         updateKeepAliveNotification()
 
         registerSystemListeners()
-        registerTorchCallbackIfNeeded()
+        syncTorchCallbackSubscription()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -1824,12 +1850,7 @@ class TouchpadService : AccessibilityService() {
         if (cleanedUp) return
         cleanedUp = true
         unregisterSystemListeners()
-        if (torchCallbackRegistered) {
-            runCatching {
-                (getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.unregisterTorchCallback(torchCallback)
-            }
-            torchCallbackRegistered = false
-        }
+        unregisterTorchCallbackIfNeeded()
         torchCameraId = null
         torchEnabled = false
         if (this::prefs.isInitialized) {
@@ -1845,6 +1866,7 @@ class TouchpadService : AccessibilityService() {
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
+        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         main.removeCallbacks(lastAppSecondRecentsRunnable)
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
@@ -1897,7 +1919,29 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
+    private fun onScreenTurnedOn() {
+        isScreenOff = false
+        syncAccessibilityEventSubscription()
+        syncTorchCallbackSubscription()
+        syncScreenBoundsIfChanged(rebuildNow = true)
+        if (this::prefs.isInitialized && shouldSubscribeAccessibilityWindowEvents(
+                screenOff = false,
+                minimizeOnKeyboard = prefs.minimizeOnKeyboard,
+                minimized = prefs.minimized,
+                minimizedByKeyboard = prefs.minimizedByKeyboard,
+                autoHiddenInLandscape = isAutoHiddenInLandscape(),
+            )
+        ) {
+            main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
+            main.postDelayed(debouncedKeyboardMinimizeRunnable, SCREEN_ON_IME_SYNC_DELAY_MS)
+        }
+    }
+
     private fun onScreenTurnedOff() {
+        isScreenOff = true
+        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
+        syncAccessibilityEventSubscription()
+        syncTorchCallbackSubscription()
         main.removeCallbacks(longPressRunnable)
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
@@ -1997,17 +2041,35 @@ class TouchpadService : AccessibilityService() {
         activeDialog = null
     }
 
+    private fun isAutoHiddenInLandscape(): Boolean =
+        this::prefs.isInitialized && shouldAutoHideInLandscape(
+            isLandscape(),
+            prefs.autoHideLandscape,
+            activeRotationLockMode != ScreenRotationLockMode.SYSTEM,
+        )
+
     /**
-     * 动态同步无障碍事件订阅：
-     * - 仅当「键盘弹出自动收起」开启或当前处于键盘自动收起态时订阅 TYPE_WINDOWS_CHANGED；
-     * - 关闭该开关时不再订阅窗口变更事件，日常使用实现零无效跨进程唤醒。
+     * 动态同步无障碍事件订阅与交互窗口列表标志：
+     * - 息屏、手动收起为悬浮球、横屏自动隐藏或关闭「键盘弹出自动收起」且非键盘自动收起态时，
+     *   同步将 eventTypes 置 0 并清除 FLAG_RETRIEVE_INTERACTIVE_WINDOWS，消除本进程与 system_server 的无效唤醒；
+     * - 完整触控板可见且开启开关，或当前处于键盘自动收起态时，重新启用订阅。
      */
     private fun syncAccessibilityEventSubscription() {
         if (!this::prefs.isInitialized) return
         runCatching {
             val info = serviceInfo ?: return@runCatching
-            val needsWindowEvents = prefs.minimizeOnKeyboard || prefs.minimizedByKeyboard
-            val desiredFlags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            val needsWindowEvents = shouldSubscribeAccessibilityWindowEvents(
+                screenOff = isScreenOff,
+                minimizeOnKeyboard = prefs.minimizeOnKeyboard,
+                minimized = prefs.minimized,
+                minimizedByKeyboard = prefs.minimizedByKeyboard,
+                autoHiddenInLandscape = isAutoHiddenInLandscape(),
+            )
+            val desiredFlags = resolveAccessibilityWindowSubscriptionFlags(
+                currentFlags = info.flags,
+                retrieveInteractiveWindowsFlag = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS,
+                subscribeWindowEvents = needsWindowEvents,
+            )
             val desiredEvents = if (needsWindowEvents) {
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED
             } else {
@@ -2025,6 +2087,7 @@ class TouchpadService : AccessibilityService() {
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
+        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         main.removeCallbacks(lastAppSecondRecentsRunnable)
         main.removeCallbacks(ballHeavyPressRunnable)
         main.removeCallbacks(ballLongPressRunnable)
@@ -2064,11 +2127,13 @@ class TouchpadService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (isScreenOff) return
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {
             return
         }
-        syncKeyboardMinimize()
+        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
+        main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
     }
 
     /**
@@ -2077,7 +2142,8 @@ class TouchpadService : AccessibilityService() {
      * 自动收起期间关掉这个开关，也立即还原，不会一直卡在收起状态。
      */
     fun syncKeyboardMinimize() {
-        if (!this::prefs.isInitialized) return
+        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
+        if (!this::prefs.isInitialized || isScreenOff) return
         if (!prefs.minimizeOnKeyboard) {
             if (prefs.minimizedByKeyboard) {
                 if (shouldDeferRebuildNow()) {
@@ -2150,6 +2216,7 @@ class TouchpadService : AccessibilityService() {
             }
             syncCursorSizeForCurrentDensity()
             updateCursor(immediate = true)
+            syncAccessibilityEventSubscription()
         }
         // 部分定制系统在 onConfigurationChanged 瞬间 maximumWindowMetrics 滞后 1 帧，120ms 后静默兜底校验一次
         main.postDelayed(deferredBoundsCheckRunnable, 120L)
@@ -2160,6 +2227,7 @@ class TouchpadService : AccessibilityService() {
         if (!this::prefs.isInitialized) return
         refreshHotPrefs()
         syncAccessibilityEventSubscription()
+        syncTorchCallbackSubscription()
         removeTouchRing()
         resetGestureDispatchState(clearQueue = true)
         buildCursor()
@@ -2547,7 +2615,7 @@ class TouchpadService : AccessibilityService() {
         // 新窗口在 addView 之前就设为透明，第一帧不会以完整样子闪一下
         enteringWithTransition = outgoing != null
         // 横屏时按设置自动隐藏整块触控板（光标保留）；若用户主动锁定屏幕方向则豁免自动隐藏
-        if (shouldAutoHideInLandscape(isLandscape(), prefs.autoHideLandscape, activeRotationLockMode != ScreenRotationLockMode.SYSTEM)) {
+        if (isAutoHiddenInLandscape()) {
             cursorView?.visibility = View.VISIBLE
             outgoing?.let { finishOutgoing(it) }
             enteringWithTransition = false
@@ -2555,6 +2623,7 @@ class TouchpadService : AccessibilityService() {
             if (touchRing?.isIdle == true && !customSwipeArmed && !dragging) {
                 removeTouchRing()
             }
+            syncAccessibilityEventSubscription()
             return
         }
         if (prefs.minimized) {
@@ -2573,6 +2642,7 @@ class TouchpadService : AccessibilityService() {
             cursorView?.visibility = View.VISIBLE
             addFullPanel()
         }
+        syncAccessibilityEventSubscription()
         enteringWithTransition = false
         if (!dismissDialog && activeDialog?.isShowing == true && isFullPanelVisible()) {
             raiseCursorAboveOverlays()
@@ -2841,7 +2911,8 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
         lp.gravity = Gravity.TOP or Gravity.START
@@ -2869,7 +2940,8 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
         lp.gravity = Gravity.TOP or Gravity.START
@@ -6019,7 +6091,8 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -6237,6 +6310,45 @@ class TouchpadService : AccessibilityService() {
         return fallbackId
     }
 
+    private fun resolveCurrentTorchMonitoringMode(radialQuickToolsOpen: Boolean): TorchMonitoringMode {
+        if (!this::prefs.isInitialized) return TorchMonitoringMode.NONE
+        val activeTouchpadButtons = prefs.buttons.take(prefs.buttonCount)
+        val ballDirectActions = buildList(20) {
+            add(cachedBallActionSingleTap)
+            add(cachedBallActionDoubleTap)
+            add(cachedBallActionHeavyPress)
+            add(cachedBallActionLongPress)
+            add(cachedBallActionSwipeUp)
+            add(cachedBallActionSwipeDown)
+            add(cachedBallActionSwipeLeft)
+            add(cachedBallActionSwipeRight)
+            add(cachedBallActionLongSwipeUp)
+            add(cachedBallActionLongSwipeDown)
+            add(cachedBallActionLongSwipeLeft)
+            add(cachedBallActionLongSwipeRight)
+            if (cachedBallDiagonalSwipesEnabled) {
+                add(cachedBallActionSwipeUpLeft)
+                add(cachedBallActionSwipeUpRight)
+                add(cachedBallActionSwipeDownLeft)
+                add(cachedBallActionSwipeDownRight)
+                add(cachedBallActionLongSwipeUpLeft)
+                add(cachedBallActionLongSwipeUpRight)
+                add(cachedBallActionLongSwipeDownLeft)
+                add(cachedBallActionLongSwipeDownRight)
+            }
+        }
+        val radialMenuReachable = radialQuickToolsOpen ||
+            PadAction.QUICK_TOOLS in activeTouchpadButtons ||
+            (cachedBallGesturesEnabled && PadAction.QUICK_TOOLS in ballDirectActions)
+        return resolveTorchMonitoringMode(
+            touchpadButtons = activeTouchpadButtons,
+            ballGesturesEnabled = cachedBallGesturesEnabled,
+            ballDirectActions = ballDirectActions,
+            radialSlotActions = cachedBallRadialSlotActions,
+            radialMenuReachable = radialMenuReachable,
+        )
+    }
+
     private fun registerTorchCallbackIfNeeded() {
         if (torchCallbackRegistered) return
         val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
@@ -6247,6 +6359,40 @@ class TouchpadService : AccessibilityService() {
         runCatching {
             cm.registerTorchCallback(torchCallback, main)
             torchCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterTorchCallbackIfNeeded() {
+        if (!torchCallbackRegistered) return
+        runCatching {
+            (getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.unregisterTorchCallback(torchCallback)
+        }
+        torchCallbackRegistered = false
+    }
+
+    /**
+     * 按需同步手电筒状态监听生命周期：
+     * - 未绑定手电筒动作或息屏时零 cameraserver 监听与唤醒；
+     * - 仅在环形快捷工具栏里存在时，仅菜单打开瞬间注册、关闭即注销；
+     * - 直接绑定到面板按键或悬浮球手势时，亮屏保持同步、息屏自动注销。
+     */
+    private fun syncTorchCallbackSubscription() {
+        if (cleanedUp || !this::prefs.isInitialized) {
+            unregisterTorchCallbackIfNeeded()
+            return
+        }
+        val radialQuickToolsOpen = radialMenuOverlay != null &&
+            !radialMenuDismissing &&
+            radialMenuActiveKind == RadialMenuKind.QUICK_TOOLS
+        val shouldMonitor = shouldMonitorTorchNow(
+            mode = resolveCurrentTorchMonitoringMode(radialQuickToolsOpen),
+            screenOff = isScreenOff,
+            radialQuickToolsOpen = radialQuickToolsOpen,
+        )
+        if (shouldMonitor) {
+            registerTorchCallbackIfNeeded()
+        } else {
+            unregisterTorchCallbackIfNeeded()
         }
     }
 
@@ -6261,7 +6407,7 @@ class TouchpadService : AccessibilityService() {
             toast(getString(R.string.flashlight_unavailable))
             return
         }
-        registerTorchCallbackIfNeeded()
+        syncTorchCallbackSubscription()
         val nextEnabled = !torchEnabled
         val ok = runCatching {
             cm.setTorchMode(cameraId, nextEnabled)
@@ -6316,6 +6462,7 @@ class TouchpadService : AccessibilityService() {
             val wasForced = activeRotationLockMode != ScreenRotationLockMode.SYSTEM
             removeRotationGuardView()
             activeRotationLockMode = ScreenRotationLockMode.SYSTEM
+            syncAccessibilityEventSubscription()
             toast(getString(R.string.rotation_mode_system))
             if (wasForced && isLandscape() && prefs.autoHideLandscape) {
                 if (shouldDeferRebuildNow()) {
@@ -6385,6 +6532,7 @@ class TouchpadService : AccessibilityService() {
             activeRotationLockMode = previousMode
             return
         }
+        syncAccessibilityEventSubscription()
         val toastRes = when (mode) {
             ScreenRotationLockMode.PORTRAIT -> R.string.rotation_mode_portrait
             ScreenRotationLockMode.LANDSCAPE -> R.string.rotation_mode_landscape
@@ -6453,6 +6601,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
         radialMenuDismissing = false
+        syncTorchCallbackSubscription()
     }
 
     private fun restoreNativeBallFromRadial(animated: Boolean) {
@@ -6567,6 +6716,7 @@ class TouchpadService : AccessibilityService() {
 
         if (radialMenuDismissing) return
         radialMenuDismissing = true
+        syncTorchCallbackSubscription()
         radialMenuBoundToBall = false
         val gen = ++radialMenuGeneration
         overlay.isClickable = false
@@ -7274,7 +7424,8 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -7289,7 +7440,8 @@ class TouchpadService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -7330,6 +7482,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
         radialMenuDismissing = false
+        syncTorchCallbackSubscription()
         if (!dragSession) {
             ballTouchDown = false
             ballLongPressTriggered = false

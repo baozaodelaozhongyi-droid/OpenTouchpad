@@ -120,9 +120,19 @@ internal fun resolveSettingsTheme(
     isDynamic: Boolean,
     customAccentColor: Int = 0,
 ): SettingsTheme {
-    val dynamicAccent = resolveDynamicAccentColor(context, isDark)
+    var dynamicAccentResolved = false
+    var cachedDynamicAccent = 0
+    fun dynamicAccent(): Int {
+        if (!dynamicAccentResolved) {
+            cachedDynamicAccent = resolveDynamicAccentColor(context, isDark)
+            dynamicAccentResolved = true
+        }
+        return cachedDynamicAccent
+    }
+
     if (!isDynamic) {
-        return resolveWarmSettingsTheme(isDark, customAccentColor, dynamicAccent)
+        val dynAccent = if (customAccentColor == COLOR_DYNAMIC) dynamicAccent() else null
+        return resolveWarmSettingsTheme(isDark, customAccentColor, dynAccent)
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -138,9 +148,9 @@ internal fun resolveSettingsTheme(
             val border = context.getColor(if (isDark) android.R.color.system_neutral2_700 else android.R.color.system_neutral2_200)
 
             val accent = when {
-                customAccentColor == COLOR_DYNAMIC -> dynamicAccent
+                customAccentColor == COLOR_DYNAMIC -> dynamicAccent()
                 customAccentColor != 0 -> if ((customAccentColor ushr 24) == 0) (customAccentColor or 0xFF000000.toInt()) else customAccentColor
-                else -> dynamicAccent
+                else -> dynamicAccent()
             }
 
             val onAccent = if (colorLuminance(accent) > 0.55f) 0xFF141413.toInt() else 0xFFFAF9F5.toInt()
@@ -175,11 +185,13 @@ internal fun resolveSettingsTheme(
         }.getOrNull()
         val primary = wpColors?.primaryColor?.toArgb()
         if (primary != null && primary != 0) {
-            return synthesizeMaterialYouTheme(primary, isDark, customAccentColor, dynamicAccent)
+            val fallbackDynamic = if (dynamicAccentResolved) cachedDynamicAccent else null
+            return synthesizeMaterialYouTheme(primary, isDark, customAccentColor, fallbackDynamic)
         }
     }
 
-    return resolveWarmSettingsTheme(isDark, customAccentColor, dynamicAccent)
+    val fallbackDynamic = if (customAccentColor == COLOR_DYNAMIC) dynamicAccent() else null
+    return resolveWarmSettingsTheme(isDark, customAccentColor, fallbackDynamic)
 }
 
 internal fun synthesizeMaterialYouTheme(

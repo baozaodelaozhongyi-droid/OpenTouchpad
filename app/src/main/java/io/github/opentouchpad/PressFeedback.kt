@@ -28,6 +28,7 @@ object PressFeedback {
         var density: Float = view.resources.displayMetrics.density
         var isPad: Boolean = false
         var buttonLastInside: Boolean = true
+        var configured: Boolean = false
         var frameLoopActive: Boolean = false
         var lastFrameNanos: Long = 0L
 
@@ -86,6 +87,17 @@ object PressFeedback {
             sinkDp: Float,
             densityOverride: Float = view.resources.displayMetrics.density,
         ) {
+            if (configured &&
+                this.isPad == isPad &&
+                this.maxTiltX == maxTiltX &&
+                this.maxTiltY == maxTiltY &&
+                this.pressScale == pressScale &&
+                this.sinkDp == sinkDp &&
+                this.density == densityOverride
+            ) {
+                return
+            }
+            configured = true
             this.isPad = isPad
             this.maxTiltX = maxTiltX
             this.maxTiltY = maxTiltY
@@ -134,8 +146,8 @@ object PressFeedback {
             if (view.translationY != sinkPx) view.translationY = sinkPx
             val rx = -spring.tiltY * maxTiltX
             val ry = spring.tiltX * maxTiltY
-            if (kotlin.math.abs(view.rotationX - rx) > 0.01f || rx == 0f) view.rotationX = rx
-            if (kotlin.math.abs(view.rotationY - ry) > 0.01f || ry == 0f) view.rotationY = ry
+            if (kotlin.math.abs(view.rotationX - rx) > 0.01f || (rx == 0f && view.rotationX != 0f)) view.rotationX = rx
+            if (kotlin.math.abs(view.rotationY - ry) > 0.01f || (ry == 0f && view.rotationY != 0f)) view.rotationY = ry
             if (isPad) {
                 (view as? TouchpadSurfaceView)?.setTilt(
                     spring.tiltX,
