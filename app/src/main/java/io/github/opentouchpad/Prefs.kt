@@ -366,6 +366,32 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("ballDiagonalSwipesEnabled", false)
         set(v) = sp.edit().putBoolean("ballDiagonalSwipesEnabled", v).apply()
 
+    /** 悬浮球滑动轨道吸附模式（磁吸轨道 / 严格锁轨 / 自由跟随）。默认磁吸轨道。 */
+    var ballSwipeTrackMode: BallSwipeTrackMode
+        get() = BallSwipeTrackMode.fromId(sp.getString("ballSwipeTrackMode", null))
+        set(v) = sp.edit().putString("ballSwipeTrackMode", v.id).apply()
+
+    /** 是否开启智能扇区分配（仅已绑定动作的方向参与扇区划分）。默认开启。 */
+    var ballSwipeSmartSectors: Boolean
+        get() = sp.getBoolean("ballSwipeSmartSectors", true)
+        set(v) = sp.edit().putBoolean("ballSwipeSmartSectors", v).apply()
+
+    /** 8 方向模式下正方向（上/下/左/右）扇区角度宽度（45..70°），默认 56°。 */
+    var ballSwipeCardinalSectorDeg: Int
+        get() = sp.getInt("ballSwipeCardinalSectorDeg", BALL_CARDINAL_SECTOR_DEFAULT_DEG)
+            .coerceIn(BALL_CARDINAL_SECTOR_MIN_DEG, BALL_CARDINAL_SECTOR_MAX_DEG)
+        set(v) = sp.edit()
+            .putInt(
+                "ballSwipeCardinalSectorDeg",
+                v.coerceIn(BALL_CARDINAL_SECTOR_MIN_DEG, BALL_CARDINAL_SECTOR_MAX_DEG),
+            )
+            .apply()
+
+    /** 是否开启悬浮球防遮挡动作提示胶囊。默认开启。 */
+    var ballGestureHintEnabled: Boolean
+        get() = sp.getBoolean("ballGestureHintEnabled", true)
+        set(v) = sp.edit().putBoolean("ballGestureHintEnabled", v).apply()
+
     var ballActionSingleTap: PadAction
         get() = PadAction.fromId(sp.getString("ballActionSingleTap", null)) ?: PadAction.BACK
         set(v) = sp.edit().putString("ballActionSingleTap", v.id).apply()
@@ -693,6 +719,10 @@ class Prefs(ctx: Context) {
     fun resetBallActions() {
         sp.edit()
             .remove("ballDiagonalSwipesEnabled")
+            .remove("ballSwipeTrackMode")
+            .remove("ballSwipeSmartSectors")
+            .remove("ballSwipeCardinalSectorDeg")
+            .remove("ballGestureHintEnabled")
             .remove("ballActionSingleTap")
             .remove("ballActionDoubleTap")
             .remove("ballActionHeavyPress")

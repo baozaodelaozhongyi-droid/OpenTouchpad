@@ -4613,4 +4613,282 @@ class TouchpadMathTest {
             assertFalse("${action.name} must not default to repeat", defaultBallLongSwipeRepeatEnabled(action))
         }
     }
+
+    @Test
+    fun ballSwipeTrackModeRoundTripAndFallback() {
+        val ids = BallSwipeTrackMode.entries.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        for (mode in BallSwipeTrackMode.entries) {
+            assertEquals(mode, BallSwipeTrackMode.fromId(mode.id))
+        }
+        assertEquals(BallSwipeTrackMode.MAGNETIC, BallSwipeTrackMode.fromId(null))
+        assertEquals(BallSwipeTrackMode.MAGNETIC, BallSwipeTrackMode.fromId(""))
+        assertEquals(BallSwipeTrackMode.MAGNETIC, BallSwipeTrackMode.fromId("unknown_mode"))
+    }
+
+    @Test
+    fun swipeDirectionUnitVectorsAnglesBitsAndAngularDistanceAreConsistent() {
+        var cardinalMask = 0
+        var allMask = 0
+        for (dir in SwipeDirection.entries) {
+            val ux = swipeDirectionUnitX(dir)
+            val uy = swipeDirectionUnitY(dir)
+            assertEquals("Unit length for $dir", 1f, kotlin.math.hypot(ux, uy), 0.001f)
+            val vectorAngle = Math.toDegrees(kotlin.math.atan2(uy.toDouble(), ux.toDouble())).toFloat()
+            assertEquals("Angle alignment for $dir", 0f, angularDistanceDeg(vectorAngle, swipeDirectionAngleDeg(dir)), 0.01f)
+            assertTrue("Glyph non-empty for $dir", swipeDirectionGlyph(dir).isNotEmpty())
+            val bit = swipeDirectionBit(dir)
+            allMask = allMask or bit
+            if (!dir.isDiagonal) cardinalMask = cardinalMask or bit
+        }
+        assertEquals(BALL_CARDINAL_DIR_MASK, cardinalMask)
+        assertEquals(BALL_ALL_DIR_MASK, allMask)
+
+        assertEquals(0f, angularDistanceDeg(0f, 0f), 0.001f)
+        assertEquals(0f, angularDistanceDeg(180f, -180f), 0.001f)
+        assertEquals(2f, angularDistanceDeg(179f, -179f), 0.001f)
+        assertEquals(2f, angularDistanceDeg(-179f, 179f), 0.001f)
+        assertEquals(90f, angularDistanceDeg(-90f, 0f), 0.001f)
+        assertEquals(180f, angularDistanceDeg(0f, 180f), 0.001f)
+        assertEquals(45f, angularDistanceDeg(405f, 0f), 0.001f)
+    }
+
+    @Test
+    fun projectBallSwipeVectorRespectsTrackModeAndClampsBackwardPull() {
+        val out = FloatArray(2)
+
+        // FREE preserves raw 360° vector unchanged
+        projectBallSwipeVectorInto(out, 42f, -19f, SwipeDirection.RIGHT, BallSwipeTrackMode.FREE)
+        assertEquals(42f, out[0], 0.001f)
+        assertEquals(-19f, out[1], 0.001f)
+
+        // MAGNETIC projects strictly along cardinal rail, stripping perpendicular jitter
+        projectBallSwipeVectorInto(out, 60f, 25f, SwipeDirection.RIGHT, BallSwipeTrackMode.MAGNETIC)
+        assertEquals(60f, out[0], 0.001f)
+        assertEquals(0f, out[1], 0.001f)
+
+        // MAGNETIC projects along diagonal rail (45° DOWN_RIGHT)
+        projectBallSwipeVectorInto(out, 100f, 0f, SwipeDirection.DOWN_RIGHT, BallSwipeTrackMode.MAGNETIC)
+        // dot((100,0), (INV_SQRT2, INV_SQRT2)) = 70.71; vector = (50, 50)
+        assertEquals(50f, out[0], 0.05f)
+        assertEquals(50f, out[1], 0.05f)
+
+        // LOCKED forward along UP
+        projectBallSwipeVectorInto(out, 30f, -80f, SwipeDirection.UP, BallSwipeTrackMode.LOCKED)
+        assertEquals(0f, out[0], 0.001f)
+        assertEquals(-80f, out[1], 0.001f)
+
+        // LOCKED backward pull past origin clamps cleanly to (0, 0)
+        projectBallSwipeVectorInto(out, 20f, 50f, SwipeDirection.UP, BallSwipeTrackMode.LOCKED)
+        assertEquals(0f, out[0], 0.001f)
+        assertEquals(0f, out[1], 0.001f)
+
+        // Purely perpendicular vector clamps to 0
+        projectBallSwipeVectorInto(out, 0f, 75f, SwipeDirection.RIGHT, BallSwipeTrackMode.LOCKED)
+        assertEquals(0f, out[0], 0.001f)
+        assertEquals(0f, out[1], 0.001f)
+    }
+
+    @Test
+    fun effectiveSwipeDistanceProjectsInLockedModeAndUsesEuclideanElsewhere() {
+        // LOCKED with active direction: forward projection only
+        assertEquals(60f, resolveBallEffectiveSwipeDistPx(60f, 80f, SwipeDirection.RIGHT, BallSwipeTrackMode.LOCKED), 0.001f)
+        // Sideways movement alone does not advance distance
+        assertEquals(0f, resolveBallEffectiveSwipeDistPx(0f, 90f, SwipeDirection.RIGHT, BallSwipeTrackMode.LOCKED), 0.001f)
+        // Pulling back past origin clamps to 0 (enables clean cancellation)
+        assertEquals(0f, resolveBallEffectiveSwipeDistPx(-40f, 10f, SwipeDirection.RIGHT, BallSwipeTrackMode.LOCKED), 0.001f)
+        // Diagonal locked axis projection
+        assertEquals(100f, resolveBallEffectiveSwipeDistPx(100f * INV_SQRT2, -100f * INV_SQRT2, SwipeDirection.UP_RIGHT, BallSwipeTrackMode.LOCKED), 0.05f)
+        // LOCKED before direction is locked (null) uses Euclidean distance
+        assertEquals(100f, resolveBallEffectiveSwipeDistPx(60f, 80f, null, BallSwipeTrackMode.LOCKED), 0.001f)
+
+        // MAGNETIC and FREE always use Euclidean distance
+        assertEquals(100f, resolveBallEffectiveSwipeDistPx(60f, 80f, SwipeDirection.RIGHT, BallSwipeTrackMode.MAGNETIC), 0.001f)
+        assertEquals(100f, resolveBallEffectiveSwipeDistPx(60f, 80f, SwipeDirection.RIGHT, BallSwipeTrackMode.FREE), 0.001f)
+    }
+
+    private fun vecAtDeg(deg: Float, radius: Float = 100f): Pair<Float, Float> {
+        val rad = Math.toRadians(deg.toDouble())
+        return (kotlin.math.cos(rad) * radius).toFloat() to (kotlin.math.sin(rad) * radius).toFloat()
+    }
+
+    @Test
+    fun resolveBallSwipeDirectionEnforcesStrictLockAndSmartSectors() {
+        // 1. LOCKED mode stays locked to currentLockedOrActiveDir regardless of angle deviation
+        val (oppX, oppY) = vecAtDeg(135f)
+        assertEquals(
+            SwipeDirection.RIGHT,
+            resolveBallSwipeDirection(
+                dx = oppX,
+                dy = oppY,
+                diagonalEnabled = true,
+                trackMode = BallSwipeTrackMode.LOCKED,
+                smartSectorsEnabled = true,
+                activeDirectionMask = BALL_ALL_DIR_MASK,
+                cardinalSectorDeg = BALL_CARDINAL_SECTOR_DEFAULT_DEG,
+                currentLockedOrActiveDir = SwipeDirection.RIGHT,
+            ),
+        )
+
+        // 2. Smart sectors skip unbound directions (right-edge dock scenario: UP/DOWN/LEFT/UP_LEFT/DOWN_LEFT bound)
+        val leftSideMask = swipeDirectionBit(SwipeDirection.UP) or
+            swipeDirectionBit(SwipeDirection.DOWN) or
+            swipeDirectionBit(SwipeDirection.LEFT) or
+            swipeDirectionBit(SwipeDirection.UP_LEFT) or
+            swipeDirectionBit(SwipeDirection.DOWN_LEFT)
+        val (upTiltX, upTiltY) = vecAtDeg(-30f)
+        assertEquals(
+            SwipeDirection.UP,
+            resolveBallSwipeDirection(
+                dx = upTiltX,
+                dy = upTiltY,
+                diagonalEnabled = true,
+                trackMode = BallSwipeTrackMode.MAGNETIC,
+                smartSectorsEnabled = true,
+                activeDirectionMask = leftSideMask,
+                cardinalSectorDeg = BALL_CARDINAL_SECTOR_DEFAULT_DEG,
+                currentLockedOrActiveDir = null,
+            ),
+        )
+
+        // 3. When UP_RIGHT is unbound while UP (-90°) & RIGHT (0°) are bound, exact boundary is -45°
+        val upAndRightMask = swipeDirectionBit(SwipeDirection.UP) or swipeDirectionBit(SwipeDirection.RIGHT)
+        val (m46x, m46y) = vecAtDeg(-46f)
+        val (m44x, m44y) = vecAtDeg(-44f)
+        assertEquals(
+            SwipeDirection.UP,
+            resolveBallSwipeDirection(m46x, m46y, true, BallSwipeTrackMode.MAGNETIC, true, upAndRightMask, 56, null),
+        )
+        assertEquals(
+            SwipeDirection.RIGHT,
+            resolveBallSwipeDirection(m44x, m44y, true, BallSwipeTrackMode.MAGNETIC, true, upAndRightMask, 56, null),
+        )
+
+        // 4. Smart sectors disabled ignores activeDirectionMask
+        assertEquals(
+            SwipeDirection.UP_RIGHT,
+            resolveBallSwipeDirection(m44x, m44y, true, BallSwipeTrackMode.MAGNETIC, false, upAndRightMask, 56, null),
+        )
+
+        // 5. activeDirectionMask == 0 falls back gracefully to all enabled directions
+        val (diagX, diagY) = vecAtDeg(45f)
+        assertEquals(
+            SwipeDirection.DOWN_RIGHT,
+            resolveBallSwipeDirection(diagX, diagY, true, BallSwipeTrackMode.MAGNETIC, true, 0, 56, null),
+        )
+        val (rightishX, rightishY) = vecAtDeg(20f)
+        assertEquals(
+            SwipeDirection.RIGHT,
+            resolveBallSwipeDirection(rightishX, rightishY, false, BallSwipeTrackMode.MAGNETIC, true, 0, 56, null),
+        )
+    }
+
+    @Test
+    fun resolveBallSwipeDirectionHonorsCardinalSectorWidthAndAngularHysteresis() {
+        // Cardinal sector width boundaries without active direction (all 8 bound):
+        // 45° -> exact 22.5° boundary
+        val (a22x, a22y) = vecAtDeg(22f)
+        val (a23x, a23y) = vecAtDeg(23f)
+        assertEquals(SwipeDirection.RIGHT, resolveBallSwipeDirection(a22x, a22y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 45, null))
+        assertEquals(SwipeDirection.DOWN_RIGHT, resolveBallSwipeDirection(a23x, a23y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 45, null))
+
+        // 56° -> exact 28° boundary
+        val (a27x, a27y) = vecAtDeg(27.5f)
+        val (a285x, a285y) = vecAtDeg(28.5f)
+        assertEquals(SwipeDirection.RIGHT, resolveBallSwipeDirection(a27x, a27y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 56, null))
+        assertEquals(SwipeDirection.DOWN_RIGHT, resolveBallSwipeDirection(a285x, a285y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 56, null))
+
+        // 70° -> exact 35° boundary
+        val (a345x, a345y) = vecAtDeg(34.5f)
+        val (a355x, a355y) = vecAtDeg(35.5f)
+        assertEquals(SwipeDirection.RIGHT, resolveBallSwipeDirection(a345x, a345y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 70, null))
+        assertEquals(SwipeDirection.DOWN_RIGHT, resolveBallSwipeDirection(a355x, a355y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 70, null))
+
+        // Angular hysteresis in MAGNETIC & FREE at 56° (boundary 28° + 7.5° = 35.5°):
+        val (a35x, a35y) = vecAtDeg(35f)
+        val (a36x, a36y) = vecAtDeg(36f)
+        val (a42x, a42y) = vecAtDeg(42f)
+        for (mode in listOf(BallSwipeTrackMode.MAGNETIC, BallSwipeTrackMode.FREE)) {
+            // Holds RIGHT past 28° up to 35°
+            assertEquals(SwipeDirection.RIGHT, resolveBallSwipeDirection(a35x, a35y, true, mode, true, BALL_ALL_DIR_MASK, 56, SwipeDirection.RIGHT))
+            // Switches cleanly to DOWN_RIGHT once past deadband (36° and 42°)
+            assertEquals(SwipeDirection.DOWN_RIGHT, resolveBallSwipeDirection(a36x, a36y, true, mode, true, BALL_ALL_DIR_MASK, 56, SwipeDirection.RIGHT))
+            assertEquals(SwipeDirection.DOWN_RIGHT, resolveBallSwipeDirection(a42x, a42y, true, mode, true, BALL_ALL_DIR_MASK, 56, SwipeDirection.RIGHT))
+        }
+
+        // Extreme 70° cardinal width still reliably switches to DOWN_RIGHT when aiming at 42°..45°
+        val (a40x, a40y) = vecAtDeg(40f)
+        assertEquals(SwipeDirection.RIGHT, resolveBallSwipeDirection(a40x, a40y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 70, SwipeDirection.RIGHT))
+        assertEquals(SwipeDirection.DOWN_RIGHT, resolveBallSwipeDirection(a42x, a42y, true, BallSwipeTrackMode.MAGNETIC, true, BALL_ALL_DIR_MASK, 70, SwipeDirection.RIGHT))
+
+        // 4-way mode hysteresis: boundary 45° + 7.5° = 52.5°
+        val (a52x, a52y) = vecAtDeg(52f)
+        val (a53x, a53y) = vecAtDeg(53f)
+        assertEquals(SwipeDirection.RIGHT, resolveBallSwipeDirection(a52x, a52y, false, BallSwipeTrackMode.MAGNETIC, true, BALL_CARDINAL_DIR_MASK, 56, SwipeDirection.RIGHT))
+        assertEquals(SwipeDirection.DOWN, resolveBallSwipeDirection(a53x, a53y, false, BallSwipeTrackMode.MAGNETIC, true, BALL_CARDINAL_DIR_MASK, 56, SwipeDirection.RIGHT))
+    }
+
+    @Test
+    fun computeBallHintPillPositionHandlesCenterEdgeClampingAndTopFlip() {
+        // 1. Center screen -> placed centered above ball
+        val center = computeBallHintPillPosition(
+            anchorX = 440,
+            anchorY = 1000,
+            ballSizePx = 160,
+            pillW = 300,
+            pillH = 80,
+            screenW = 1080,
+            screenH = 2400,
+            gapPx = 100,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+        )
+        // centerX = 440 + 80 = 520; x = 520 - 150 = 370; y = 1000 - 80 - 100 = 820
+        assertEquals(PanelPosition(370, 820), center)
+
+        // 2. Left screen edge -> clamped to edgeMarginPx
+        val leftEdge = computeBallHintPillPosition(
+            anchorX = 0,
+            anchorY = 1000,
+            ballSizePx = 160,
+            pillW = 300,
+            pillH = 80,
+            screenW = 1080,
+            screenH = 2400,
+            gapPx = 100,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+        )
+        assertEquals(PanelPosition(36, 820), leftEdge)
+
+        // 3. Right screen edge -> clamped to screenW - pillW - edgeMarginPx
+        val rightEdge = computeBallHintPillPosition(
+            anchorX = 920,
+            anchorY = 1000,
+            ballSizePx = 160,
+            pillW = 300,
+            pillH = 80,
+            screenW = 1080,
+            screenH = 2400,
+            gapPx = 100,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+        )
+        assertEquals(PanelPosition(1080 - 300 - 36, 820), rightEdge)
+
+        // 4. Near top edge -> flips below ball at anchorY + ballSizePx + gapPx
+        val topEdge = computeBallHintPillPosition(
+            anchorX = 440,
+            anchorY = 120,
+            ballSizePx = 160,
+            pillW = 300,
+            pillH = 80,
+            screenW = 1080,
+            screenH = 2400,
+            gapPx = 100,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+        )
+        assertEquals(PanelPosition(370, 120 + 160 + 100), topEdge)
+    }
 }

@@ -810,6 +810,17 @@ enum class BallLongSwipeMode(val id: String) {
     }
 }
 
+enum class BallSwipeTrackMode(val id: String) {
+    MAGNETIC("magnetic"),
+    LOCKED("locked"),
+    FREE("free"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BallSwipeTrackMode = entries.firstOrNull { it.id == id } ?: MAGNETIC
+    }
+}
+
 enum class ScreenRotationLockMode(val id: String) {
     SYSTEM("system"),
     PORTRAIT("portrait"),
@@ -1025,6 +1036,212 @@ internal fun resolveSwipeDirection(dx: Float, dy: Float, diagonalEnabled: Boolea
         deg >= -112.5 && deg < -67.5 -> SwipeDirection.UP
         else -> SwipeDirection.UP_RIGHT
     }
+}
+
+internal const val BALL_CARDINAL_SECTOR_MIN_DEG = 45
+internal const val BALL_CARDINAL_SECTOR_MAX_DEG = 70
+internal const val BALL_CARDINAL_SECTOR_DEFAULT_DEG = 56
+internal const val BALL_SWIPE_HYSTERESIS_MAX_DEG = 7.5f
+internal const val INV_SQRT2 = 0.70710677f
+
+internal const val BALL_CARDINAL_DIR_MASK: Int = (1 shl 0) or (1 shl 1) or (1 shl 2) or (1 shl 3)
+internal const val BALL_ALL_DIR_MASK: Int = 0xFF
+
+internal fun swipeDirectionAngleDeg(direction: SwipeDirection): Float = when (direction) {
+    SwipeDirection.RIGHT -> 0f
+    SwipeDirection.DOWN_RIGHT -> 45f
+    SwipeDirection.DOWN -> 90f
+    SwipeDirection.DOWN_LEFT -> 135f
+    SwipeDirection.LEFT -> 180f
+    SwipeDirection.UP_LEFT -> -135f
+    SwipeDirection.UP -> -90f
+    SwipeDirection.UP_RIGHT -> -45f
+}
+
+internal fun swipeDirectionUnitX(direction: SwipeDirection): Float = when (direction) {
+    SwipeDirection.RIGHT -> 1f
+    SwipeDirection.LEFT -> -1f
+    SwipeDirection.UP, SwipeDirection.DOWN -> 0f
+    SwipeDirection.UP_RIGHT, SwipeDirection.DOWN_RIGHT -> INV_SQRT2
+    SwipeDirection.UP_LEFT, SwipeDirection.DOWN_LEFT -> -INV_SQRT2
+}
+
+internal fun swipeDirectionUnitY(direction: SwipeDirection): Float = when (direction) {
+    SwipeDirection.DOWN -> 1f
+    SwipeDirection.UP -> -1f
+    SwipeDirection.LEFT, SwipeDirection.RIGHT -> 0f
+    SwipeDirection.DOWN_LEFT, SwipeDirection.DOWN_RIGHT -> INV_SQRT2
+    SwipeDirection.UP_LEFT, SwipeDirection.UP_RIGHT -> -INV_SQRT2
+}
+
+internal fun swipeDirectionBit(direction: SwipeDirection): Int = 1 shl direction.ordinal
+
+internal fun swipeDirectionGlyph(direction: SwipeDirection): String = when (direction) {
+    SwipeDirection.UP -> "↑"
+    SwipeDirection.DOWN -> "↓"
+    SwipeDirection.LEFT -> "←"
+    SwipeDirection.RIGHT -> "→"
+    SwipeDirection.UP_LEFT -> "↖"
+    SwipeDirection.UP_RIGHT -> "↗"
+    SwipeDirection.DOWN_LEFT -> "↙"
+    SwipeDirection.DOWN_RIGHT -> "↘"
+}
+
+/** 计算两个角度（度）在圆周上的最短无符号角距，返回值严格落在 [0f, 180f]。 */
+internal fun angularDistanceDeg(aDeg: Float, bDeg: Float): Float {
+    var diff = (aDeg - bDeg) % 360f
+    if (diff > 180f) diff -= 360f
+    if (diff < -180f) diff += 360f
+    return kotlin.math.abs(diff)
+}
+
+/**
+ * 悬浮球智能扇区 + 加权主方向偏置 + 角度迟滞方向解析器（热路径零分配）：
+ * - [BallSwipeTrackMode.LOCKED] 且已有 [currentLockedOrActiveDir] 时严格锁轨返回当前方向；
+ * - [smartSectorsEnabled] 开启时仅让已绑定动作的方向参与扇区划分（若全未绑定则回落至全启用方向）；
+ * - 8 方向模式下使用 [cardinalSectorDeg]（45°..70°）加权保护正方向，剩余扇区由斜向平分；
+ * - 已有激活方向时施加真实度数级角度迟滞死区，避免拇指微抖在扇区边界反复横跳。
+ */
+internal fun resolveBallSwipeDirection(
+    dx: Float,
+    dy: Float,
+    diagonalEnabled: Boolean,
+    trackMode: BallSwipeTrackMode,
+    smartSectorsEnabled: Boolean,
+    activeDirectionMask: Int,
+    cardinalSectorDeg: Int,
+    currentLockedOrActiveDir: SwipeDirection?,
+): SwipeDirection {
+    if (trackMode == BallSwipeTrackMode.LOCKED && currentLockedOrActiveDir != null) {
+        return currentLockedOrActiveDir
+    }
+    val enabledMask = if (diagonalEnabled) BALL_ALL_DIR_MASK else BALL_CARDINAL_DIR_MASK
+    val masked = if (smartSectorsEnabled) (activeDirectionMask and enabledMask) else enabledMask
+    val candidateMask = if (masked != 0) masked else enabledMask
+
+    if (dx == 0f && dy == 0f &&
+        currentLockedOrActiveDir != null &&
+        (candidateMask and swipeDirectionBit(currentLockedOrActiveDir)) != 0
+    ) {
+        return currentLockedOrActiveDir
+    }
+
+    val angleDeg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    val clampedCardinalDeg = cardinalSectorDeg.coerceIn(BALL_CARDINAL_SECTOR_MIN_DEG, BALL_CARDINAL_SECTOR_MAX_DEG).toFloat()
+    val cardinalHalf = if (diagonalEnabled) clampedCardinalDeg * 0.5f else 45f
+    val diagonalHalf = (45f - cardinalHalf).coerceAtLeast(10f)
+    val hysteresisBonusDeg = if (diagonalEnabled) {
+        minOf(BALL_SWIPE_HYSTERESIS_MAX_DEG, diagonalHalf * 0.55f)
+    } else {
+        BALL_SWIPE_HYSTERESIS_MAX_DEG
+    }
+
+    var bestDir = SwipeDirection.RIGHT
+    var bestScore = Float.POSITIVE_INFINITY
+    val entries = SwipeDirection.entries
+    for (i in 0 until entries.size) {
+        val dir = entries[i]
+        if ((candidateMask and swipeDirectionBit(dir)) == 0) continue
+        val halfW = if (dir.isDiagonal) diagonalHalf else cardinalHalf
+        val rawDist = angularDistanceDeg(angleDeg, swipeDirectionAngleDeg(dir))
+        val score = rawDist / halfW
+        if (score < bestScore - 1e-5f ||
+            (kotlin.math.abs(score - bestScore) <= 1e-5f && dir == currentLockedOrActiveDir)
+        ) {
+            bestScore = score
+            bestDir = dir
+        }
+    }
+
+    if (currentLockedOrActiveDir != null &&
+        bestDir != currentLockedOrActiveDir &&
+        (candidateMask and swipeDirectionBit(currentLockedOrActiveDir)) != 0
+    ) {
+        val curAngle = swipeDirectionAngleDeg(currentLockedOrActiveDir)
+        val bestAngle = swipeDirectionAngleDeg(bestDir)
+        val curDist = angularDistanceDeg(angleDeg, curAngle)
+        val sep = angularDistanceDeg(curAngle, bestAngle)
+        val curHalf = if (currentLockedOrActiveDir.isDiagonal) diagonalHalf else cardinalHalf
+        val bestHalf = if (bestDir.isDiagonal) diagonalHalf else cardinalHalf
+        val boundaryFromCur = sep * (curHalf / (curHalf + bestHalf))
+        if (curDist < boundaryFromCur + hysteresisBonusDeg && curDist < sep - 2f) {
+            return currentLockedOrActiveDir
+        }
+    }
+    return bestDir
+}
+
+/**
+ * 将原始位移向量 ([dx], [dy]) 投影至对应方向轨道（零分配写入 [out]）：
+ * - [BallSwipeTrackMode.FREE] 保持原始 360° 向量；
+ * - [BallSwipeTrackMode.MAGNETIC] / [BallSwipeTrackMode.LOCKED] 投影到方向单位向量并截断负向回拉至 0。
+ */
+internal fun projectBallSwipeVectorInto(
+    out: FloatArray,
+    dx: Float,
+    dy: Float,
+    direction: SwipeDirection,
+    trackMode: BallSwipeTrackMode,
+) {
+    if (trackMode == BallSwipeTrackMode.FREE) {
+        out[0] = dx
+        out[1] = dy
+        return
+    }
+    val ux = swipeDirectionUnitX(direction)
+    val uy = swipeDirectionUnitY(direction)
+    val proj = (dx * ux + dy * uy).coerceAtLeast(0f)
+    out[0] = ux * proj
+    out[1] = uy * proj
+}
+
+/**
+ * 计算悬浮球滑动有效距离：
+ * - [BallSwipeTrackMode.LOCKED] 且已有锁定方向时取沿锁定轴的正向投影（侧偏不增距，拉回过中心清零取消）；
+ * - 其余模式使用欧氏距离。
+ */
+internal fun resolveBallEffectiveSwipeDistPx(
+    dx: Float,
+    dy: Float,
+    lockedDirection: SwipeDirection?,
+    trackMode: BallSwipeTrackMode,
+): Float {
+    if (trackMode == BallSwipeTrackMode.LOCKED && lockedDirection != null) {
+        val ux = swipeDirectionUnitX(lockedDirection)
+        val uy = swipeDirectionUnitY(lockedDirection)
+        return (dx * ux + dy * uy).coerceAtLeast(0f)
+    }
+    return kotlin.math.hypot(dx, dy)
+}
+
+/**
+ * 计算防遮挡手势提示胶囊的屏幕左上角坐标：
+ * - 水平居中于悬浮球锚点并钳制在屏幕左右安全边距内；
+ * - 优先悬停于悬浮球正上方 [gapPx] 处避开手指遮挡，若贴顶越过 [topSafeMarginPx] 则自动翻转至悬浮球下方。
+ */
+internal fun computeBallHintPillPosition(
+    anchorX: Int,
+    anchorY: Int,
+    ballSizePx: Int,
+    pillW: Int,
+    pillH: Int,
+    screenW: Int,
+    screenH: Int,
+    gapPx: Int,
+    edgeMarginPx: Int,
+    topSafeMarginPx: Int,
+): PanelPosition {
+    val centerX = anchorX + ballSizePx / 2
+    val maxX = (screenW - pillW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
+    val aboveY = anchorY - pillH - gapPx
+    val maxY = (screenH - pillH - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val y = if (aboveY >= topSafeMarginPx) {
+        aboveY.coerceAtMost(maxY)
+    } else {
+        (anchorY + ballSizePx + gapPx).coerceIn(edgeMarginPx, maxY)
+    }
+    return PanelPosition(x, y)
 }
 
 internal fun isSwipeGesture(dx: Float, dy: Float, thresholdPx: Float): Boolean {

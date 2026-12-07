@@ -1064,6 +1064,7 @@ class MainActivity : Activity() {
                         }
                         val dirCount = SwipeDirection.entries.size
                         var heavyPressSliderRow: View? = null
+                        var cardinalSectorSliderRow: View? = null
                         var shortSwipeHeaderView: TextView? = null
                         var longSwipeHeaderView: TextView? = null
                         var longSwipeModeRowView: View? = null
@@ -1136,6 +1137,7 @@ class MainActivity : Activity() {
 
                         fun syncLongSwipeTuningVisibility() {
                             val diagEnabled = prefs.ballDiagonalSwipesEnabled
+                            cardinalSectorSliderRow?.let { setCardRowVisibility(it, diagEnabled) }
                             shortSwipeHeaderView?.text = getString(
                                 if (diagEnabled) R.string.ball_group_short_swipe_8 else R.string.ball_group_short_swipe,
                             )
@@ -1298,6 +1300,28 @@ class MainActivity : Activity() {
                                     reload()
                                     syncLongSwipeTuningVisibility()
                                 },
+                            ),
+                            ballSwipeTrackModeRow(bindings),
+                            switchRow(
+                                getString(R.string.switch_ball_smart_sectors),
+                                prefs.ballSwipeSmartSectors,
+                                hint = getString(R.string.switch_ball_smart_sectors_hint),
+                                onChange = { prefs.ballSwipeSmartSectors = it },
+                            ),
+                            slider(
+                                getString(R.string.set_ball_cardinal_sector_deg),
+                                BALL_CARDINAL_SECTOR_MIN_DEG,
+                                BALL_CARDINAL_SECTOR_MAX_DEG,
+                                prefs.ballSwipeCardinalSectorDeg,
+                                unit = "°",
+                                hint = getString(R.string.ball_cardinal_sector_deg_hint),
+                                onChange = { prefs.ballSwipeCardinalSectorDeg = it },
+                            ).also { cardinalSectorSliderRow = it },
+                            switchRow(
+                                getString(R.string.switch_ball_gesture_hint),
+                                prefs.ballGestureHintEnabled,
+                                hint = getString(R.string.switch_ball_gesture_hint_desc),
+                                onChange = { prefs.ballGestureHintEnabled = it },
                             ),
                             cardSubHeaderRow(
                                 getString(
@@ -2900,6 +2924,86 @@ class MainActivity : Activity() {
         typeface = sansMedium
         setTextColor(accentColor)
         setPadding(dp(16), dp(12), dp(16), dp(4))
+    }
+
+    private fun ballSwipeTrackModeRow(
+        bindings: UiBindings,
+    ): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
+        col.addView(titleText(getString(R.string.set_ball_swipe_track_mode)).apply {
+            setPadding(dp(16), 0, dp(16), dp(8))
+        })
+
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedSurface(trackColor, 12)
+        }
+        val modes = listOf(
+            BallSwipeTrackMode.MAGNETIC to R.string.ball_swipe_track_mode_magnetic,
+            BallSwipeTrackMode.LOCKED to R.string.ball_swipe_track_mode_locked,
+            BallSwipeTrackMode.FREE to R.string.ball_swipe_track_mode_free,
+        )
+
+        fun descResFor(mode: BallSwipeTrackMode): Int = when (mode) {
+            BallSwipeTrackMode.MAGNETIC -> R.string.ball_swipe_track_mode_magnetic_desc
+            BallSwipeTrackMode.LOCKED -> R.string.ball_swipe_track_mode_locked_desc
+            BallSwipeTrackMode.FREE -> R.string.ball_swipe_track_mode_free_desc
+        }
+
+        val modeViews = ArrayList<Pair<BallSwipeTrackMode, TextView>>(modes.size)
+        val descView = hintText(getString(descResFor(prefs.ballSwipeTrackMode))).apply {
+            setPadding(dp(16), dp(6), dp(16), 0)
+        }
+
+        fun renderSelection(selectedMode: BallSwipeTrackMode) {
+            withUiContext(bindings) {
+                modeViews.forEach { (mode, tv) ->
+                    val selected = selectedMode == mode
+                    tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
+                    tv.setTextColor(if (selected) textColor else secondaryTextColor)
+                    tv.background = if (selected) {
+                        roundedSurface(elevatedColor, 9).apply { setStroke(maxOf(1, dp(1)), borderColor) }
+                    } else {
+                        ripple(null, rippleColor, 9)
+                    }
+                    tv.elevation = if (selected) dp(1).toFloat() else 0f
+                }
+                descView.text = getString(descResFor(selectedMode))
+            }
+        }
+
+        modes.forEach { (mode, labelRes) ->
+            val tv = TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 14f
+                gravity = Gravity.CENTER
+                isClickable = true
+                contentDescription = getString(labelRes)
+                setOnClickListener {
+                    haptic(this)
+                    if (prefs.ballSwipeTrackMode != mode) {
+                        prefs.ballSwipeTrackMode = mode
+                        renderSelection(mode)
+                    }
+                }
+            }
+            modeViews.add(mode to tv)
+            track.addView(tv, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        renderSelection(prefs.ballSwipeTrackMode)
+
+        col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(16), 0, dp(16), 0)
+        })
+        col.addView(descView)
+
+        return col
     }
 
     private fun ballLongSwipeModeRow(
