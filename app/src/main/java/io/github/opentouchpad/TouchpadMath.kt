@@ -963,7 +963,7 @@ internal enum class BallSwipeTransition {
 }
 
 internal const val BALL_LONG_SWIPE_HOLD_MIN_MS = 200
-internal const val BALL_LONG_SWIPE_HOLD_MAX_MS = 800
+internal const val BALL_LONG_SWIPE_HOLD_MAX_MS = 2000
 internal const val BALL_LONG_SWIPE_HOLD_DEFAULT_MS = 340
 internal const val BALL_LONG_SWIPE_DISTANCE_MIN_DP = 56
 internal const val BALL_LONG_SWIPE_DISTANCE_MAX_DP = 160

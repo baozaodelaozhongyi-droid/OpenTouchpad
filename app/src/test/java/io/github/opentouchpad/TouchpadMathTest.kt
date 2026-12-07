@@ -3707,6 +3707,11 @@ class TouchpadMathTest {
         assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.HOLD, isEdgeConstrained = true))
         assertFalse(shouldAllowBallLongSwipeHold(BallLongSwipeMode.DISTANCE, isEdgeConstrained = false))
         assertTrue(shouldAllowBallLongSwipeHold(BallLongSwipeMode.DISTANCE, isEdgeConstrained = true))
+
+        // Hold duration bounds allow generous hesitation room up to 2000ms
+        assertEquals(200, BALL_LONG_SWIPE_HOLD_MIN_MS)
+        assertEquals(2000, BALL_LONG_SWIPE_HOLD_MAX_MS)
+        assertTrue(BALL_LONG_SWIPE_HOLD_DEFAULT_MS in BALL_LONG_SWIPE_HOLD_MIN_MS..BALL_LONG_SWIPE_HOLD_MAX_MS)
     }
 
     @Test

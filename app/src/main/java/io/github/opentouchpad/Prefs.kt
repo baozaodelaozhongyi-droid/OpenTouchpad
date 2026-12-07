@@ -484,7 +484,7 @@ class Prefs(ctx: Context) {
         get() = BallLongSwipeMode.fromId(sp.getString("ballLongSwipeMode", null))
         set(v) = sp.edit().putString("ballLongSwipeMode", v.id).apply()
 
-    /** 悬浮球长滑悬停升级时长，单位 ms。默认 340ms（200..800ms）。 */
+    /** 悬浮球长滑悬停升级时长，单位 ms。默认 340ms（200..2000ms）。 */
     var ballLongSwipeHoldMs: Int
         get() = sp.getInt("ballLongSwipeHoldMs", BALL_LONG_SWIPE_HOLD_DEFAULT_MS)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -500,7 +500,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeDistanceDp", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
             .apply()
 
-    /** Up 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Up 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsUp: Int
         get() = sp.getInt("ballLongSwipeHoldMsUp", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -508,7 +508,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsUp", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Down 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Down 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsDown: Int
         get() = sp.getInt("ballLongSwipeHoldMsDown", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -516,7 +516,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsDown", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Left 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Left 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsLeft: Int
         get() = sp.getInt("ballLongSwipeHoldMsLeft", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -524,7 +524,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Right 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Right 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsRight: Int
         get() = sp.getInt("ballLongSwipeHoldMsRight", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -532,7 +532,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsRight", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Up-Left 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Up-Left 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsUpLeft: Int
         get() = sp.getInt("ballLongSwipeHoldMsUpLeft", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -540,7 +540,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsUpLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Up-Right 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Up-Right 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsUpRight: Int
         get() = sp.getInt("ballLongSwipeHoldMsUpRight", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -548,7 +548,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsUpRight", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Down-Left 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Down-Left 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsDownLeft: Int
         get() = sp.getInt("ballLongSwipeHoldMsDownLeft", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
@@ -556,7 +556,7 @@ class Prefs(ctx: Context) {
             .putInt("ballLongSwipeHoldMsDownLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
             .apply()
 
-    /** Down-Right 方向长滑悬停升级时长（200..800ms），未单独设置时回落到全局值。 */
+    /** Down-Right 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
     var ballLongSwipeHoldMsDownRight: Int
         get() = sp.getInt("ballLongSwipeHoldMsDownRight", ballLongSwipeHoldMs)
             .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
