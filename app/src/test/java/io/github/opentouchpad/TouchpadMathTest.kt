@@ -4891,4 +4891,49 @@ class TouchpadMathTest {
         )
         assertEquals(PanelPosition(370, 120 + 160 + 100), topEdge)
     }
+
+    @Test
+    fun computeBallHintPillPositionFollowsAllEightDirectionsWithEdgeFallbacks() {
+        // Common geometry: anchor=(440, 1000), ballSize=160 -> center=(520, 1080), pill=240x80, gap=30
+        fun pos(
+            dir: SwipeDirection,
+            anchorX: Int = 440,
+            anchorY: Int = 1000,
+        ): PanelPosition = computeBallHintPillPosition(
+            anchorX = anchorX,
+            anchorY = anchorY,
+            ballSizePx = 160,
+            pillW = 240,
+            pillH = 80,
+            screenW = 1080,
+            screenH = 2400,
+            gapPx = 30,
+            edgeMarginPx = 36,
+            topSafeMarginPx = 108,
+            direction = dir,
+        )
+
+        // Cardinal directions follow the swipe side snugly
+        assertEquals(PanelPosition(520 - 120, 1000 - 80 - 30), pos(SwipeDirection.UP))
+        assertEquals(PanelPosition(520 - 120, 1000 + 160 + 30), pos(SwipeDirection.DOWN))
+        assertEquals(PanelPosition(440 - 240 - 30, 1080 - 40), pos(SwipeDirection.LEFT))
+        assertEquals(PanelPosition(440 + 160 + 30, 1080 - 40), pos(SwipeDirection.RIGHT))
+
+        // Diagonal directions align to the matching quadrant without overlapping the ball
+        assertEquals(PanelPosition(520 - 240, 1000 - 80 - 30), pos(SwipeDirection.UP_LEFT))
+        assertEquals(PanelPosition(520, 1000 - 80 - 30), pos(SwipeDirection.UP_RIGHT))
+        assertEquals(PanelPosition(520 - 240, 1000 + 160 + 30), pos(SwipeDirection.DOWN_LEFT))
+        assertEquals(PanelPosition(520, 1000 + 160 + 30), pos(SwipeDirection.DOWN_RIGHT))
+
+        // Edge fallbacks:
+        // 1. LEFT near left screen edge -> falls back above the ball, clamped to edgeMarginPx
+        assertEquals(PanelPosition(36, 1000 - 80 - 30), pos(SwipeDirection.LEFT, anchorX = 40, anchorY = 1000))
+        // 2. RIGHT near right screen edge -> falls back above the ball, clamped to maxX
+        assertEquals(PanelPosition(1080 - 240 - 36, 1000 - 80 - 30), pos(SwipeDirection.RIGHT, anchorX = 880, anchorY = 1000))
+        // 3. DOWN near bottom screen edge -> flips above the ball
+        assertEquals(PanelPosition(520 - 120, 2200 - 80 - 30), pos(SwipeDirection.DOWN, anchorX = 440, anchorY = 2200))
+        // 4. UP_LEFT / UP_RIGHT near top safe margin -> flip below the ball while preserving quadrant horizontal alignment
+        assertEquals(PanelPosition(520 - 240, 120 + 160 + 30), pos(SwipeDirection.UP_LEFT, anchorX = 440, anchorY = 120))
+        assertEquals(PanelPosition(520, 120 + 160 + 30), pos(SwipeDirection.UP_RIGHT, anchorX = 440, anchorY = 120))
+    }
 }

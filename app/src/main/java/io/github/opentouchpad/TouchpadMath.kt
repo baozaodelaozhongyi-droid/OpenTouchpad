@@ -1216,8 +1216,9 @@ internal fun resolveBallEffectiveSwipeDistPx(
 
 /**
  * 计算防遮挡手势提示胶囊的屏幕左上角坐标：
- * - 水平居中于悬浮球锚点并钳制在屏幕左右安全边距内；
- * - 优先悬停于悬浮球正上方 [gapPx] 处避开手指遮挡，若贴顶越过 [topSafeMarginPx] 则自动翻转至悬浮球下方。
+ * - 跟随 [direction]（上/下/左/右及四斜向）紧贴悬浮球对应方位弹出；
+ * - 无方向（原地重按 / 取消）时默认悬停于悬浮球上方；
+ * - 自动在贴顶 / 贴底 / 贴左 / 贴右边缘空间不足时安全翻转，确保永不压在悬浮球上或越出屏幕。
  */
 internal fun computeBallHintPillPosition(
     anchorX: Int,
@@ -1230,18 +1231,73 @@ internal fun computeBallHintPillPosition(
     gapPx: Int,
     edgeMarginPx: Int,
     topSafeMarginPx: Int,
+    direction: SwipeDirection? = null,
 ): PanelPosition {
     val centerX = anchorX + ballSizePx / 2
+    val centerY = anchorY + ballSizePx / 2
     val maxX = (screenW - pillW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-    val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
-    val aboveY = anchorY - pillH - gapPx
     val maxY = (screenH - pillH - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-    val y = if (aboveY >= topSafeMarginPx) {
+    val aboveY = anchorY - pillH - gapPx
+    val belowY = anchorY + ballSizePx + gapPx
+
+    fun verticalPreferAbove(): Int = if (aboveY >= topSafeMarginPx) {
         aboveY.coerceAtMost(maxY)
     } else {
-        (anchorY + ballSizePx + gapPx).coerceIn(edgeMarginPx, maxY)
+        belowY.coerceIn(edgeMarginPx, maxY)
     }
-    return PanelPosition(x, y)
+
+    fun verticalPreferBelow(): Int = if (belowY <= maxY) {
+        belowY.coerceAtLeast(topSafeMarginPx)
+    } else {
+        aboveY.coerceIn(topSafeMarginPx, maxY)
+    }
+
+    return when (direction) {
+        null, SwipeDirection.UP -> {
+            val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
+            PanelPosition(x, verticalPreferAbove())
+        }
+        SwipeDirection.DOWN -> {
+            val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
+            PanelPosition(x, verticalPreferBelow())
+        }
+        SwipeDirection.LEFT -> {
+            val leftX = anchorX - pillW - gapPx
+            if (leftX >= edgeMarginPx) {
+                val y = (centerY - pillH / 2).coerceIn(topSafeMarginPx, maxY)
+                PanelPosition(leftX, y)
+            } else {
+                val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
+                PanelPosition(x, verticalPreferAbove())
+            }
+        }
+        SwipeDirection.RIGHT -> {
+            val rightX = anchorX + ballSizePx + gapPx
+            if (rightX <= maxX) {
+                val y = (centerY - pillH / 2).coerceIn(topSafeMarginPx, maxY)
+                PanelPosition(rightX, y)
+            } else {
+                val x = (centerX - pillW / 2).coerceIn(edgeMarginPx, maxX)
+                PanelPosition(x, verticalPreferAbove())
+            }
+        }
+        SwipeDirection.UP_LEFT -> {
+            val x = (centerX - pillW).coerceIn(edgeMarginPx, maxX)
+            PanelPosition(x, verticalPreferAbove())
+        }
+        SwipeDirection.UP_RIGHT -> {
+            val x = centerX.coerceIn(edgeMarginPx, maxX)
+            PanelPosition(x, verticalPreferAbove())
+        }
+        SwipeDirection.DOWN_LEFT -> {
+            val x = (centerX - pillW).coerceIn(edgeMarginPx, maxX)
+            PanelPosition(x, verticalPreferBelow())
+        }
+        SwipeDirection.DOWN_RIGHT -> {
+            val x = centerX.coerceIn(edgeMarginPx, maxX)
+            PanelPosition(x, verticalPreferBelow())
+        }
+    }
 }
 
 internal fun isSwipeGesture(dx: Float, dy: Float, thresholdPx: Float): Boolean {

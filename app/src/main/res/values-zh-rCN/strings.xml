@@ -161,7 +161,7 @@
     <string name="set_ball_cardinal_sector_deg">正方向扇区宽度</string>
     <string name="ball_cardinal_sector_deg_hint">8 方向模式下上/下/左/右主方向所占角度宽度（默认 56°，剩余角度由斜方向平分）；调大可降低正方向误入斜向的概率。</string>
     <string name="switch_ball_gesture_hint">防遮挡动作提示胶囊</string>
-    <string name="switch_ball_gesture_hint_desc">滑动或重按悬浮球时在指尖上方（贴顶时自动翻转至下方）弹出紧凑动作提示胶囊，实时确认短滑、长滑与取消状态。</string>
+    <string name="switch_ball_gesture_hint_desc">滑动或重按悬浮球时紧贴对应滑动方向（贴边时自动避让翻转）弹出紧凑动作提示胶囊，实时确认短滑、长滑与取消状态。</string>
     <string name="ball_hint_cancelled">已取消</string>
     <string name="ball_hint_long_swipe_prefix">长滑 · %1$s</string>
     <string name="ball_group_press">原地阶梯按压</string>

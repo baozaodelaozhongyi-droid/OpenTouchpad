@@ -161,7 +161,7 @@
     <string name="set_ball_cardinal_sector_deg">Cardinal Sector Width</string>
     <string name="ball_cardinal_sector_deg_hint">Angular width given to Up/Down/Left/Right in 8-direction mode (default 56°; diagonals share the remainder). Wider values protect cardinal swipes from diagonal slips.</string>
     <string name="switch_ball_gesture_hint">Anti-Occlusion Action Hint Pill</string>
-    <string name="switch_ball_gesture_hint_desc">Displays a compact action pill above the floating ball (auto-flips below near the top edge) during swipes and presses to preview Short, Long, and Cancelled states.</string>
+    <string name="switch_ball_gesture_hint_desc">Displays a compact action pill snugly along the active swipe direction (auto-flipping near screen edges) during swipes and presses to preview Short, Long, and Cancelled states.</string>
     <string name="ball_hint_cancelled">Cancelled</string>
     <string name="ball_hint_long_swipe_prefix">Long · %1$s</string>
     <string name="ball_group_press">Press &amp; Staged Force</string>

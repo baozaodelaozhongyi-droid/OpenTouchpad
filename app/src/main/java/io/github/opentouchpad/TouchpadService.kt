@@ -202,6 +202,7 @@ class TouchpadService : AccessibilityService() {
     private var pendingCursorLayout = false
     private var pendingRingLayout = false
     private var pendingPanelLayout = false
+    private var pendingHintPillLayout = false
     private var pendingTouchableRegionUpdate = false
     private var layoutFlushScheduled = false
 
@@ -464,6 +465,14 @@ class TouchpadService : AccessibilityService() {
                 panelMovedOrResized = true
             }
         }
+        if (pendingHintPillLayout) {
+            pendingHintPillLayout = false
+            val p = ballHintPillParams
+            val v = ballHintPillView
+            if (p != null && v != null && ballHintVisible) {
+                runCatching { wm.updateViewLayout(v, p) }
+            }
+        }
         if ((pendingTouchableRegionUpdate || (panelMovedOrResized && isFullPanelVisible())) &&
             !movingPanel && !panelGlideActive
         ) {
@@ -479,6 +488,7 @@ class TouchpadService : AccessibilityService() {
         pendingCursorLayout = false
         pendingRingLayout = false
         pendingPanelLayout = false
+        pendingHintPillLayout = false
         pendingTouchableRegionUpdate = false
     }
 
@@ -1024,6 +1034,9 @@ class TouchpadService : AccessibilityService() {
     private var ballHintLastText: String? = null
     private var ballHintLastIconRes: Int = 0
     private var ballHintLastStage: Int = -1
+    private var ballHintLastDirection: SwipeDirection? = null
+    private var ballHintMeasuredW: Int = 0
+    private var ballHintMeasuredH: Int = 0
     private var ballHintLastAnchorX: Int = Int.MIN_VALUE
     private var ballHintLastAnchorY: Int = Int.MIN_VALUE
 
@@ -1107,21 +1120,64 @@ class TouchpadService : AccessibilityService() {
         return pill
     }
 
+    private fun updateBallHintPillPositionFor(
+        ballX: Int,
+        ballY: Int,
+        ballSize: Int,
+        direction: SwipeDirection?,
+        immediate: Boolean,
+    ) {
+        val pill = ballHintPillView ?: return
+        val lp = ballHintPillParams ?: return
+        val w = ballHintMeasuredW.coerceAtLeast(dp(48))
+        val h = ballHintMeasuredH.coerceAtLeast(dp(28))
+        val pos = computeBallHintPillPosition(
+            anchorX = ballX,
+            anchorY = ballY,
+            ballSizePx = ballSize,
+            pillW = w,
+            pillH = h,
+            screenW = screenW,
+            screenH = screenH,
+            gapPx = dp(10),
+            edgeMarginPx = dp(12),
+            topSafeMarginPx = dp(36),
+            direction = direction,
+        )
+        ballHintLastAnchorX = ballX
+        ballHintLastAnchorY = ballY
+        if (lp.x != pos.x || lp.y != pos.y) {
+            lp.x = pos.x
+            lp.y = pos.y
+            if (immediate) {
+                pendingHintPillLayout = false
+                runCatching { wm.updateViewLayout(pill, lp) }
+            } else {
+                pendingHintPillLayout = true
+                scheduleLayoutFlush()
+            }
+        }
+    }
+
     private fun showBallGestureHint(
         prefixGlyph: String,
         iconRes: Int,
         label: String,
         stageStyle: Int,
+        direction: SwipeDirection? = null,
     ) {
         if (!cachedBallGestureHintEnabled) return
         main.removeCallbacks(ballHintHideRunnable)
+        val curBallX = panelParams?.x ?: ballAnchorX
+        val curBallY = panelParams?.y ?: ballAnchorY
         if (ballHintVisible &&
             ballHintLastGlyph == prefixGlyph &&
             ballHintLastText == label &&
             ballHintLastIconRes == iconRes &&
             ballHintLastStage == stageStyle &&
-            ballHintLastAnchorX == ballAnchorX &&
-            ballHintLastAnchorY == ballAnchorY
+            ballHintLastDirection == direction &&
+            ballHintLastAnchorX == curBallX &&
+            ballHintLastAnchorY == curBallY
         ) {
             if (stageStyle == BALL_HINT_STAGE_CANCELLED) {
                 main.postDelayed(ballHintHideRunnable, 260L)
@@ -1129,7 +1185,7 @@ class TouchpadService : AccessibilityService() {
             return
         }
         val pill = ensureBallHintPillView() ?: return
-        val lp = ballHintPillParams ?: return
+        if (ballHintPillParams == null) return
         val bg = ballHintPillBg ?: return
         val glyphView = ballHintGlyphView ?: return
         val iconView = ballHintIconView ?: return
@@ -1209,26 +1265,10 @@ class TouchpadService : AccessibilityService() {
 
         val unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         pill.measure(unspec, unspec)
-        val measuredW = pill.measuredWidth.coerceAtLeast(dp(48))
-        val measuredH = pill.measuredHeight.coerceAtLeast(dp(28))
-        val ballSize = miniBallView?.width ?: dp(cachedFloatingBallSizeDp)
-        val pos = computeBallHintPillPosition(
-            anchorX = ballAnchorX,
-            anchorY = ballAnchorY,
-            ballSizePx = ballSize,
-            pillW = measuredW,
-            pillH = measuredH,
-            screenW = screenW,
-            screenH = screenH,
-            gapPx = dp(34),
-            edgeMarginPx = dp(12),
-            topSafeMarginPx = dp(36),
-        )
-        if (lp.x != pos.x || lp.y != pos.y) {
-            lp.x = pos.x
-            lp.y = pos.y
-            runCatching { wm.updateViewLayout(pill, lp) }
-        }
+        ballHintMeasuredW = pill.measuredWidth.coerceAtLeast(dp(48))
+        ballHintMeasuredH = pill.measuredHeight.coerceAtLeast(dp(28))
+        val ballSize = miniBallView?.width?.takeIf { it > 0 } ?: dp(cachedFloatingBallSizeDp)
+        updateBallHintPillPositionFor(curBallX, curBallY, ballSize, direction, immediate = true)
 
         val wasVisible = ballHintVisible
         val prevStage = ballHintLastStage
@@ -1237,8 +1277,7 @@ class TouchpadService : AccessibilityService() {
         ballHintLastText = label
         ballHintLastIconRes = iconRes
         ballHintLastStage = stageStyle
-        ballHintLastAnchorX = ballAnchorX
-        ballHintLastAnchorY = ballAnchorY
+        ballHintLastDirection = direction
 
         pill.animate().setListener(null).cancel()
         pill.visibility = View.VISIBLE
@@ -1282,7 +1321,7 @@ class TouchpadService : AccessibilityService() {
         val glyph = swipeDirectionGlyph(dir)
         when {
             shortAct != PadAction.NONE -> {
-                showBallGestureHint(glyph, shortAct.iconRes, getString(shortAct.labelRes), BALL_HINT_STAGE_SHORT)
+                showBallGestureHint(glyph, shortAct.iconRes, getString(shortAct.labelRes), BALL_HINT_STAGE_SHORT, direction = dir)
             }
             longAct != PadAction.NONE -> {
                 showBallGestureHint(
@@ -1290,6 +1329,7 @@ class TouchpadService : AccessibilityService() {
                     longAct.iconRes,
                     getString(R.string.ball_hint_long_swipe_prefix, getString(longAct.labelRes)),
                     BALL_HINT_STAGE_SHORT,
+                    direction = dir,
                 )
             }
             else -> {
@@ -1300,20 +1340,22 @@ class TouchpadService : AccessibilityService() {
 
     private fun showBallSwipeLongHint(dir: SwipeDirection, longAct: PadAction) {
         if (longAct == PadAction.NONE) return
-        showBallGestureHint(swipeDirectionGlyph(dir), longAct.iconRes, getString(longAct.labelRes), BALL_HINT_STAGE_LONG)
+        showBallGestureHint(swipeDirectionGlyph(dir), longAct.iconRes, getString(longAct.labelRes), BALL_HINT_STAGE_LONG, direction = dir)
     }
 
     private fun showBallCancelledHint() {
-        showBallGestureHint("", 0, getString(R.string.ball_hint_cancelled), BALL_HINT_STAGE_CANCELLED)
+        showBallGestureHint("", 0, getString(R.string.ball_hint_cancelled), BALL_HINT_STAGE_CANCELLED, direction = null)
     }
 
     private fun hideBallGestureHint(animated: Boolean = true, durationMs: Long = 120L) {
         main.removeCallbacks(ballHintHideRunnable)
+        pendingHintPillLayout = false
         ballHintVisible = false
         ballHintLastGlyph = null
         ballHintLastText = null
         ballHintLastIconRes = 0
         ballHintLastStage = -1
+        ballHintLastDirection = null
         ballHintLastAnchorX = Int.MIN_VALUE
         ballHintLastAnchorY = Int.MIN_VALUE
         val pill = ballHintPillView ?: return
@@ -1339,11 +1381,15 @@ class TouchpadService : AccessibilityService() {
 
     private fun removeBallHintPill(immediate: Boolean = false) {
         main.removeCallbacks(ballHintHideRunnable)
+        pendingHintPillLayout = false
         ballHintVisible = false
         ballHintLastGlyph = null
         ballHintLastText = null
         ballHintLastIconRes = 0
         ballHintLastStage = -1
+        ballHintLastDirection = null
+        ballHintMeasuredW = 0
+        ballHintMeasuredH = 0
         ballHintLastAnchorX = Int.MIN_VALUE
         ballHintLastAnchorY = Int.MIN_VALUE
         ballHintPillView?.let { pill ->
@@ -4747,6 +4793,9 @@ class TouchpadService : AccessibilityService() {
                                 pendingPanelLayout = true
                                 scheduleLayoutFlush()
                             }
+                        }
+                        if (ballHintVisible && ballHintLastDirection != null) {
+                            updateBallHintPillPositionFor(cx, cy, size, ballHintLastDirection, immediate = false)
                         }
                         // 悬浮球手势拖拽形变：沿吸附轨道方向弹性拉伸、垂直方向保体积挤压，内核图标视差跟手
                         applyBallDeformation(railDx, railDy, maxOffset)
