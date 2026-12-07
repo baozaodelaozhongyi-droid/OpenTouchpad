@@ -49,6 +49,12 @@
     <string name="act_keyboard">唤起输入法（聚焦输入框）</string>
     <string name="act_rotation_control">屏幕方向控制</string>
     <string name="act_rotate_cw">顺时针旋转 90°</string>
+    <string name="act_rotate_portrait">屏幕方向：竖屏 0°</string>
+    <string name="act_rotate_landscape">屏幕方向：左横 90°</string>
+    <string name="act_rotate_reverse_landscape">屏幕方向：右横 270°</string>
+    <string name="act_rotate_reverse_portrait">屏幕方向：倒竖 180°</string>
+    <string name="act_rotate_full_sensor">屏幕方向：四向自由</string>
+    <string name="act_rotate_system">屏幕方向：恢复默认</string>
     <string name="act_page_up">上一屏</string>
     <string name="act_page_down">下一屏</string>
     <string name="act_page_left">左一屏</string>

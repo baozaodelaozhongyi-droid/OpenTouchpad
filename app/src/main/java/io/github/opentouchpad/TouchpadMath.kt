@@ -4949,6 +4949,31 @@ internal val BALL_RADIAL_DEFAULT_SLOTS: List<PadAction> = listOf(
     PadAction.MINIMIZE,
 )
 
+/**
+ * 屏幕方向控制环形菜单的 6 个方位动作（顺时针自 12 点钟方向排布：正竖居上、倒竖居下、左横居左上、右横居右上、四向/默认居下两侧）。
+ */
+internal val BALL_ROTATION_RADIAL_ACTIONS: List<PadAction> = listOf(
+    PadAction.ROTATE_PORTRAIT,
+    PadAction.ROTATE_REVERSE_LANDSCAPE,
+    PadAction.ROTATE_FULL_SENSOR,
+    PadAction.ROTATE_REVERSE_PORTRAIT,
+    PadAction.ROTATE_SYSTEM,
+    PadAction.ROTATE_LANDSCAPE,
+)
+
+internal fun rotationLockModeForAction(action: PadAction): ScreenRotationLockMode? = when (action) {
+    PadAction.ROTATE_PORTRAIT -> ScreenRotationLockMode.PORTRAIT
+    PadAction.ROTATE_LANDSCAPE -> ScreenRotationLockMode.LANDSCAPE
+    PadAction.ROTATE_REVERSE_LANDSCAPE -> ScreenRotationLockMode.REVERSE_LANDSCAPE
+    PadAction.ROTATE_REVERSE_PORTRAIT -> ScreenRotationLockMode.REVERSE_PORTRAIT
+    PadAction.ROTATE_FULL_SENSOR -> ScreenRotationLockMode.FULL_SENSOR
+    PadAction.ROTATE_SYSTEM -> ScreenRotationLockMode.SYSTEM
+    else -> null
+}
+
+internal fun isBallRadialMenuAction(action: PadAction): Boolean =
+    action == PadAction.QUICK_TOOLS || action == PadAction.ROTATION_CONTROL
+
 internal fun isBallRadialRepeatableAction(action: PadAction): Boolean = when (action) {
     PadAction.VOLUME_UP,
     PadAction.VOLUME_DOWN,

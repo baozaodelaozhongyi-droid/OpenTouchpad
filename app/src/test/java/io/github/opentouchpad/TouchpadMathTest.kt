@@ -5354,5 +5354,27 @@ class TouchpadMathTest {
             }
         }
     }
+
+    @Test
+    fun standaloneRotationActionsAndRadialRotationRingMappingAreComplete() {
+        assertEquals(6, BALL_ROTATION_RADIAL_ACTIONS.size)
+        val mappedModes = BALL_ROTATION_RADIAL_ACTIONS.mapNotNull { rotationLockModeForAction(it) }.toSet()
+        assertEquals(ScreenRotationLockMode.entries.toSet(), mappedModes)
+        assertNull(rotationLockModeForAction(PadAction.ROTATION_CONTROL))
+        assertNull(rotationLockModeForAction(PadAction.ROTATE_CLOCKWISE))
+        assertNull(rotationLockModeForAction(PadAction.BACK))
+
+        for (act in BALL_ROTATION_RADIAL_ACTIONS) {
+            assertTrue("$act must be in BALL_ACTIONS", act in PadAction.BALL_ACTIONS)
+            assertTrue("$act must be in RADIAL_SLOT_ACTIONS", act in PadAction.RADIAL_SLOT_ACTIONS)
+            assertTrue("$act must be in BALL_LONG_PRESS_ACTIONS", act in PadAction.BALL_LONG_PRESS_ACTIONS)
+            assertTrue("$act must be in TOUCHPAD_ACTIONS", act in PadAction.TOUCHPAD_ACTIONS)
+        }
+
+        assertTrue(isBallRadialMenuAction(PadAction.QUICK_TOOLS))
+        assertTrue(isBallRadialMenuAction(PadAction.ROTATION_CONTROL))
+        assertFalse(isBallRadialMenuAction(PadAction.ROTATE_PORTRAIT))
+        assertFalse(isBallRadialMenuAction(PadAction.BACK))
+    }
 }
 

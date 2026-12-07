@@ -937,12 +937,14 @@ class TouchpadService : AccessibilityService() {
         global(AccessibilityService.GLOBAL_ACTION_RECENTS)
     }
 
+    private enum class RadialMenuKind { QUICK_TOOLS, ROTATION_CONTROL }
+
     private var activeRotationLockMode = ScreenRotationLockMode.SYSTEM
     private var rotationGuardView: View? = null
-    private var rotationMenuOverlay: View? = null
 
     private var radialMenuOverlay: FrameLayout? = null
     private var radialMenuOverlayParams: WindowManager.LayoutParams? = null
+    private var radialMenuActiveKind: RadialMenuKind? = null
     private var radialMenuBoundToBall = false
     private var radialMenuWindowBounds: RadialMenuWindowBounds? = null
     private var radialMenuOpenedAtMs: Long = 0L
@@ -953,6 +955,7 @@ class TouchpadService : AccessibilityService() {
     private var radialMenuItemContainers: List<View> = emptyList()
     private var radialMenuButtonViews: List<FrameLayout> = emptyList()
     private var radialMenuIconViews: List<ImageView> = emptyList()
+    private var radialMenuNormalIconTints: List<Int> = emptyList()
     private var radialMenuButtonNormalBgs: List<Drawable> = emptyList()
     private var radialMenuButtonHoverBgs: List<Drawable> = emptyList()
     private var radialMenuHubView: FrameLayout? = null
@@ -1525,7 +1528,7 @@ class TouchpadService : AccessibilityService() {
             enterBallDragMode(ballFromX, ballFromY)
             return@Runnable
         }
-        if (act == PadAction.QUICK_TOOLS && cachedBallActionLongPress == PadAction.NONE) {
+        if (isBallRadialMenuAction(act) && cachedBallActionLongPress == PadAction.NONE) {
             main.removeCallbacks(ballLongPressRunnable)
             ballHeavyPressArmed = false
             ballLongPressTriggered = true
@@ -1534,7 +1537,7 @@ class TouchpadService : AccessibilityService() {
             setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
             setBallIconRes(act.iconRes)
             val startDrag = cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY
-            showRadialQuickTools(dragSession = startDrag)
+            showRadialQuickTools(dragSession = startDrag, kind = radialKindForAction(act))
             return@Runnable
         }
         ballHeavyPressArmed = true
@@ -1571,12 +1574,12 @@ class TouchpadService : AccessibilityService() {
         ballHapticLongPress()
         if (act == PadAction.MOVE_BALL) {
             enterBallDragMode(ballFromX, ballFromY)
-        } else if (act == PadAction.QUICK_TOOLS) {
+        } else if (isBallRadialMenuAction(act)) {
             hideBallGestureHint(animated = false)
             setBallIconRes(act.iconRes)
             setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
             val startDrag = cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY
-            showRadialQuickTools(dragSession = startDrag)
+            showRadialQuickTools(dragSession = startDrag, kind = radialKindForAction(act))
         } else {
             setBallIconRes(act.iconRes)
             setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
@@ -4807,7 +4810,7 @@ class TouchpadService : AccessibilityService() {
                                 }
                             }
                         }
-                    } else if (cachedBallActionHeavyPress == PadAction.QUICK_TOOLS) {
+                    } else if (isBallRadialMenuAction(cachedBallActionHeavyPress)) {
                         if (dist > slop) {
                             main.removeCallbacks(ballLongPressRunnable)
                             ballHeavyPressArmed = false
@@ -4815,7 +4818,10 @@ class TouchpadService : AccessibilityService() {
                             ballLongPressTriggered = true
                             hideBallGestureHint(animated = false)
                             val startDrag = cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY
-                            showRadialQuickTools(dragSession = startDrag)
+                            showRadialQuickTools(
+                                dragSession = startDrag,
+                                kind = radialKindForAction(cachedBallActionHeavyPress),
+                            )
                             if (startDrag) {
                                 updateRadialDragHover(e.rawX, e.rawY)
                             }
@@ -6158,6 +6164,12 @@ class TouchpadService : AccessibilityService() {
             PadAction.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             PadAction.ROTATION_CONTROL -> toggleRotationControlMenu()
             PadAction.ROTATE_CLOCKWISE -> rotateClockwise()
+            PadAction.ROTATE_PORTRAIT -> applyRotationLockMode(ScreenRotationLockMode.PORTRAIT)
+            PadAction.ROTATE_LANDSCAPE -> applyRotationLockMode(ScreenRotationLockMode.LANDSCAPE)
+            PadAction.ROTATE_REVERSE_LANDSCAPE -> applyRotationLockMode(ScreenRotationLockMode.REVERSE_LANDSCAPE)
+            PadAction.ROTATE_REVERSE_PORTRAIT -> applyRotationLockMode(ScreenRotationLockMode.REVERSE_PORTRAIT)
+            PadAction.ROTATE_FULL_SENSOR -> applyRotationLockMode(ScreenRotationLockMode.FULL_SENSOR)
+            PadAction.ROTATE_SYSTEM -> applyRotationLockMode(ScreenRotationLockMode.SYSTEM)
             PadAction.KEYBOARD -> focusEditable()
             PadAction.SETTINGS -> openSettings()
             PadAction.MINIMIZE -> toggleMinimize()
@@ -6294,15 +6306,9 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun dismissRotationControlMenu(immediate: Boolean = false) {
-        rotationMenuOverlay?.let { v ->
-            v.animate().cancel()
-            if (immediate) {
-                runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
-            } else {
-                runCatching { wm.removeView(v) }
-            }
+        if (radialMenuActiveKind == RadialMenuKind.ROTATION_CONTROL) {
+            dismissRadialQuickTools(immediate = immediate)
         }
-        rotationMenuOverlay = null
     }
 
     private fun applyRotationLockMode(mode: ScreenRotationLockMode) {
@@ -6391,153 +6397,36 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun toggleRotationControlMenu() {
-        if (rotationMenuOverlay != null) {
-            dismissRotationControlMenu()
-            return
-        }
-        dismissRadialQuickTools(immediate = true)
-        val dark = isDarkTheme()
-        val theme = resolveSettingsTheme(this, dark, prefs.dynamicColor, prefs.uiAccentColor)
-        val strokePx = maxOf(1, dp(1))
-        val serif = runCatching { resources.getFont(R.font.serif_medium) }.getOrDefault(Typeface.SERIF)
-        val sansMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val rippleCsl = rippleColorStateList(theme.rippleColor)
-
-        fun roundedRect(color: Int, radiusDp: Int, strokeColor: Int = 0, strokeWidth: Int = 0): GradientDrawable =
-            GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(radiusDp).toFloat()
-                setColor(color)
-                if (strokeWidth > 0 && strokeColor != 0) {
-                    setStroke(strokeWidth, strokeColor)
-                }
-            }
-
-        val cardWidth = minOf(dp(320), (screenW * 0.90f).roundToInt().coerceAtLeast(dp(220)))
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedRect(theme.surfaceColor, 24, theme.borderColor, strokePx)
-            elevation = dp(10).toFloat()
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            isClickable = true
-            isFocusable = false
-        }
-
-        val titleView = TextView(this).apply {
-            text = getString(R.string.rotation_menu_title)
-            textSize = 17f
-            typeface = serif
-            setTextColor(theme.textColor)
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(12))
-        }
-        card.addView(titleView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val rows = listOf(
-            listOf(
-                ScreenRotationLockMode.PORTRAIT to R.string.rotation_btn_portrait,
-                ScreenRotationLockMode.LANDSCAPE to R.string.rotation_btn_landscape,
-                ScreenRotationLockMode.REVERSE_LANDSCAPE to R.string.rotation_btn_reverse_landscape,
-            ),
-            listOf(
-                ScreenRotationLockMode.REVERSE_PORTRAIT to R.string.rotation_btn_reverse_portrait,
-                ScreenRotationLockMode.FULL_SENSOR to R.string.rotation_btn_full_sensor,
-                ScreenRotationLockMode.SYSTEM to R.string.rotation_btn_system,
-            ),
-        )
-
-        rows.forEachIndexed { rowIdx, items ->
-            val rowLayout = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            items.forEachIndexed { colIdx, (mode, labelRes) ->
-                val selected = mode == activeRotationLockMode
-                val tileBg = roundedRect(
-                    color = if (selected) theme.accentSoftColor else theme.trackColor,
-                    radiusDp = 14,
-                    strokeColor = if (selected) theme.accentSoftStrongColor else theme.borderColor,
-                    strokeWidth = strokePx,
-                )
-                val tileMask = roundedRect(Color.WHITE, 14)
-                val btn = TextView(this).apply {
-                    text = getString(labelRes)
-                    textSize = 13f
-                    typeface = if (selected) sansMedium else Typeface.DEFAULT
-                    setTextColor(if (selected) theme.accentColor else theme.textColor)
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                    minimumHeight = dp(52)
-                    setPadding(dp(6), dp(10), dp(6), dp(10))
-                    background = RippleDrawable(rippleCsl, tileBg, tileMask)
-                    isClickable = true
-                    setOnClickListener { view ->
-                        haptic(view)
-                        dismissRotationControlMenu()
-                        applyRotationLockMode(mode)
-                    }
-                }
-                rowLayout.addView(
-                    btn,
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        if (colIdx > 0) marginStart = dp(8)
-                    },
-                )
-            }
-            card.addView(
-                rowLayout,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (rowIdx > 0) topMargin = dp(8)
-                },
-            )
-        }
-
-        val backdrop = FrameLayout(this).apply {
-            setBackgroundColor(if (dark) 0x4C000000 else 0x2E000000)
-            isClickable = true
-            setOnClickListener { dismissRotationControlMenu() }
-            addView(
-                card,
-                FrameLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-            )
-        }
-
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.CENTER
-            windowAnimations = 0
-            applyCutoutMode(this)
-        }
-        val added = runCatching {
-            wm.addView(backdrop, lp)
-            true
-        }.getOrDefault(false)
-        if (!added) return
-        rotationMenuOverlay = backdrop
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            backdrop.alpha = 0f
-            backdrop.animate().alpha(1f).setDuration(140L).start()
-        }
+        toggleRadialQuickTools(dragSession = false, kind = RadialMenuKind.ROTATION_CONTROL)
     }
 
-    // ───────────────────────── 悬浮球环形快捷工具栏 ─────────────────────────
+    // ───────────────────────── 悬浮球环形快捷工具栏 & 环形旋转控制 ─────────────────────────
 
-    private fun toggleRadialQuickTools(dragSession: Boolean) {
-        if (radialMenuOverlay != null && !radialMenuDismissing) {
+    private fun radialKindForAction(action: PadAction): RadialMenuKind =
+        if (action == PadAction.ROTATION_CONTROL) RadialMenuKind.ROTATION_CONTROL else RadialMenuKind.QUICK_TOOLS
+
+    private fun radialItemLabelRes(action: PadAction): Int = when (action) {
+        PadAction.ROTATE_PORTRAIT -> R.string.rotation_btn_portrait
+        PadAction.ROTATE_LANDSCAPE -> R.string.rotation_btn_landscape
+        PadAction.ROTATE_REVERSE_LANDSCAPE -> R.string.rotation_btn_reverse_landscape
+        PadAction.ROTATE_REVERSE_PORTRAIT -> R.string.rotation_btn_reverse_portrait
+        PadAction.ROTATE_FULL_SENSOR -> R.string.rotation_btn_full_sensor
+        PadAction.ROTATE_SYSTEM -> R.string.rotation_btn_system
+        else -> action.labelRes
+    }
+
+    private fun toggleRadialQuickTools(dragSession: Boolean, kind: RadialMenuKind = RadialMenuKind.QUICK_TOOLS) {
+        if (radialMenuOverlay != null && !radialMenuDismissing && radialMenuActiveKind == kind) {
             dismissRadialQuickTools(immediate = false)
             return
         }
-        showRadialQuickTools(dragSession = dragSession)
+        showRadialQuickTools(dragSession = dragSession, kind = kind)
     }
 
     private fun clearRadialMenuRefs() {
         radialMenuOverlay = null
         radialMenuOverlayParams = null
+        radialMenuActiveKind = null
         radialMenuBoundToBall = false
         radialMenuWindowBounds = null
         radialMenuOpenedAtMs = 0L
@@ -6550,6 +6439,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuItemContainers = emptyList()
         radialMenuButtonViews = emptyList()
         radialMenuIconViews = emptyList()
+        radialMenuNormalIconTints = emptyList()
         radialMenuButtonNormalBgs = emptyList()
         radialMenuButtonHoverBgs = emptyList()
         radialMenuHubView = null
@@ -6752,7 +6642,13 @@ class TouchpadService : AccessibilityService() {
             icon.setColorFilter(radialMenuAccentColor)
             text.text = getString(action.labelRes)
         } else {
-            icon.setImageResource(R.drawable.ic_lu_layout_grid)
+            icon.setImageResource(
+                if (radialMenuActiveKind == RadialMenuKind.ROTATION_CONTROL) {
+                    R.drawable.ic_lu_smartphone
+                } else {
+                    R.drawable.ic_lu_layout_grid
+                },
+            )
             icon.setColorFilter(radialMenuAccentColor)
             text.text = getString(R.string.radial_drag_hint)
         }
@@ -6807,7 +6703,8 @@ class TouchpadService : AccessibilityService() {
         if (bg != null) {
             btn.background = bg
         }
-        icon.setColorFilter(if (hovered) radialMenuHoverIconTint else radialMenuNormalIconTint)
+        val normalTint = radialMenuNormalIconTints.getOrNull(index) ?: radialMenuNormalIconTint
+        icon.setColorFilter(if (hovered) radialMenuHoverIconTint else normalTint)
         btn.elevation = dp(if (hovered) 10 else 6).toFloat()
         val targetScale = if (hovered) 1.22f else 1.0f
         btn.animate().cancel()
@@ -6884,6 +6781,11 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun executeRadialMenuAction(action: PadAction, sourceView: View?, fromDragRelease: Boolean) {
+        if (action == PadAction.ROTATION_CONTROL) {
+            if (fromDragRelease) hapticLatch(sourceView ?: miniBallView) else haptic(sourceView)
+            showRadialQuickTools(dragSession = false, kind = RadialMenuKind.ROTATION_CONTROL)
+            return
+        }
         if (action == PadAction.SCREENSHOT) {
             if (fromDragRelease) hapticLatch(sourceView ?: miniBallView) else haptic(sourceView)
             dismissRadialQuickTools(immediate = true)
@@ -6934,22 +6836,25 @@ class TouchpadService : AccessibilityService() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun showRadialQuickTools(dragSession: Boolean) {
+    private fun showRadialQuickTools(dragSession: Boolean, kind: RadialMenuKind = RadialMenuKind.QUICK_TOOLS) {
         if (screenW <= 0 || screenH <= 0) {
             refreshScreenMetrics()
         }
         if (screenW <= 0 || screenH <= 0) return
 
         dismissActiveDialog()
-        dismissRotationControlMenu(immediate = true)
         hideBallGestureHint(animated = false)
         if (radialMenuOverlay != null) {
             dismissRadialQuickTools(immediate = true)
         }
 
-        val actions = cachedBallRadialSlotActions
-            .filter { it != PadAction.NONE && it != PadAction.QUICK_TOOLS }
-            .ifEmpty { BALL_RADIAL_DEFAULT_SLOTS.take(BALL_RADIAL_SLOT_DEFAULT_COUNT) }
+        val actions = if (kind == RadialMenuKind.ROTATION_CONTROL) {
+            BALL_ROTATION_RADIAL_ACTIONS
+        } else {
+            cachedBallRadialSlotActions
+                .filter { it != PadAction.NONE && it != PadAction.QUICK_TOOLS }
+                .ifEmpty { BALL_RADIAL_DEFAULT_SLOTS.take(BALL_RADIAL_SLOT_DEFAULT_COUNT) }
+        }
 
         val boundBallDot = miniBallView?.takeIf {
             panel === it && panelParams != null
@@ -7217,18 +7122,25 @@ class TouchpadService : AccessibilityService() {
         )
 
         // Radial Action Items
+        val accentSoftTranslucent = (theme.accentSoftColor and 0x00FFFFFF) or 0xF2000000.toInt()
         val containers = ArrayList<View>(actions.size)
         val btnViews = ArrayList<FrameLayout>(actions.size)
         val iconViews = ArrayList<ImageView>(actions.size)
+        val normalIconTints = ArrayList<Int>(actions.size)
         val normalBgs = ArrayList<Drawable>(actions.size)
         val hoverBgs = ArrayList<Drawable>(actions.size)
 
         actions.forEachIndexed { i, action ->
             val item = layout.items[i]
+            val isActiveRotation = rotationLockModeForAction(action)?.let { it == activeRotationLockMode } == true
+            val normalTint = if (isActiveRotation) theme.accentColor else theme.textColor
             val normalOval = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(surfaceTranslucent)
-                setStroke(strokePx, theme.borderColor)
+                setColor(if (isActiveRotation) accentSoftTranslucent else surfaceTranslucent)
+                setStroke(
+                    if (isActiveRotation) maxOf(strokePx, dp(2)) else strokePx,
+                    if (isActiveRotation) theme.accentColor else theme.borderColor,
+                )
             }
             val maskOval = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -7243,7 +7155,7 @@ class TouchpadService : AccessibilityService() {
 
             val iv = ImageView(this).apply {
                 setImageResource(action.iconRes)
-                setColorFilter(theme.textColor)
+                setColorFilter(normalTint)
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
             val btn = FrameLayout(this).apply {
@@ -7267,10 +7179,10 @@ class TouchpadService : AccessibilityService() {
 
             val labelView = if (showLabels) {
                 TextView(this).apply {
-                    text = getString(action.labelRes)
+                    text = getString(radialItemLabelRes(action))
                     textSize = 10.5f
                     typeface = sansMedium
-                    setTextColor(theme.textColor)
+                    setTextColor(if (isActiveRotation) theme.accentColor else theme.textColor)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     maxWidth = dp(72)
@@ -7280,7 +7192,7 @@ class TouchpadService : AccessibilityService() {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(8).toFloat()
                         setColor(labelPillFill)
-                        setStroke(1, theme.borderColor)
+                        setStroke(1, if (isActiveRotation) theme.accentColor else theme.borderColor)
                     }
                 }
             } else {
@@ -7322,6 +7234,7 @@ class TouchpadService : AccessibilityService() {
             containers += itemCol
             btnViews += btn
             iconViews += iv
+            normalIconTints += normalTint
             normalBgs += normalRipple
             hoverBgs += hoverOval
         }
@@ -7394,6 +7307,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuGeneration++
         radialMenuOverlay = host
         radialMenuOverlayParams = activeLp
+        radialMenuActiveKind = kind
         radialMenuBoundToBall = boundBallDot != null
         radialMenuWindowBounds = bounds
         radialMenuOpenedAtMs = SystemClock.uptimeMillis()
@@ -7402,6 +7316,7 @@ class TouchpadService : AccessibilityService() {
         radialMenuItemContainers = containers
         radialMenuButtonViews = btnViews
         radialMenuIconViews = iconViews
+        radialMenuNormalIconTints = normalIconTints
         radialMenuButtonNormalBgs = normalBgs
         radialMenuButtonHoverBgs = hoverBgs
         radialMenuHubView = hubView

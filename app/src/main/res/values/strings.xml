@@ -49,6 +49,12 @@
     <string name="act_keyboard">Focus Input Field</string>
     <string name="act_rotation_control">Screen Rotation Control</string>
     <string name="act_rotate_cw">Rotate Screen 90° CW</string>
+    <string name="act_rotate_portrait">Screen: Portrait 0°</string>
+    <string name="act_rotate_landscape">Screen: Landscape 90°</string>
+    <string name="act_rotate_reverse_landscape">Screen: Landscape 270°</string>
+    <string name="act_rotate_reverse_portrait">Screen: Reverse Portrait 180°</string>
+    <string name="act_rotate_full_sensor">Screen: Full 360° Sensor</string>
+    <string name="act_rotate_system">Screen: Restore Default</string>
     <string name="act_page_up">Page Up (Previous Screen)</string>
     <string name="act_page_down">Page Down (Next Screen)</string>
     <string name="act_page_left">Page Left</string>
