@@ -66,6 +66,7 @@ enum class PadAction(
 
     SETTINGS("settings", R.string.act_settings, "⚙", R.drawable.ic_lu_settings),
     MINIMIZE("minimize", R.string.act_minimize, "✕", R.drawable.ic_lu_chevrons_down_up),
+    QUICK_TOOLS("quicktools", R.string.act_quick_tools, "✦", R.drawable.ic_lu_layout_grid),
     NONE("none", R.string.act_none, "·", R.drawable.ic_lu_plus),
     ;
 
@@ -84,6 +85,7 @@ enum class PadAction(
             RECENTS,
             LAST_APP,
             MINIMIZE,
+            QUICK_TOOLS,
             NOTIFICATIONS,
             QUICK_SETTINGS,
             SCREENSHOT,
@@ -107,6 +109,9 @@ enum class PadAction(
             SETTINGS,
             NONE,
         )
+
+        /** 环形快捷工具栏槽位候选动作（排除 QUICK_TOOLS 自身以防递归嵌套） */
+        val RADIAL_SLOT_ACTIONS: List<PadAction> = BALL_ACTIONS.filter { it != QUICK_TOOLS }
 
         /** 悬浮球长按手势专属候选动作（置顶「拖动悬浮球」，并提供全套悬浮球可用动作） */
         val BALL_LONG_PRESS_ACTIONS: List<PadAction> = listOf(MOVE_BALL) + BALL_ACTIONS

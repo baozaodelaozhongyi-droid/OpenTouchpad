@@ -716,6 +716,74 @@ class Prefs(ctx: Context) {
             .putInt("ballLongPressMs", v.coerceIn(BALL_LONG_PRESS_MIN_MS, BALL_LONG_PRESS_MAX_MS))
             .apply()
 
+    // ── 悬浮球环形快捷工具栏 ──
+    /** 环形快捷工具栏交互模式（混合 / 弹出点按 / 按住划选）。默认混合。 */
+    var ballRadialInteractionMode: BallRadialInteractionMode
+        get() = BallRadialInteractionMode.fromId(sp.getString("ballRadialInteractionMode", null))
+        set(v) = sp.edit().putString("ballRadialInteractionMode", v.id).apply()
+
+    /** 环形快捷工具栏展开半径（72..140dp），默认 96dp。 */
+    var ballRadialRadiusDp: Int
+        get() = sp.getInt("ballRadialRadiusDp", BALL_RADIAL_RADIUS_DEFAULT_DP)
+            .coerceIn(BALL_RADIAL_RADIUS_MIN_DP, BALL_RADIAL_RADIUS_MAX_DP)
+        set(v) = sp.edit()
+            .putInt("ballRadialRadiusDp", v.coerceIn(BALL_RADIAL_RADIUS_MIN_DP, BALL_RADIAL_RADIUS_MAX_DP))
+            .apply()
+
+    /** 是否在环形图标下方显示文字标签。默认开启。 */
+    var ballRadialShowLabels: Boolean
+        get() = sp.getBoolean("ballRadialShowLabels", true)
+        set(v) = sp.edit().putBoolean("ballRadialShowLabels", v).apply()
+
+    /** 点按连点类动作（音量/媒体/翻页/顺时针旋转）后是否保持环形工具栏展开。默认开启。 */
+    var ballRadialKeepOpenRepeatable: Boolean
+        get() = sp.getBoolean("ballRadialKeepOpenRepeatable", true)
+        set(v) = sp.edit().putBoolean("ballRadialKeepOpenRepeatable", v).apply()
+
+    /** 环形快捷工具栏槽位数量（3..8），默认 6。 */
+    var ballRadialSlotCount: Int
+        get() = sp.getInt("ballRadialSlotCount", BALL_RADIAL_SLOT_DEFAULT_COUNT)
+            .coerceIn(BALL_RADIAL_SLOT_MIN, BALL_RADIAL_SLOT_MAX)
+        set(v) = sp.edit()
+            .putInt("ballRadialSlotCount", v.coerceIn(BALL_RADIAL_SLOT_MIN, BALL_RADIAL_SLOT_MAX))
+            .apply()
+
+    fun getBallRadialSlotAction(index: Int): PadAction {
+        val idx = index.coerceIn(0, BALL_RADIAL_SLOT_MAX - 1)
+        val fallback = BALL_RADIAL_DEFAULT_SLOTS[idx]
+        val saved = PadAction.fromId(sp.getString("ballRadialSlot$idx", null)) ?: return fallback
+        return if (saved == PadAction.QUICK_TOOLS) fallback else saved
+    }
+
+    fun setBallRadialSlotAction(index: Int, action: PadAction) {
+        val idx = index.coerceIn(0, BALL_RADIAL_SLOT_MAX - 1)
+        val safe = if (action == PadAction.QUICK_TOOLS) BALL_RADIAL_DEFAULT_SLOTS[idx] else action
+        sp.edit().putString("ballRadialSlot$idx", safe.id).apply()
+    }
+
+    /** 运行时生效的环形快捷工具栏动作列表（过滤 NONE 与 QUICK_TOOLS；全为空时兜底默认配置）。 */
+    val ballRadialSlotActions: List<PadAction>
+        get() {
+            val count = ballRadialSlotCount
+            val configured = (0 until count)
+                .map { getBallRadialSlotAction(it) }
+                .filter { it != PadAction.NONE && it != PadAction.QUICK_TOOLS }
+            return configured.ifEmpty { BALL_RADIAL_DEFAULT_SLOTS.take(count) }
+        }
+
+    fun resetBallRadialMenu() {
+        val editor = sp.edit()
+            .remove("ballRadialInteractionMode")
+            .remove("ballRadialRadiusDp")
+            .remove("ballRadialShowLabels")
+            .remove("ballRadialKeepOpenRepeatable")
+            .remove("ballRadialSlotCount")
+        for (i in 0 until BALL_RADIAL_SLOT_MAX) {
+            editor.remove("ballRadialSlot$i")
+        }
+        editor.apply()
+    }
+
     fun resetBallActions() {
         sp.edit()
             .remove("ballDiagonalSwipesEnabled")
@@ -774,6 +842,7 @@ class Prefs(ctx: Context) {
             .remove("ballLongSwipeRepeatIntervalMs")
             .remove("ballLongPressMs")
             .apply()
+        resetBallRadialMenu()
     }
 
 

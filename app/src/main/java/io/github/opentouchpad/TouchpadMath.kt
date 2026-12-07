@@ -4895,3 +4895,457 @@ internal class CursorEdgeHapticTracker(
     }
 }
 
+// ───────────────────────── 悬浮球环形快捷工具栏 ─────────────────────────
+
+enum class BallRadialInteractionMode(val id: String) {
+    /** 混合模式（默认）：既支持弹出后点按，也支持重按/长按弹出后直接划选松手触发。 */
+    HYBRID("hybrid"),
+
+    /** 纯弹出点按模式：触发后保持展开，等待点按图标执行。 */
+    TAP_ONLY("tap_only"),
+
+    /** 纯按住划选（Pie Control）模式：按住弹出后划向图标松手直达，回中心松手取消；非按压手势触发时自动兼容点按。 */
+    DRAG_ONLY("drag_only"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BallRadialInteractionMode =
+            entries.firstOrNull { it.id == id } ?: HYBRID
+    }
+}
+
+internal const val BALL_RADIAL_SLOT_MIN = 3
+internal const val BALL_RADIAL_SLOT_MAX = 8
+internal const val BALL_RADIAL_SLOT_DEFAULT_COUNT = 6
+internal const val BALL_RADIAL_RADIUS_MIN_DP = 72
+internal const val BALL_RADIAL_RADIUS_MAX_DP = 140
+internal const val BALL_RADIAL_RADIUS_DEFAULT_DP = 96
+internal const val BALL_RADIAL_BUTTON_SIZE_DP = 46
+
+internal val BALL_RADIAL_DEFAULT_SLOTS: List<PadAction> = listOf(
+    PadAction.FLASHLIGHT,
+    PadAction.SCREENSHOT,
+    PadAction.ROTATION_CONTROL,
+    PadAction.VOLUME_PANEL,
+    PadAction.LOCK_SCREEN,
+    PadAction.QUICK_SETTINGS,
+    PadAction.MEDIA_PLAY_PAUSE,
+    PadAction.MINIMIZE,
+)
+
+internal fun isBallRadialRepeatableAction(action: PadAction): Boolean = when (action) {
+    PadAction.VOLUME_UP,
+    PadAction.VOLUME_DOWN,
+    PadAction.VOLUME_MUTE,
+    PadAction.MEDIA_PREVIOUS,
+    PadAction.MEDIA_PLAY_PAUSE,
+    PadAction.MEDIA_NEXT,
+    PadAction.PAGE_UP,
+    PadAction.PAGE_DOWN,
+    PadAction.PAGE_LEFT,
+    PadAction.PAGE_RIGHT,
+    PadAction.ROTATE_CLOCKWISE -> true
+    else -> false
+}
+
+internal data class RadialMenuItemLayout(
+    val index: Int,
+    val centerX: Float,
+    val centerY: Float,
+    val angleDeg: Float,
+    val ringIndex: Int,
+)
+
+internal data class RadialMenuLayout(
+    val originX: Float,
+    val originY: Float,
+    val items: List<RadialMenuItemLayout>,
+    val isFullCircle: Boolean,
+    val spanDeg: Float,
+)
+
+private data class RadialValidArc(
+    val hasValid: Boolean,
+    val isFullCircle: Boolean,
+    val startDeg: Float,
+    val endDeg: Float,
+) {
+    val spanDeg: Float
+        get() = if (!hasValid) 0f else (endDeg - startDeg).coerceAtLeast(0f)
+}
+
+private fun normalizeRadialAngleDeg(deg: Float): Float {
+    var a = deg % 360f
+    if (a > 180f) a -= 360f
+    if (a <= -180f) a += 360f
+    return if (a == -0f) 0f else a
+}
+
+private fun radialAngularDistanceDeg(a: Float, b: Float): Float {
+    var diff = (a - b) % 360f
+    if (diff > 180f) diff -= 360f
+    if (diff <= -180f) diff += 360f
+    return kotlin.math.abs(diff)
+}
+
+private fun findLongestValidRadialArc(
+    ox: Float,
+    oy: Float,
+    radius: Float,
+    minX: Float,
+    maxX: Float,
+    minY: Float,
+    maxY: Float,
+): RadialValidArc {
+    if (!radius.isFinite() || radius <= 0f) {
+        return RadialValidArc(hasValid = false, isFullCircle = false, startDeg = 0f, endDeg = 0f)
+    }
+    val valid = BooleanArray(360)
+    var validCount = 0
+    for (deg in 0 until 360) {
+        val rad = Math.toRadians(deg.toDouble())
+        val x = ox + radius * kotlin.math.cos(rad).toFloat()
+        val y = oy + radius * kotlin.math.sin(rad).toFloat()
+        if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
+            valid[deg] = true
+            validCount++
+        }
+    }
+    if (validCount == 360) {
+        return RadialValidArc(hasValid = true, isFullCircle = true, startDeg = 0f, endDeg = 360f)
+    }
+    if (validCount == 0) {
+        return RadialValidArc(hasValid = false, isFullCircle = false, startDeg = 0f, endDeg = 0f)
+    }
+    var firstFalse = 0
+    while (firstFalse < 360 && valid[firstFalse]) {
+        firstFalse++
+    }
+    var bestStart = 0
+    var bestLen = 0
+    var curStart = -1
+    var curLen = 0
+    for (step in 1..360) {
+        val deg = (firstFalse + step) % 360
+        if (valid[deg]) {
+            if (curLen == 0) curStart = deg
+            curLen++
+            if (curLen > bestLen) {
+                bestLen = curLen
+                bestStart = curStart
+            }
+        } else {
+            curLen = 0
+        }
+    }
+    return RadialValidArc(
+        hasValid = bestLen > 0,
+        isFullCircle = false,
+        startDeg = bestStart.toFloat(),
+        endDeg = (bestStart + bestLen - 1).toFloat(),
+    )
+}
+
+/**
+ * 自适应无重叠环形快捷工具栏布局求解器：
+ * - 屏幕中央展开为完整 360° 圆环（从 12 点钟方向顺时针排列）；
+ * - 贴近四边时自动收敛为向内张开的舒适扇弧，且槽位 1 始终靠近上方；
+ * - 贴近四角或槽位密集时自动升级为同心双环/多环错层，保证所有图标严格留在安全区内且零重叠。
+ */
+internal fun computeRadialMenuLayout(
+    originX: Float,
+    originY: Float,
+    itemCount: Int,
+    radiusPx: Float,
+    buttonSizePx: Float,
+    minGapPx: Float,
+    screenW: Int,
+    screenH: Int,
+    edgeMarginPx: Float,
+    topSafeMarginPx: Float,
+    bottomSafeMarginPx: Float,
+): RadialMenuLayout {
+    if (itemCount <= 0 || screenW <= 0 || screenH <= 0) {
+        return RadialMenuLayout(originX, originY, emptyList(), isFullCircle = false, spanDeg = 0f)
+    }
+
+    val safeButton = buttonSizePx.coerceAtLeast(1f)
+    val safeGap = minGapPx.coerceAtLeast(0f)
+    val halfBtn = safeButton * 0.5f
+    val minX = edgeMarginPx + halfBtn
+    val maxX = (screenW - edgeMarginPx - halfBtn).coerceAtLeast(minX)
+    val minY = topSafeMarginPx + halfBtn
+    val maxY = (screenH - bottomSafeMarginPx - halfBtn).coerceAtLeast(minY)
+
+    val safeOriginX = originX.coerceIn(edgeMarginPx, (screenW - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+    val safeOriginY = originY.coerceIn(topSafeMarginPx, (screenH - bottomSafeMarginPx).coerceAtLeast(topSafeMarginPx))
+    val minCenterDist = safeButton + safeGap
+    val baseRadius = radiusPx.coerceAtLeast(safeButton * 0.6f)
+
+    fun minStepDegForRadius(r: Float): Float {
+        val ratio = (minCenterDist / (2f * r)).coerceIn(0f, 1f)
+        return if (ratio >= 1f) {
+            180f
+        } else {
+            Math.toDegrees(2.0 * kotlin.math.asin(ratio.toDouble())).toFloat()
+        }
+    }
+
+    val arc0 = findLongestValidRadialArc(safeOriginX, safeOriginY, baseRadius, minX, maxX, minY, maxY)
+    if (arc0.isFullCircle) {
+        val neededFullR = if (itemCount <= 1) {
+            baseRadius
+        } else {
+            (minCenterDist / (2.0 * kotlin.math.sin(kotlin.math.PI / itemCount))).toFloat()
+        }
+        val maxFullR = minOf(
+            safeOriginX - minX,
+            maxX - safeOriginX,
+            safeOriginY - minY,
+            maxY - safeOriginY,
+        ).coerceAtLeast(0f)
+        if (neededFullR <= maxFullR + 0.5f) {
+            val effR = maxOf(baseRadius, neededFullR).coerceAtMost(maxFullR)
+            val step = 360f / itemCount
+            val items = List(itemCount) { i ->
+                val rawDeg = -90f + i * step
+                val rad = Math.toRadians(rawDeg.toDouble())
+                val cx = (safeOriginX + effR * kotlin.math.cos(rad).toFloat()).coerceIn(minX, maxX)
+                val cy = (safeOriginY + effR * kotlin.math.sin(rad).toFloat()).coerceIn(minY, maxY)
+                RadialMenuItemLayout(
+                    index = i,
+                    centerX = cx,
+                    centerY = cy,
+                    angleDeg = normalizeRadialAngleDeg(rawDeg),
+                    ringIndex = 0,
+                )
+            }
+            return RadialMenuLayout(
+                originX = safeOriginX,
+                originY = safeOriginY,
+                items = items,
+                isFullCircle = true,
+                spanDeg = 360f,
+            )
+        }
+    }
+
+    val placed = ArrayList<RadialMenuItemLayout>(itemCount)
+    var remaining = itemCount
+    var ringIdx = 0
+    var firstRingSpan = arc0.spanDeg
+    var startRadius = baseRadius
+
+    if (!arc0.hasValid) {
+        val minReachR = kotlin.math.hypot(halfBtn, halfBtn) + safeGap + 2f
+        if (minReachR > startRadius) {
+            startRadius = minReachR
+        }
+    }
+
+    while (remaining > 0 && ringIdx <= 6) {
+        val r = startRadius + ringIdx * minCenterDist
+        val arc = if (ringIdx == 0 && r == baseRadius) {
+            arc0
+        } else {
+            findLongestValidRadialArc(safeOriginX, safeOriginY, r, minX, maxX, minY, maxY)
+        }
+        if (!arc.hasValid) {
+            break
+        }
+        if (ringIdx == 0) {
+            firstRingSpan = arc.spanDeg
+        }
+        val stepDeg = minStepDegForRadius(r).coerceAtLeast(1f)
+        val capacity = if (arc.isFullCircle) {
+            kotlin.math.floor(360.0 / stepDeg).toInt().coerceAtLeast(1)
+        } else if (arc.spanDeg <= 0f) {
+            1
+        } else {
+            (kotlin.math.floor((arc.spanDeg / stepDeg).toDouble()).toInt() + 1).coerceAtLeast(1)
+        }
+        val countOnRing = minOf(remaining, capacity)
+        if (arc.isFullCircle) {
+            val step = 360f / countOnRing
+            for (k in 0 until countOnRing) {
+                val rawDeg = -90f + k * step
+                val rad = Math.toRadians(rawDeg.toDouble())
+                val cx = (safeOriginX + r * kotlin.math.cos(rad).toFloat()).coerceIn(minX, maxX)
+                val cy = (safeOriginY + r * kotlin.math.sin(rad).toFloat()).coerceIn(minY, maxY)
+                placed += RadialMenuItemLayout(
+                    index = placed.size,
+                    centerX = cx,
+                    centerY = cy,
+                    angleDeg = normalizeRadialAngleDeg(rawDeg),
+                    ringIndex = ringIdx,
+                )
+            }
+        } else {
+            val arcMid = (arc.startDeg + arc.endDeg) * 0.5f
+            val midRad = Math.toRadians(arcMid.toDouble())
+            val reverseOrder = kotlin.math.cos(midRad).toFloat() < 0f
+            val desiredStep = maxOf(stepDeg * 1.28f, 44f)
+            val effectiveSpan = if (countOnRing <= 1) {
+                0f
+            } else {
+                minOf(arc.spanDeg, (countOnRing - 1) * desiredStep)
+            }
+            val lowDeg = arcMid - effectiveSpan * 0.5f
+            val highDeg = arcMid + effectiveSpan * 0.5f
+            for (k in 0 until countOnRing) {
+                val rawDeg = if (countOnRing == 1) {
+                    arcMid
+                } else {
+                    val t = k.toFloat() / (countOnRing - 1)
+                    if (reverseOrder) highDeg - t * effectiveSpan else lowDeg + t * effectiveSpan
+                }
+                val rad = Math.toRadians(rawDeg.toDouble())
+                val cx = (safeOriginX + r * kotlin.math.cos(rad).toFloat()).coerceIn(minX, maxX)
+                val cy = (safeOriginY + r * kotlin.math.sin(rad).toFloat()).coerceIn(minY, maxY)
+                placed += RadialMenuItemLayout(
+                    index = placed.size,
+                    centerX = cx,
+                    centerY = cy,
+                    angleDeg = normalizeRadialAngleDeg(rawDeg),
+                    ringIndex = ringIdx,
+                )
+            }
+        }
+        remaining -= countOnRing
+        ringIdx++
+    }
+
+    if (remaining > 0) {
+        // 极端小屏兜底：在安全区内网格排布剩余槽位并执行确定性两两排斥，保证不越界不重叠
+        val xs = FloatArray(itemCount)
+        val ys = FloatArray(itemCount)
+        val rings = IntArray(itemCount)
+        for (i in placed.indices) {
+            xs[i] = placed[i].centerX
+            ys[i] = placed[i].centerY
+            rings[i] = placed[i].ringIndex
+        }
+        val fallbackRing = maxOf(1, ringIdx)
+        val availW = (maxX - minX).coerceAtLeast(1f)
+        val availH = (maxY - minY).coerceAtLeast(1f)
+        for (k in 0 until remaining) {
+            val idx = placed.size + k
+            val frac = (k + 1).toFloat() / (remaining + 1)
+            xs[idx] = (minX + availW * frac).coerceIn(minX, maxX)
+            ys[idx] = (minY + availH * (0.35f + 0.3f * (k % 2))).coerceIn(minY, maxY)
+            rings[idx] = fallbackRing
+        }
+        repeat(40) {
+            var moved = false
+            for (i in 0 until itemCount) {
+                for (j in i + 1 until itemCount) {
+                    val dx = xs[j] - xs[i]
+                    val dy = ys[j] - ys[i]
+                    val d = kotlin.math.hypot(dx, dy)
+                    if (d < minCenterDist) {
+                        val push = (minCenterDist - d) * 0.52f
+                        val ux = if (d > 1e-3f) dx / d else 1f
+                        val uy = if (d > 1e-3f) dy / d else 0f
+                        xs[i] = (xs[i] - ux * push).coerceIn(minX, maxX)
+                        ys[i] = (ys[i] - uy * push).coerceIn(minY, maxY)
+                        xs[j] = (xs[j] + ux * push).coerceIn(minX, maxX)
+                        ys[j] = (ys[j] + uy * push).coerceIn(minY, maxY)
+                        moved = true
+                    }
+                }
+            }
+            if (!moved) return@repeat
+        }
+        placed.clear()
+        for (i in 0 until itemCount) {
+            val ang = Math.toDegrees(kotlin.math.atan2((ys[i] - safeOriginY).toDouble(), (xs[i] - safeOriginX).toDouble())).toFloat()
+            placed += RadialMenuItemLayout(
+                index = i,
+                centerX = xs[i],
+                centerY = ys[i],
+                angleDeg = normalizeRadialAngleDeg(ang),
+                ringIndex = rings[i],
+            )
+        }
+    }
+
+    return RadialMenuLayout(
+        originX = safeOriginX,
+        originY = safeOriginY,
+        items = placed,
+        isFullCircle = false,
+        spanDeg = firstRingSpan.coerceIn(0f, 360f),
+    )
+}
+
+/**
+ * 环形快捷工具栏划选（Pie Control）命中检测：
+ * 1. 中心死区内返回 -1（松手取消 / 混合模式转点按）；
+ * 2. 优先直接命中圆形按钮本体（确保同心双环下直指命中零歧义）；
+ * 3. 在外沿捕获半径内支持沿射线方向外滑盲选，角度接近（<= 8°）时按距图标中心距离优选内外环。
+ */
+internal fun hitTestRadialMenuItem(
+    touchX: Float,
+    touchY: Float,
+    layout: RadialMenuLayout,
+    cancelDeadzonePx: Float,
+    buttonHitRadiusPx: Float,
+    outerCaptureRadiusPx: Float,
+): Int {
+    if (layout.items.isEmpty() || !touchX.isFinite() || !touchY.isFinite()) return -1
+    val dx = touchX - layout.originX
+    val dy = touchY - layout.originY
+    val distFromOrigin = kotlin.math.hypot(dx, dy)
+    if (!distFromOrigin.isFinite() || distFromOrigin < cancelDeadzonePx) return -1
+
+    // Step 1: 优先直接圆形按钮命中
+    var directIdx = -1
+    var minDirectDist = Float.MAX_VALUE
+    for (item in layout.items) {
+        val d = kotlin.math.hypot(touchX - item.centerX, touchY - item.centerY)
+        if (d < minDirectDist) {
+            minDirectDist = d
+            directIdx = item.index
+        }
+    }
+    if (directIdx >= 0 && minDirectDist <= buttonHitRadiusPx) {
+        return directIdx
+    }
+
+    // Step 2: 外沿射线扇区捕获
+    if (distFromOrigin > outerCaptureRadiusPx) return -1
+    val touchAngleDeg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    val maxSectorHalfDeg = (
+        if (layout.isFullCircle) {
+            180f / layout.items.size
+        } else {
+            maxOf(26f, layout.spanDeg / (2f * layout.items.size) + 12f)
+        }
+        ).coerceAtMost(48f)
+
+    var bestAngleDiff = Float.MAX_VALUE
+    for (item in layout.items) {
+        val diff = radialAngularDistanceDeg(touchAngleDeg, item.angleDeg)
+        if (diff <= maxSectorHalfDeg && diff < bestAngleDiff) {
+            bestAngleDiff = diff
+        }
+    }
+    if (bestAngleDiff > maxSectorHalfDeg) return -1
+
+    var bestIdx = -1
+    var bestEuclid = Float.MAX_VALUE
+    var bestTieAng = Float.MAX_VALUE
+    val tieWindowDeg = bestAngleDiff + 8f
+    for (item in layout.items) {
+        val diff = radialAngularDistanceDeg(touchAngleDeg, item.angleDeg)
+        if (diff <= maxSectorHalfDeg && diff <= tieWindowDeg) {
+            val euclid = kotlin.math.hypot(touchX - item.centerX, touchY - item.centerY)
+            if (euclid < bestEuclid - 0.5f || (kotlin.math.abs(euclid - bestEuclid) <= 0.5f && diff < bestTieAng)) {
+                bestEuclid = euclid
+                bestTieAng = diff
+                bestIdx = item.index
+            }
+        }
+    }
+    return bestIdx
+}

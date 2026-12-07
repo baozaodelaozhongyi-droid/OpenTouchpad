@@ -4941,4 +4941,297 @@ class TouchpadMathTest {
         assertEquals(PanelPosition(520 - 240, 120 + 160 + 30), pos(SwipeDirection.UP_LEFT, anchorX = 440, anchorY = 120))
         assertEquals(PanelPosition(520, 120 + 160 + 30), pos(SwipeDirection.UP_RIGHT, anchorX = 440, anchorY = 120))
     }
+
+    @Test
+    fun ballRadialInteractionModeRoundTripsAndFallsBackToHybrid() {
+        for (mode in BallRadialInteractionMode.entries) {
+            assertEquals(mode, BallRadialInteractionMode.fromId(mode.id))
+        }
+        assertEquals(BallRadialInteractionMode.HYBRID, BallRadialInteractionMode.fromId(null))
+        assertEquals(BallRadialInteractionMode.HYBRID, BallRadialInteractionMode.fromId("unknown_mode"))
+        assertTrue(PadAction.QUICK_TOOLS in PadAction.BALL_ACTIONS)
+        assertFalse(PadAction.QUICK_TOOLS in PadAction.RADIAL_SLOT_ACTIONS)
+    }
+
+    @Test
+    fun ballRadialRepeatableActionsMatchExpectedSet() {
+        val repeatable = listOf(
+            PadAction.VOLUME_UP,
+            PadAction.VOLUME_DOWN,
+            PadAction.VOLUME_MUTE,
+            PadAction.MEDIA_PREVIOUS,
+            PadAction.MEDIA_PLAY_PAUSE,
+            PadAction.MEDIA_NEXT,
+            PadAction.PAGE_UP,
+            PadAction.PAGE_DOWN,
+            PadAction.PAGE_LEFT,
+            PadAction.PAGE_RIGHT,
+            PadAction.ROTATE_CLOCKWISE,
+        )
+        for (act in repeatable) {
+            assertTrue("Expected $act to be repeatable", isBallRadialRepeatableAction(act))
+        }
+        val oneShot = listOf(
+            PadAction.SCREENSHOT,
+            PadAction.LOCK_SCREEN,
+            PadAction.FLASHLIGHT,
+            PadAction.HOME,
+            PadAction.QUICK_TOOLS,
+            PadAction.MINIMIZE,
+            PadAction.NONE,
+        )
+        for (act in oneShot) {
+            assertFalse("Expected $act NOT to be repeatable", isBallRadialRepeatableAction(act))
+        }
+    }
+
+    private fun assertRadialLayoutSafeAndNonOverlapping(
+        label: String,
+        layout: RadialMenuLayout,
+        expectedCount: Int,
+        buttonSizePx: Float,
+        minGapPx: Float,
+        screenW: Int,
+        screenH: Int,
+        edgeMarginPx: Float,
+        topSafeMarginPx: Float,
+        bottomSafeMarginPx: Float,
+        minPairDistFactor: Float = 1f,
+    ) {
+        assertEquals("$label item count", expectedCount, layout.items.size)
+        val halfBtn = buttonSizePx * 0.5f
+        val minX = edgeMarginPx + halfBtn
+        val maxX = screenW - edgeMarginPx - halfBtn
+        val minY = topSafeMarginPx + halfBtn
+        val maxY = screenH - bottomSafeMarginPx - halfBtn
+
+        for ((idx, item) in layout.items.withIndex()) {
+            assertEquals("$label item index", idx, item.index)
+            assertTrue(
+                "$label item[$idx].centerX=${item.centerX} out of [$minX, $maxX]",
+                item.centerX in (minX - 0.5f)..(maxX + 0.5f),
+            )
+            assertTrue(
+                "$label item[$idx].centerY=${item.centerY} out of [$minY, $maxY]",
+                item.centerY in (minY - 0.5f)..(maxY + 0.5f),
+            )
+            assertTrue(
+                "$label item[$idx].angleDeg=${item.angleDeg} out of (-180, 180]",
+                item.angleDeg > -180f && item.angleDeg <= 180f,
+            )
+        }
+
+        val requiredDist = buttonSizePx + minGapPx * minPairDistFactor - 1f
+        for (i in layout.items.indices) {
+            for (j in i + 1 until layout.items.size) {
+                val a = layout.items[i]
+                val b = layout.items[j]
+                val dist = kotlin.math.hypot(a.centerX - b.centerX, a.centerY - b.centerY)
+                assertTrue(
+                    "$label overlap between item[$i] and item[$j]: dist=$dist < $requiredDist",
+                    dist >= requiredDist,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun computeRadialMenuLayoutCenterProducesFullCircleWithoutOverlap() {
+        val screenW = 1080
+        val screenH = 2400
+        val btn = 138f // 46dp @ 3x
+        val gap = 30f  // 10dp @ 3x
+        val edge = 42f
+        val topSafe = 126f
+        val bottomSafe = 126f
+
+        for (count in listOf(6, 8)) {
+            val radius = if (count == 8) 216f else 288f // also tests 72dp tight radius auto-expansion for 8 items
+            val layout = computeRadialMenuLayout(
+                originX = 540f,
+                originY = 1200f,
+                itemCount = count,
+                radiusPx = radius,
+                buttonSizePx = btn,
+                minGapPx = gap,
+                screenW = screenW,
+                screenH = screenH,
+                edgeMarginPx = edge,
+                topSafeMarginPx = topSafe,
+                bottomSafeMarginPx = bottomSafe,
+            )
+            assertTrue("Center $count items should form full circle", layout.isFullCircle)
+            assertEquals(360f, layout.spanDeg, 0.01f)
+            assertTrue(layout.items.all { it.ringIndex == 0 })
+            assertRadialLayoutSafeAndNonOverlapping(
+                label = "center-$count",
+                layout = layout,
+                expectedCount = count,
+                buttonSizePx = btn,
+                minGapPx = gap,
+                screenW = screenW,
+                screenH = screenH,
+                edgeMarginPx = edge,
+                topSafeMarginPx = topSafe,
+                bottomSafeMarginPx = bottomSafe,
+            )
+        }
+
+        // Zero count returns empty layout safely
+        val empty = computeRadialMenuLayout(540f, 1200f, 0, 288f, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        assertTrue(empty.items.isEmpty())
+        assertFalse(empty.isFullCircle)
+    }
+
+    @Test
+    fun computeRadialMenuLayoutEdgesOpenInwardWithoutClippingOrOverlap() {
+        val screenW = 1080
+        val screenH = 2400
+        val radius = 288f
+        val btn = 138f
+        val gap = 30f
+        val edge = 42f
+        val topSafe = 126f
+        val bottomSafe = 126f
+
+        // Right edge: opens leftward (centerX < originX)
+        val rightEdge = computeRadialMenuLayout(1040f, 1200f, 6, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        assertFalse(rightEdge.isFullCircle)
+        assertTrue("Right edge must open leftward", rightEdge.items.all { it.centerX < 1040f })
+        assertRadialLayoutSafeAndNonOverlapping("right-edge", rightEdge, 6, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+
+        // Left edge: opens rightward (centerX > originX)
+        val leftEdge = computeRadialMenuLayout(40f, 1200f, 6, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        assertFalse(leftEdge.isFullCircle)
+        assertTrue("Left edge must open rightward", leftEdge.items.all { it.centerX > 40f })
+        assertRadialLayoutSafeAndNonOverlapping("left-edge", leftEdge, 6, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+
+        // Top edge: opens downward (centerY > originY)
+        val topEdge = computeRadialMenuLayout(540f, 80f, 6, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        assertFalse(topEdge.isFullCircle)
+        assertTrue("Top edge must open downward", topEdge.items.all { it.centerY > 80f })
+        assertRadialLayoutSafeAndNonOverlapping("top-edge", topEdge, 6, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+
+        // Bottom edge: opens upward (centerY < originY)
+        val bottomEdge = computeRadialMenuLayout(540f, 2320f, 6, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        assertFalse(bottomEdge.isFullCircle)
+        assertTrue("Bottom edge must open upward", bottomEdge.items.all { it.centerY < 2320f })
+        assertRadialLayoutSafeAndNonOverlapping("bottom-edge", bottomEdge, 6, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+    }
+
+    @Test
+    fun computeRadialMenuLayoutAllFourCornersUseConcentricMultiRingWithoutOverlap() {
+        val screenW = 1080
+        val screenH = 2400
+        val radius = 288f
+        val btn = 138f
+        val gap = 30f
+        val edge = 42f
+        val topSafe = 126f
+        val bottomSafe = 126f
+
+        val corners = listOf(
+            "top-left" to (40f to 80f),
+            "top-right" to (1040f to 80f),
+            "bottom-left" to (40f to 2320f),
+            "bottom-right" to (1040f to 2320f),
+        )
+        for ((name, coords) in corners) {
+            val layout = computeRadialMenuLayout(
+                originX = coords.first,
+                originY = coords.second,
+                itemCount = 8,
+                radiusPx = radius,
+                buttonSizePx = btn,
+                minGapPx = gap,
+                screenW = screenW,
+                screenH = screenH,
+                edgeMarginPx = edge,
+                topSafeMarginPx = topSafe,
+                bottomSafeMarginPx = bottomSafe,
+            )
+            assertFalse("$name corner must not be full circle", layout.isFullCircle)
+            assertTrue("$name corner 8 items should use concentric ringIndex == 1", layout.items.any { it.ringIndex == 1 })
+            assertRadialLayoutSafeAndNonOverlapping(
+                label = name,
+                layout = layout,
+                expectedCount = 8,
+                buttonSizePx = btn,
+                minGapPx = gap,
+                screenW = screenW,
+                screenH = screenH,
+                edgeMarginPx = edge,
+                topSafeMarginPx = topSafe,
+                bottomSafeMarginPx = bottomSafe,
+                minPairDistFactor = 0.8f,
+            )
+        }
+    }
+
+    @Test
+    fun hitTestRadialMenuItemHandlesDeadzoneDirectHitOutwardRayAndOutsideBounds() {
+        val screenW = 1080
+        val screenH = 2400
+        val radius = 288f
+        val btn = 138f
+        val gap = 30f
+        val edge = 42f
+        val topSafe = 126f
+        val bottomSafe = 126f
+        val deadzone = 72f
+        val hitRadius = btn * 0.72f
+        val outerCapture = radius + btn * 2.2f
+
+        // 1. Center full-circle layout (6 items)
+        val centerLayout = computeRadialMenuLayout(540f, 1200f, 6, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        // Inside deadzone -> -1
+        assertEquals(-1, hitTestRadialMenuItem(540f, 1200f, centerLayout, deadzone, hitRadius, outerCapture))
+        assertEquals(-1, hitTestRadialMenuItem(540f + 40f, 1200f - 40f, centerLayout, deadzone, hitRadius, outerCapture))
+
+        // Direct hit & outward overshoot along each item's ray
+        for (item in centerLayout.items) {
+            assertEquals(
+                "Direct center hit for item ${item.index}",
+                item.index,
+                hitTestRadialMenuItem(item.centerX, item.centerY, centerLayout, deadzone, hitRadius, outerCapture),
+            )
+            val rad = Math.toRadians(item.angleDeg.toDouble())
+            val overshootR = radius + btn * 1.4f // past button radius, inside outerCapture
+            val ox = centerLayout.originX + overshootR * kotlin.math.cos(rad).toFloat()
+            val oy = centerLayout.originY + overshootR * kotlin.math.sin(rad).toFloat()
+            assertEquals(
+                "Outward ray overshoot hit for item ${item.index}",
+                item.index,
+                hitTestRadialMenuItem(ox, oy, centerLayout, deadzone, hitRadius, outerCapture),
+            )
+        }
+
+        // Far outside outer capture radius -> -1
+        assertEquals(-1, hitTestRadialMenuItem(540f, 1200f - outerCapture - 120f, centerLayout, deadzone, hitRadius, outerCapture))
+
+        // 2. Dual-ring corner layout (8 items): direct hit on every inner and outer ring item
+        val cornerLayout = computeRadialMenuLayout(40f, 80f, 8, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        for (item in cornerLayout.items) {
+            assertEquals(
+                "Direct hit on corner item ${item.index} (ring ${item.ringIndex})",
+                item.index,
+                hitTestRadialMenuItem(item.centerX, item.centerY, cornerLayout, deadzone, hitRadius, outerCapture + 300f),
+            )
+        }
+
+        // 3. Empty backside of right-edge arc -> -1
+        val rightEdgeLayout = computeRadialMenuLayout(1040f, 1200f, 6, radius, btn, gap, screenW, screenH, edge, topSafe, bottomSafe)
+        assertEquals(
+            -1,
+            hitTestRadialMenuItem(
+                touchX = rightEdgeLayout.originX + 180f,
+                touchY = rightEdgeLayout.originY,
+                layout = rightEdgeLayout,
+                cancelDeadzonePx = deadzone,
+                buttonHitRadiusPx = hitRadius,
+                outerCaptureRadiusPx = outerCapture,
+            ),
+        )
+    }
 }
+

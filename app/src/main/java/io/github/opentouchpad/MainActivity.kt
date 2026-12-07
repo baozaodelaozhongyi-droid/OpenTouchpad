@@ -1422,6 +1422,75 @@ class MainActivity : Activity() {
                                 R.string.set_ball_long_swipe_repeat_down_right,
                             ),
                         )
+                        val radialSlotRows = arrayOfNulls<View>(BALL_RADIAL_SLOT_MAX)
+                        fun syncRadialSlotVisibility() {
+                            val activeCount = prefs.ballRadialSlotCount
+                            for (i in 0 until BALL_RADIAL_SLOT_MAX) {
+                                radialSlotRows[i]?.let { setCardRowVisibility(it, i < activeCount) }
+                            }
+                        }
+
+                        val rowsRadial = ArrayList<View>(16).apply {
+                            add(cardSubHeaderRow(getString(R.string.ball_group_radial_menu)))
+                            add(
+                                hintText(getString(R.string.ball_radial_menu_hint)).apply {
+                                    setPadding(dp(16), dp(2), dp(16), dp(10))
+                                },
+                            )
+                            add(ballRadialInteractionModeRow(bindings))
+                            add(
+                                slider(
+                                    getString(R.string.set_ball_radial_radius),
+                                    BALL_RADIAL_RADIUS_MIN_DP,
+                                    BALL_RADIAL_RADIUS_MAX_DP,
+                                    prefs.ballRadialRadiusDp,
+                                    unit = "dp",
+                                    hint = getString(R.string.ball_radial_radius_hint),
+                                    onChange = { prefs.ballRadialRadiusDp = it },
+                                ),
+                            )
+                            add(
+                                switchRow(
+                                    getString(R.string.switch_ball_radial_show_labels),
+                                    prefs.ballRadialShowLabels,
+                                    hint = getString(R.string.switch_ball_radial_show_labels_hint),
+                                    onChange = { prefs.ballRadialShowLabels = it },
+                                ),
+                            )
+                            add(
+                                switchRow(
+                                    getString(R.string.switch_ball_radial_keep_open),
+                                    prefs.ballRadialKeepOpenRepeatable,
+                                    hint = getString(R.string.switch_ball_radial_keep_open_hint),
+                                    onChange = { prefs.ballRadialKeepOpenRepeatable = it },
+                                ),
+                            )
+                            add(
+                                slider(
+                                    getString(R.string.set_ball_radial_slot_count),
+                                    BALL_RADIAL_SLOT_MIN,
+                                    BALL_RADIAL_SLOT_MAX,
+                                    prefs.ballRadialSlotCount,
+                                    format = { getString(R.string.ball_radial_slot_count_fmt, it) },
+                                    onChange = { count ->
+                                        prefs.ballRadialSlotCount = count
+                                        syncRadialSlotVisibility()
+                                    },
+                                ),
+                            )
+                            for (idx in 0 until BALL_RADIAL_SLOT_MAX) {
+                                add(
+                                    actionPickerRow(
+                                        getString(R.string.ball_radial_slot_label, idx + 1),
+                                        prefs.getBallRadialSlotAction(idx),
+                                        PadAction.RADIAL_SLOT_ACTIONS,
+                                    ) { picked ->
+                                        prefs.setBallRadialSlotAction(idx, picked)
+                                    }.also { radialSlotRows[idx] = it },
+                                )
+                            }
+                        }
+
                         val rowsTail = listOf(
                             slider(
                                 getString(R.string.set_ball_long_swipe_repeat_interval),
@@ -1432,6 +1501,7 @@ class MainActivity : Activity() {
                                 hint = getString(R.string.ball_long_swipe_repeat_interval_hint),
                                 onChange = { prefs.ballLongSwipeRepeatIntervalMs = it },
                             ).also { longSwipeRepeatIntervalRow = it },
+                        ) + rowsRadial + listOf(
                             actionRow(getString(R.string.btn_reset_ball_gestures)) {
                                 prefs.resetBallActions()
                                 reload()
@@ -1440,6 +1510,7 @@ class MainActivity : Activity() {
                         )
                         populateCardContent(detailBox, rowsHead + rowsDirections + rowsTail, borderColor)
                         syncLongSwipeTuningVisibility()
+                        syncRadialSlotVisibility()
                         detailBox.visibility = View.VISIBLE
                     }
                 }
@@ -3079,6 +3150,88 @@ class MainActivity : Activity() {
             })
         }
         renderSelection(prefs.ballLongSwipeMode)
+
+        col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(dp(16), 0, dp(16), 0)
+        })
+        col.addView(descView)
+
+        return col
+    }
+
+    private fun ballRadialInteractionModeRow(
+        bindings: UiBindings,
+    ): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
+        col.addView(titleText(getString(R.string.set_ball_radial_interaction_mode)).apply {
+            setPadding(dp(16), 0, dp(16), dp(8))
+        })
+
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedSurface(trackColor, 12)
+        }
+        val modes = listOf(
+            BallRadialInteractionMode.HYBRID to R.string.ball_radial_mode_hybrid,
+            BallRadialInteractionMode.TAP_ONLY to R.string.ball_radial_mode_tap_only,
+            BallRadialInteractionMode.DRAG_ONLY to R.string.ball_radial_mode_drag_only,
+        )
+
+        fun descResFor(mode: BallRadialInteractionMode): Int = when (mode) {
+            BallRadialInteractionMode.HYBRID -> R.string.ball_radial_mode_hybrid_desc
+            BallRadialInteractionMode.TAP_ONLY -> R.string.ball_radial_mode_tap_only_desc
+            BallRadialInteractionMode.DRAG_ONLY -> R.string.ball_radial_mode_drag_only_desc
+        }
+
+        val modeViews = ArrayList<Pair<BallRadialInteractionMode, TextView>>(modes.size)
+        val descView = hintText(getString(descResFor(prefs.ballRadialInteractionMode))).apply {
+            setPadding(dp(16), dp(6), dp(16), 0)
+        }
+
+        fun renderSelection(selectedMode: BallRadialInteractionMode) {
+            withUiContext(bindings) {
+                modeViews.forEach { (mode, tv) ->
+                    val selected = selectedMode == mode
+                    tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
+                    tv.setTextColor(if (selected) textColor else secondaryTextColor)
+                    tv.background = if (selected) {
+                        roundedSurface(elevatedColor, 9).apply { setStroke(maxOf(1, dp(1)), borderColor) }
+                    } else {
+                        ripple(null, rippleColor, 9)
+                    }
+                    tv.elevation = if (selected) dp(1).toFloat() else 0f
+                }
+                descView.text = getString(descResFor(selectedMode))
+            }
+        }
+
+        modes.forEach { (mode, labelRes) ->
+            val tv = TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 13.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
+                isClickable = true
+                contentDescription = getString(labelRes)
+                setOnClickListener {
+                    haptic(this)
+                    if (prefs.ballRadialInteractionMode != mode) {
+                        prefs.ballRadialInteractionMode = mode
+                        renderSelection(mode)
+                    }
+                }
+            }
+            modeViews.add(mode to tv)
+            track.addView(tv, LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        renderSelection(prefs.ballRadialInteractionMode)
 
         col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(16), 0, dp(16), 0)

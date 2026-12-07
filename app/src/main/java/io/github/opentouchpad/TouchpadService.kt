@@ -197,6 +197,12 @@ class TouchpadService : AccessibilityService() {
     private var cachedBallLongSwipeRepeatDownLeft = false
     private var cachedBallLongSwipeRepeatDownRight = false
     private var cachedBallLongSwipeRepeatIntervalMs = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
+    private var cachedBallRadialInteractionMode = BallRadialInteractionMode.HYBRID
+    private var cachedBallRadialRadiusDp = BALL_RADIAL_RADIUS_DEFAULT_DP
+    private var cachedBallRadialShowLabels = true
+    private var cachedBallRadialKeepOpenRepeatable = true
+    private var cachedBallRadialSlotActions: List<PadAction> =
+        BALL_RADIAL_DEFAULT_SLOTS.take(BALL_RADIAL_SLOT_DEFAULT_COUNT)
 
     // VSync 合并提交 WindowManager.updateViewLayout，消除 240Hz/360Hz 触控下的冗余 Binder IPC 风暴
     private var pendingCursorLayout = false
@@ -419,6 +425,11 @@ class TouchpadService : AccessibilityService() {
         cachedBallLongSwipeRepeatDownLeft = prefs.ballLongSwipeRepeatDownLeft
         cachedBallLongSwipeRepeatDownRight = prefs.ballLongSwipeRepeatDownRight
         cachedBallLongSwipeRepeatIntervalMs = prefs.ballLongSwipeRepeatIntervalMs
+        cachedBallRadialInteractionMode = prefs.ballRadialInteractionMode
+        cachedBallRadialRadiusDp = prefs.ballRadialRadiusDp
+        cachedBallRadialShowLabels = prefs.ballRadialShowLabels
+        cachedBallRadialKeepOpenRepeatable = prefs.ballRadialKeepOpenRepeatable
+        cachedBallRadialSlotActions = prefs.ballRadialSlotActions
         (cursorView as? CursorArrowView)?.dynamicsEnabled = cachedPressFeedback
     }
 
@@ -928,6 +939,48 @@ class TouchpadService : AccessibilityService() {
     private var activeRotationLockMode = ScreenRotationLockMode.SYSTEM
     private var rotationGuardView: View? = null
     private var rotationMenuOverlay: View? = null
+
+    private var radialMenuOverlay: FrameLayout? = null
+    private var radialMenuOverlayParams: WindowManager.LayoutParams? = null
+    private var radialMenuPassThroughActive = false
+    private var pendingRadialPageTurnAction: PadAction? = null
+    private var radialMenuLayout: RadialMenuLayout? = null
+    private var radialMenuActions: List<PadAction> = emptyList()
+    private var radialMenuItemContainers: List<View> = emptyList()
+    private var radialMenuButtonViews: List<FrameLayout> = emptyList()
+    private var radialMenuIconViews: List<ImageView> = emptyList()
+    private var radialMenuButtonNormalBgs: List<Drawable> = emptyList()
+    private var radialMenuButtonHoverBgs: List<Drawable> = emptyList()
+    private var radialMenuHubView: FrameLayout? = null
+    private var radialMenuHubBg: GradientDrawable? = null
+    private var radialMenuTitlePill: LinearLayout? = null
+    private var radialMenuTitleIcon: ImageView? = null
+    private var radialMenuTitleText: TextView? = null
+    private var radialMenuNormalIconTint: Int = Color.WHITE
+    private var radialMenuHoverIconTint: Int = Color.WHITE
+    private var radialMenuHubBorderNormal: Int = 0
+    private var radialMenuHubBorderActive: Int = 0
+    private var radialMenuAccentColor: Int = 0
+    private var radialMenuDragSession = false
+    private var radialMenuDragEnteredItem = false
+    private var radialMenuHoveredIndex = -1
+    private var radialMenuDismissing = false
+    private var radialMenuGeneration = 0
+    private val radialOverlayScreenLoc = IntArray(2)
+    private val radialScreenshotRunnable: Runnable = Runnable {
+        performAction(PadAction.SCREENSHOT, withHaptic = false)
+    }
+    private val radialPageTurnRestoreRunnable: Runnable = Runnable {
+        radialMenuPassThroughActive = false
+        setRadialMenuOverlayTouchable(true)
+    }
+    private val radialPageTurnDispatchRunnable: Runnable = Runnable {
+        val act = pendingRadialPageTurnAction ?: return@Runnable
+        pendingRadialPageTurnAction = null
+        performAction(act, withHaptic = false)
+        main.removeCallbacks(radialPageTurnRestoreRunnable)
+        main.postDelayed(radialPageTurnRestoreRunnable, 280L)
+    }
 
     private fun resolveCachedBallShortSwipeAction(dir: SwipeDirection): PadAction =
         resolveBallSwipeAction(
@@ -1461,6 +1514,18 @@ class TouchpadService : AccessibilityService() {
             enterBallDragMode(ballFromX, ballFromY)
             return@Runnable
         }
+        if (act == PadAction.QUICK_TOOLS && cachedBallActionLongPress == PadAction.NONE) {
+            main.removeCallbacks(ballLongPressRunnable)
+            ballHeavyPressArmed = false
+            ballLongPressTriggered = true
+            haptic(miniBallView)
+            hideBallGestureHint(animated = false)
+            setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
+            setBallIconRes(act.iconRes)
+            val startDrag = cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY
+            showRadialQuickTools(dragSession = startDrag)
+            return@Runnable
+        }
         ballHeavyPressArmed = true
         haptic(miniBallView)
         setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
@@ -1495,6 +1560,12 @@ class TouchpadService : AccessibilityService() {
         ballHapticLongPress()
         if (act == PadAction.MOVE_BALL) {
             enterBallDragMode(ballFromX, ballFromY)
+        } else if (act == PadAction.QUICK_TOOLS) {
+            hideBallGestureHint(animated = false)
+            setBallIconRes(act.iconRes)
+            setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
+            val startDrag = cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY
+            showRadialQuickTools(dragSession = startDrag)
         } else {
             setBallIconRes(act.iconRes)
             setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
@@ -1750,6 +1821,8 @@ class TouchpadService : AccessibilityService() {
         }
         dismissActiveDialog()
         dismissRotationControlMenu(immediate = true)
+        dismissRadialQuickTools(immediate = true)
+        main.removeCallbacks(radialScreenshotRunnable)
         removeRotationGuardView(immediate = true)
         activeRotationLockMode = ScreenRotationLockMode.SYSTEM
         cancelKeepAliveNotification()
@@ -1875,6 +1948,8 @@ class TouchpadService : AccessibilityService() {
         }
         dismissActiveDialog()
         dismissRotationControlMenu()
+        dismissRadialQuickTools(immediate = true)
+        main.removeCallbacks(radialScreenshotRunnable)
         removeBallHintPill(immediate = false)
     }
 
@@ -1965,6 +2040,8 @@ class TouchpadService : AccessibilityService() {
         resetPointerTouchTrackers()
         resetGestureDispatchState(clearQueue = true)
         dismissRotationControlMenu()
+        dismissRadialQuickTools(immediate = true)
+        main.removeCallbacks(radialScreenshotRunnable)
         removeBallHintPill(immediate = false)
         main.removeCallbacksAndMessages(null)
         cancelDrag()
@@ -2437,6 +2514,7 @@ class TouchpadService : AccessibilityService() {
         lastPanelLandscape = isLandscape()
         lastPanelDark = isDarkTheme()
         lastPanelDensity = resources.displayMetrics.density
+        dismissRadialQuickTools(immediate = true)
         // 用户主动展开/收起时做过渡动画：旧窗口先摘下来单独播放退场，再建新窗口播放入场。
         val outgoing = if (animate) detachPanelForTransition() else null
         removePanel(dismissDialog = dismissDialog)
@@ -2641,6 +2719,7 @@ class TouchpadService : AccessibilityService() {
         if (dismissDialog) {
             dismissActiveDialog()
             dismissRotationControlMenu(immediate = immediate)
+            dismissRadialQuickTools(immediate = immediate)
         }
         pendingPanelLayout = false
         main.removeCallbacks(bgUpsampleRunnable)
@@ -4367,6 +4446,7 @@ class TouchpadService : AccessibilityService() {
         }
         ballLongPressTriggered = false
         ballMoved = false
+        dismissRadialQuickTools(immediate = true)
     }
 
     /**
@@ -4580,6 +4660,10 @@ class TouchpadService : AccessibilityService() {
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!ballTouchDown) return true
+                if (radialMenuDragSession) {
+                    updateRadialDragHover(e.rawX, e.rawY)
+                    return true
+                }
                 val dx = e.rawX - ballFromX
                 val dy = e.rawY - ballFromY
                 lastBallSwipeDx = dx
@@ -4682,6 +4766,19 @@ class TouchpadService : AccessibilityService() {
                                     pendingPanelLayout = true
                                     scheduleLayoutFlush()
                                 }
+                            }
+                        }
+                    } else if (cachedBallActionHeavyPress == PadAction.QUICK_TOOLS) {
+                        if (dist > slop) {
+                            main.removeCallbacks(ballLongPressRunnable)
+                            ballHeavyPressArmed = false
+                            ballMoved = true
+                            ballLongPressTriggered = true
+                            hideBallGestureHint(animated = false)
+                            val startDrag = cachedBallRadialInteractionMode != BallRadialInteractionMode.TAP_ONLY
+                            showRadialQuickTools(dragSession = startDrag)
+                            if (startDrag) {
+                                updateRadialDragHover(e.rawX, e.rawY)
                             }
                         }
                     } else {
@@ -4821,6 +4918,38 @@ class TouchpadService : AccessibilityService() {
                     ballDoubleTapArmed = false
                     setBallIconRes(R.drawable.ic_lu_touchpad)
                     setBallRingHighlight(BALL_RING_ALPHA_REST)
+                    flushCancelledTapsIfIdle()
+                    flushPendingBoundsRebuild()
+                    return true
+                }
+                if (radialMenuDragSession) {
+                    val hoveredIdx = radialMenuHoveredIndex
+                    val enteredItem = radialMenuDragEnteredItem
+                    radialMenuDragSession = false
+                    ballLongPressTriggered = false
+                    ballHeavyPressArmed = false
+                    ballHeavyPressCancelled = false
+                    isWaitingForBallDoubleTap = false
+                    ballDoubleTapArmed = false
+                    ballLongSwipeScaleBoost = 1f
+                    ballSwipePopAnimating = false
+                    resetBallDeformation(animated = true, duration = 180L)
+                    setBallRingHighlight(BALL_RING_ALPHA_REST)
+                    setBallIconRes(R.drawable.ic_lu_touchpad)
+                    snapBallBackToAnchor()
+                    if (hoveredIdx in radialMenuActions.indices) {
+                        val chosen = radialMenuActions[hoveredIdx]
+                        executeRadialMenuAction(
+                            action = chosen,
+                            sourceView = radialMenuButtonViews.getOrNull(hoveredIdx),
+                            fromDragRelease = true,
+                        )
+                    } else if (cachedBallRadialInteractionMode == BallRadialInteractionMode.HYBRID && !enteredItem) {
+                        transitionRadialMenuToTapMode()
+                    } else {
+                        ballHapticCancel()
+                        dismissRadialQuickTools(immediate = false)
+                    }
                     flushCancelledTapsIfIdle()
                     flushPendingBoundsRebuild()
                     return true
@@ -5120,6 +5249,9 @@ class TouchpadService : AccessibilityService() {
             main.removeCallbacks(ballLongSwipeRepeatRunnable)
             ballLongSwipeRepeatFired = false
             hideBallGestureHint(animated = false)
+            if (!radialMenuPassThroughActive) {
+                dismissRadialQuickTools(immediate = true)
+            }
         }
         // 先同步拦截标记：即使此刻没有面板窗口（收起且隐藏悬浮球 / 横屏隐藏），恢复时也要清掉，
         // 否则之后重建出来的面板会一直处于「穿透中」而忽略所有触摸。
@@ -5988,6 +6120,7 @@ class TouchpadService : AccessibilityService() {
             PadAction.KEYBOARD -> focusEditable()
             PadAction.SETTINGS -> openSettings()
             PadAction.MINIMIZE -> toggleMinimize()
+            PadAction.QUICK_TOOLS -> toggleRadialQuickTools(dragSession = false)
             PadAction.MOVE_PANEL, PadAction.RESIZE_PANEL, PadAction.MOVE_BALL -> Unit
             PadAction.NONE -> Unit
         }
@@ -6221,6 +6354,7 @@ class TouchpadService : AccessibilityService() {
             dismissRotationControlMenu()
             return
         }
+        dismissRadialQuickTools(immediate = true)
         val dark = isDarkTheme()
         val theme = resolveSettingsTheme(this, dark, prefs.dynamicColor, prefs.uiAccentColor)
         val strokePx = maxOf(1, dp(1))
@@ -6347,6 +6481,663 @@ class TouchpadService : AccessibilityService() {
         if (ValueAnimator.areAnimatorsEnabled()) {
             backdrop.alpha = 0f
             backdrop.animate().alpha(1f).setDuration(140L).start()
+        }
+    }
+
+    // ───────────────────────── 悬浮球环形快捷工具栏 ─────────────────────────
+
+    private fun toggleRadialQuickTools(dragSession: Boolean) {
+        if (radialMenuOverlay != null && !radialMenuDismissing) {
+            dismissRadialQuickTools(immediate = false)
+            return
+        }
+        showRadialQuickTools(dragSession = dragSession)
+    }
+
+    private fun clearRadialMenuRefs() {
+        radialMenuOverlay = null
+        radialMenuOverlayParams = null
+        radialMenuPassThroughActive = false
+        pendingRadialPageTurnAction = null
+        main.removeCallbacks(radialPageTurnDispatchRunnable)
+        main.removeCallbacks(radialPageTurnRestoreRunnable)
+        radialMenuLayout = null
+        radialMenuActions = emptyList()
+        radialMenuItemContainers = emptyList()
+        radialMenuButtonViews = emptyList()
+        radialMenuIconViews = emptyList()
+        radialMenuButtonNormalBgs = emptyList()
+        radialMenuButtonHoverBgs = emptyList()
+        radialMenuHubView = null
+        radialMenuHubBg = null
+        radialMenuTitlePill = null
+        radialMenuTitleIcon = null
+        radialMenuTitleText = null
+        radialMenuDragSession = false
+        radialMenuDragEnteredItem = false
+        radialMenuHoveredIndex = -1
+        radialMenuDismissing = false
+    }
+
+    private fun setRadialMenuOverlayTouchable(touchable: Boolean) {
+        val overlay = radialMenuOverlay ?: return
+        val lp = radialMenuOverlayParams ?: return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val next = if (touchable) lp.flags and flag.inv() else lp.flags or flag
+        if (next == lp.flags) return
+        lp.flags = next
+        runCatching { wm.updateViewLayout(overlay, lp) }
+    }
+
+    private fun dismissRadialQuickTools(immediate: Boolean = false) {
+        radialMenuDragSession = false
+        radialMenuDragEnteredItem = false
+        radialMenuHoveredIndex = -1
+        radialMenuPassThroughActive = false
+        pendingRadialPageTurnAction = null
+        main.removeCallbacks(radialPageTurnDispatchRunnable)
+        main.removeCallbacks(radialPageTurnRestoreRunnable)
+
+        val overlay = radialMenuOverlay ?: return
+        val layout = radialMenuLayout
+        val containers = radialMenuItemContainers
+        val hub = radialMenuHubView
+        val titlePill = radialMenuTitlePill
+
+        if (immediate || !ValueAnimator.areAnimatorsEnabled()) {
+            radialMenuGeneration++
+            overlay.animate().cancel()
+            containers.forEach { it.animate().cancel() }
+            hub?.animate()?.cancel()
+            titlePill?.animate()?.cancel()
+            clearRadialMenuRefs()
+            runCatching { wm.removeViewImmediate(overlay) }.onFailure { runCatching { wm.removeView(overlay) } }
+            return
+        }
+
+        if (radialMenuDismissing) return
+        radialMenuDismissing = true
+        val gen = ++radialMenuGeneration
+        overlay.isClickable = false
+        setRadialMenuOverlayTouchable(false)
+
+        if (layout != null) {
+            containers.forEachIndexed { idx, container ->
+                val item = layout.items.getOrNull(idx) ?: return@forEachIndexed
+                container.animate().cancel()
+                container.animate()
+                    .translationX(layout.originX - item.centerX)
+                    .translationY(layout.originY - item.centerY)
+                    .scaleX(0.4f)
+                    .scaleY(0.4f)
+                    .alpha(0f)
+                    .setDuration(110L)
+                    .start()
+            }
+        }
+        hub?.animate()?.cancel()
+        hub?.animate()?.scaleX(0.65f)?.scaleY(0.65f)?.alpha(0f)?.setDuration(110L)?.start()
+        titlePill?.animate()?.cancel()
+        titlePill?.animate()?.alpha(0f)?.setDuration(90L)?.start()
+
+        overlay.animate().cancel()
+        overlay.animate()
+            .alpha(0f)
+            .setDuration(115L)
+            .withEndAction {
+                if (radialMenuOverlay === overlay && radialMenuGeneration == gen) {
+                    clearRadialMenuRefs()
+                    runCatching { wm.removeView(overlay) }
+                }
+            }
+            .start()
+    }
+
+    private fun transitionRadialMenuToTapMode() {
+        radialMenuDragSession = false
+        radialMenuDragEnteredItem = false
+        setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
+        radialMenuHoveredIndex = -1
+        radialMenuHubBg?.setStroke(maxOf(1, dp(1)), radialMenuHubBorderNormal)
+        updateRadialTitlePill(hoveredIndex = -1, dragPrompt = false)
+    }
+
+    private fun updateRadialTitlePill(hoveredIndex: Int, dragPrompt: Boolean) {
+        val icon = radialMenuTitleIcon ?: return
+        val text = radialMenuTitleText ?: return
+        val action = radialMenuActions.getOrNull(hoveredIndex)
+        if (action != null) {
+            icon.setImageResource(action.iconRes)
+            icon.setColorFilter(radialMenuAccentColor)
+            text.text = getString(action.labelRes)
+        } else {
+            icon.setImageResource(R.drawable.ic_lu_layout_grid)
+            icon.setColorFilter(radialMenuAccentColor)
+            text.text = getString(if (dragPrompt) R.string.radial_drag_hint else R.string.act_quick_tools)
+        }
+    }
+
+    private fun setRadialHoverVisual(index: Int, hovered: Boolean) {
+        val btn = radialMenuButtonViews.getOrNull(index) ?: return
+        val icon = radialMenuIconViews.getOrNull(index) ?: return
+        val bg = if (hovered) radialMenuButtonHoverBgs.getOrNull(index) else radialMenuButtonNormalBgs.getOrNull(index)
+        if (bg != null) {
+            btn.background = bg
+        }
+        icon.setColorFilter(if (hovered) radialMenuHoverIconTint else radialMenuNormalIconTint)
+        btn.elevation = dp(if (hovered) 10 else 6).toFloat()
+        val targetScale = if (hovered) 1.22f else 1.0f
+        btn.animate().cancel()
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            btn.animate()
+                .scaleX(targetScale)
+                .scaleY(targetScale)
+                .setDuration(if (hovered) 110L else 120L)
+                .setInterpolator(if (hovered) OVERSHOOT_130 else null)
+                .start()
+        } else {
+            btn.scaleX = targetScale
+            btn.scaleY = targetScale
+        }
+    }
+
+    private fun updateRadialDragHover(rawX: Float, rawY: Float) {
+        val overlay = radialMenuOverlay ?: return
+        val layout = radialMenuLayout ?: return
+        overlay.getLocationOnScreen(radialOverlayScreenLoc)
+        val localX = rawX - radialOverlayScreenLoc[0]
+        val localY = rawY - radialOverlayScreenLoc[1]
+        val ballSize = miniBallView?.width?.takeIf { it > 0 } ?: dp(cachedFloatingBallSizeDp)
+        val cancelDeadzonePx = maxOf(dp(24).toFloat(), ballSize * 0.42f)
+        val buttonHitRadiusPx = dp(BALL_RADIAL_BUTTON_SIZE_DP) * 0.72f
+        val maxItemDist = layout.items.maxOfOrNull {
+            kotlin.math.hypot(it.centerX - layout.originX, it.centerY - layout.originY)
+        } ?: dp(cachedBallRadialRadiusDp).toFloat()
+        val outerCaptureRadiusPx = maxOf(
+            dp(cachedBallRadialRadiusDp) + dp(BALL_RADIAL_BUTTON_SIZE_DP) * 2.2f,
+            maxItemDist + dp(BALL_RADIAL_BUTTON_SIZE_DP) * 1.5f,
+        )
+
+        val newIdx = hitTestRadialMenuItem(
+            touchX = localX,
+            touchY = localY,
+            layout = layout,
+            cancelDeadzonePx = cancelDeadzonePx,
+            buttonHitRadiusPx = buttonHitRadiusPx,
+            outerCaptureRadiusPx = outerCaptureRadiusPx,
+        )
+        if (newIdx != radialMenuHoveredIndex) {
+            val prevIdx = radialMenuHoveredIndex
+            radialMenuHoveredIndex = newIdx
+            if (prevIdx >= 0) {
+                setRadialHoverVisual(prevIdx, hovered = false)
+            }
+            if (newIdx >= 0) {
+                radialMenuDragEnteredItem = true
+                setRadialHoverVisual(newIdx, hovered = true)
+                hapticEdgeTick(miniBallView ?: overlay)
+            }
+            updateRadialTitlePill(hoveredIndex = newIdx, dragPrompt = true)
+        }
+    }
+
+    private fun executeRadialMenuAction(action: PadAction, sourceView: View?, fromDragRelease: Boolean) {
+        if (action == PadAction.SCREENSHOT) {
+            if (fromDragRelease) hapticLatch(sourceView ?: miniBallView) else haptic(sourceView)
+            dismissRadialQuickTools(immediate = true)
+            main.removeCallbacks(radialScreenshotRunnable)
+            main.postDelayed(radialScreenshotRunnable, 120L)
+            return
+        }
+        val keepOpen = !fromDragRelease && cachedBallRadialKeepOpenRepeatable && isBallRadialRepeatableAction(action)
+        if (keepOpen) {
+            haptic(sourceView)
+            sourceView?.let { v ->
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    v.animate().cancel()
+                    v.animate()
+                        .scaleX(0.86f)
+                        .scaleY(0.86f)
+                        .setDuration(65L)
+                        .withEndAction {
+                            v.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(110L)
+                                .setInterpolator(OVERSHOOT_130)
+                                .start()
+                        }
+                        .start()
+                }
+            }
+            val isPageTurn = action == PadAction.PAGE_UP ||
+                action == PadAction.PAGE_DOWN ||
+                action == PadAction.PAGE_LEFT ||
+                action == PadAction.PAGE_RIGHT
+            if (isPageTurn && radialMenuOverlay != null) {
+                radialMenuPassThroughActive = true
+                pendingRadialPageTurnAction = action
+                setRadialMenuOverlayTouchable(false)
+                main.removeCallbacks(radialPageTurnDispatchRunnable)
+                main.removeCallbacks(radialPageTurnRestoreRunnable)
+                main.postDelayed(radialPageTurnDispatchRunnable, OVERLAY_PASS_THROUGH_DELAY_MS)
+            } else {
+                performAction(action, withHaptic = false)
+            }
+            return
+        }
+        if (fromDragRelease) hapticLatch(sourceView ?: miniBallView) else haptic(sourceView)
+        dismissRadialQuickTools(immediate = false)
+        performAction(action, withHaptic = false)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showRadialQuickTools(dragSession: Boolean) {
+        if (screenW <= 0 || screenH <= 0) {
+            refreshScreenMetrics()
+        }
+        if (screenW <= 0 || screenH <= 0) return
+
+        dismissActiveDialog()
+        dismissRotationControlMenu(immediate = true)
+        hideBallGestureHint(animated = false)
+        if (radialMenuOverlay != null) {
+            dismissRadialQuickTools(immediate = true)
+        }
+
+        val actions = cachedBallRadialSlotActions
+            .filter { it != PadAction.NONE && it != PadAction.QUICK_TOOLS }
+            .ifEmpty { BALL_RADIAL_DEFAULT_SLOTS.take(BALL_RADIAL_SLOT_DEFAULT_COUNT) }
+
+        val originX: Float
+        val originY: Float
+        if (panel != null && !isFullPanelVisible()) {
+            val ballSize = miniBallView?.width?.takeIf { it > 0 } ?: dp(cachedFloatingBallSizeDp)
+            val lp = panelParams
+            originX = (lp?.x ?: ballAnchorX) + ballSize * 0.5f
+            originY = (lp?.y ?: ballAnchorY) + ballSize * 0.5f
+        } else {
+            originX = screenW * 0.5f
+            originY = screenH * 0.5f
+        }
+
+        val btnSizePx = dp(BALL_RADIAL_BUTTON_SIZE_DP)
+        val layout = computeRadialMenuLayout(
+            originX = originX,
+            originY = originY,
+            itemCount = actions.size,
+            radiusPx = dp(cachedBallRadialRadiusDp).toFloat(),
+            buttonSizePx = btnSizePx.toFloat(),
+            minGapPx = dp(10).toFloat(),
+            screenW = screenW,
+            screenH = screenH,
+            edgeMarginPx = dp(14).toFloat(),
+            topSafeMarginPx = dp(42).toFloat(),
+            bottomSafeMarginPx = dp(42).toFloat(),
+        )
+        if (layout.items.isEmpty()) return
+
+        val dark = isDarkTheme()
+        val theme = resolveSettingsTheme(this, dark, prefs.dynamicColor, prefs.uiAccentColor)
+        val strokePx = maxOf(1, dp(1))
+        val sansMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val rippleCsl = rippleColorStateList(theme.rippleColor)
+
+        val surfaceTranslucent = (theme.surfaceColor and 0x00FFFFFF) or 0xF2000000.toInt()
+        val hubSurface = (theme.surfaceColor and 0x00FFFFFF) or 0xCC000000.toInt()
+        val hubAccentStroke = (theme.accentColor and 0x00FFFFFF) or 0xB8000000.toInt()
+        val hoverRingStroke = (theme.onAccentColor and 0x00FFFFFF) or 0x66000000.toInt()
+        val labelPillFill = if (dark) 0xCC1C1B1A.toInt() else 0xE0FAF9F5.toInt()
+        val titlePillFill = (theme.surfaceColor and 0x00FFFFFF) or 0xF4000000.toInt()
+
+        radialMenuNormalIconTint = theme.textColor
+        radialMenuHoverIconTint = theme.onAccentColor
+        radialMenuHubBorderNormal = theme.borderColor
+        radialMenuHubBorderActive = hubAccentStroke
+        radialMenuAccentColor = theme.accentColor
+
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(if (dark) 0x38000000 else 0x22000000)
+            clipChildren = false
+            clipToPadding = false
+            isClickable = true
+            isFocusable = false
+            setOnClickListener {
+                dismissRadialQuickTools(immediate = false)
+            }
+        }
+
+        // Center Hub Ring
+        val hubSizePx = dp(52)
+        val hubBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(hubSurface)
+            setStroke(
+                if (dragSession) maxOf(strokePx, dp(2)) else strokePx,
+                if (dragSession) hubAccentStroke else theme.borderColor,
+            )
+        }
+        val hubMask = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+        }
+        val hubIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_lu_plus)
+            rotation = 45f
+            setColorFilter(theme.secondaryTextColor)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        var hubDownX = 0f
+        var hubDownY = 0f
+        var hubDragged = false
+        val hubSlop = resolveBallTapSlopPx(cachedScaledTouchSlopPx, dp(10).toFloat())
+        val hubView = FrameLayout(this).apply {
+            background = RippleDrawable(rippleCsl, hubBg, hubMask)
+            elevation = dp(4).toFloat()
+            isClickable = true
+            contentDescription = getString(R.string.radial_hub_close_desc)
+            addView(
+                hubIcon,
+                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER),
+            )
+            setOnTouchListener { v, e ->
+                if (cachedBallRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
+                    return@setOnTouchListener false
+                }
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        hubDownX = e.rawX
+                        hubDownY = e.rawY
+                        hubDragged = false
+                        radialMenuDragEnteredItem = false
+                        radialMenuHoveredIndex = -1
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val d = kotlin.math.hypot(e.rawX - hubDownX, e.rawY - hubDownY)
+                        if (!hubDragged && d > hubSlop) {
+                            hubDragged = true
+                            hubBg.setStroke(maxOf(strokePx, dp(2)), hubAccentStroke)
+                            updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
+                        }
+                        if (hubDragged) {
+                            updateRadialDragHover(e.rawX, e.rawY)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (hubDragged) {
+                            val idx = radialMenuHoveredIndex
+                            hubDragged = false
+                            if (idx in radialMenuActions.indices) {
+                                executeRadialMenuAction(
+                                    action = radialMenuActions[idx],
+                                    sourceView = radialMenuButtonViews.getOrNull(idx),
+                                    fromDragRelease = true,
+                                )
+                            } else {
+                                ballHapticCancel()
+                                dismissRadialQuickTools(immediate = false)
+                            }
+                        } else {
+                            haptic(v)
+                            v.performClick()
+                            dismissRadialQuickTools(immediate = false)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        if (hubDragged && radialMenuHoveredIndex >= 0) {
+                            setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
+                            radialMenuHoveredIndex = -1
+                        }
+                        hubDragged = false
+                        true
+                    }
+                    else -> false
+                }
+            }
+            setOnClickListener {
+                if (cachedBallRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
+                    haptic(it)
+                    dismissRadialQuickTools(immediate = false)
+                }
+            }
+        }
+        overlay.addView(
+            hubView,
+            FrameLayout.LayoutParams(hubSizePx, hubSizePx, Gravity.TOP or Gravity.START).apply {
+                leftMargin = (layout.originX - hubSizePx * 0.5f).roundToInt()
+                topMargin = (layout.originY - hubSizePx * 0.5f).roundToInt()
+            },
+        )
+
+        // Radial Action Items
+        val showLabels = cachedBallRadialShowLabels
+        val containerW = maxOf(btnSizePx, dp(76))
+        val labelHeightEst = dp(20)
+        val labelGapPx = dp(4)
+        val containers = ArrayList<View>(actions.size)
+        val btnViews = ArrayList<FrameLayout>(actions.size)
+        val iconViews = ArrayList<ImageView>(actions.size)
+        val normalBgs = ArrayList<Drawable>(actions.size)
+        val hoverBgs = ArrayList<Drawable>(actions.size)
+
+        actions.forEachIndexed { i, action ->
+            val item = layout.items[i]
+            val normalOval = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(surfaceTranslucent)
+                setStroke(strokePx, theme.borderColor)
+            }
+            val maskOval = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
+            val normalRipple = RippleDrawable(rippleCsl, normalOval, maskOval)
+            val hoverOval = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(theme.accentColor)
+                setStroke(maxOf(strokePx, dp(2)), hoverRingStroke)
+            }
+
+            val iv = ImageView(this).apply {
+                setImageResource(action.iconRes)
+                setColorFilter(theme.textColor)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            val btn = FrameLayout(this).apply {
+                background = normalRipple
+                elevation = dp(6).toFloat()
+                isClickable = true
+                contentDescription = getString(action.labelRes)
+                addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+                setOnClickListener { view ->
+                    executeRadialMenuAction(action = action, sourceView = view, fromDragRelease = false)
+                }
+            }
+
+            val labelAbove = showLabels && (item.centerY + btnSizePx * 0.5f + labelGapPx + labelHeightEst > screenH - dp(10))
+            val itemCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
+            }
+
+            val labelView = if (showLabels) {
+                TextView(this).apply {
+                    text = getString(action.labelRes)
+                    textSize = 10.5f
+                    typeface = sansMedium
+                    setTextColor(theme.textColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    maxWidth = dp(72)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(8).toFloat()
+                        setColor(labelPillFill)
+                        setStroke(1, theme.borderColor)
+                    }
+                }
+            } else {
+                null
+            }
+
+            if (labelAbove && labelView != null) {
+                itemCol.addView(
+                    labelView,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, labelHeightEst).apply {
+                        bottomMargin = labelGapPx
+                    },
+                )
+            }
+            itemCol.addView(btn, LinearLayout.LayoutParams(btnSizePx, btnSizePx))
+            if (!labelAbove && labelView != null) {
+                itemCol.addView(
+                    labelView,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = labelGapPx
+                    },
+                )
+            }
+
+            val leftMargin = (item.centerX - containerW * 0.5f).roundToInt()
+            val topMargin = if (labelAbove) {
+                (item.centerY - btnSizePx * 0.5f - labelHeightEst - labelGapPx).roundToInt()
+            } else {
+                (item.centerY - btnSizePx * 0.5f).roundToInt()
+            }
+            overlay.addView(
+                itemCol,
+                FrameLayout.LayoutParams(containerW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                    this.leftMargin = leftMargin
+                    this.topMargin = topMargin
+                },
+            )
+
+            containers += itemCol
+            btnViews += btn
+            iconViews += iv
+            normalBgs += normalRipple
+            hoverBgs += hoverOval
+        }
+
+        // Live Hover / Mode Status Pill
+        val titleIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_lu_layout_grid)
+            setColorFilter(theme.accentColor)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val titleText = TextView(this).apply {
+            text = getString(if (dragSession) R.string.radial_drag_hint else R.string.act_quick_tools)
+            textSize = 13.5f
+            typeface = sansMedium
+            setTextColor(theme.textColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val titlePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            elevation = dp(8).toFloat()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(titlePillFill)
+                setStroke(maxOf(strokePx, dp(1)), theme.accentColor)
+            }
+            addView(titleIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
+            addView(titleText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val placePillBottom = layout.originY < screenH * 0.34f
+        overlay.addView(
+            titlePill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                (if (placePillBottom) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL,
+            ).apply {
+                if (placePillBottom) bottomMargin = dp(56) else topMargin = dp(56)
+                marginStart = dp(16)
+                marginEnd = dp(16)
+            },
+        )
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            windowAnimations = 0
+            applyCutoutMode(this)
+        }
+
+        val added = runCatching {
+            wm.addView(overlay, lp)
+            true
+        }.getOrDefault(false)
+        if (!added) return
+
+        radialMenuGeneration++
+        radialMenuOverlay = overlay
+        radialMenuOverlayParams = lp
+        radialMenuLayout = layout
+        radialMenuActions = actions
+        radialMenuItemContainers = containers
+        radialMenuButtonViews = btnViews
+        radialMenuIconViews = iconViews
+        radialMenuButtonNormalBgs = normalBgs
+        radialMenuButtonHoverBgs = hoverBgs
+        radialMenuHubView = hubView
+        radialMenuHubBg = hubBg
+        radialMenuTitlePill = titlePill
+        radialMenuTitleIcon = titleIcon
+        radialMenuTitleText = titleText
+        radialMenuDragSession = dragSession
+        radialMenuDragEnteredItem = false
+        radialMenuHoveredIndex = -1
+        radialMenuDismissing = false
+
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            overlay.alpha = 0f
+            overlay.animate().alpha(1f).setDuration(140L).start()
+
+            hubView.alpha = 0f
+            hubView.scaleX = 0.6f
+            hubView.scaleY = 0.6f
+            hubView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).start()
+
+            titlePill.alpha = 0f
+            titlePill.translationY = dp(if (placePillBottom) 10 else -10).toFloat()
+            titlePill.animate().alpha(1f).translationY(0f).setDuration(160L).start()
+
+            containers.forEachIndexed { idx, container ->
+                val item = layout.items[idx]
+                container.translationX = layout.originX - item.centerX
+                container.translationY = layout.originY - item.centerY
+                container.alpha = 0f
+                container.scaleX = 0.35f
+                container.scaleY = 0.35f
+                container.animate()
+                    .translationX(0f)
+                    .translationY(0f)
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setStartDelay(14L * idx)
+                    .setDuration(170L)
+                    .setInterpolator(OVERSHOOT_130)
+                    .start()
+            }
         }
     }
 
