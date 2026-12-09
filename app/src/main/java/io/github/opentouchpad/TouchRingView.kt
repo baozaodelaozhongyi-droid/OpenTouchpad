@@ -1,6 +1,8 @@
 package io.github.opentouchpad
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -26,7 +28,7 @@ import kotlin.random.Random
  * - 长按 [press] / [pressUntilRelease]：
  *   触发初段火花爆发并展开一对持续旋转的渐变光弧光环（带柔和旋转尾迹动态模糊），松手 [release] 时从尾部平滑收束淡出；
  * - 性能与 VRR/LTPO 友好：
- *   固定对象池 + 复用 Paint/Path/RectF，绘制热路径零对象分配；所有粒子与光弧结束后立即停帧并隐藏窗口。
+ *   固定对象池 + 预烘焙稳态长按光环 + 闭合新月形 Path 填充（零分段 drawArc 风暴），所有粒子与光弧结束后立即停帧并隐藏窗口。
  */
 class TouchRingView(context: Context) : View(context) {
 
@@ -37,13 +39,14 @@ class TouchRingView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val blurFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
     private val arcGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+        style = Paint.Style.FILL
     }
     private val arcCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+        style = Paint.Style.FILL
     }
     private val sparkBlurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -56,9 +59,27 @@ class TouchRingView(context: Context) : View(context) {
     private val sparkCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+    private val holdBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    private val arcRect = RectF()
-    private val triPath = Path()
+    private val holdDstRect = RectF()
+    private val taperedArcPath = Path()
+    private val arcCosScratch = FloatArray(ARC_PATH_STEPS + 1)
+    private val arcSinScratch = FloatArray(ARC_PATH_STEPS + 1)
+    private val unitTriPath = Path().apply {
+        moveTo(0f, -1f)
+        lineTo(0.6f, 0.6f)
+        lineTo(-0.6f, 0.6f)
+        close()
+    }
+
+    private var holdHaloBitmap: Bitmap? = null
+    private var holdHaloCanvas: Canvas? = null
+    private var holdHaloW = 0
+    private var holdHaloH = 0
+    private var holdHaloAccent = 0
+    private var holdHaloMaxRadius = 0f
+    private var holdHaloStrokeW = 0f
+    private var holdHaloDensity = 0f
 
     private var accentEndColor: Int = computeSparkRingEndColor(0xFFC96442.toInt())
 
@@ -67,6 +88,7 @@ class TouchRingView(context: Context) : View(context) {
             if (field == value) return
             field = value
             accentEndColor = computeSparkRingEndColor(value)
+            releaseHoldHaloCache(recycle = false)
             if (!isIdle) invalidate()
         }
 
@@ -75,6 +97,8 @@ class TouchRingView(context: Context) : View(context) {
 
     /** 光弧基准线宽（px）。 */
     var strokeWidthPx = 0f
+
+    var onIdleListener: (() -> Unit)? = null
 
     private class WaveSlot {
         var active = false
@@ -121,6 +145,10 @@ class TouchRingView(context: Context) : View(context) {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!frameLoopActive) return
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                clear()
+                return
+            }
             val deltaMs = if (lastFrameNanos == 0L) {
                 BASE_FRAME_MS
             } else {
@@ -133,6 +161,7 @@ class TouchRingView(context: Context) : View(context) {
                 lastFrameNanos = 0L
                 hideWhenIdle()
                 invalidate()
+                onIdleListener?.invoke()
             } else {
                 invalidate()
                 Choreographer.getInstance().postFrameCallback(this)
@@ -147,7 +176,21 @@ class TouchRingView(context: Context) : View(context) {
     init {
         background = null
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        visibility = View.INVISIBLE
+        visibility = View.GONE
+    }
+
+    private fun releaseHoldHaloCache(recycle: Boolean = false) {
+        holdHaloCanvas?.setBitmap(null)
+        if (recycle) {
+            holdHaloBitmap?.recycle()
+        }
+        holdHaloBitmap = null
+        holdHaloW = 0
+        holdHaloH = 0
+        holdHaloAccent = 0
+        holdHaloMaxRadius = 0f
+        holdHaloStrokeW = 0f
+        holdHaloDensity = 0f
     }
 
     private fun ensureVisible() {
@@ -157,12 +200,17 @@ class TouchRingView(context: Context) : View(context) {
     }
 
     private fun hideWhenIdle() {
-        if (visibility != View.INVISIBLE) {
-            visibility = View.INVISIBLE
+        releaseHoldHaloCache(recycle = false)
+        if (visibility != View.GONE) {
+            visibility = View.GONE
         }
     }
 
     private fun startFrameLoop() {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            clear()
+            return
+        }
         ensureVisible()
         if (!frameLoopActive) {
             frameLoopActive = true
@@ -178,6 +226,13 @@ class TouchRingView(context: Context) : View(context) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
         }
         lastFrameNanos = 0L
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) {
+            stopFrameLoop()
+        }
     }
 
     /** 点击：触发中心扩散圆 + 双旋转渐变光弧 + 4 枚旋转三角粒子火花。 */
@@ -392,6 +447,7 @@ class TouchRingView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        releaseHoldHaloCache(recycle = true)
         clear()
         super.onDetachedFromWindow()
     }
@@ -494,9 +550,9 @@ class TouchRingView(context: Context) : View(context) {
             }
         }
 
-        // 2. 绘制长按 / 拖拽持续旋转光环（始终居中跟随光标，带旋转尾迹动态模糊）
+        // 2. 绘制长按 / 拖拽持续旋转光环（稳态 HOLDING 复用预烘焙离屏位图，每帧仅单次 rotate+drawBitmap）
         if (holdState != HoldState.IDLE) {
-            drawHoldHalo(canvas, cx, cy, limit, unitScale, arcMinW, arcMaxW)
+            drawHoldHalo(canvas, w, h, cx, cy, limit, unitScale, arcMinW, arcMaxW, density)
         }
 
         // 3. 绘制飞散旋转三角火花粒子（高速初段附带 3 级方向性速度动态模糊残影）
@@ -510,12 +566,6 @@ class TouchRingView(context: Context) : View(context) {
                 if (sx < -margin || sx > w + margin || sy < -margin || sy > h + margin) continue
 
                 val sz = s.size
-                triPath.reset()
-                triPath.moveTo(0f, -sz)
-                triPath.lineTo(sz * 0.6f, sz * 0.6f)
-                triPath.lineTo(-sz * 0.6f, sz * 0.6f)
-                triPath.close()
-
                 val speed = hypot(s.vx, s.vy)
                 val blur = computeSparkParticleBlurStrength(speed, refSparkSpeed)
 
@@ -528,7 +578,7 @@ class TouchRingView(context: Context) : View(context) {
                         val gy = sy - s.vy * lagFrames
                         val gRot = s.rot - s.rs * lagFrames
                         val weight = (4 - step) * 0.25f
-                        val ghostScale = 1f + 0.11f * step * blur
+                        val ghostScale = sz * (1f + 0.11f * step * blur)
                         val ghostTint = if (step == 1) accentEndColor else accent
 
                         canvas.save()
@@ -536,7 +586,7 @@ class TouchRingView(context: Context) : View(context) {
                         canvas.rotate(gRot * RAD_TO_DEG)
                         canvas.scale(ghostScale, ghostScale)
                         sparkBlurPaint.color = withAlpha(ghostTint, s.alpha * blur * SPARK_BLUR_ALPHA * weight)
-                        canvas.drawPath(triPath, sparkBlurPaint)
+                        canvas.drawPath(unitTriPath, sparkBlurPaint)
                         canvas.restore()
                     }
                 }
@@ -545,14 +595,15 @@ class TouchRingView(context: Context) : View(context) {
                 canvas.save()
                 canvas.translate(sx, sy)
                 canvas.rotate(s.rot * RAD_TO_DEG)
+                canvas.scale(sz, sz)
 
-                sparkGlowPaint.strokeWidth = maxOf(1.6f * density, sz * 0.34f)
+                sparkGlowPaint.strokeWidth = maxOf(1.6f * density, sz * 0.34f) / sz
                 sparkGlowPaint.color = withAlpha(accent, s.alpha * SPARK_GLOW_ALPHA)
-                canvas.drawPath(triPath, sparkGlowPaint)
+                canvas.drawPath(unitTriPath, sparkGlowPaint)
 
                 val coreAlpha = s.alpha * SPARK_CORE_ALPHA * (1f - 0.14f * blur)
                 sparkCorePaint.color = withAlpha(0xFFFFFFFF.toInt(), coreAlpha)
-                canvas.drawPath(triPath, sparkCorePaint)
+                canvas.drawPath(unitTriPath, sparkCorePaint)
 
                 canvas.restore()
             }
@@ -609,7 +660,96 @@ class TouchRingView(context: Context) : View(context) {
         drawTaperedArc(canvas, wx, wy, radius, startRad, sweepRad, minW, maxW, widthMul, coreRgb, alpha)
     }
 
+    private fun ensureHoldHaloBitmap(
+        w: Int,
+        h: Int,
+        limit: Float,
+        unitScale: Float,
+        arcMinW: Float,
+        arcMaxW: Float,
+        density: Float,
+    ): Bitmap? {
+        val existing = holdHaloBitmap
+        if (existing != null &&
+            !existing.isRecycled &&
+            holdHaloW == w &&
+            holdHaloH == h &&
+            holdHaloAccent == accent &&
+            holdHaloMaxRadius == maxRadius &&
+            holdHaloStrokeW == strokeWidthPx &&
+            holdHaloDensity == density
+        ) {
+            return existing
+        }
+        val created = runCatching {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return null
+        created.density = Bitmap.DENSITY_NONE
+        val bakeCanvas = holdHaloCanvas ?: Canvas().also { holdHaloCanvas = it }
+        bakeCanvas.setBitmap(created)
+        renderHoldHalo(
+            canvas = bakeCanvas,
+            cx = w / 2f,
+            cy = h / 2f,
+            limit = limit,
+            unitScale = unitScale,
+            arcMinW = arcMinW,
+            arcMaxW = arcMaxW,
+            angle = 0f,
+            expandProg = 1f,
+            retractProg = 0f,
+            state = HoldState.HOLDING,
+        )
+        bakeCanvas.setBitmap(null)
+        holdHaloBitmap = created
+        holdHaloW = w
+        holdHaloH = h
+        holdHaloAccent = accent
+        holdHaloMaxRadius = maxRadius
+        holdHaloStrokeW = strokeWidthPx
+        holdHaloDensity = density
+        return created
+    }
+
     private fun drawHoldHalo(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        cx: Float,
+        cy: Float,
+        limit: Float,
+        unitScale: Float,
+        arcMinW: Float,
+        arcMaxW: Float,
+        density: Float,
+    ) {
+        if (holdState == HoldState.HOLDING) {
+            val bmp = ensureHoldHaloBitmap(w, h, limit, unitScale, arcMinW, arcMaxW, density)
+            if (bmp != null) {
+                holdDstRect.set(0f, 0f, w.toFloat(), h.toFloat())
+                canvas.save()
+                canvas.rotate(holdAngle * RAD_TO_DEG, cx, cy)
+                canvas.drawBitmap(bmp, null, holdDstRect, holdBitmapPaint)
+                canvas.restore()
+                return
+            }
+        }
+        renderHoldHalo(
+            canvas = canvas,
+            cx = cx,
+            cy = cy,
+            limit = limit,
+            unitScale = unitScale,
+            arcMinW = arcMinW,
+            arcMaxW = arcMaxW,
+            angle = holdAngle,
+            expandProg = holdExpandProg,
+            retractProg = holdRetractProg,
+            state = holdState,
+        )
+    }
+
+    private fun renderHoldHalo(
         canvas: Canvas,
         cx: Float,
         cy: Float,
@@ -617,9 +757,13 @@ class TouchRingView(context: Context) : View(context) {
         unitScale: Float,
         arcMinW: Float,
         arcMaxW: Float,
+        angle: Float,
+        expandProg: Float,
+        retractProg: Float,
+        state: HoldState,
     ) {
-        val easeExpand = 1f - (1f - holdExpandProg).let { it * it * it }
-        val retractInv = if (holdState == HoldState.RETRACTING) (1f - holdRetractProg).coerceIn(0f, 1f) else 1f
+        val easeExpand = 1f - (1f - expandProg).let { it * it * it }
+        val retractInv = if (state == HoldState.RETRACTING) (1f - retractProg).coerceIn(0f, 1f) else 1f
         val radiusBase = minOf(maxRadius * 0.86f * easeExpand, limit - arcMaxW)
         if (radiusBase <= 0.5f) return
 
@@ -632,17 +776,17 @@ class TouchRingView(context: Context) : View(context) {
         val sweepRad = HOLD_ARC_LEN_RAD * easeExpand * retractInv
         val alpha = (0.92f * easeExpand * retractInv).coerceIn(0f, 1f)
         val coreRgb = ringColorFast(0.55f)
-        val holdRadialBlur = when (holdState) {
-            HoldState.EXPANDING -> computeSparkRadialBlurFactor(holdExpandProg)
-            HoldState.RETRACTING -> computeSparkRadialBlurFactor(holdRetractProg)
+        val holdRadialBlur = when (state) {
+            HoldState.EXPANDING -> computeSparkRadialBlurFactor(expandProg)
+            HoldState.RETRACTING -> computeSparkRadialBlurFactor(retractProg)
             else -> 0f
         }
-        val holdRadialLag = when (holdState) {
+        val holdRadialLag = when (state) {
             HoldState.EXPANDING -> maxRadius * 0.12f * holdRadialBlur
             HoldState.RETRACTING -> -maxRadius * 0.10f * holdRadialBlur
             else -> 0f
         }
-        val holdAngularLag = HOLD_ORBIT_SPEED * (if (holdState == HoldState.RETRACTING) 4.0f else 3.2f)
+        val holdAngularLag = HOLD_ORBIT_SPEED * (if (state == HoldState.RETRACTING) 4.0f else 3.2f)
         val outerR = minOf(radiusBase + 1.5f * unitScale, limit - arcMaxW)
 
         drawArcMotionBlur(
@@ -650,7 +794,7 @@ class TouchRingView(context: Context) : View(context) {
             wx = cx,
             wy = cy,
             radius = radiusBase,
-            startRad = holdAngle,
+            startRad = angle,
             sweepRad = sweepRad,
             maxW = arcMaxW * 0.92f,
             widthMul = 1f,
@@ -664,7 +808,7 @@ class TouchRingView(context: Context) : View(context) {
             wx = cx,
             wy = cy,
             radius = radiusBase,
-            baseStartRad = holdAngle,
+            baseStartRad = angle,
             sweepRad = sweepRad,
             minW = arcMinW,
             maxW = arcMaxW * 0.92f,
@@ -677,7 +821,7 @@ class TouchRingView(context: Context) : View(context) {
             wx = cx,
             wy = cy,
             radius = outerR,
-            startRad = holdAngle + PI_F,
+            startRad = angle + PI_F,
             sweepRad = sweepRad,
             maxW = arcMaxW * 0.92f,
             widthMul = 1f,
@@ -691,7 +835,7 @@ class TouchRingView(context: Context) : View(context) {
             wx = cx,
             wy = cy,
             radius = outerR,
-            baseStartRad = holdAngle + PI_F,
+            baseStartRad = angle + PI_F,
             sweepRad = sweepRad,
             minW = arcMinW,
             maxW = arcMaxW * 0.92f,
@@ -701,9 +845,58 @@ class TouchRingView(context: Context) : View(context) {
         )
     }
 
+    private fun buildTaperedArcPathFromTrigCache(
+        wx: Float,
+        wy: Float,
+        radius: Float,
+        minW: Float,
+        maxW: Float,
+        widthMul: Float,
+        steps: Int,
+    ) {
+        taperedArcPath.reset()
+        val invSteps = 1f / steps
+        for (i in 0..steps) {
+            val wT = computeTaperedArcWidthFactor(i * invSteps)
+            val halfW = (minW + (maxW - minW) * wT) * widthMul * 0.5f
+            val rOut = radius + halfW
+            val x = wx + rOut * arcCosScratch[i]
+            val y = wy + rOut * arcSinScratch[i]
+            if (i == 0) taperedArcPath.moveTo(x, y) else taperedArcPath.lineTo(x, y)
+        }
+        for (i in steps downTo 0) {
+            val wT = computeTaperedArcWidthFactor(i * invSteps)
+            val halfW = (minW + (maxW - minW) * wT) * widthMul * 0.5f
+            val rIn = (radius - halfW).coerceAtLeast(0.5f)
+            taperedArcPath.lineTo(wx + rIn * arcCosScratch[i], wy + rIn * arcSinScratch[i])
+        }
+        taperedArcPath.close()
+    }
+
+    private fun buildTaperedArcPath(
+        wx: Float,
+        wy: Float,
+        radius: Float,
+        startRad: Float,
+        sweepRad: Float,
+        minW: Float,
+        maxW: Float,
+        widthMul: Float,
+        steps: Int = ARC_PATH_STEPS,
+    ) {
+        val clampedSteps = steps.coerceIn(2, ARC_PATH_STEPS)
+        val invSteps = 1f / clampedSteps
+        for (i in 0..clampedSteps) {
+            val ang = startRad + sweepRad * (i * invSteps)
+            arcCosScratch[i] = cos(ang)
+            arcSinScratch[i] = sin(ang)
+        }
+        buildTaperedArcPathFromTrigCache(wx, wy, radius, minW, maxW, widthMul, clampedSteps)
+    }
+
     /**
-     * 硬件加速光弧动态模糊：按径向膨胀滞后与旋转角速度滞后绘制 2 级轻量 5 分段拖影，
-     * 静止时直接跳过，运动时呈现丝滑快门拖尾感且无额外离屏图层开销。
+     * 硬件加速光弧动态模糊：按径向膨胀滞后与旋转角速度滞后绘制 2 级闭合渐变拖影，
+     * 静止时直接跳过，2 次 drawPath 替代旧版 10 次圆角描边 drawArc。
      */
     private fun drawArcMotionBlur(
         canvas: Canvas,
@@ -722,8 +915,6 @@ class TouchRingView(context: Context) : View(context) {
         if (radius <= 0.5f || sweepRad < 0.04f || alpha <= 0.01f) return
         if (radialBlur <= 0.01f && abs(angularLag) <= 0.005f) return
 
-        val segStep = 1f / ARC_BLUR_SEG_NUM
-        val segSweepDeg = (sweepRad * segStep) * RAD_TO_DEG
         val baseGhostW = maxW * widthMul * (1.35f + 1.35f * radialBlur)
         val baseGhostAlpha = alpha * (0.11f + 0.15f * radialBlur)
 
@@ -735,15 +926,19 @@ class TouchRingView(context: Context) : View(context) {
             if (stepAlpha <= 0.008f) continue
 
             val stepW = baseGhostW * (if (step == 1) 1.0f else 1.28f)
-            arcRect.set(wx - ghostR, wy - ghostR, wx + ghostR, wy + ghostR)
-            blurStrokePaint.color = withAlpha(accent, stepAlpha)
-            for (k in 0 until ARC_BLUR_SEG_NUM) {
-                val tm = (k + 0.5f) * segStep
-                val wT = (2f - abs(4f * (tm - 0.5f))).coerceIn(0f, 1f)
-                blurStrokePaint.strokeWidth = stepW * (0.25f + 0.75f * wT)
-                val a0Deg = (ghostStart + sweepRad * (k * segStep)) * RAD_TO_DEG
-                canvas.drawArc(arcRect, a0Deg, segSweepDeg, false, blurStrokePaint)
-            }
+            blurFillPaint.color = withAlpha(accent, stepAlpha)
+            buildTaperedArcPath(
+                wx = wx,
+                wy = wy,
+                radius = ghostR,
+                startRad = ghostStart,
+                sweepRad = sweepRad,
+                minW = stepW * 0.25f,
+                maxW = stepW,
+                widthMul = 1f,
+                steps = ARC_BLUR_STEPS,
+            )
+            canvas.drawPath(taperedArcPath, blurFillPaint)
         }
     }
 
@@ -761,33 +956,36 @@ class TouchRingView(context: Context) : View(context) {
         alpha: Float,
     ) {
         if (radius <= 0.5f || sweepRad < 0.02f || alpha <= 0.01f) return
-        arcRect.set(wx - radius, wy - radius, wx + radius, wy + radius)
-        val segStep = 1f / ARC_SEG_NUM
-        val segSweepDeg = (sweepRad * segStep) * RAD_TO_DEG
         val glowColor = withAlpha(accent, alpha * ARC_GLOW_ALPHA)
         val coreColor = withAlpha(coreRgb, alpha)
 
-        // Pass 1: 强调色柔和外发光底轨
+        // Pass 1: 强调色柔和外发光底轨（计算 cos/sin 一次，闭合多边形单次填充）
         arcGlowPaint.color = glowColor
-        for (k in 0 until ARC_SEG_NUM) {
-            val tm = (k + 0.5f) * segStep
-            val wT = (2f - abs(4f * (tm - 0.5f))).coerceIn(0f, 1f)
-            val lw = (minW + (maxW - minW) * wT) * widthMul
-            val a0Deg = (baseStartRad + sweepRad * (k * segStep)) * RAD_TO_DEG
-            arcGlowPaint.strokeWidth = lw * ARC_GLOW_WIDTH_MUL
-            canvas.drawArc(arcRect, a0Deg, segSweepDeg, false, arcGlowPaint)
-        }
+        buildTaperedArcPath(
+            wx = wx,
+            wy = wy,
+            radius = radius,
+            startRad = baseStartRad,
+            sweepRad = sweepRad,
+            minW = minW * ARC_GLOW_WIDTH_MUL,
+            maxW = maxW * ARC_GLOW_WIDTH_MUL,
+            widthMul = widthMul,
+            steps = ARC_PATH_STEPS,
+        )
+        canvas.drawPath(taperedArcPath, arcGlowPaint)
 
-        // Pass 2: 极浅高光白 → 柔光尾色核心弧线
+        // Pass 2: 极浅高光白 → 柔光尾色核心弧线（直接复用已缓存的 cos/sin 数组）
         arcCorePaint.color = coreColor
-        for (k in 0 until ARC_SEG_NUM) {
-            val tm = (k + 0.5f) * segStep
-            val wT = (2f - abs(4f * (tm - 0.5f))).coerceIn(0f, 1f)
-            val lw = (minW + (maxW - minW) * wT) * widthMul
-            val a0Deg = (baseStartRad + sweepRad * (k * segStep)) * RAD_TO_DEG
-            arcCorePaint.strokeWidth = lw
-            canvas.drawArc(arcRect, a0Deg, segSweepDeg, false, arcCorePaint)
-        }
+        buildTaperedArcPathFromTrigCache(
+            wx = wx,
+            wy = wy,
+            radius = radius,
+            minW = minW,
+            maxW = maxW,
+            widthMul = widthMul,
+            steps = ARC_PATH_STEPS,
+        )
+        canvas.drawPath(taperedArcPath, arcCorePaint)
     }
 
     private fun ringColorFast(ringProg: Float): Int {
@@ -811,8 +1009,8 @@ class TouchRingView(context: Context) : View(context) {
         private const val MAX_WAVES = 4
         private const val MAX_SPARKS = 16
         private const val SPARKS_PER_CLICK = 4
-        private const val ARC_SEG_NUM = 10
-        private const val ARC_BLUR_SEG_NUM = 5
+        private const val ARC_PATH_STEPS = 16
+        private const val ARC_BLUR_STEPS = 10
 
         private const val PI_F = PI.toFloat()
         private const val TWO_PI = (PI * 2.0).toFloat()

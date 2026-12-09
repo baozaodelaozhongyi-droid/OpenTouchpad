@@ -88,6 +88,8 @@ class TouchpadService : AccessibilityService() {
     companion object {
         /** 反馈光环最大扩散半径（dp）：适配旋转光弧与四散三角粒子比例。 */
         private const val TOUCH_RING_RADIUS_DP = 16
+        /** 点击特效视图空闲后自动释放悬浮窗的延迟（毫秒），避免长驻空闲 Surface 占用内存。 */
+        private const val TOUCH_RING_IDLE_REMOVE_DELAY_MS = 10_000L
         /** 穿透点击前等待 FLAG_NOT_TOUCHABLE 真正同步到系统 InputDispatcher 的安全延时（毫秒）。 */
         private const val OVERLAY_PASS_THROUGH_DELAY_MS = 50L
         /** 待派发非续接手势队列上限，防止极端连点造成积压。 */
@@ -215,6 +217,9 @@ class TouchpadService : AccessibilityService() {
     private var pendingPanelLayout = false
     private var pendingHintPillLayout = false
     private var pendingTouchableRegionUpdate = false
+    private var pendingBallHubPull = false
+    private var pendingBallHubPullX = 0f
+    private var pendingBallHubPullY = 0f
     private var layoutFlushScheduled = false
 
     private val layoutFlushCallback = Choreographer.FrameCallback {
@@ -225,6 +230,13 @@ class TouchpadService : AccessibilityService() {
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
         refreshHotPrefs()
+        if (key == null ||
+            key == "dynamicColor" ||
+            key == "uiAccentColor" ||
+            key == "themeMode"
+        ) {
+            invalidateCachedServiceTheme()
+        }
         if (key == null ||
             key == "minimizeOnKeyboard" ||
             key == "minimizedByKeyboard" ||
@@ -341,7 +353,36 @@ class TouchpadService : AccessibilityService() {
     private var activeDialog: AlertDialog? = null
     private val imeBoundsRect = Rect()
     private val panelLocationOnScreen = IntArray(2)
+    private var panelLocationDirty = true
     private var touchRingNeedsRaise = false
+
+    private var cachedServiceTheme: SettingsTheme? = null
+    private var cachedServiceThemeDark = false
+    private var cachedServiceThemeDynamic = false
+    private var cachedServiceThemeAccent = 0
+
+    private fun invalidateCachedServiceTheme() {
+        cachedServiceTheme = null
+    }
+
+    private fun resolveCachedServiceTheme(dark: Boolean): SettingsTheme {
+        val dynamic = prefs.dynamicColor
+        val accent = prefs.uiAccentColor
+        val cached = cachedServiceTheme
+        if (cached != null &&
+            cachedServiceThemeDark == dark &&
+            cachedServiceThemeDynamic == dynamic &&
+            cachedServiceThemeAccent == accent
+        ) {
+            return cached
+        }
+        return resolveSettingsTheme(this, dark, dynamic, accent).also {
+            cachedServiceTheme = it
+            cachedServiceThemeDark = dark
+            cachedServiceThemeDynamic = dynamic
+            cachedServiceThemeAccent = accent
+        }
+    }
 
     private var isPassThroughActive = false
     private var panel: View? = null
@@ -464,6 +505,12 @@ class TouchpadService : AccessibilityService() {
     private var committedPinholePanelH = 0
     private var hasCustomTouchableRegionApplied = false
     private var lastPinholeCommitUptimeMs = 0L
+    private var lastPinholeIpcUptimeMs = 0L
+    private var pinholeTrailingCommitScheduled = false
+    private val pinholeTrailingCommitRunnable = Runnable {
+        pinholeTrailingCommitScheduled = false
+        flushPanelTouchableRegionNow(force = true)
+    }
 
     private fun scheduleLayoutFlush() {
         if (layoutFlushScheduled) return
@@ -496,6 +543,7 @@ class TouchpadService : AccessibilityService() {
             if (p != null && v != null) {
                 runCatching { wm.updateViewLayout(v, p) }
                 panelMovedOrResized = true
+                panelLocationDirty = true
             }
         }
         if (pendingHintPillLayout) {
@@ -506,10 +554,17 @@ class TouchpadService : AccessibilityService() {
                 runCatching { wm.updateViewLayout(v, p) }
             }
         }
+        if (pendingBallHubPull) {
+            pendingBallHubPull = false
+            ballHubContainer?.let { hub ->
+                hub.translationX = pendingBallHubPullX
+                hub.translationY = pendingBallHubPullY
+            }
+        }
         if ((pendingTouchableRegionUpdate || (panelMovedOrResized && isFullPanelVisible())) &&
             !movingPanel && !panelGlideActive
         ) {
-            flushPanelTouchableRegionNow()
+            flushPanelTouchableRegionNow(force = panelMovedOrResized)
         }
     }
 
@@ -523,14 +578,20 @@ class TouchpadService : AccessibilityService() {
         pendingPanelLayout = false
         pendingHintPillLayout = false
         pendingTouchableRegionUpdate = false
+        pendingBallHubPull = false
+        pendingBallHubPullX = 0f
+        pendingBallHubPullY = 0f
     }
 
     private fun resetPinholeRegionState() {
+        main.removeCallbacks(pinholeTrailingCommitRunnable)
+        pinholeTrailingCommitScheduled = false
         committedPinholeRectCount = 0
         committedPinholePanelW = 0
         committedPinholePanelH = 0
         hasCustomTouchableRegionApplied = false
         lastPinholeCommitUptimeMs = 0L
+        lastPinholeIpcUptimeMs = 0L
         pendingTouchableRegionUpdate = false
     }
 
@@ -577,7 +638,9 @@ class TouchpadService : AccessibilityService() {
         return count
     }
 
-    private fun flushPanelTouchableRegionNow() {
+    private fun flushPanelTouchableRegionNow(force: Boolean = false) {
+        main.removeCallbacks(pinholeTrailingCommitRunnable)
+        pinholeTrailingCommitScheduled = false
         pendingTouchableRegionUpdate = false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (!isFullPanelVisible()) return
@@ -608,6 +671,7 @@ class TouchpadService : AccessibilityService() {
                 committedPinholePanelW = 0
                 committedPinholePanelH = 0
                 lastPinholeCommitUptimeMs = 0L
+                lastPinholeIpcUptimeMs = 0L
             }
             return
         }
@@ -617,6 +681,15 @@ class TouchpadService : AccessibilityService() {
             arePinholeRectsEqual(committedPinholeRects, committedPinholeRectCount, pinholeRectsScratch, newCount)
         ) {
             return
+        }
+        if (!force && padFingerDown && newCount > 0 && hasCustomTouchableRegionApplied) {
+            val nowMs = SystemClock.uptimeMillis()
+            if (shouldDeferCursorPinholeCommit(true, nowMs, lastPinholeIpcUptimeMs)) {
+                val delayMs = (CURSOR_PINHOLE_MOVE_INTERVAL_MS - (nowMs - lastPinholeIpcUptimeMs)).coerceAtLeast(1L)
+                pinholeTrailingCommitScheduled = true
+                main.postDelayed(pinholeTrailingCommitRunnable, delayMs)
+                return
+            }
         }
         var anyPointUncoveredBeforeCommit = !hasCustomTouchableRegionApplied ||
             committedPinholePanelW != w ||
@@ -655,8 +728,10 @@ class TouchpadService : AccessibilityService() {
             )
         }
         if (Api33TouchableRegion.apply(p, panelTouchableRegion)) {
+            val applyNowMs = SystemClock.uptimeMillis()
+            lastPinholeIpcUptimeMs = applyNowMs
             if (anyPointUncoveredBeforeCommit || lastPinholeCommitUptimeMs <= 0L) {
-                lastPinholeCommitUptimeMs = SystemClock.uptimeMillis()
+                lastPinholeCommitUptimeMs = applyNowMs
             }
             System.arraycopy(pinholeRectsScratch, 0, committedPinholeRects, 0, newCount * 4)
             committedPinholeRectCount = newCount
@@ -997,6 +1072,13 @@ class TouchpadService : AccessibilityService() {
     private var radialMenuHoveredIndex = -1
     private var radialMenuDismissing = false
     private var radialMenuGeneration = 0
+    private var radialMenuCancelDeadzonePx = 0f
+    private var radialMenuButtonHitRadiusPx = 0f
+    private var radialMenuOuterCaptureRadiusPx = 0f
+    private var radialMenuMaxHubPullPx = 0f
+    private var radialMenuOverlayOffsetCached = false
+    private var radialMenuOverlayOffsetX = 0
+    private var radialMenuOverlayOffsetY = 0
     private val radialOverlayScreenLoc = IntArray(2)
     private val radialScreenshotRunnable: Runnable = Runnable {
         performAction(PadAction.SCREENSHOT, withHaptic = false)
@@ -1282,7 +1364,7 @@ class TouchpadService : AccessibilityService() {
         val labelView = ballHintLabelView ?: return
 
         val dark = isDarkTheme()
-        val theme = resolveSettingsTheme(this, dark, prefs.dynamicColor, prefs.uiAccentColor)
+        val theme = resolveCachedServiceTheme(dark)
         val strokePx = maxOf(1, dp(1))
         val surfaceTranslucent = (0xF0 shl 24) or (theme.surfaceColor and 0x00FFFFFF)
         val cancelledSurface = (0xDC shl 24) or (theme.surfaceColor and 0x00FFFFFF)
@@ -1792,7 +1874,7 @@ class TouchpadService : AccessibilityService() {
             customSwipeStartY = cursorY
             customSwipeEndX = cursorX
             customSwipeEndY = cursorY
-            flushPanelTouchableRegionNow()
+            flushPanelTouchableRegionNow(force = true)
             swipeVelocityTracker.reset()
             swipeVelocityTracker.addMovement(SystemClock.uptimeMillis(), cursorX, cursorY)
             if (cachedTouchRingEnabled) {
@@ -1868,6 +1950,9 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(flushBoundsRebuildRunnable)
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         main.removeCallbacks(lastAppSecondRecentsRunnable)
+        main.removeCallbacks(removeIdleTouchRingRunnable)
+        main.removeCallbacks(pinholeTrailingCommitRunnable)
+        pinholeTrailingCommitScheduled = false
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         resetGestureDispatchState(clearQueue = true)
@@ -1893,6 +1978,7 @@ class TouchpadService : AccessibilityService() {
         touchpadBgDecodedTargetH = 0
         touchpadBgReachedCeiling = false
         cachedRippleCsl = null
+        invalidateCachedServiceTheme()
     }
 
     private fun registerSystemListeners() {
@@ -1953,6 +2039,9 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
         main.removeCallbacks(bgUpsampleRunnable)
+        main.removeCallbacks(removeIdleTouchRingRunnable)
+        main.removeCallbacks(pinholeTrailingCommitRunnable)
+        pinholeTrailingCommitScheduled = false
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         cancelPendingLayouts()
@@ -2093,6 +2182,9 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(ballLongPressRunnable)
         main.removeCallbacks(ballLongSwipeHoldRunnable)
         main.removeCallbacks(ballLongSwipeRepeatRunnable)
+        main.removeCallbacks(removeIdleTouchRingRunnable)
+        main.removeCallbacks(pinholeTrailingCommitRunnable)
+        pinholeTrailingCommitScheduled = false
         ballLongSwipeRepeatFired = false
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
@@ -2193,6 +2285,8 @@ class TouchpadService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         main.removeCallbacks(deferredBoundsCheckRunnable)
+        panelLocationDirty = true
+        invalidateCachedServiceTheme()
         cachedScaledTouchSlopPx = runCatching { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
             .getOrDefault(cachedScaledTouchSlopPx)
         refreshScreenMetrics(newConfig)
@@ -2225,6 +2319,7 @@ class TouchpadService : AccessibilityService() {
     /** 设置界面改完之后调用：重建所有视图。 */
     fun reload() {
         if (!this::prefs.isInitialized) return
+        invalidateCachedServiceTheme()
         refreshHotPrefs()
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
@@ -2318,6 +2413,7 @@ class TouchpadService : AccessibilityService() {
         root.layoutParams = window
         layoutControlChildren(root, widthPx, heightPx, updateAppearance = false)
         if (layoutChanged) {
+            panelLocationDirty = true
             pendingPanelLayout = true
             scheduleLayoutFlush()
         }
@@ -2669,6 +2765,7 @@ class TouchpadService : AccessibilityService() {
     private fun detachPanelForTransition(): Outgoing? {
         stopPanelDeformation(resetVisuals = true)
         pendingPanelLayout = false
+        panelLocationDirty = true
         passThroughSynced = false
         resetPinholeRegionState()
         val v = panel ?: return null
@@ -2818,6 +2915,7 @@ class TouchpadService : AccessibilityService() {
             dismissRadialQuickTools(immediate = immediate)
         }
         pendingPanelLayout = false
+        panelLocationDirty = true
         main.removeCallbacks(bgUpsampleRunnable)
         activeButtonCancelCallback?.invoke()
         activeButtonCancelCallback = null
@@ -3020,7 +3118,8 @@ class TouchpadService : AccessibilityService() {
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 if (panel === root) {
-                    flushPanelTouchableRegionNow()
+                    panelLocationDirty = true
+                    flushPanelTouchableRegionNow(force = true)
                 }
             }
 
@@ -3034,6 +3133,7 @@ class TouchpadService : AccessibilityService() {
         }
         panel = root
         panelParams = lp
+        panelLocationDirty = true
         root.post {
             if (panel === root) {
                 val land = isLandscape()
@@ -3041,11 +3141,12 @@ class TouchpadService : AccessibilityService() {
                     val position = clampPanelPosition((screenW - root.width) / 2, screenH - root.height - dp(12), root.width, root.height, screenW, screenH)
                     lp.x = position.x
                     lp.y = position.y
+                    panelLocationDirty = true
                     runCatching { wm.updateViewLayout(root, lp) }
                 } else {
                     keepPanelInBounds()
                 }
-                flushPanelTouchableRegionNow()
+                flushPanelTouchableRegionNow(force = true)
             }
         }
     }
@@ -3291,6 +3392,7 @@ class TouchpadService : AccessibilityService() {
         ballBgView = bg
         ballIconView = icon
         panelParams = lp
+        panelLocationDirty = true
         ballX = lp.x
         ballY = lp.y
         ballAnchorX = lp.x
@@ -3677,6 +3779,7 @@ class TouchpadService : AccessibilityService() {
         if (p != null && lp != null && isFullPanelVisible()) {
             stopPanelDeformation(resetVisuals = true)
             pendingPanelLayout = false
+            panelLocationDirty = true
             passThroughSynced = false
             isPassThroughActive = false
             resetPinholeRegionState()
@@ -3686,7 +3789,8 @@ class TouchpadService : AccessibilityService() {
             if (runCatching { wm.addView(p, lp) }.isSuccess) {
                 p.post {
                     if (panel === p) {
-                        flushPanelTouchableRegionNow()
+                        panelLocationDirty = true
+                        flushPanelTouchableRegionNow(force = true)
                     }
                 }
             }
@@ -3733,8 +3837,12 @@ class TouchpadService : AccessibilityService() {
         (cursorView as? CursorArrowView)?.onPadTouchUp()
         if (customSwipeArmed) touchRing?.release()
         customSwipeArmed = false
-        if (wasCustomSwipeArmed) {
-            scheduleTouchableRegionUpdate()
+        if (wasCustomSwipeArmed || pendingTouchableRegionUpdate || pinholeTrailingCommitScheduled) {
+            if (isFullPanelVisible()) {
+                flushPanelTouchableRegionNow(force = true)
+            } else {
+                scheduleTouchableRegionUpdate()
+            }
         }
         if (wasDown && cachedPressFeedback) {
             padArea?.let { pad -> PressFeedback.applyPadRelease(pad) }
@@ -3935,7 +4043,9 @@ class TouchpadService : AccessibilityService() {
                 (cursorView as? CursorArrowView)?.onPadTouchUp()
                 if (!wasDown) {
                     customSwipeArmed = false
-                    if (wasCustomSwipeArmed) scheduleTouchableRegionUpdate()
+                    if (wasCustomSwipeArmed || pendingTouchableRegionUpdate || pinholeTrailingCommitScheduled) {
+                        flushPanelTouchableRegionNow(force = true)
+                    }
                     flushCancelledTapsIfIdle()
                     flushPendingBoundsRebuild()
                     return
@@ -3944,7 +4054,9 @@ class TouchpadService : AccessibilityService() {
                 if (dragging) {
                     // 拖拽锁定期间圆环继续跟着光标，等第二次按拖拽锁定再收缩
                     customSwipeArmed = false
-                    if (wasCustomSwipeArmed) scheduleTouchableRegionUpdate()
+                    if (wasCustomSwipeArmed || pendingTouchableRegionUpdate || pinholeTrailingCommitScheduled) {
+                        flushPanelTouchableRegionNow(force = true)
+                    }
                     flushCancelledTapsIfIdle()
                     flushPendingBoundsRebuild()
                     return
@@ -3967,8 +4079,11 @@ class TouchpadService : AccessibilityService() {
                     PadTouchOutcome.MOVE_ONLY -> Unit
                 }
                 customSwipeArmed = false
-                if (wasCustomSwipeArmed && outcome != PadTouchOutcome.CUSTOM_SWIPE) {
-                    scheduleTouchableRegionUpdate()
+                if ((outcome == PadTouchOutcome.MOVE_ONLY || wasCustomSwipeArmed) &&
+                    outcome != PadTouchOutcome.CUSTOM_SWIPE &&
+                    (wasCustomSwipeArmed || pendingTouchableRegionUpdate || pinholeTrailingCommitScheduled)
+                ) {
+                    flushPanelTouchableRegionNow(force = true)
                 }
                 flushCancelledTapsIfIdle()
                 flushPendingBoundsRebuild()
@@ -3983,14 +4098,18 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
-    private fun refreshPanelScreenLocation() {
+    private fun refreshPanelScreenLocation(force: Boolean = false) {
         val p = panel
         val lp = panelParams
         if (p != null && p.isAttachedToWindow) {
-            p.getLocationOnScreen(panelLocationOnScreen)
+            if (force || panelLocationDirty || movingPanel || panelGlideActive || resizingPanel || !p.isLaidOut) {
+                p.getLocationOnScreen(panelLocationOnScreen)
+                panelLocationDirty = !p.isLaidOut
+            }
         } else {
             panelLocationOnScreen[0] = lp?.x ?: 0
             panelLocationOnScreen[1] = lp?.y ?: 0
+            panelLocationDirty = true
         }
     }
 
@@ -4230,6 +4349,7 @@ class TouchpadService : AccessibilityService() {
     private fun cancelPanelGlide(persistPosition: Boolean) {
         if (!panelGlideActive) return
         panelGlideActive = false
+        panelLocationDirty = true
         panelGlideState[2] = 0f
         panelGlideState[3] = 0f
         moveSubPixelX = 0f
@@ -4355,6 +4475,7 @@ class TouchpadService : AccessibilityService() {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (movingPanel) {
                     movingPanel = false
+                    panelLocationDirty = true
                     moveSmoothedVx = 0f
                     moveSmoothedVy = 0f
                     val isUp = e.actionMasked == MotionEvent.ACTION_UP
@@ -4456,6 +4577,7 @@ class TouchpadService : AccessibilityService() {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (resizingPanel) {
                     resizingPanel = false
+                    panelLocationDirty = true
                     flushPendingLayoutsNow()
                     prefs.setPanelSize(
                         resizingCurrentWidthDp,
@@ -4482,10 +4604,20 @@ class TouchpadService : AccessibilityService() {
         val targetY = ballAnchorY
 
         if (!radialMenuBoundToBall) {
-            resetBallDeformation(animated = true, duration = 220L)
+            resetBallDeformation(animated = ValueAnimator.areAnimatorsEnabled(), duration = 220L)
         }
 
         if (startX == targetX && startY == targetY) {
+            onComplete?.invoke()
+            return
+        }
+
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            lp.x = targetX
+            lp.y = targetY
+            pendingPanelLayout = false
+            panelLocationDirty = true
+            panel?.let { runCatching { wm.updateViewLayout(it, lp) } }
             onComplete?.invoke()
             return
         }
@@ -4504,16 +4636,20 @@ class TouchpadService : AccessibilityService() {
                 if (p.x != cx || p.y != cy) {
                     p.x = cx
                     p.y = cy
-                    panel?.let { runCatching { wm.updateViewLayout(it, p) } }
+                    pendingPanelLayout = true
+                    scheduleLayoutFlush()
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     ballSnapAnimator = null
+                    val hadPending = pendingPanelLayout
+                    pendingPanelLayout = false
                     val p = panelParams
-                    if (p != null && (p.x != targetX || p.y != targetY)) {
+                    if (p != null && (hadPending || p.x != targetX || p.y != targetY)) {
                         p.x = targetX
                         p.y = targetY
+                        panelLocationDirty = true
                         panel?.let { runCatching { wm.updateViewLayout(it, p) } }
                     }
                     onComplete?.invoke()
@@ -5274,8 +5410,9 @@ class TouchpadService : AccessibilityService() {
         lp.x = position.x
         lp.y = position.y
         prefs.setPadPosition(isLandscape(), position.x, position.y)
+        panelLocationDirty = true
         panel?.let { runCatching { wm.updateViewLayout(it, lp) } }
-        flushPanelTouchableRegionNow()
+        flushPanelTouchableRegionNow(force = true)
     }
 
     private fun keepBallInBounds() {
@@ -5290,6 +5427,7 @@ class TouchpadService : AccessibilityService() {
         ballAnchorX = position.x
         ballAnchorY = position.y
         if (movedPos) {
+            panelLocationDirty = true
             panel?.let { runCatching { wm.updateViewLayout(it, lp) } }
         }
     }
@@ -5351,7 +5489,7 @@ class TouchpadService : AccessibilityService() {
         }
         setOverlayTouchable(true)
         if (isFullPanelVisible()) {
-            flushPanelTouchableRegionNow()
+            flushPanelTouchableRegionNow(force = true)
         }
     }
 
@@ -5515,7 +5653,7 @@ class TouchpadService : AccessibilityService() {
 
         val api33FullPanel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isFullPanelVisible()
         if (api33FullPanel) {
-            flushPanelTouchableRegionNow()
+            flushPanelTouchableRegionNow(force = true)
         }
         if (api33FullPanel && areItemStartPointsCoveredByPinhole(item)) {
             if (isPassThroughActive) {
@@ -5892,7 +6030,7 @@ class TouchpadService : AccessibilityService() {
         dragging = true
         dragTrail.clear()
         dragTrail += TrailPoint(cursorX, cursorY)
-        flushPanelTouchableRegionNow()
+        flushPanelTouchableRegionNow(force = true)
         if (cachedTouchRingEnabled) {
             showTouchRing(cursorX, cursorY, 180)
         }
@@ -6059,11 +6197,16 @@ class TouchpadService : AccessibilityService() {
 
     private var touchRing: TouchRingView? = null
     private var touchRingParams: WindowManager.LayoutParams? = null
+    private val removeIdleTouchRingRunnable = Runnable {
+        if (touchRing?.isIdle == true && !customSwipeArmed && !dragging) {
+            removeTouchRing()
+        }
+    }
 
     private fun resolveTouchRingColor(): Int =
         resolveTouchRingColor(prefs.touchRingColor, isDarkTheme(), getAccentColor(isDarkTheme()))
 
-    /** 常驻的反馈圆环窗口（透明、不可触摸，空闲时自动隐藏），只移动位置，不反复 add/remove。 */
+    /** 常驻的反馈圆环窗口（透明、不可触摸，空闲时自动隐藏并超时回收），只移动位置，不反复 add/remove。 */
     private fun ensureTouchRing(): TouchRingView? {
         touchRing?.let { v ->
             touchRingParams?.let { lp ->
@@ -6084,6 +6227,10 @@ class TouchpadService : AccessibilityService() {
             accent = resolveTouchRingColor()
             maxRadius = radius
             strokeWidthPx = stroke
+            onIdleListener = {
+                main.removeCallbacks(removeIdleTouchRingRunnable)
+                main.postDelayed(removeIdleTouchRingRunnable, TOUCH_RING_IDLE_REMOVE_DELAY_MS)
+            }
         }
         val lp = WindowManager.LayoutParams(
             size, size,
@@ -6108,6 +6255,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun moveTouchRing(x: Float, y: Float, immediate: Boolean = false) {
+        main.removeCallbacks(removeIdleTouchRingRunnable)
         val v = ensureTouchRing() ?: return
         val lp = touchRingParams ?: return
         val nx = (x - lp.width / 2f).roundToInt()
@@ -6133,15 +6281,18 @@ class TouchpadService : AccessibilityService() {
      */
     private fun showTouchRing(x: Float, y: Float, holdMs: Long = 0L) {
         if (!cachedTouchRingEnabled) return
+        main.removeCallbacks(removeIdleTouchRingRunnable)
         moveTouchRing(x, y, immediate = true)
         val v = touchRing ?: return
         if (holdMs >= 250) v.press(holdMs) else v.tap()
     }
 
     private fun removeTouchRing() {
+        main.removeCallbacks(removeIdleTouchRingRunnable)
         pendingRingLayout = false
         touchRingNeedsRaise = false
         touchRing?.let { v ->
+            v.onIdleListener = null
             v.clear()
             runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
         }
@@ -6601,10 +6752,23 @@ class TouchpadService : AccessibilityService() {
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
         radialMenuDismissing = false
+        radialMenuCancelDeadzonePx = 0f
+        radialMenuButtonHitRadiusPx = 0f
+        radialMenuOuterCaptureRadiusPx = 0f
+        radialMenuMaxHubPullPx = 0f
+        radialMenuOverlayOffsetCached = false
+        radialMenuOverlayOffsetX = 0
+        radialMenuOverlayOffsetY = 0
+        pendingBallHubPull = false
+        pendingBallHubPullX = 0f
+        pendingBallHubPullY = 0f
         syncTorchCallbackSubscription()
     }
 
     private fun restoreNativeBallFromRadial(animated: Boolean) {
+        pendingBallHubPull = false
+        pendingBallHubPullX = 0f
+        pendingBallHubPullY = 0f
         val dot = miniBallView ?: return
         if (animated && ValueAnimator.areAnimatorsEnabled()) {
             setBallRingHighlight(BALL_RING_ALPHA_REST)
@@ -6762,6 +6926,9 @@ class TouchpadService : AccessibilityService() {
     private fun transitionRadialMenuToTapMode() {
         radialMenuDragSession = false
         radialMenuDragEnteredItem = false
+        pendingBallHubPull = false
+        pendingBallHubPullX = 0f
+        pendingBallHubPullY = 0f
         setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
         radialMenuHoveredIndex = -1
         if (radialMenuBoundToBall) {
@@ -6877,43 +7044,39 @@ class TouchpadService : AccessibilityService() {
         val bounds = radialMenuWindowBounds ?: return
         val offsetX: Int
         val offsetY: Int
-        if (overlay.isLaidOut) {
+        if (radialMenuOverlayOffsetCached) {
+            offsetX = radialMenuOverlayOffsetX
+            offsetY = radialMenuOverlayOffsetY
+        } else if (overlay.isLaidOut) {
             overlay.getLocationOnScreen(radialOverlayScreenLoc)
             offsetX = radialOverlayScreenLoc[0] - bounds.left
             offsetY = radialOverlayScreenLoc[1] - bounds.top
+            radialMenuOverlayOffsetX = offsetX
+            radialMenuOverlayOffsetY = offsetY
+            radialMenuOverlayOffsetCached = true
         } else {
             offsetX = 0
             offsetY = 0
         }
         val localX = rawX - offsetX
         val localY = rawY - offsetY
-        val ballSize = currentBallFrameSizePx()
         if (radialMenuBoundToBall) {
             val dxPull = localX - layout.originX
             val dyPull = localY - layout.originY
-            val maxPull = dp(4).toFloat()
-            computeDampedSwipeOffsetInto(ballOffsetOut, dxPull * 0.12f, dyPull * 0.12f, maxPull)
-            ballHubContainer?.translationX = ballOffsetOut[0]
-            ballHubContainer?.translationY = ballOffsetOut[1]
+            computeDampedSwipeOffsetInto(ballOffsetOut, dxPull * 0.12f, dyPull * 0.12f, radialMenuMaxHubPullPx)
+            pendingBallHubPullX = ballOffsetOut[0]
+            pendingBallHubPullY = ballOffsetOut[1]
+            pendingBallHubPull = true
+            scheduleLayoutFlush()
         }
-        val btnSizePx = dp(resolveBallRadialButtonSizeDp(cachedBallRadialRadiusDp))
-        val cancelDeadzonePx = maxOf(dp(20).toFloat(), ballSize * 0.40f)
-        val buttonHitRadiusPx = btnSizePx * 0.72f
-        val maxItemDist = layout.items.maxOfOrNull {
-            kotlin.math.hypot(it.centerX - layout.originX, it.centerY - layout.originY)
-        } ?: dp(cachedBallRadialRadiusDp).toFloat()
-        val outerCaptureRadiusPx = maxOf(
-            dp(cachedBallRadialRadiusDp) + btnSizePx * 2.2f,
-            maxItemDist + btnSizePx * 1.5f,
-        )
 
         val newIdx = hitTestRadialMenuItem(
             touchX = localX,
             touchY = localY,
             layout = layout,
-            cancelDeadzonePx = cancelDeadzonePx,
-            buttonHitRadiusPx = buttonHitRadiusPx,
-            outerCaptureRadiusPx = outerCaptureRadiusPx,
+            cancelDeadzonePx = radialMenuCancelDeadzonePx,
+            buttonHitRadiusPx = radialMenuButtonHitRadiusPx,
+            outerCaptureRadiusPx = radialMenuOuterCaptureRadiusPx,
         )
         if (newIdx != radialMenuHoveredIndex) {
             val prevIdx = radialMenuHoveredIndex
@@ -7044,7 +7207,7 @@ class TouchpadService : AccessibilityService() {
         if (layout.items.isEmpty()) return
 
         val dark = isDarkTheme()
-        val theme = resolveSettingsTheme(this, dark, prefs.dynamicColor, prefs.uiAccentColor)
+        val theme = resolveCachedServiceTheme(dark)
         val strokePx = maxOf(1, dp(1))
         val sansMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         val rippleCsl = rippleColorStateList(theme.rippleColor)
@@ -7197,6 +7360,9 @@ class TouchpadService : AccessibilityService() {
                     }
                     MotionEvent.ACTION_UP -> {
                         if (boundBallDot != null) {
+                            pendingBallHubPull = false
+                            pendingBallHubPullX = 0f
+                            pendingBallHubPullY = 0f
                             ballBgView?.isPressed = false
                             if (ValueAnimator.areAnimatorsEnabled()) {
                                 ballBgView?.animate()?.cancel()
@@ -7232,6 +7398,9 @@ class TouchpadService : AccessibilityService() {
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         if (boundBallDot != null) {
+                            pendingBallHubPull = false
+                            pendingBallHubPullX = 0f
+                            pendingBallHubPullY = 0f
                             ballBgView?.isPressed = false
                             ballBgView?.scaleX = 1f
                             ballBgView?.scaleY = 1f
@@ -7482,6 +7651,19 @@ class TouchpadService : AccessibilityService() {
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
         radialMenuDismissing = false
+        radialMenuCancelDeadzonePx = maxOf(dp(20).toFloat(), ballFrameSize * 0.40f)
+        radialMenuButtonHitRadiusPx = btnSizePx * 0.72f
+        val maxItemDist = layout.items.maxOfOrNull {
+            kotlin.math.hypot(it.centerX - layout.originX, it.centerY - layout.originY)
+        } ?: dp(cachedBallRadialRadiusDp).toFloat()
+        radialMenuOuterCaptureRadiusPx = maxOf(
+            dp(cachedBallRadialRadiusDp) + btnSizePx * 2.2f,
+            maxItemDist + btnSizePx * 1.5f
+        )
+        radialMenuMaxHubPullPx = dp(4).toFloat()
+        radialMenuOverlayOffsetCached = false
+        radialMenuOverlayOffsetX = 0
+        radialMenuOverlayOffsetY = 0
         syncTorchCallbackSubscription()
         if (!dragSession) {
             ballTouchDown = false
@@ -7693,7 +7875,7 @@ class TouchpadService : AccessibilityService() {
             pendingCursorLayout = false
             pendingTouchableRegionUpdate = false
             cursorView?.let { runCatching { wm.updateViewLayout(it, p) } }
-            flushPanelTouchableRegionNow()
+            flushPanelTouchableRegionNow(force = true)
         } else {
             pendingCursorLayout = true
             pendingTouchableRegionUpdate = true

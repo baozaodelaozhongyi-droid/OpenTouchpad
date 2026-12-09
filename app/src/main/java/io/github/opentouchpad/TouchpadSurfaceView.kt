@@ -54,9 +54,15 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     private val bevelRect = RectF()
     private val strokeRect = RectF()
     private val bgMatrix = Matrix()
+    private val shaderMatrix = Matrix()
+    private val shaderMatrixValues = FloatArray(9)
     private val tiltMatrix = Matrix()
     private val tiltMatrixValues = FloatArray(9)
 
+    private var cachedSurfaceShader: LinearGradient? = null
+    private var cachedCausticShader: RadialGradient? = null
+    private var cachedBevelShader: LinearGradient? = null
+    private var cachedStrokeShader: LinearGradient? = null
     private var cachedTiltShader: LinearGradient? = null
     private var cachedTiltShaderOpacity = -1
 
@@ -65,9 +71,11 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     private var bgMatrixDirty = true
     private var lastHasCustomBg = false
     private var surfaceShadersDirty = true
+    private var surfaceMatricesDirty = true
     private var tiltShaderDirty = true
     private var cachedW = 0f
     private var cachedH = 0f
+    private var cachedDensity = 0f
     private var drawBevel = false
     private var drawCaustic = false
     private var drawTilt = false
@@ -84,6 +92,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             bitmapPaint.shader = null
             bgMatrixDirty = true
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
 
@@ -109,7 +118,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         set(value) {
             if (field == value) return
             field = value
-            surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
 
@@ -118,6 +127,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             if (field == value) return
             field = value
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
 
@@ -126,6 +136,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             if (field == value) return
             field = value
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
 
@@ -134,6 +145,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             if (field == value) return
             field = value
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
 
@@ -142,6 +154,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             if (field == value) return
             field = value
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
 
@@ -150,6 +163,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             if (field == value) return
             field = value
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             tiltShaderDirty = true
             invalidate()
         }
@@ -173,7 +187,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         pendingGlassSurfaceSync = false
         lastGlassSurfaceUpdateMs = SystemClock.uptimeMillis()
         if (computeLiquidGlassFactor(opacityPercent.coerceIn(20, 100)) > 0.01f) {
-            surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             invalidate()
         }
     }
@@ -195,7 +209,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             }
             pendingGlassSurfaceSync = false
             lastGlassSurfaceUpdateMs = nowMs
-            surfaceShadersDirty = true
+            surfaceMatricesDirty = true
         } else {
             pendingGlassSurfaceSync = true
             if (!trailingGlassScheduled) {
@@ -277,7 +291,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                         tiltIntensity = finalI
                         tiltShaderDirty = true
                         if (computeLiquidGlassFactor(opacityPercent.coerceIn(20, 100)) > 0.01f) {
-                            surfaceShadersDirty = true
+                            surfaceMatricesDirty = true
                         }
                         invalidate()
                     }
@@ -293,7 +307,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         cachedW = w.toFloat()
         cachedH = h.toFloat()
         bgMatrixDirty = true
-        surfaceShadersDirty = true
+        surfaceMatricesDirty = true
         tiltShaderDirty = true
     }
 
@@ -346,26 +360,15 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         return true
     }
 
-    private fun rebuildSurfaceShaders(w: Float, h: Float, hasCustomBg: Boolean) {
+    private fun rebuildSurfaceShaders(hasCustomBg: Boolean) {
         surfaceShadersDirty = false
-        val density = resources.displayMetrics.density
-        boundsRect.set(0f, 0f, w, h)
-        val r = cornerRadiusPx.coerceIn(0f, minOf(w, h) / 2f)
-        cachedCornerRadius = r
-
         val clampedOpacity = opacityPercent.coerceIn(20, 100)
         val glassFactor = computeLiquidGlassFactor(clampedOpacity)
         val highlightScale = computeGlassHighlightScale(clampedOpacity)
-        val effectiveTiltX = (tiltNormX * tiltIntensity).coerceIn(-1f, 1f)
-        val effectiveTiltY = (tiltNormY * tiltIntensity).coerceIn(-1f, 1f)
-        computeSpecularShiftInto(tempShift, effectiveTiltX, effectiveTiltY)
-        val shiftXRatio = tempShift[0]
-        val shiftYRatio = tempShift[1]
-        val shiftBoost = tempShift[2]
         val tint = if (glassTintColor != 0) glassTintColor else baseColor
         val fillAlpha = (255 * clampedOpacity / 100).coerceIn(0, 255)
 
-        // 1. 底色材质（Material You 合并单层渐变 / 液态玻璃 135° 斜向通透焦散基底）
+        // 1. 底色材质单位着色器（Material You 合并单层渐变 / 液态玻璃通透焦散基底）
         if (!hasCustomBg) {
             if (glassFactor <= 0.01f) {
                 // Material You 模式（80%–100%）：将极轻哑光顶底光影与基底合并为单次 3-stop 渐变，减少一层 Overdraw
@@ -377,20 +380,22 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                 colors3[0] = topC
                 colors3[1] = midC
                 colors3[2] = botC
-                surfacePaint.color = Color.WHITE
-                surfacePaint.shader = LinearGradient(
-                    0f, 0f, 0f, h,
+                val shader = LinearGradient(
+                    0f, 0f, 1f, 0f,
                     colors3,
                     posMatYou,
                     Shader.TileMode.CLAMP,
                 )
+                cachedSurfaceShader = shader
+                surfacePaint.color = Color.WHITE
+                surfacePaint.shader = shader
             } else {
                 val topRgb = lerpArgb(
                     lerpArgb(baseColor, tint, 0.16f * glassFactor),
                     Color.WHITE,
                     (if (isDarkTheme) 0.10f else 0.34f) * glassFactor,
                 )
-                val topAlpha = (fillAlpha * (1f + (0.08f + shiftBoost * 0.35f) * glassFactor))
+                val topAlpha = (fillAlpha * (1f + 0.08f * glassFactor))
                     .roundToInt().coerceIn(0, 255)
 
                 val midRgb = lerpArgb(baseColor, tint, 0.08f * glassFactor)
@@ -402,54 +407,47 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                 colors3[0] = replaceAlpha(topRgb, topAlpha)
                 colors3[1] = replaceAlpha(midRgb, midAlpha)
                 colors3[2] = replaceAlpha(botRgb, botAlpha)
-                surfacePaint.color = Color.WHITE
-                surfacePaint.shader = LinearGradient(
-                    w * (0.05f + shiftXRatio * 0.5f),
-                    h * (0.05f + shiftYRatio * 0.5f),
-                    w * (0.95f + shiftXRatio * 0.5f),
-                    h * (0.95f + shiftYRatio * 0.5f),
+                val shader = LinearGradient(
+                    0f, 0f, 1f, 0f,
                     colors3,
                     posGlassFill,
                     Shader.TileMode.CLAMP,
                 )
+                cachedSurfaceShader = shader
+                surfacePaint.color = Color.WHITE
+                surfacePaint.shader = shader
             }
         } else {
+            cachedSurfaceShader = null
             surfacePaint.shader = null
         }
 
-        // 2. 液态内部轻焦散光斑（仅液态玻璃区间绘制）
+        // 2. 液态内部轻焦散光斑单位着色器（按最大倾角增益余量预烘焙，运行时仅调 Paint.alpha 与矩阵）
         if (glassFactor > 0.02f) {
-            drawCaustic = true
-            val cx = w * (0.28f + shiftXRatio)
-            val cy = h * (0.24f + shiftYRatio)
-            val causticRadius = maxOf(w, h) * 0.68f
             val causticRgb = lerpArgb(Color.WHITE, tint, if (isDarkTheme) 0.25f else 0.15f)
             val customBgDamp = if (hasCustomBg) 0.45f else 1f
-            val causticAlpha = ((if (isDarkTheme) 26f else 44f) * glassFactor * highlightScale * customBgDamp * (1f + shiftBoost * 1.5f))
+            val causticAlpha = ((if (isDarkTheme) 26f else 44f) * glassFactor * highlightScale * customBgDamp * GLASS_CAUSTIC_MAX_BOOST_MUL)
                 .roundToInt().coerceIn(0, 255)
             colors3[0] = replaceAlpha(causticRgb, causticAlpha)
             colors3[1] = replaceAlpha(causticRgb, (causticAlpha * 0.30f).roundToInt())
             colors3[2] = replaceAlpha(causticRgb, 0)
-            causticPaint.color = Color.WHITE
-            causticPaint.shader = RadialGradient(
-                cx, cy, causticRadius.coerceAtLeast(1f),
+            val shader = RadialGradient(
+                0f, 0f, 1f,
                 colors3,
                 posCaustic,
                 Shader.TileMode.CLAMP,
             )
+            cachedCausticShader = shader
+            causticPaint.color = Color.WHITE
+            causticPaint.shader = shader
         } else {
-            drawCaustic = false
+            cachedCausticShader = null
             causticPaint.shader = null
         }
 
-        // 3. 液态表面张力轻内高光弧
-        val strokeWidth = (1.0f - 0.12f * glassFactor) * density
-        val bevelWidth = 0.75f * density
-        val bevelInset = strokeWidth + bevelWidth * 0.5f
-        if (glassFactor > 0.02f && w > bevelInset * 2.5f && h > bevelInset * 2.5f) {
-            drawBevel = true
-            bevelPaint.strokeWidth = bevelWidth
-            val topHighlightAlpha = ((if (isDarkTheme) 42f else 68f) * glassFactor * highlightScale * (1f + shiftBoost * 1.15f))
+        // 3. 液态表面张力轻内高光弧单位着色器
+        if (glassFactor > 0.02f) {
+            val topHighlightAlpha = ((if (isDarkTheme) 42f else 68f) * glassFactor * highlightScale * GLASS_BEVEL_MAX_BOOST_MUL)
                 .roundToInt().coerceIn(0, 255)
             val bottomBounceColor = if (isDarkTheme) {
                 replaceAlpha(tint, (16f * glassFactor * highlightScale).roundToInt())
@@ -461,32 +459,29 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             colors4[1] = 0x00FFFFFF
             colors4[2] = 0x00000000
             colors4[3] = bottomBounceColor
-            bevelPaint.color = Color.WHITE
-            bevelPaint.shader = LinearGradient(
-                w * (0.35f + shiftXRatio * 0.4f),
-                0f,
-                w * (0.65f - shiftXRatio * 0.4f),
-                h,
+            val shader = LinearGradient(
+                0f, 0f, 1f, 0f,
                 colors4,
                 posBevel,
                 Shader.TileMode.CLAMP,
             )
-            bevelRect.set(bevelInset, bevelInset, w - bevelInset, h - bevelInset)
-            cachedBevelRadius = (r - bevelInset).coerceAtLeast(0f)
+            cachedBevelShader = shader
+            bevelPaint.color = Color.WHITE
+            bevelPaint.shader = shader
         } else {
-            drawBevel = false
+            cachedBevelShader = null
             bevelPaint.shader = null
         }
 
-        // 4. 外轮廓描边（Material You 微描边 ⇄ 轻盈 135° 菲涅尔折光细边）
-        strokePaint.strokeWidth = strokeWidth
+        // 4. 外轮廓描边单位着色器（Material You 微描边 ⇄ 轻盈 135° 菲涅尔折光细边）
         if (glassFactor <= 0.01f) {
+            cachedStrokeShader = null
             strokePaint.shader = null
             val strokeAlpha = (Color.alpha(strokeColor) * clampedOpacity / 100).coerceIn(0, 255)
             strokePaint.color = replaceAlpha(strokeColor, strokeAlpha)
         } else {
             val rimAlphaBase = computeGlassRimAlpha(clampedOpacity, glassFactor)
-            val primaryRimAlpha = (rimAlphaBase * (1f + shiftBoost)).roundToInt().coerceIn(0, 255)
+            val primaryRimAlpha = (rimAlphaBase * GLASS_RIM_MAX_BOOST_MUL).roundToInt().coerceIn(0, 255)
 
             colors4[0] = replaceAlpha(
                 lerpArgb(strokeColor, Color.WHITE, 0.82f * glassFactor),
@@ -505,16 +500,115 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                 stop3Rgb,
                 (primaryRimAlpha * (0.38f + 0.62f * (1f - glassFactor))).roundToInt().coerceIn(0, 255),
             )
-            strokePaint.color = Color.WHITE
-            strokePaint.shader = LinearGradient(
-                w * shiftXRatio * 0.4f,
-                h * shiftYRatio * 0.4f,
-                w * (1f + shiftXRatio * 0.4f),
-                h * (1f + shiftYRatio * 0.4f),
+            val shader = LinearGradient(
+                0f, 0f, 1f, 0f,
                 colors4,
                 posRim,
                 Shader.TileMode.CLAMP,
             )
+            cachedStrokeShader = shader
+            strokePaint.color = Color.WHITE
+            strokePaint.shader = shader
+        }
+    }
+
+    private fun updateSurfaceMatricesAndGeometry(w: Float, h: Float, hasCustomBg: Boolean) {
+        surfaceMatricesDirty = false
+        val density = cachedDensity.coerceAtLeast(1f)
+        boundsRect.set(0f, 0f, w, h)
+        val r = cornerRadiusPx.coerceIn(0f, minOf(w, h) / 2f)
+        cachedCornerRadius = r
+
+        val clampedOpacity = opacityPercent.coerceIn(20, 100)
+        val glassFactor = computeLiquidGlassFactor(clampedOpacity)
+        val effectiveTiltX = (tiltNormX * tiltIntensity).coerceIn(-1f, 1f)
+        val effectiveTiltY = (tiltNormY * tiltIntensity).coerceIn(-1f, 1f)
+        computeSpecularShiftInto(tempShift, effectiveTiltX, effectiveTiltY)
+        val shiftXRatio = tempShift[0]
+        val shiftYRatio = tempShift[1]
+        val shiftBoost = tempShift[2]
+
+        // 1. 底色材质局部矩阵
+        if (!hasCustomBg) {
+            val sShader = cachedSurfaceShader
+            if (sShader != null) {
+                val mapped = if (glassFactor <= 0.01f) {
+                    writeLinearGradientMatrix(shaderMatrixValues, 0f, 0f, 0f, h)
+                } else {
+                    writeLinearGradientMatrix(
+                        shaderMatrixValues,
+                        w * (0.05f + shiftXRatio * 0.5f),
+                        h * (0.05f + shiftYRatio * 0.5f),
+                        w * (0.95f + shiftXRatio * 0.5f),
+                        h * (0.95f + shiftYRatio * 0.5f),
+                    )
+                }
+                if (mapped) {
+                    shaderMatrix.setValues(shaderMatrixValues)
+                    sShader.setLocalMatrix(shaderMatrix)
+                    surfacePaint.alpha = 255
+                }
+            }
+        }
+
+        // 2. 液态内部轻焦散光斑矩阵与动态透明度
+        val cShader = cachedCausticShader
+        if (glassFactor > 0.02f && cShader != null) {
+            val cx = w * (0.28f + shiftXRatio)
+            val cy = h * (0.24f + shiftYRatio)
+            val causticRadius = maxOf(w, h) * 0.68f
+            if (writeRadialGradientMatrix(shaderMatrixValues, cx, cy, causticRadius)) {
+                shaderMatrix.setValues(shaderMatrixValues)
+                cShader.setLocalMatrix(shaderMatrix)
+                causticPaint.alpha = computeBoostedPaintAlpha(1f + shiftBoost * 1.5f, GLASS_CAUSTIC_MAX_BOOST_MUL)
+                drawCaustic = true
+            } else {
+                drawCaustic = false
+            }
+        } else {
+            drawCaustic = false
+        }
+
+        // 3. 液态表面张力轻内高光弧矩阵、透明度与几何内缩
+        val strokeWidth = (1.0f - 0.12f * glassFactor) * density
+        val bevelWidth = 0.75f * density
+        val bevelInset = strokeWidth + bevelWidth * 0.5f
+        val bShader = cachedBevelShader
+        if (glassFactor > 0.02f && bShader != null && w > bevelInset * 2.5f && h > bevelInset * 2.5f &&
+            writeLinearGradientMatrix(
+                shaderMatrixValues,
+                w * (0.35f + shiftXRatio * 0.4f),
+                0f,
+                w * (0.65f - shiftXRatio * 0.4f),
+                h,
+            )
+        ) {
+            drawBevel = true
+            bevelPaint.strokeWidth = bevelWidth
+            shaderMatrix.setValues(shaderMatrixValues)
+            bShader.setLocalMatrix(shaderMatrix)
+            bevelPaint.alpha = computeBoostedPaintAlpha(1f + shiftBoost * 1.15f, GLASS_BEVEL_MAX_BOOST_MUL)
+            bevelRect.set(bevelInset, bevelInset, w - bevelInset, h - bevelInset)
+            cachedBevelRadius = (r - bevelInset).coerceAtLeast(0f)
+        } else {
+            drawBevel = false
+        }
+
+        // 4. 外轮廓描边矩阵与动态透明度
+        strokePaint.strokeWidth = strokeWidth
+        val rimShader = cachedStrokeShader
+        if (glassFactor > 0.01f && rimShader != null &&
+            writeLinearGradientMatrix(
+                shaderMatrixValues,
+                w * shiftXRatio * 0.4f,
+                h * shiftYRatio * 0.4f,
+                w * (1f + shiftXRatio * 0.4f),
+                h * (1f + shiftYRatio * 0.4f),
+            )
+        ) {
+            shaderMatrix.setValues(shaderMatrixValues)
+            rimShader.setLocalMatrix(shaderMatrix)
+            strokePaint.alpha = computeBoostedPaintAlpha(1f + shiftBoost, GLASS_RIM_MAX_BOOST_MUL)
         }
         val halfStroke = strokeWidth / 2f
         strokeRect.set(halfStroke, halfStroke, w - halfStroke, h - halfStroke)
@@ -567,11 +661,17 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
+        val density = resources.displayMetrics.density
+        if (density != cachedDensity) {
+            cachedDensity = density
+            surfaceShadersDirty = true
+            surfaceMatricesDirty = true
+        }
         if (w != cachedW || h != cachedH) {
             cachedW = w
             cachedH = h
             bgMatrixDirty = true
-            surfaceShadersDirty = true
+            surfaceMatricesDirty = true
             tiltShaderDirty = true
         }
 
@@ -581,10 +681,15 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         if (hasCustomBg != lastHasCustomBg) {
             lastHasCustomBg = hasCustomBg
             surfaceShadersDirty = true
+            surfaceMatricesDirty = true
         }
 
         if (surfaceShadersDirty) {
-            rebuildSurfaceShaders(w, h, hasCustomBg)
+            rebuildSurfaceShaders(hasCustomBg)
+            surfaceMatricesDirty = true
+        }
+        if (surfaceMatricesDirty) {
+            updateSurfaceMatricesAndGeometry(w, h, hasCustomBg)
         }
         if (tiltShaderDirty) {
             rebuildTiltShader(w, h)

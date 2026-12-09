@@ -5573,3 +5573,87 @@ internal fun resolveCursorChargeDelayRemainingMs(
     val safeElapsed = elapsedMs.coerceAtLeast(0L)
     return if (safeElapsed < delayMs) delayMs - safeElapsed else 0L
 }
+
+// ───────────────────────── P1 热路径渲染与 IPC 收敛纯逻辑 ─────────────────────────
+
+internal const val SPECULAR_MAX_BOOST = 0.08f
+internal const val GLASS_CAUSTIC_MAX_BOOST_MUL = 1f + SPECULAR_MAX_BOOST * 1.5f
+internal const val GLASS_BEVEL_MAX_BOOST_MUL = 1f + SPECULAR_MAX_BOOST * 1.15f
+internal const val GLASS_RIM_MAX_BOOST_MUL = 1f + SPECULAR_MAX_BOOST
+
+/**
+ * 写入单位水平渐变 (0,0)->(1,0) 到任意线性渐变 (x0,y0)->(x1,y1) 的保角正交相似矩阵：
+ * M = [[dx, -dy, x0], [dy, dx, y0], [0, 0, 1]]，与 LinearGradient(x0, y0, x1, y1) 100% 代数恒等。
+ */
+internal fun writeLinearGradientMatrix(
+    outMatrix: FloatArray,
+    x0: Float,
+    y0: Float,
+    x1: Float,
+    y1: Float,
+): Boolean {
+    if (outMatrix.size < 9 || !x0.isFinite() || !y0.isFinite()) return false
+    val dx = x1 - x0
+    val dy = y1 - y0
+    if (!dx.isFinite() || !dy.isFinite() || dx * dx + dy * dy <= 1e-6f) return false
+    outMatrix[0] = dx; outMatrix[1] = -dy; outMatrix[2] = x0
+    outMatrix[3] = dy; outMatrix[4] = dx; outMatrix[5] = y0
+    outMatrix[6] = 0f; outMatrix[7] = 0f; outMatrix[8] = 1f
+    return true
+}
+
+/**
+ * 写入单位径向渐变 (0,0,r=1) 到 (cx,cy,radius) 的等比缩放平移矩阵：
+ * M = [[radius, 0, cx], [0, radius, cy], [0, 0, 1]]，零三角函数与堆分配。
+ */
+internal fun writeRadialGradientMatrix(
+    outMatrix: FloatArray,
+    cx: Float,
+    cy: Float,
+    radius: Float,
+): Boolean {
+    if (outMatrix.size < 9 || !cx.isFinite() || !cy.isFinite() || !radius.isFinite() || radius <= 1e-4f) {
+        return false
+    }
+    outMatrix[0] = radius; outMatrix[1] = 0f; outMatrix[2] = cx
+    outMatrix[3] = 0f; outMatrix[4] = radius; outMatrix[5] = cy
+    outMatrix[6] = 0f; outMatrix[7] = 0f; outMatrix[8] = 1f
+    return true
+}
+
+/**
+ * 将按压倾斜增益 [boost]（相对最大预留余量 [maxBoost]）与整体透明度缩放 [alphaScale] 映射为 Paint.alpha (0..255)。
+ */
+internal fun computeBoostedPaintAlpha(
+    boost: Float,
+    maxBoost: Float,
+    alphaScale: Float = 1f,
+): Int {
+    if (!maxBoost.isFinite() || maxBoost <= 0f || boost.isNaN() || alphaScale.isNaN()) return 0
+    return (255f * (boost / maxBoost).coerceIn(0f, 1f) * alphaScale.coerceIn(0f, 1f))
+        .roundToInt().coerceIn(0, 255)
+}
+
+/**
+ * 计算渐变新月光弧在归一化弧长位置 [t] (0..1) 处的宽度权重：两端尖细 (0)、中段饱满平台 (1)。
+ */
+internal fun computeTaperedArcWidthFactor(t: Float): Float =
+    (2f - kotlin.math.abs(4f * (t.coerceIn(0f, 1f) - 0.5f))).coerceIn(0f, 1f)
+
+internal const val CURSOR_PINHOLE_MOVE_INTERVAL_MS = 48L
+
+/**
+ * 主动移动光标期间的 API 33+ Pinhole 可触摸区域节流判定：
+ * 距离上次提交不足 [minIntervalMs]（默认 48ms）时延后合并，抬手或停顿再立即落盘。
+ */
+internal fun shouldDeferCursorPinholeCommit(
+    isActivelyMovingCursor: Boolean,
+    nowMs: Long,
+    lastCommitMs: Long,
+    minIntervalMs: Long = CURSOR_PINHOLE_MOVE_INTERVAL_MS,
+): Boolean {
+    if (!isActivelyMovingCursor || minIntervalMs <= 0L || lastCommitMs <= 0L) return false
+    val elapsed = nowMs - lastCommitMs
+    return elapsed in 0L until minIntervalMs
+}
+

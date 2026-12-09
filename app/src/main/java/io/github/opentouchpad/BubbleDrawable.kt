@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -189,9 +190,15 @@ class BubbleDrawable(
     private var tiltNormX = 0f
     private var tiltNormY = 0f
     private var shadersDirty = true
+    private var matricesDirty = true
     private var pathsDirty = true
     private var currentColorFilter: ColorFilter? = null
     internal var cachedRippleColor: Int = 0
+
+    private var cachedFillShader: LinearGradient? = null
+    private var cachedCausticShader: RadialGradient? = null
+    private var cachedBevelShader: LinearGradient? = null
+    private var cachedStrokeShader: LinearGradient? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -262,6 +269,7 @@ class BubbleDrawable(
             pathsDirty = true
         }
         shadersDirty = true
+        matricesDirty = true
         invalidateSelf()
     }
 
@@ -276,7 +284,7 @@ class BubbleDrawable(
         }
         tiltNormX = cx
         tiltNormY = cy
-        shadersDirty = true
+        matricesDirty = true
         invalidateSelf()
     }
 
@@ -328,42 +336,32 @@ class BubbleDrawable(
     private fun rebuildShaders() {
         shadersDirty = false
         if (isMask) {
+            cachedFillShader = null
+            cachedCausticShader = null
+            cachedBevelShader = null
+            cachedStrokeShader = null
             fillPaint.shader = null
             fillPaint.color = Color.WHITE
             return
         }
 
-        val w = bounds.width().toFloat()
-        val h = bounds.height().toFloat()
-        val l = bounds.left.toFloat()
-        val t = bounds.top.toFloat()
-        val r = bounds.right.toFloat()
-        val btm = bounds.bottom.toFloat()
-
-        val alphaScale = alphaMod / 255f
-        val baseAlpha = (255f * (clampedOpacity / 100f) * alphaScale).roundToInt().coerceIn(0, 255)
+        val baseAlpha = (255f * (clampedOpacity / 100f)).roundToInt().coerceIn(0, 255)
         val highlightScale = computeGlassHighlightScale(clampedOpacity)
-        computeSpecularShiftInto(tempShift, tiltNormX, tiltNormY)
-        val shiftXRatio = tempShift[0]
-        val shiftYRatio = tempShift[1]
-        val shiftBoost = tempShift[2]
 
-        if (w <= 0f || h <= 0f) {
-            fillPaint.shader = null
-            fillPaint.color = replaceAlpha(baseColor, baseAlpha)
-            return
-        }
-
-        // 1. 基底图层（Material You 容器表面 ⇄ 液态玻璃通透斜向基底）
+        // 1. 基底图层单位着色器（Material You 容器表面 ⇄ 液态玻璃通透基底）
         if (glassFactor <= 0.01f) {
             val topC = replaceAlpha(lightenColor(baseColor, 0.05f), baseAlpha)
             val botC = replaceAlpha(baseColor, baseAlpha)
-            fillPaint.color = Color.WHITE
-            fillPaint.shader = LinearGradient(
-                0f, t, 0f, btm,
+            val shader = LinearGradient(
+                0f, 0f, 1f, 0f,
                 topC, botC,
                 Shader.TileMode.CLAMP,
             )
+            cachedFillShader = shader
+            fillPaint.color = Color.WHITE
+            fillPaint.shader = shader
+            cachedCausticShader = null
+            cachedBevelShader = null
             causticPaint = null
             bevelPaint = null
             bevelPath = null
@@ -373,7 +371,7 @@ class BubbleDrawable(
                 Color.WHITE,
                 (if (dark) 0.10f else 0.34f) * glassFactor,
             )
-            val topAlpha = (baseAlpha * (1f + (0.08f + shiftBoost * 0.35f) * glassFactor))
+            val topAlpha = (baseAlpha * (1f + 0.08f * glassFactor))
                 .roundToInt().coerceIn(0, 255)
 
             val midRgb = lerpArgb(baseColor, glassTint, 0.08f * glassFactor)
@@ -385,85 +383,82 @@ class BubbleDrawable(
             colors3[0] = replaceAlpha(topRgb, topAlpha)
             colors3[1] = replaceAlpha(midRgb, midAlpha)
             colors3[2] = replaceAlpha(botRgb, botAlpha)
-            fillPaint.color = Color.WHITE
-            fillPaint.shader = LinearGradient(
-                l + w * (0.05f + shiftXRatio * 0.5f),
-                t + h * (0.05f + shiftYRatio * 0.5f),
-                l + w * (0.95f + shiftXRatio * 0.5f),
-                t + h * (0.95f + shiftYRatio * 0.5f),
+            val shader = LinearGradient(
+                0f, 0f, 1f, 0f,
                 colors3,
                 posGlassFill,
                 Shader.TileMode.CLAMP,
             )
+            cachedFillShader = shader
+            fillPaint.color = Color.WHITE
+            fillPaint.shader = shader
 
-            // 2. 液态内部轻焦散光斑图层
+            // 2. 液态内部轻焦散光斑图层单位着色器
             if (glassFactor > 0.02f) {
                 val cPaint = ensureCausticPaint()
-                val cx = l + w * (0.28f + shiftXRatio)
-                val cy = t + h * (0.24f + shiftYRatio)
-                val causticRadius = maxOf(w, h) * 0.68f
                 val causticRgb = lerpArgb(Color.WHITE, glassTint, if (dark) 0.25f else 0.15f)
-                val causticAlpha = ((if (dark) 26f else 44f) * glassFactor * highlightScale * (1f + shiftBoost * 1.5f) * alphaScale)
+                val causticAlpha = ((if (dark) 26f else 44f) * glassFactor * highlightScale * GLASS_CAUSTIC_MAX_BOOST_MUL)
                     .roundToInt().coerceIn(0, 255)
 
                 colors3[0] = replaceAlpha(causticRgb, causticAlpha)
                 colors3[1] = replaceAlpha(causticRgb, (causticAlpha * 0.30f).roundToInt())
                 colors3[2] = replaceAlpha(causticRgb, 0)
-                cPaint.color = Color.WHITE
-                cPaint.shader = RadialGradient(
-                    cx, cy, causticRadius.coerceAtLeast(1f),
+                val causticShader = RadialGradient(
+                    0f, 0f, 1f,
                     colors3,
                     posCaustic,
                     Shader.TileMode.CLAMP,
                 )
+                cachedCausticShader = causticShader
+                cPaint.color = Color.WHITE
+                cPaint.shader = causticShader
 
-                // 3. 液态表面张力轻内高光弧（极细柔和反光，不与外描边叠成厚亮边）
+                // 3. 液态表面张力轻内高光弧单位着色器
                 val bPaint = ensureBevelPaint()
                 val bevelWidthPx = 0.75f * maxOf(density, 1f)
                 bPaint.strokeWidth = bevelWidthPx
-                val topHighlightAlpha = ((if (dark) 42f else 68f) * glassFactor * highlightScale * (1f + shiftBoost * 1.15f) * alphaScale)
+                val topHighlightAlpha = ((if (dark) 42f else 68f) * glassFactor * highlightScale * GLASS_BEVEL_MAX_BOOST_MUL)
                     .roundToInt().coerceIn(0, 255)
                 val bottomBounceColor = if (dark) {
-                    replaceAlpha(glassTint, (16f * glassFactor * highlightScale * alphaScale).roundToInt())
+                    replaceAlpha(glassTint, (16f * glassFactor * highlightScale).roundToInt())
                 } else {
                     val shadowRgb = lerpArgb(0xFF141413.toInt(), glassTint, 0.35f)
-                    replaceAlpha(shadowRgb, (20f * glassFactor * highlightScale * alphaScale).roundToInt())
+                    replaceAlpha(shadowRgb, (20f * glassFactor * highlightScale).roundToInt())
                 }
 
                 colors4[0] = replaceAlpha(Color.WHITE, topHighlightAlpha)
                 colors4[1] = 0x00FFFFFF
                 colors4[2] = 0x00000000
                 colors4[3] = bottomBounceColor
-                bPaint.color = Color.WHITE
-                bPaint.shader = LinearGradient(
-                    l + w * (0.35f + shiftXRatio * 0.4f),
-                    t,
-                    l + w * (0.65f - shiftXRatio * 0.4f),
-                    btm,
+                val bevelShader = LinearGradient(
+                    0f, 0f, 1f, 0f,
                     colors4,
                     posBevel,
                     Shader.TileMode.CLAMP,
                 )
+                cachedBevelShader = bevelShader
+                bPaint.color = Color.WHITE
+                bPaint.shader = bevelShader
             } else {
+                cachedCausticShader = null
+                cachedBevelShader = null
                 causticPaint = null
                 bevelPaint = null
                 bevelPath = null
             }
         }
 
-        // 4. 外轮廓描边图层（Material You 微描边 ⇄ 轻盈 135° 菲涅尔折光细边）
+        // 4. 外轮廓描边图层单位着色器（Material You 微描边 ⇄ 轻盈 135° 菲涅尔折光细边）
         val outerStrokePx = effectiveStrokeWidthPx()
         if (outerStrokePx > 0f) {
             val sPaint = ensureStrokePaint()
             sPaint.strokeWidth = outerStrokePx
             if (glassFactor <= 0.01f) {
+                cachedStrokeShader = null
                 sPaint.shader = null
-                val strokeAlpha = (Color.alpha(strokeColor) * (clampedOpacity / 100f) * alphaScale)
-                    .roundToInt().coerceIn(0, 255)
-                sPaint.color = replaceAlpha(strokeColor, strokeAlpha)
             } else {
                 val rimAlphaBase = computeGlassRimAlpha(clampedOpacity, glassFactor)
-                val primaryRimAlpha = (rimAlphaBase * (1f + shiftBoost) * alphaScale)
+                val primaryRimAlpha = (rimAlphaBase * GLASS_RIM_MAX_BOOST_MUL)
                     .roundToInt().coerceIn(0, 255)
 
                 colors4[0] = replaceAlpha(
@@ -484,19 +479,131 @@ class BubbleDrawable(
                     (primaryRimAlpha * (0.38f + 0.62f * (1f - glassFactor))).roundToInt().coerceIn(0, 255),
                 )
 
-                sPaint.color = Color.WHITE
-                sPaint.shader = LinearGradient(
-                    l + w * shiftXRatio * 0.4f,
-                    t + h * shiftYRatio * 0.4f,
-                    r + w * shiftXRatio * 0.4f,
-                    btm + h * shiftYRatio * 0.4f,
+                val strokeShader = LinearGradient(
+                    0f, 0f, 1f, 0f,
                     colors4,
                     posRim,
                     Shader.TileMode.CLAMP,
                 )
+                cachedStrokeShader = strokeShader
+                sPaint.color = Color.WHITE
+                sPaint.shader = strokeShader
             }
         } else {
+            cachedStrokeShader = null
             strokePaint = null
+        }
+    }
+
+    private fun updateShaderMatrices() {
+        matricesDirty = false
+        if (isMask) return
+
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val l = bounds.left.toFloat()
+        val t = bounds.top.toFloat()
+        val r = bounds.right.toFloat()
+        val btm = bounds.bottom.toFloat()
+        val alphaScale = alphaMod / 255f
+
+        computeSpecularShiftInto(tempShift, tiltNormX, tiltNormY)
+        val shiftXRatio = tempShift[0]
+        val shiftYRatio = tempShift[1]
+        val shiftBoost = tempShift[2]
+
+        // 1. 基底渐变矩阵与透明度
+        val fillShader = cachedFillShader
+        if (fillShader != null) {
+            val mapped = if (glassFactor <= 0.01f) {
+                writeLinearGradientMatrix(shaderMatrixValues, 0f, t, 0f, btm)
+            } else {
+                writeLinearGradientMatrix(
+                    shaderMatrixValues,
+                    l + w * (0.05f + shiftXRatio * 0.5f),
+                    t + h * (0.05f + shiftYRatio * 0.5f),
+                    l + w * (0.95f + shiftXRatio * 0.5f),
+                    t + h * (0.95f + shiftYRatio * 0.5f),
+                )
+            }
+            if (mapped) {
+                shaderMatrix.setValues(shaderMatrixValues)
+                fillShader.setLocalMatrix(shaderMatrix)
+            }
+            fillPaint.alpha = alphaMod
+        }
+
+        // 2 & 3. 液态玻璃焦散光斑 + 表面张力内高光矩阵与透明度
+        if (glassFactor > 0.02f) {
+            val cShader = cachedCausticShader
+            val cPaint = causticPaint
+            if (cShader != null && cPaint != null) {
+                val cx = l + w * (0.28f + shiftXRatio)
+                val cy = t + h * (0.24f + shiftYRatio)
+                val causticRadius = maxOf(w, h) * 0.68f
+                if (writeRadialGradientMatrix(shaderMatrixValues, cx, cy, causticRadius)) {
+                    shaderMatrix.setValues(shaderMatrixValues)
+                    cShader.setLocalMatrix(shaderMatrix)
+                }
+                cPaint.alpha = computeBoostedPaintAlpha(
+                    1f + shiftBoost * 1.5f,
+                    GLASS_CAUSTIC_MAX_BOOST_MUL,
+                    alphaScale,
+                )
+            }
+
+            val bShader = cachedBevelShader
+            val bPaint = bevelPaint
+            if (bShader != null && bPaint != null) {
+                if (writeLinearGradientMatrix(
+                        shaderMatrixValues,
+                        l + w * (0.35f + shiftXRatio * 0.4f),
+                        t,
+                        l + w * (0.65f - shiftXRatio * 0.4f),
+                        btm,
+                    )
+                ) {
+                    shaderMatrix.setValues(shaderMatrixValues)
+                    bShader.setLocalMatrix(shaderMatrix)
+                }
+                bPaint.alpha = computeBoostedPaintAlpha(
+                    1f + shiftBoost * 1.15f,
+                    GLASS_BEVEL_MAX_BOOST_MUL,
+                    alphaScale,
+                )
+            }
+        }
+
+        // 4. 外轮廓描边矩阵 / 颜色透明度
+        val sPaint = strokePaint
+        if (sPaint != null && effectiveStrokeWidthPx() > 0f) {
+            if (glassFactor <= 0.01f) {
+                sPaint.shader = null
+                val strokeAlpha = (Color.alpha(strokeColor) * (clampedOpacity / 100f) * alphaScale)
+                    .roundToInt().coerceIn(0, 255)
+                sPaint.color = replaceAlpha(strokeColor, strokeAlpha)
+            } else {
+                val rimShader = cachedStrokeShader
+                if (rimShader != null &&
+                    writeLinearGradientMatrix(
+                        shaderMatrixValues,
+                        l + w * shiftXRatio * 0.4f,
+                        t + h * shiftYRatio * 0.4f,
+                        r + w * shiftXRatio * 0.4f,
+                        btm + h * shiftYRatio * 0.4f,
+                    )
+                ) {
+                    shaderMatrix.setValues(shaderMatrixValues)
+                    rimShader.setLocalMatrix(shaderMatrix)
+                }
+                sPaint.alpha = computeBoostedPaintAlpha(
+                    1f + shiftBoost,
+                    GLASS_RIM_MAX_BOOST_MUL,
+                    alphaScale,
+                )
+            }
         }
     }
 
@@ -504,7 +611,7 @@ class BubbleDrawable(
         super.onBoundsChange(bounds)
         rebuildPaths(bounds)
         if (!isMask) {
-            shadersDirty = true
+            matricesDirty = true
         }
     }
 
@@ -515,6 +622,10 @@ class BubbleDrawable(
         }
         if (shadersDirty) {
             rebuildShaders()
+            matricesDirty = true
+        }
+        if (matricesDirty) {
+            updateShaderMatrices()
         }
         canvas.drawPath(fillPath, fillPaint)
         if (!isMask && glassFactor > 0.02f) {
@@ -534,7 +645,7 @@ class BubbleDrawable(
         val clamped = alpha.coerceIn(0, 255)
         if (alphaMod != clamped) {
             alphaMod = clamped
-            shadersDirty = true
+            matricesDirty = true
             invalidateSelf()
         }
     }
@@ -569,7 +680,9 @@ class BubbleDrawable(
     }
 
     private companion object {
-        // 仅在主线程 draw() 同步重建着色器时使用，所有按钮实例共享一份数组，消除每键重复分配
+        // 仅在主线程 draw() 同步更新矩阵时使用，所有按钮实例共享一份数组，消除每键重复分配
+        val shaderMatrix = Matrix()
+        val shaderMatrixValues = FloatArray(9)
         val colors3 = IntArray(3)
         val colors4 = IntArray(4)
         val tempShift = FloatArray(3)

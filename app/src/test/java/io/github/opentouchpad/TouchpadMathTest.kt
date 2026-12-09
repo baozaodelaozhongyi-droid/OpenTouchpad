@@ -5547,5 +5547,92 @@ class TouchpadMathTest {
         assertEquals(0L, resolveCursorChargeDelayRemainingMs(0L, 150L))
         assertEquals(0L, resolveCursorChargeDelayRemainingMs(0L, 100L))
     }
+
+    @Test
+    fun writeLinearGradientMatrixMapsUnitSegmentAndRejectsDegenerate() {
+        val m = FloatArray(9)
+        assertTrue(writeLinearGradientMatrix(m, 10f, 20f, 13f, 24f))
+        // (0,0) -> (x0, y0)
+        assertEquals(10f, m[2], 1e-4f)
+        assertEquals(20f, m[5], 1e-4f)
+        // (1,0) -> (x1, y1)
+        assertEquals(13f, m[0] * 1f + m[1] * 0f + m[2], 1e-4f)
+        assertEquals(24f, m[3] * 1f + m[4] * 0f + m[5], 1e-4f)
+        // (0,1) -> orthogonal vector (-dy, dx) from (x0, y0)
+        assertEquals(10f - 4f, m[0] * 0f + m[1] * 1f + m[2], 1e-4f)
+        assertEquals(20f + 3f, m[3] * 0f + m[4] * 1f + m[5], 1e-4f)
+        assertEquals(0f, m[6], 1e-6f)
+        assertEquals(0f, m[7], 1e-6f)
+        assertEquals(1f, m[8], 1e-6f)
+
+        // Degenerate zero-length or non-finite inputs
+        assertFalse(writeLinearGradientMatrix(m, 5f, 5f, 5f, 5f))
+        assertFalse(writeLinearGradientMatrix(m, Float.NaN, 0f, 10f, 0f))
+        assertFalse(writeLinearGradientMatrix(m, 0f, 0f, Float.POSITIVE_INFINITY, 0f))
+    }
+
+    @Test
+    fun writeRadialGradientMatrixMapsCenterRadiusAndRejectsInvalid() {
+        val m = FloatArray(9)
+        assertTrue(writeRadialGradientMatrix(m, 120f, 80f, 45f))
+        // (0,0) -> (cx, cy)
+        assertEquals(120f, m[2], 1e-4f)
+        assertEquals(80f, m[5], 1e-4f)
+        // (1,0) -> (cx + r, cy)
+        assertEquals(165f, m[0] * 1f + m[1] * 0f + m[2], 1e-4f)
+        assertEquals(80f, m[3] * 1f + m[4] * 0f + m[5], 1e-4f)
+        // (0,1) -> (cx, cy + r)
+        assertEquals(120f, m[0] * 0f + m[1] * 1f + m[2], 1e-4f)
+        assertEquals(125f, m[3] * 0f + m[4] * 1f + m[5], 1e-4f)
+        assertEquals(1f, m[8], 1e-6f)
+
+        assertFalse(writeRadialGradientMatrix(m, 10f, 10f, 0f))
+        assertFalse(writeRadialGradientMatrix(m, 10f, 10f, -5f))
+        assertFalse(writeRadialGradientMatrix(m, Float.NaN, 10f, 20f))
+        assertFalse(writeRadialGradientMatrix(m, 10f, 10f, Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun computeBoostedPaintAlphaScalesAndClampsCleanly() {
+        assertEquals(0, computeBoostedPaintAlpha(1f, 0f))
+        assertEquals(0, computeBoostedPaintAlpha(0f, GLASS_RIM_MAX_BOOST_MUL))
+        assertEquals(255, computeBoostedPaintAlpha(GLASS_CAUSTIC_MAX_BOOST_MUL, GLASS_CAUSTIC_MAX_BOOST_MUL))
+        assertEquals(255, computeBoostedPaintAlpha(2f, GLASS_BEVEL_MAX_BOOST_MUL))
+        val restAlpha = computeBoostedPaintAlpha(1f, GLASS_RIM_MAX_BOOST_MUL)
+        assertEquals(kotlin.math.round(255f * (1f / GLASS_RIM_MAX_BOOST_MUL)).toInt(), restAlpha)
+        assertEquals(0, computeBoostedPaintAlpha(1f, GLASS_RIM_MAX_BOOST_MUL, 0f))
+        val halfAlpha = computeBoostedPaintAlpha(GLASS_RIM_MAX_BOOST_MUL, GLASS_RIM_MAX_BOOST_MUL, 0.5f)
+        assertEquals(128, halfAlpha)
+    }
+
+    @Test
+    fun computeTaperedArcWidthFactorHasZeroTipsMidPlateauAndSymmetry() {
+        assertEquals(0f, computeTaperedArcWidthFactor(0f), 1e-5f)
+        assertEquals(0f, computeTaperedArcWidthFactor(1f), 1e-5f)
+        assertEquals(0f, computeTaperedArcWidthFactor(-0.5f), 1e-5f)
+        assertEquals(0f, computeTaperedArcWidthFactor(1.5f), 1e-5f)
+        assertEquals(1f, computeTaperedArcWidthFactor(0.25f), 1e-5f)
+        assertEquals(1f, computeTaperedArcWidthFactor(0.5f), 1e-5f)
+        assertEquals(1f, computeTaperedArcWidthFactor(0.75f), 1e-5f)
+        assertEquals(
+            computeTaperedArcWidthFactor(0.125f),
+            computeTaperedArcWidthFactor(0.875f),
+            1e-5f
+        )
+        assertEquals(0.5f, computeTaperedArcWidthFactor(0.125f), 1e-5f)
+    }
+
+    @Test
+    fun shouldDeferCursorPinholeCommitRespectsIntervalAndSafetyGuards() {
+        assertFalse(shouldDeferCursorPinholeCommit(false, 1020L, 1000L))
+        assertFalse(shouldDeferCursorPinholeCommit(true, 1020L, 0L))
+        assertTrue(shouldDeferCursorPinholeCommit(true, 1000L, 1000L))
+        assertTrue(shouldDeferCursorPinholeCommit(true, 1047L, 1000L))
+        assertFalse(shouldDeferCursorPinholeCommit(true, 1048L, 1000L))
+        assertFalse(shouldDeferCursorPinholeCommit(true, 1100L, 1000L))
+        // Clock wrap / non-monotonic safety
+        assertFalse(shouldDeferCursorPinholeCommit(true, 990L, 1000L))
+        assertFalse(shouldDeferCursorPinholeCommit(true, 1010L, 1000L, 0L))
+    }
 }
 
