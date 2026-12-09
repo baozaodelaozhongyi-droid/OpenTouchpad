@@ -50,6 +50,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -131,6 +132,7 @@ class TouchpadService : AccessibilityService() {
         private const val BALL_HINT_STAGE_LONG = 2
         private const val BALL_HINT_STAGE_CANCELLED = 3
 
+        private val LINEAR_INTERPOLATOR = LinearInterpolator()
         private val OVERSHOOT_125 = OvershootInterpolator(1.25f)
         private val OVERSHOOT_130 = OvershootInterpolator(1.3f)
         private val OVERSHOOT_135 = OvershootInterpolator(1.35f)
@@ -225,6 +227,8 @@ class TouchpadService : AccessibilityService() {
     private var cachedBallLongSwipeRepeatIntervalMs = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
     private var cachedBallRadialInteractionMode = BallRadialInteractionMode.HYBRID
     private var cachedBallRadialRadiusDp = BALL_RADIAL_RADIUS_DEFAULT_DP
+    private var cachedBallRadialColor = 0
+    private var cachedBallRadialOpacityPercent = BALL_RADIAL_OPACITY_DEFAULT_PERCENT
     private var cachedBallRadialShowLabels = true
     private var cachedBallRadialKeepOpenRepeatable = true
     private var cachedBallRadialSlotActions: List<PadAction> =
@@ -584,6 +588,8 @@ class TouchpadService : AccessibilityService() {
     private fun refreshBallRadialHotPrefs() {
         cachedBallRadialInteractionMode = prefs.ballRadialInteractionMode
         cachedBallRadialRadiusDp = prefs.ballRadialRadiusDp
+        cachedBallRadialColor = prefs.ballRadialColor
+        cachedBallRadialOpacityPercent = prefs.ballRadialOpacityPercent
         cachedBallRadialShowLabels = prefs.ballRadialShowLabels
         cachedBallRadialKeepOpenRepeatable = prefs.ballRadialKeepOpenRepeatable
         cachedBallRadialSlotActions = prefs.ballRadialSlotActions
@@ -1177,12 +1183,21 @@ class TouchpadService : AccessibilityService() {
     private var radialMenuIconViews: List<ImageView> = emptyList()
     private var radialMenuNormalIconTints: List<Int> = emptyList()
     private var radialMenuButtonNormalBgs: List<Drawable> = emptyList()
+    private var radialMenuButtonNormalOvals: List<GradientDrawable> = emptyList()
+    private var radialMenuButtonRipples: List<RippleDrawable> = emptyList()
     private var radialMenuButtonHoverBgs: List<Drawable> = emptyList()
+    private var radialMenuButtonHoverOvals: List<GradientDrawable> = emptyList()
+    private var radialMenuLabelViews: List<TextView?> = emptyList()
+    private var radialMenuLabelBgs: List<GradientDrawable?> = emptyList()
     private var radialMenuHubView: FrameLayout? = null
     private var radialMenuHubBg: GradientDrawable? = null
+    private var radialMenuHubRipple: RippleDrawable? = null
+    private var radialMenuHubIcon: ImageView? = null
     private var radialMenuTitlePill: LinearLayout? = null
+    private var radialMenuTitlePillBg: GradientDrawable? = null
     private var radialMenuTitlePillParams: WindowManager.LayoutParams? = null
     private var radialMenuTitlePillAttached = false
+    private var radialMenuTitlePillGeneration = 0
     private var radialMenuTitleIcon: ImageView? = null
     private var radialMenuTitleText: TextView? = null
     private var radialMenuNormalIconTint: Int = Color.WHITE
@@ -1190,11 +1205,19 @@ class TouchpadService : AccessibilityService() {
     private var radialMenuHubBorderNormal: Int = 0
     private var radialMenuHubBorderActive: Int = 0
     private var radialMenuAccentColor: Int = 0
+    private var radialMenuTitlePillIconTint: Int = 0
+    private var radialMenuElevationScale: Float = 1f
+    private var radialMenuButtonNormalElevationPx: Float = 0f
+    private var radialMenuButtonHoverElevationPx: Float = 0f
+    private var radialMenuHubBaseElevationPx: Float = 0f
+    private var radialMenuTitlePillBaseElevationPx: Float = 0f
     private var radialMenuDragSession = false
     private var radialMenuDragEnteredItem = false
     private var radialMenuHoveredIndex = -1
     private var radialMenuDismissing = false
     private var radialMenuGeneration = 0
+    private var radialMenuDismissAnimator: ValueAnimator? = null
+    private val radialDismissFrameOut = FloatArray(3)
     private var radialMenuCancelDeadzonePx = 0f
     private var radialMenuButtonHitRadiusPx = 0f
     private var radialMenuOuterCaptureRadiusPx = 0f
@@ -1966,6 +1989,7 @@ class TouchpadService : AccessibilityService() {
                 ?.translationY(0f)
                 ?.scaleX(1f)
                 ?.scaleY(1f)
+                ?.alpha(1f)
                 ?.setDuration(duration)
                 ?.setInterpolator(OVERSHOOT_140)
                 ?.start()
@@ -1980,6 +2004,7 @@ class TouchpadService : AccessibilityService() {
             ballIconView?.translationY = 0f
             ballIconView?.scaleX = 1f
             ballIconView?.scaleY = 1f
+            ballIconView?.alpha = 1f
         }
     }
 
@@ -5266,6 +5291,7 @@ class TouchpadService : AccessibilityService() {
                             action = chosen,
                             sourceView = radialMenuButtonViews.getOrNull(hoveredIdx),
                             fromDragRelease = true,
+                            actionIndex = hoveredIdx,
                         )
                     } else if (cachedBallRadialInteractionMode == BallRadialInteractionMode.HYBRID && !enteredItem) {
                         transitionRadialMenuToTapMode()
@@ -6790,6 +6816,10 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun clearRadialMenuRefs() {
+        radialMenuDismissAnimator?.let { anim ->
+            radialMenuDismissAnimator = null
+            anim.cancel()
+        }
         radialMenuOverlay = null
         radialMenuOverlayParams = null
         radialMenuActiveKind = null
@@ -6807,14 +6837,28 @@ class TouchpadService : AccessibilityService() {
         radialMenuIconViews = emptyList()
         radialMenuNormalIconTints = emptyList()
         radialMenuButtonNormalBgs = emptyList()
+        radialMenuButtonNormalOvals = emptyList()
+        radialMenuButtonRipples = emptyList()
         radialMenuButtonHoverBgs = emptyList()
+        radialMenuButtonHoverOvals = emptyList()
+        radialMenuLabelViews = emptyList()
+        radialMenuLabelBgs = emptyList()
         radialMenuHubView = null
         radialMenuHubBg = null
+        radialMenuHubRipple = null
+        radialMenuHubIcon = null
         radialMenuTitlePill = null
+        radialMenuTitlePillBg = null
         radialMenuTitlePillParams = null
         radialMenuTitlePillAttached = false
+        radialMenuTitlePillGeneration++
         radialMenuTitleIcon = null
         radialMenuTitleText = null
+        radialMenuElevationScale = 1f
+        radialMenuButtonNormalElevationPx = 0f
+        radialMenuButtonHoverElevationPx = 0f
+        radialMenuHubBaseElevationPx = 0f
+        radialMenuTitlePillBaseElevationPx = 0f
         radialMenuDragSession = false
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
@@ -6838,12 +6882,23 @@ class TouchpadService : AccessibilityService() {
             setBallRingHighlight(BALL_RING_ALPHA_REST)
             ballHubContainer?.let { hub ->
                 hub.animate().cancel()
-                hub.animate().translationX(0f).translationY(0f).setDuration(120L).start()
+                hub.animate()
+                    .translationX(0f)
+                    .translationY(0f)
+                    .setDuration(160L)
+                    .setInterpolator(transitionInterpolator)
+                    .start()
             }
             ballBgView?.let { bg ->
                 bg.isPressed = false
                 bg.animate().cancel()
-                bg.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(120L).start()
+                bg.animate()
+                    .rotation(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(180L)
+                    .setInterpolator(OVERSHOOT_125)
+                    .start()
             }
             ballIconView?.let { iv ->
                 iv.animate().cancel()
@@ -6851,18 +6906,32 @@ class TouchpadService : AccessibilityService() {
                     .rotation(0f)
                     .translationX(0f)
                     .translationY(0f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(115L)
+                    .scaleX(0.72f)
+                    .scaleY(0.72f)
+                    .alpha(0.35f)
+                    .setDuration(95L)
+                    .setInterpolator(transitionInterpolator)
                     .withEndAction {
                         if (!radialMenuBoundToBall) {
                             setBallIconRes(R.drawable.ic_lu_touchpad)
+                            iv.animate().cancel()
+                            iv.animate()
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .alpha(1f)
+                                .setDuration(120L)
+                                .setInterpolator(OVERSHOOT_125)
+                                .start()
                         }
                     }
                     .start()
             }
             dot.animate().cancel()
-            dot.animate().alpha(ballRestingAlpha()).setDuration(130L).start()
+            dot.animate()
+                .alpha(ballRestingAlpha())
+                .setDuration(BALL_RADIAL_DISMISS_DURATION_MS)
+                .setInterpolator(transitionInterpolator)
+                .start()
         } else {
             ballHubContainer?.let { hub ->
                 hub.animate().cancel()
@@ -6870,6 +6939,7 @@ class TouchpadService : AccessibilityService() {
                 hub.translationY = 0f
             }
             ballBgView?.isPressed = false
+            ballIconView?.alpha = 1f
             dot.animate().cancel()
             dot.alpha = ballRestingAlpha()
             resetBallDeformation(animated = false)
@@ -6878,6 +6948,7 @@ class TouchpadService : AccessibilityService() {
 
     private fun removeRadialTitlePillWindow(immediate: Boolean = false) {
         val pill = radialMenuTitlePill ?: return
+        val pillGen = ++radialMenuTitlePillGeneration
         if (!radialMenuTitlePillAttached && !pill.isAttachedToWindow) return
         radialMenuTitlePillAttached = false
         pill.animate().cancel()
@@ -6886,9 +6957,12 @@ class TouchpadService : AccessibilityService() {
         } else {
             pill.animate()
                 .alpha(0f)
-                .setDuration(90L)
+                .scaleX(0.94f)
+                .scaleY(0.94f)
+                .setDuration(105L)
+                .setInterpolator(transitionInterpolator)
                 .withEndAction {
-                    if (!radialMenuTitlePillAttached) {
+                    if (!radialMenuTitlePillAttached && radialMenuTitlePillGeneration == pillGen) {
                         runCatching { wm.removeView(pill) }
                     }
                 }
@@ -6906,7 +6980,7 @@ class TouchpadService : AccessibilityService() {
         runCatching { wm.updateViewLayout(overlay, lp) }
     }
 
-    private fun dismissRadialQuickTools(immediate: Boolean = false) {
+    private fun dismissRadialQuickTools(immediate: Boolean = false, selectedIndex: Int = -1) {
         radialMenuDragSession = false
         radialMenuDragEnteredItem = false
         radialMenuHoveredIndex = -1
@@ -6926,13 +7000,21 @@ class TouchpadService : AccessibilityService() {
         val boundToBall = radialMenuBoundToBall
         val layout = radialMenuLayout
         val containers = radialMenuItemContainers
+        val btnViews = radialMenuButtonViews
         val hub = radialMenuHubView
+        val hubIcon = radialMenuHubIcon
 
         if (immediate || !ValueAnimator.areAnimatorsEnabled()) {
             radialMenuGeneration++
+            radialMenuDismissAnimator?.let { anim ->
+                radialMenuDismissAnimator = null
+                anim.cancel()
+            }
             overlay.animate().cancel()
             containers.forEach { it.animate().cancel() }
+            btnViews.forEach { it.animate().cancel() }
             hub?.animate()?.cancel()
+            hubIcon?.animate()?.cancel()
             removeRadialTitlePillWindow(immediate = true)
             clearRadialMenuRefs()
             if (boundToBall) {
@@ -6950,41 +7032,104 @@ class TouchpadService : AccessibilityService() {
         overlay.isClickable = false
         setRadialMenuOverlayTouchable(false)
         removeRadialTitlePillWindow(immediate = false)
+        overlay.animate().cancel()
+        overlay.alpha = 1f
 
         if (boundToBall) {
             restoreNativeBallFromRadial(animated = true)
-        } else {
-            hub?.animate()?.cancel()
-            hub?.animate()?.scaleX(0.65f)?.scaleY(0.65f)?.alpha(0f)?.setDuration(110L)?.start()
         }
 
-        val retractFactor = if (boundToBall) 0.56f else 1f
+        val count = if (layout != null) minOf(containers.size, layout.items.size) else 0
+        val startTx = FloatArray(count)
+        val startTy = FloatArray(count)
+        val targetTx = FloatArray(count)
+        val targetTy = FloatArray(count)
+        val startSx = FloatArray(count)
+        val startSy = FloatArray(count)
+        val startAlpha = FloatArray(count)
+        val retractFactor = if (boundToBall) 0.86f else 1.0f
         if (layout != null) {
-            containers.forEachIndexed { idx, container ->
-                val item = layout.items.getOrNull(idx) ?: return@forEachIndexed
+            for (i in 0 until count) {
+                val container = containers[i]
+                val item = layout.items[i]
                 container.animate().cancel()
-                container.animate()
-                    .translationX((layout.originX - item.centerX) * retractFactor)
-                    .translationY((layout.originY - item.centerY) * retractFactor)
-                    .scaleX(0.42f)
-                    .scaleY(0.42f)
-                    .alpha(0f)
-                    .setDuration(115L)
-                    .start()
+                btnViews.getOrNull(i)?.animate()?.cancel()
+                startTx[i] = container.translationX
+                startTy[i] = container.translationY
+                targetTx[i] = (layout.originX - item.centerX) * retractFactor
+                targetTy[i] = (layout.originY - item.centerY) * retractFactor
+                startSx[i] = container.scaleX
+                startSy[i] = container.scaleY
+                startAlpha[i] = container.alpha
             }
         }
 
-        overlay.animate().cancel()
-        overlay.animate()
-            .alpha(0f)
-            .setDuration(120L)
-            .withEndAction {
-                if (radialMenuOverlay === overlay && radialMenuGeneration == gen) {
-                    clearRadialMenuRefs()
-                    runCatching { wm.removeView(overlay) }
+        val standaloneHub = if (!boundToBall) hub else null
+        val standaloneHubIcon = if (!boundToBall) hubIcon else null
+        standaloneHub?.animate()?.cancel()
+        standaloneHubIcon?.animate()?.cancel()
+        val hubStartSx = standaloneHub?.scaleX ?: 1f
+        val hubStartSy = standaloneHub?.scaleY ?: 1f
+        val hubStartAlpha = standaloneHub?.alpha ?: 1f
+        val hubStartIconRot = standaloneHubIcon?.rotation ?: 45f
+
+        radialMenuDismissAnimator?.let { prev ->
+            radialMenuDismissAnimator = null
+            prev.cancel()
+        }
+        var cancelled = false
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = BALL_RADIAL_DISMISS_DURATION_MS
+            interpolator = LINEAR_INTERPOLATOR
+            addUpdateListener { va ->
+                val p = va.animatedFraction
+                for (i in 0 until count) {
+                    computeRadialDismissItemFrameInto(
+                        out = radialDismissFrameOut,
+                        globalProgress = p,
+                        index = i,
+                        itemCount = count,
+                        isSelected = i == selectedIndex,
+                    )
+                    val move = radialDismissFrameOut[0]
+                    val scale = radialDismissFrameOut[1]
+                    val alpha = radialDismissFrameOut[2]
+                    val c = containers[i]
+                    c.translationX = startTx[i] + (targetTx[i] - startTx[i]) * move
+                    c.translationY = startTy[i] + (targetTy[i] - startTy[i]) * move
+                    c.scaleX = startSx[i] * scale
+                    c.scaleY = startSy[i] * scale
+                    c.alpha = startAlpha[i] * alpha
+                }
+                if (standaloneHub != null) {
+                    computeRadialDismissHubFrameInto(radialDismissFrameOut, p)
+                    val hubMove = radialDismissFrameOut[0]
+                    val hubScale = radialDismissFrameOut[1]
+                    val hubAlpha = radialDismissFrameOut[2]
+                    standaloneHub.scaleX = hubStartSx * hubScale
+                    standaloneHub.scaleY = hubStartSy * hubScale
+                    standaloneHub.alpha = hubStartAlpha * hubAlpha
+                    standaloneHubIcon?.rotation = hubStartIconRot * (1f - hubMove)
                 }
             }
-            .start()
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (radialMenuDismissAnimator === animation) {
+                        radialMenuDismissAnimator = null
+                    }
+                    if (!cancelled && radialMenuOverlay === overlay && radialMenuGeneration == gen) {
+                        clearRadialMenuRefs()
+                        runCatching { wm.removeView(overlay) }
+                    }
+                }
+            })
+        }
+        radialMenuDismissAnimator = animator
+        animator.start()
     }
 
     private fun transitionRadialMenuToTapMode() {
@@ -7008,7 +7153,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun updateRadialTitlePill(hoveredIndex: Int, dragPrompt: Boolean) {
-        if (!dragPrompt) {
+        if (!shouldShowRadialTitlePill(dragPrompt, hoveredIndex, radialMenuActions.size)) {
             removeRadialTitlePillWindow(immediate = false)
             return
         }
@@ -7017,22 +7162,10 @@ class TouchpadService : AccessibilityService() {
         val bounds = radialMenuWindowBounds ?: return
         val icon = radialMenuTitleIcon ?: return
         val text = radialMenuTitleText ?: return
-        val action = radialMenuActions.getOrNull(hoveredIndex)
-        if (action != null) {
-            icon.setImageResource(action.iconRes)
-            icon.setColorFilter(radialMenuAccentColor)
-            text.text = getString(action.labelRes)
-        } else {
-            icon.setImageResource(
-                if (radialMenuActiveKind == RadialMenuKind.ROTATION_CONTROL) {
-                    R.drawable.ic_lu_smartphone
-                } else {
-                    R.drawable.ic_lu_layout_grid
-                },
-            )
-            icon.setColorFilter(radialMenuAccentColor)
-            text.text = getString(R.string.radial_drag_hint)
-        }
+        val action = radialMenuActions.getOrNull(hoveredIndex) ?: return
+        icon.setImageResource(action.iconRes)
+        icon.setColorFilter(radialMenuTitlePillIconTint)
+        text.text = getString(action.labelRes)
         val unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         pill.measure(unspec, unspec)
         val pillW = pill.measuredWidth.coerceAtLeast(dp(64))
@@ -7050,17 +7183,34 @@ class TouchpadService : AccessibilityService() {
         pillLp.x = pos.x
         pillLp.y = pos.y
         if (!radialMenuTitlePillAttached) {
+            radialMenuTitlePillGeneration++
             pill.animate().cancel()
             if (pill.isAttachedToWindow) {
                 radialMenuTitlePillAttached = true
                 runCatching { wm.updateViewLayout(pill, pillLp) }
                 if (ValueAnimator.areAnimatorsEnabled()) {
-                    pill.animate().alpha(1f).setDuration(100L).start()
+                    pill.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(105L)
+                        .setInterpolator(transitionInterpolator)
+                        .start()
                 } else {
                     pill.alpha = 1f
+                    pill.scaleX = 1f
+                    pill.scaleY = 1f
                 }
             } else {
-                pill.alpha = if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    pill.alpha = 0f
+                    pill.scaleX = 0.94f
+                    pill.scaleY = 0.94f
+                } else {
+                    pill.alpha = 1f
+                    pill.scaleX = 1f
+                    pill.scaleY = 1f
+                }
                 val attached = runCatching {
                     wm.addView(pill, pillLp)
                     true
@@ -7068,7 +7218,13 @@ class TouchpadService : AccessibilityService() {
                 if (attached) {
                     radialMenuTitlePillAttached = true
                     if (ValueAnimator.areAnimatorsEnabled()) {
-                        pill.animate().alpha(1f).setDuration(120L).start()
+                        pill.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(110L)
+                            .setInterpolator(transitionInterpolator)
+                            .start()
                     }
                 }
             }
@@ -7086,7 +7242,7 @@ class TouchpadService : AccessibilityService() {
         }
         val normalTint = radialMenuNormalIconTints.getOrNull(index) ?: radialMenuNormalIconTint
         icon.setColorFilter(if (hovered) radialMenuHoverIconTint else normalTint)
-        btn.elevation = dp(if (hovered) 10 else 6).toFloat()
+        btn.elevation = (if (hovered) radialMenuButtonHoverElevationPx else radialMenuButtonNormalElevationPx) * radialMenuElevationScale
         val targetScale = if (hovered) 1.22f else 1.0f
         btn.animate().cancel()
         if (ValueAnimator.areAnimatorsEnabled()) {
@@ -7151,7 +7307,12 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
-    private fun executeRadialMenuAction(action: PadAction, sourceView: View?, fromDragRelease: Boolean) {
+    private fun executeRadialMenuAction(
+        action: PadAction,
+        sourceView: View?,
+        fromDragRelease: Boolean,
+        actionIndex: Int = -1,
+    ) {
         if (action == PadAction.ROTATION_CONTROL) {
             if (fromDragRelease) hapticLatch(sourceView ?: miniBallView) else haptic(sourceView)
             showRadialQuickTools(dragSession = false, kind = RadialMenuKind.ROTATION_CONTROL)
@@ -7202,8 +7363,96 @@ class TouchpadService : AccessibilityService() {
             return
         }
         if (fromDragRelease) hapticLatch(sourceView ?: miniBallView) else haptic(sourceView)
-        dismissRadialQuickTools(immediate = action == PadAction.MINIMIZE)
+        dismissRadialQuickTools(
+            immediate = action == PadAction.MINIMIZE,
+            selectedIndex = actionIndex,
+        )
         performAction(action, withHaptic = false)
+    }
+
+    /** 实时原地更新已展开环形快捷工具栏的颜色、不透明度与阴影（零闪烁、不重建窗口）。 */
+    fun updateRadialMenuAppearance() {
+        if (!this::prefs.isInitialized) return
+        refreshBallRadialHotPrefs()
+        if (radialMenuOverlay == null || radialMenuDismissing) return
+
+        val dark = isDarkTheme()
+        val theme = resolveCachedServiceTheme(dark)
+        val palette = resolveRadialMenuMaterialPalette(
+            context = this,
+            customColor = cachedBallRadialColor,
+            opacityPercent = cachedBallRadialOpacityPercent,
+            isDark = dark,
+            theme = theme,
+        )
+        val strokePx = maxOf(1, dp(1))
+        val activeStrokePx = maxOf(strokePx, dp(2))
+        val rippleCsl = rippleColorStateList(palette.rippleColor)
+
+        radialMenuNormalIconTint = palette.buttonNormalIconTint
+        radialMenuHoverIconTint = palette.buttonHoverIconTint
+        radialMenuHubBorderNormal = palette.hubBorderNormal
+        radialMenuHubBorderActive = palette.hubBorderActive
+        radialMenuAccentColor = palette.accentColor
+        radialMenuTitlePillIconTint = palette.titlePillIconTint
+        radialMenuElevationScale = palette.elevationScale
+
+        val updatedNormalTints = ArrayList<Int>(radialMenuActions.size)
+        for (i in radialMenuActions.indices) {
+            val action = radialMenuActions[i]
+            val isActiveRotation = rotationLockModeForAction(action)?.let { it == activeRotationLockMode } == true
+            val normalTint = if (isActiveRotation) palette.buttonActiveIconTint else palette.buttonNormalIconTint
+            updatedNormalTints += normalTint
+
+            radialMenuButtonNormalOvals.getOrNull(i)?.apply {
+                setColor(if (isActiveRotation) palette.buttonActiveFill else palette.buttonNormalFill)
+                setStroke(
+                    if (isActiveRotation) activeStrokePx else strokePx,
+                    if (isActiveRotation) palette.buttonActiveBorder else palette.buttonNormalBorder,
+                )
+            }
+            radialMenuButtonRipples.getOrNull(i)?.setColor(rippleCsl)
+            radialMenuButtonHoverOvals.getOrNull(i)?.apply {
+                setColor(palette.buttonHoverFill)
+                setStroke(activeStrokePx, palette.buttonHoverBorder)
+            }
+            val isHovered = i == radialMenuHoveredIndex
+            radialMenuIconViews.getOrNull(i)?.setColorFilter(
+                if (isHovered) palette.buttonHoverIconTint else normalTint,
+            )
+            radialMenuButtonViews.getOrNull(i)?.elevation =
+                (if (isHovered) radialMenuButtonHoverElevationPx else radialMenuButtonNormalElevationPx) * palette.elevationScale
+
+            radialMenuLabelViews.getOrNull(i)?.setTextColor(
+                if (isActiveRotation) palette.labelActiveTextColor else palette.labelTextColor,
+            )
+            radialMenuLabelBgs.getOrNull(i)?.apply {
+                setColor(palette.labelFill)
+                setStroke(1, if (isActiveRotation) palette.labelActiveBorder else palette.labelBorder)
+            }
+        }
+        radialMenuNormalIconTints = updatedNormalTints
+
+        radialMenuHubBg?.apply {
+            setColor(palette.hubFill)
+            setStroke(
+                if (radialMenuDragSession) activeStrokePx else strokePx,
+                if (radialMenuDragSession) palette.hubBorderActive else palette.hubBorderNormal,
+            )
+        }
+        radialMenuHubRipple?.setColor(rippleCsl)
+        radialMenuHubIcon?.setColorFilter(palette.hubIconTint)
+        if (!radialMenuBoundToBall) {
+            radialMenuHubView?.elevation = radialMenuHubBaseElevationPx * palette.elevationScale
+        }
+
+        radialMenuTitlePillBg?.apply {
+            setColor(palette.titlePillFill)
+            setStroke(strokePx, palette.titlePillBorder)
+        }
+        radialMenuTitleIcon?.setColorFilter(palette.titlePillIconTint)
+        radialMenuTitleText?.setTextColor(palette.titlePillTextColor)
+        radialMenuTitlePill?.elevation = radialMenuTitlePillBaseElevationPx * palette.elevationScale
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -7266,22 +7515,33 @@ class TouchpadService : AccessibilityService() {
 
         val dark = isDarkTheme()
         val theme = resolveCachedServiceTheme(dark)
+        val palette = resolveRadialMenuMaterialPalette(
+            context = this,
+            customColor = cachedBallRadialColor,
+            opacityPercent = cachedBallRadialOpacityPercent,
+            isDark = dark,
+            theme = theme,
+        )
         val strokePx = maxOf(1, dp(1))
+        val activeStrokePx = maxOf(strokePx, dp(2))
         val sansMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val rippleCsl = rippleColorStateList(theme.rippleColor)
+        val rippleCsl = rippleColorStateList(palette.rippleColor)
+        val btnNormalElevPx = dp(6).toFloat()
+        val btnHoverElevPx = dp(10).toFloat()
+        val hubBaseElevPx = dp(4).toFloat()
+        val titlePillBaseElevPx = dp(8).toFloat()
 
-        val surfaceTranslucent = (theme.surfaceColor and 0x00FFFFFF) or 0xF2000000.toInt()
-        val hubSurface = (theme.surfaceColor and 0x00FFFFFF) or 0xCC000000.toInt()
-        val hubAccentStroke = (theme.accentColor and 0x00FFFFFF) or 0xB8000000.toInt()
-        val hoverRingStroke = (theme.onAccentColor and 0x00FFFFFF) or 0x66000000.toInt()
-        val labelPillFill = if (dark) 0xCC1C1B1A.toInt() else 0xE0FAF9F5.toInt()
-        val titlePillFill = (theme.surfaceColor and 0x00FFFFFF) or 0xF4000000.toInt()
-
-        radialMenuNormalIconTint = theme.textColor
-        radialMenuHoverIconTint = theme.onAccentColor
-        radialMenuHubBorderNormal = theme.borderColor
-        radialMenuHubBorderActive = hubAccentStroke
-        radialMenuAccentColor = theme.accentColor
+        radialMenuNormalIconTint = palette.buttonNormalIconTint
+        radialMenuHoverIconTint = palette.buttonHoverIconTint
+        radialMenuHubBorderNormal = palette.hubBorderNormal
+        radialMenuHubBorderActive = palette.hubBorderActive
+        radialMenuAccentColor = palette.accentColor
+        radialMenuTitlePillIconTint = palette.titlePillIconTint
+        radialMenuElevationScale = palette.elevationScale
+        radialMenuButtonNormalElevationPx = btnNormalElevPx
+        radialMenuButtonHoverElevationPx = btnHoverElevPx
+        radialMenuHubBaseElevationPx = hubBaseElevPx
+        radialMenuTitlePillBaseElevationPx = titlePillBaseElevPx
 
         val hubSizePx = if (boundBallDot != null) ballFrameSize else dp(52)
         val showLabels = cachedBallRadialShowLabels
@@ -7329,6 +7589,8 @@ class TouchpadService : AccessibilityService() {
 
         // 中心交互热区：悬浮球可见时完全透明镂空（直接透出原地变身 × 的真实悬浮球，零重复遮盖）；触控板展开时回退为独立半透明中心环
         var standaloneHubBg: GradientDrawable? = null
+        var standaloneHubRipple: RippleDrawable? = null
+        var standaloneHubIcon: ImageView? = null
         var hubDownX = 0f
         var hubDownY = 0f
         var hubDragged = false
@@ -7339,26 +7601,29 @@ class TouchpadService : AccessibilityService() {
             if (boundBallDot == null) {
                 val hubBg = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(hubSurface)
+                    setColor(palette.hubFill)
                     setStroke(
-                        if (dragSession) maxOf(strokePx, dp(2)) else strokePx,
-                        if (dragSession) hubAccentStroke else theme.borderColor,
+                        if (dragSession) activeStrokePx else strokePx,
+                        if (dragSession) palette.hubBorderActive else palette.hubBorderNormal,
                     )
                 }
                 val hubMask = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.WHITE)
                 }
+                val hubRipple = RippleDrawable(rippleCsl, hubBg, hubMask)
                 val hubIcon = ImageView(this@TouchpadService).apply {
                     setImageResource(R.drawable.ic_lu_plus)
                     rotation = 45f
-                    setColorFilter(theme.secondaryTextColor)
+                    setColorFilter(palette.hubIconTint)
                     scaleType = ImageView.ScaleType.FIT_CENTER
                 }
-                background = RippleDrawable(rippleCsl, hubBg, hubMask)
-                elevation = dp(4).toFloat()
+                background = hubRipple
+                elevation = hubBaseElevPx * palette.elevationScale
                 addView(hubIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
                 standaloneHubBg = hubBg
+                standaloneHubRipple = hubRipple
+                standaloneHubIcon = hubIcon
             } else {
                 background = null
                 elevation = 0f
@@ -7407,9 +7672,8 @@ class TouchpadService : AccessibilityService() {
                             if (boundBallDot != null) {
                                 setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
                             } else {
-                                standaloneHubBg?.setStroke(maxOf(strokePx, dp(2)), hubAccentStroke)
+                                standaloneHubBg?.setStroke(activeStrokePx, radialMenuHubBorderActive)
                             }
-                            updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
                         }
                         if (hubDragged) {
                             updateRadialDragHover(e.rawX, e.rawY)
@@ -7442,6 +7706,7 @@ class TouchpadService : AccessibilityService() {
                                     action = radialMenuActions[idx],
                                     sourceView = radialMenuButtonViews.getOrNull(idx),
                                     fromDragRelease = true,
+                                    actionIndex = idx,
                                 )
                             } else {
                                 ballHapticCancel()
@@ -7473,7 +7738,7 @@ class TouchpadService : AccessibilityService() {
                             if (boundBallDot != null) {
                                 setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
                             } else {
-                                standaloneHubBg?.setStroke(strokePx, theme.borderColor)
+                                standaloneHubBg?.setStroke(strokePx, radialMenuHubBorderNormal)
                             }
                             removeRadialTitlePillWindow(immediate = false)
                         }
@@ -7499,24 +7764,28 @@ class TouchpadService : AccessibilityService() {
         )
 
         // Radial Action Items
-        val accentSoftTranslucent = (theme.accentSoftColor and 0x00FFFFFF) or 0xF2000000.toInt()
         val containers = ArrayList<View>(actions.size)
         val btnViews = ArrayList<FrameLayout>(actions.size)
         val iconViews = ArrayList<ImageView>(actions.size)
         val normalIconTints = ArrayList<Int>(actions.size)
         val normalBgs = ArrayList<Drawable>(actions.size)
+        val normalOvals = ArrayList<GradientDrawable>(actions.size)
+        val buttonRipples = ArrayList<RippleDrawable>(actions.size)
         val hoverBgs = ArrayList<Drawable>(actions.size)
+        val hoverOvals = ArrayList<GradientDrawable>(actions.size)
+        val labelViews = ArrayList<TextView?>(actions.size)
+        val labelBgs = ArrayList<GradientDrawable?>(actions.size)
 
         actions.forEachIndexed { i, action ->
             val item = layout.items[i]
             val isActiveRotation = rotationLockModeForAction(action)?.let { it == activeRotationLockMode } == true
-            val normalTint = if (isActiveRotation) theme.accentColor else theme.textColor
+            val normalTint = if (isActiveRotation) palette.buttonActiveIconTint else palette.buttonNormalIconTint
             val normalOval = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (isActiveRotation) accentSoftTranslucent else surfaceTranslucent)
+                setColor(if (isActiveRotation) palette.buttonActiveFill else palette.buttonNormalFill)
                 setStroke(
-                    if (isActiveRotation) maxOf(strokePx, dp(2)) else strokePx,
-                    if (isActiveRotation) theme.accentColor else theme.borderColor,
+                    if (isActiveRotation) activeStrokePx else strokePx,
+                    if (isActiveRotation) palette.buttonActiveBorder else palette.buttonNormalBorder,
                 )
             }
             val maskOval = GradientDrawable().apply {
@@ -7526,8 +7795,8 @@ class TouchpadService : AccessibilityService() {
             val normalRipple = RippleDrawable(rippleCsl, normalOval, maskOval)
             val hoverOval = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(theme.accentColor)
-                setStroke(maxOf(strokePx, dp(2)), hoverRingStroke)
+                setColor(palette.buttonHoverFill)
+                setStroke(activeStrokePx, palette.buttonHoverBorder)
             }
 
             val iv = ImageView(this).apply {
@@ -7537,12 +7806,17 @@ class TouchpadService : AccessibilityService() {
             }
             val btn = FrameLayout(this).apply {
                 background = normalRipple
-                elevation = dp(6).toFloat()
+                elevation = btnNormalElevPx * palette.elevationScale
                 isClickable = true
                 contentDescription = getString(action.labelRes)
                 addView(iv, FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER))
                 setOnClickListener { view ->
-                    executeRadialMenuAction(action = action, sourceView = view, fromDragRelease = false)
+                    executeRadialMenuAction(
+                        action = action,
+                        sourceView = view,
+                        fromDragRelease = false,
+                        actionIndex = i,
+                    )
                 }
             }
 
@@ -7554,23 +7828,26 @@ class TouchpadService : AccessibilityService() {
                 clipToPadding = false
             }
 
+            var labelBg: GradientDrawable? = null
             val labelView = if (showLabels) {
+                val bg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(8).toFloat()
+                    setColor(palette.labelFill)
+                    setStroke(1, if (isActiveRotation) palette.labelActiveBorder else palette.labelBorder)
+                }
+                labelBg = bg
                 TextView(this).apply {
                     text = getString(radialItemLabelRes(action))
                     textSize = 10.5f
                     typeface = sansMedium
-                    setTextColor(if (isActiveRotation) theme.accentColor else theme.textColor)
+                    setTextColor(if (isActiveRotation) palette.labelActiveTextColor else palette.labelTextColor)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     maxWidth = dp(72)
                     gravity = Gravity.CENTER
                     setPadding(dp(6), dp(2), dp(6), dp(2))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(8).toFloat()
-                        setColor(labelPillFill)
-                        setStroke(1, if (isActiveRotation) theme.accentColor else theme.borderColor)
-                    }
+                    background = bg
                 }
             } else {
                 null
@@ -7613,34 +7890,40 @@ class TouchpadService : AccessibilityService() {
             iconViews += iv
             normalIconTints += normalTint
             normalBgs += normalRipple
+            normalOvals += normalOval
+            buttonRipples += normalRipple
             hoverBgs += hoverOval
+            hoverOvals += hoverOval
+            labelViews += labelView
+            labelBgs += labelBg
         }
 
-        // 划选状态提示胶囊（独立不可触控小浮窗，仅在按住划选时紧贴环侧显示，绝不扩大拦截区域）
+        // 划选动作名称浮窗（独立不可触控小浮窗，仅在手指悬停/滑向具体按钮时显示，绝不扩大拦截区域）
         val titleIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_lu_layout_grid)
-            setColorFilter(theme.accentColor)
+            setColorFilter(palette.titlePillIconTint)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         val titleText = TextView(this).apply {
-            text = getString(R.string.radial_drag_hint)
+            text = ""
             textSize = 13.5f
             typeface = sansMedium
-            setTextColor(theme.textColor)
+            setTextColor(palette.titlePillTextColor)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+        }
+        val titlePillBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(20).toFloat()
+            setColor(palette.titlePillFill)
+            setStroke(strokePx, palette.titlePillBorder)
         }
         val titlePill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            elevation = dp(8).toFloat()
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(20).toFloat()
-                setColor(titlePillFill)
-                setStroke(maxOf(strokePx, dp(1)), theme.accentColor)
-            }
+            elevation = titlePillBaseElevPx * palette.elevationScale
+            background = titlePillBg
             addView(titleIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
             addView(titleText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -7697,12 +7980,21 @@ class TouchpadService : AccessibilityService() {
         radialMenuIconViews = iconViews
         radialMenuNormalIconTints = normalIconTints
         radialMenuButtonNormalBgs = normalBgs
+        radialMenuButtonNormalOvals = normalOvals
+        radialMenuButtonRipples = buttonRipples
         radialMenuButtonHoverBgs = hoverBgs
+        radialMenuButtonHoverOvals = hoverOvals
+        radialMenuLabelViews = labelViews
+        radialMenuLabelBgs = labelBgs
         radialMenuHubView = hubView
         radialMenuHubBg = standaloneHubBg
+        radialMenuHubRipple = standaloneHubRipple
+        radialMenuHubIcon = standaloneHubIcon
         radialMenuTitlePill = titlePill
+        radialMenuTitlePillBg = titlePillBg
         radialMenuTitlePillParams = titlePillLp
         radialMenuTitlePillAttached = false
+        radialMenuTitlePillGeneration++
         radialMenuTitleIcon = titleIcon
         radialMenuTitleText = titleText
         radialMenuDragSession = dragSession
@@ -7725,10 +8017,6 @@ class TouchpadService : AccessibilityService() {
             ballLongPressTriggered = false
             ballHeavyPressArmed = false
             ballHeavyPressCancelled = false
-        }
-
-        if (dragSession) {
-            updateRadialTitlePill(hoveredIndex = -1, dragPrompt = true)
         }
 
         if (boundBallDot != null) {
@@ -7755,10 +8043,12 @@ class TouchpadService : AccessibilityService() {
                     iv.rotation = 0f
                     iv.translationX = 0f
                     iv.translationY = 0f
+                    iv.alpha = 1f
                     iv.animate()
                         .rotation(45f)
                         .scaleX(1f)
                         .scaleY(1f)
+                        .alpha(1f)
                         .setDuration(165L)
                         .setInterpolator(OVERSHOOT_130)
                         .start()
@@ -7773,10 +8063,10 @@ class TouchpadService : AccessibilityService() {
                 ballIconView?.translationY = 0f
                 ballIconView?.scaleX = 1f
                 ballIconView?.scaleY = 1f
+                ballIconView?.alpha = 1f
             }
         } else if (ValueAnimator.areAnimatorsEnabled()) {
-            host.alpha = 0f
-            host.animate().alpha(1f).setDuration(120L).start()
+            host.alpha = 1f
             hubView.alpha = 0f
             hubView.scaleX = 0.6f
             hubView.scaleY = 0.6f

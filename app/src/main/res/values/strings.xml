@@ -247,6 +247,8 @@
     <string name="ball_radial_mode_drag_only_desc">Pure pie control on Heavy/Long Press: slide straight to an icon and release to trigger, or return to center to cancel. Tap/swipe triggers still open in tap mode.</string>
     <string name="set_ball_radial_radius">Expansion Radius</string>
     <string name="ball_radial_radius_hint">Distance from the floating ball center to the radial action ring; automatically adapts near screen edges and corners.</string>
+    <string name="set_ball_radial_color">Radial Menu Color</string>
+    <string name="set_ball_radial_opacity">Radial Menu Opacity</string>
     <string name="switch_ball_radial_show_labels">Show Action Labels</string>
     <string name="switch_ball_radial_show_labels_hint">Display a compact text label beneath each circular icon for quick recognition.</string>
     <string name="switch_ball_radial_keep_open">Keep Open for Repeatable Actions</string>
@@ -254,7 +256,6 @@
     <string name="set_ball_radial_slot_count">Radial Slot Count</string>
     <string name="ball_radial_slot_count_fmt">%d</string>
     <string name="ball_radial_slot_label">Slot %d</string>
-    <string name="radial_drag_hint">Drag to select · Center to cancel</string>
     <string name="radial_hub_close_desc">Close Radial Quick Tools</string>
     <string name="btn_reset_ball_gestures">Reset Ball Gestures to Defaults</string>
     <string name="set_cursor_opacity">Cursor Opacity</string>

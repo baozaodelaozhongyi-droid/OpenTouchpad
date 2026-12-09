@@ -5686,6 +5686,219 @@ class TouchpadMathTest {
         // Monotonic clock wrap / backward timestamp safety: never stalls
         assertTrue(shouldStepPacedFrame(900_000_000L, t0, conserveNs))
     }
+
+    @Test
+    fun shouldShowRadialTitlePillOnlyWhenHoveringValidActionInDragMode() {
+        // Never show in tap mode (dragPrompt == false)
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = false, hoveredIndex = -1, actionCount = 6))
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = false, hoveredIndex = 0, actionCount = 6))
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = false, hoveredIndex = 5, actionCount = 6))
+
+        // Never show at center cancel / deadzone (-1) or out-of-range indices
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = true, hoveredIndex = -1, actionCount = 6))
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = true, hoveredIndex = -2, actionCount = 6))
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = true, hoveredIndex = 6, actionCount = 6))
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = true, hoveredIndex = 0, actionCount = 0))
+        assertFalse(shouldShowRadialTitlePill(dragPrompt = true, hoveredIndex = 0, actionCount = -3))
+
+        // Show strictly for valid hovered indices during drag mode
+        for (i in 0 until 6) {
+            assertTrue(
+                "Expected title pill visible for valid index $i",
+                shouldShowRadialTitlePill(dragPrompt = true, hoveredIndex = i, actionCount = 6),
+            )
+        }
+    }
+
+    @Test
+    fun computeRadialDismissItemFramePreservesContinuityReverseStaggerAndConfirmationPulse() {
+        assertEquals(210L, BALL_RADIAL_DISMISS_DURATION_MS)
+        val count = 6
+
+        // Unselected items: endpoints, reverse stagger, midpoint visibility, monotonicity
+        for (idx in 0 until count) {
+            val start = computeRadialDismissItemFrame(0f, idx, count, isSelected = false)
+            assertEquals(0f, start.moveFraction, 1e-5f)
+            assertEquals(1f, start.scaleFactor, 1e-5f)
+            assertEquals(1f, start.alpha, 1e-5f)
+
+            val end = computeRadialDismissItemFrame(1f, idx, count, isSelected = false)
+            assertEquals(1f, end.moveFraction, 1e-5f)
+            assertEquals(0.34f, end.scaleFactor, 1e-4f)
+            assertEquals(0f, end.alpha, 1e-5f)
+
+            val mid = computeRadialDismissItemFrame(0.5f, idx, count, isSelected = false)
+            assertTrue("Item $idx should be visibly retracting at p=0.5", mid.moveFraction > 0.05f)
+            assertTrue("Item $idx should hold alpha >= 0.45 at p=0.5 (got ${mid.alpha})", mid.alpha >= 0.45f)
+
+            var prev = start
+            for (step in 1..40) {
+                val p = step / 40f
+                val cur = computeRadialDismissItemFrame(p, idx, count, isSelected = false)
+                assertTrue(cur.moveFraction >= prev.moveFraction - 1e-5f)
+                assertTrue(cur.scaleFactor <= prev.scaleFactor + 1e-5f)
+                assertTrue(cur.alpha <= prev.alpha + 1e-5f)
+                assertTrue(cur.moveFraction in 0f..1f)
+                assertTrue(cur.alpha in 0f..1f)
+                prev = cur
+            }
+        }
+
+        // Reverse stagger: last item starts retracting before first item
+        val firstAtQuarter = computeRadialDismissItemFrame(0.25f, 0, count, isSelected = false)
+        val lastAtQuarter = computeRadialDismissItemFrame(0.25f, count - 1, count, isSelected = false)
+        assertTrue(
+            "Last item should advance ahead of first item in reverse stagger",
+            lastAtQuarter.moveFraction > firstAtQuarter.moveFraction,
+        )
+        val firstAtHalf = computeRadialDismissItemFrame(0.5f, 0, count, isSelected = false)
+        val lastAtHalf = computeRadialDismissItemFrame(0.5f, count - 1, count, isSelected = false)
+        assertTrue(lastAtHalf.moveFraction > firstAtHalf.moveFraction)
+
+        // Selected item: immediate confirmation pulse (~1.10x in first 28%) then gentle shrink & fade
+        val selStart = computeRadialDismissItemFrame(0f, 2, count, isSelected = true)
+        assertEquals(0f, selStart.moveFraction, 1e-5f)
+        assertEquals(1f, selStart.scaleFactor, 1e-5f)
+        assertEquals(1f, selStart.alpha, 1e-5f)
+
+        val selPeak = computeRadialDismissItemFrame(0.28f, 2, count, isSelected = true)
+        assertEquals(0f, selPeak.moveFraction, 1e-5f)
+        assertEquals(1.10f, selPeak.scaleFactor, 1e-4f)
+        assertEquals(1f, selPeak.alpha, 1e-5f)
+
+        // Continuity right across 0.28f junction
+        val selJustAfter = computeRadialDismissItemFrame(0.281f, 2, count, isSelected = true)
+        assertEquals(selPeak.scaleFactor, selJustAfter.scaleFactor, 0.01f)
+        assertEquals(selPeak.alpha, selJustAfter.alpha, 0.01f)
+        assertEquals(selPeak.moveFraction, selJustAfter.moveFraction, 0.01f)
+
+        val selEnd = computeRadialDismissItemFrame(1f, 2, count, isSelected = true)
+        assertEquals(0.32f, selEnd.moveFraction, 1e-4f)
+        assertEquals(0.52f, selEnd.scaleFactor, 1e-4f)
+        assertEquals(0f, selEnd.alpha, 1e-5f)
+
+        // Clamping & NaN safety + zero-alloc *Into parity
+        val clampedNeg = computeRadialDismissItemFrame(-0.5f, 0, count, isSelected = false)
+        assertEquals(0f, clampedNeg.moveFraction, 1e-5f)
+        assertEquals(1f, clampedNeg.alpha, 1e-5f)
+        val clampedNan = computeRadialDismissItemFrame(Float.NaN, 0, count, isSelected = false)
+        assertEquals(1f, clampedNan.moveFraction, 1e-5f)
+        assertEquals(0f, clampedNan.alpha, 1e-5f)
+
+        val buf = FloatArray(3)
+        computeRadialDismissItemFrameInto(buf, 0.6f, 3, count, isSelected = false)
+        val boxed = computeRadialDismissItemFrame(0.6f, 3, count, isSelected = false)
+        assertEquals(boxed.moveFraction, buf[0], 1e-6f)
+        assertEquals(boxed.scaleFactor, buf[1], 1e-6f)
+        assertEquals(boxed.alpha, buf[2], 1e-6f)
+    }
+
+    @Test
+    fun computeRadialDismissHubFrameHoldsWhileSatellitesTuckThenDissolvesSmoothly() {
+        val h0 = computeRadialDismissHubFrame(0f)
+        val hHold = computeRadialDismissHubFrame(0.35f)
+        assertEquals(0f, h0.moveFraction, 1e-5f)
+        assertEquals(1f, h0.scaleFactor, 1e-5f)
+        assertEquals(1f, h0.alpha, 1e-5f)
+        assertEquals(h0, hHold)
+
+        val hMid = computeRadialDismissHubFrame(0.675f)
+        assertTrue(hMid.moveFraction in 0.45f..0.55f)
+        assertTrue(hMid.scaleFactor in 0.70f..0.85f)
+        assertTrue(hMid.alpha in 0.45f..0.55f)
+
+        val hEnd = computeRadialDismissHubFrame(1f)
+        assertEquals(1f, hEnd.moveFraction, 1e-5f)
+        assertEquals(0.55f, hEnd.scaleFactor, 1e-4f)
+        assertEquals(0f, hEnd.alpha, 1e-5f)
+
+        val buf = FloatArray(3)
+        computeRadialDismissHubFrameInto(buf, 0.72f)
+        val boxed = computeRadialDismissHubFrame(0.72f)
+        assertEquals(boxed.moveFraction, buf[0], 1e-6f)
+        assertEquals(boxed.scaleFactor, buf[1], 1e-6f)
+        assertEquals(boxed.alpha, buf[2], 1e-6f)
+    }
+
+    @Test
+    fun resolveRadialMenuPalettePreservesThemeDerivesSmartContrastAndScalesOpacity() {
+        val darkTheme = resolveWarmSettingsTheme(isDark = true, customAccentColor = 0)
+        val lightTheme = resolveWarmSettingsTheme(isDark = false, customAccentColor = 0)
+
+        // 1. Default theme preservation at 95% opacity
+        val defDark = resolveRadialMenuPalette(0, BALL_RADIAL_OPACITY_DEFAULT_PERCENT, isDark = true, theme = darkTheme)
+        assertEquals(darkTheme.surfaceColor and 0x00FFFFFF, defDark.buttonNormalFill and 0x00FFFFFF)
+        assertEquals(242, (defDark.buttonNormalFill ushr 24) and 0xFF)
+        assertEquals(darkTheme.textColor and 0x00FFFFFF, defDark.buttonNormalIconTint and 0x00FFFFFF)
+        assertEquals(darkTheme.accentColor and 0x00FFFFFF, defDark.buttonHoverFill and 0x00FFFFFF)
+        assertEquals(255, (defDark.buttonHoverFill ushr 24) and 0xFF)
+        assertEquals(darkTheme.onAccentColor and 0x00FFFFFF, defDark.buttonHoverIconTint and 0x00FFFFFF)
+        assertEquals(darkTheme.accentSoftColor and 0x00FFFFFF, defDark.buttonActiveFill and 0x00FFFFFF)
+        assertEquals(darkTheme.accentColor, defDark.accentColor)
+        assertEquals(darkTheme.rippleColor, defDark.rippleColor)
+        assertTrue(defDark.elevationScale > 0.85f)
+
+        val defLight = resolveRadialMenuPalette(0, BALL_RADIAL_OPACITY_DEFAULT_PERCENT, isDark = false, theme = lightTheme)
+        assertEquals(lightTheme.surfaceColor and 0x00FFFFFF, defLight.buttonNormalFill and 0x00FFFFFF)
+        assertEquals(lightTheme.textColor and 0x00FFFFFF, defLight.buttonNormalIconTint and 0x00FFFFFF)
+        assertEquals(lightTheme.accentColor and 0x00FFFFFF, defLight.buttonHoverFill and 0x00FFFFFF)
+
+        // 2. Custom dark & light solid colors auto-pick high-contrast foregrounds
+        val customDark = resolveRadialMenuPalette(0xFF1E293B.toInt(), 95, isDark = false, theme = lightTheme)
+        assertEquals(0x00FAF9F5, customDark.buttonNormalIconTint and 0x00FFFFFF)
+        assertTrue(colorVisualDistance(customDark.buttonNormalFill, customDark.buttonHoverFill) >= 0.24f)
+
+        val customLight = resolveRadialMenuPalette(0xFFFAF9F5.toInt(), 95, isDark = true, theme = darkTheme)
+        assertEquals(0x00141413, customLight.buttonNormalIconTint and 0x00FFFFFF)
+        assertTrue(colorVisualDistance(customLight.buttonNormalFill, customLight.buttonHoverFill) >= 0.24f)
+
+        // Alpha stripped from custom color input is forced opaque before opacity scaling
+        val customNoAlpha = resolveRadialMenuPalette(0x001E293B, 100, isDark = true, theme = darkTheme)
+        assertEquals(255, (customNoAlpha.buttonNormalFill ushr 24) and 0xFF)
+
+        // 3. Same-as-accent custom color triggers smart hover differentiation (both dark and light bases)
+        val sameAsDarkAccent = resolveRadialMenuPalette(darkTheme.accentColor, 95, isDark = true, theme = darkTheme)
+        assertTrue(
+            "Hover fill must stand out when custom base matches theme accent",
+            colorVisualDistance(sameAsDarkAccent.buttonNormalFill, sameAsDarkAccent.buttonHoverFill) >= 0.24f,
+        )
+        // Hover icon contrasts with derived hover fill
+        val derivedHoverLum = colorLuminance(sameAsDarkAccent.buttonHoverFill)
+        val expectedHoverIconRgb = if (derivedHoverLum > 0.55f) 0x00141413 else 0x00FAF9F5
+        assertEquals(expectedHoverIconRgb, sameAsDarkAccent.buttonHoverIconTint and 0x00FFFFFF)
+
+        val lightAccentTheme = resolveWarmSettingsTheme(isDark = false, customAccentColor = 0xFFFAF9F5.toInt())
+        val sameAsLightAccent = resolveRadialMenuPalette(0xFFFAF9F5.toInt(), 95, isDark = false, theme = lightAccentTheme)
+        assertTrue(
+            "Light custom base matching light accent must derive dark hover fill",
+            colorVisualDistance(sameAsLightAccent.buttonNormalFill, sameAsLightAccent.buttonHoverFill) >= 0.24f,
+        )
+        assertTrue(colorLuminance(sameAsLightAccent.buttonHoverFill) < 0.35f)
+        assertEquals(0x00FAF9F5, sameAsLightAccent.buttonHoverIconTint and 0x00FFFFFF)
+
+        // 4. Opacity clamping, readable icon alpha, and elevation scale zeroing at <= 55%
+        val clampedLow = resolveRadialMenuPalette(0, 5, isDark = true, theme = darkTheme)
+        val exactMin = resolveRadialMenuPalette(0, BALL_RADIAL_OPACITY_MIN_PERCENT, isDark = true, theme = darkTheme)
+        assertEquals(exactMin, clampedLow)
+        assertEquals(51, (exactMin.buttonNormalFill ushr 24) and 0xFF)
+        assertTrue("Icons remain legible at 20% opacity", ((exactMin.buttonNormalIconTint ushr 24) and 0xFF) >= 160)
+        assertTrue("Hover fill stays punchier than normal fill at low opacity",
+            ((exactMin.buttonHoverFill ushr 24) and 0xFF) > ((exactMin.buttonNormalFill ushr 24) and 0xFF))
+        assertEquals(0f, exactMin.elevationScale, 1e-5f)
+
+        val at55 = resolveRadialMenuPalette(0, 55, isDark = true, theme = darkTheme)
+        assertEquals(0f, at55.elevationScale, 1e-5f)
+
+        val at75 = resolveRadialMenuPalette(0, 75, isDark = true, theme = darkTheme)
+        assertTrue(at75.elevationScale in 0.40f..0.50f)
+
+        val clampedHigh = resolveRadialMenuPalette(0, 150, isDark = true, theme = darkTheme)
+        val exactMax = resolveRadialMenuPalette(0, BALL_RADIAL_OPACITY_MAX_PERCENT, isDark = true, theme = darkTheme)
+        assertEquals(exactMax, clampedHigh)
+        assertEquals(255, (exactMax.buttonNormalFill ushr 24) and 0xFF)
+        assertEquals(1f, exactMax.elevationScale, 1e-5f)
+    }
 }
+
 
 

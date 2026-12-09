@@ -124,6 +124,8 @@ class Prefs(ctx: Context) {
     fun previewButtonSpacingDp(v: Int) = setLivePreviewInt("buttonSpacing", v)
     fun previewFloatingBallSizeDp(v: Int) = setLivePreviewInt("floatingBallSize", v)
     fun previewFloatingBallOpacityPercent(v: Int) = setLivePreviewInt("floatingBallOpacity", v)
+    fun previewBallRadialOpacityPercent(v: Int) =
+        setLivePreviewInt("ballRadialOpacity", v.coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT))
     fun previewCursorSizeDp(v: Int) = setLivePreviewInt("cursorSize", v)
     fun previewCursorOpacityPercent(v: Int) = setLivePreviewInt("cursorOpacity", v)
 
@@ -767,6 +769,20 @@ class Prefs(ctx: Context) {
             .putInt("ballRadialRadiusDp", v.coerceIn(BALL_RADIAL_RADIUS_MIN_DP, BALL_RADIAL_RADIUS_MAX_DP))
             .apply()
 
+    /** 环形快捷工具栏按钮颜色；0 表示跟随主题默认色，COLOR_DYNAMIC 表示跟随壁纸动态取色。 */
+    var ballRadialColor: Int
+        get() = sp.getInt("ballRadialColor", 0)
+        set(v) = sp.edit().putInt("ballRadialColor", v).apply()
+
+    /** 环形快捷工具栏不透明度（20..100%），默认 95%。 */
+    var ballRadialOpacityPercent: Int
+        get() = getLiveInt("ballRadialOpacity", BALL_RADIAL_OPACITY_DEFAULT_PERCENT)
+            .coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT)
+        set(v) = putLiveInt(
+            "ballRadialOpacity",
+            v.coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT),
+        )
+
     /** 是否在环形图标下方显示文字标签。默认开启。 */
     var ballRadialShowLabels: Boolean
         get() = sp.getBoolean("ballRadialShowLabels", true)
@@ -809,9 +825,12 @@ class Prefs(ctx: Context) {
         }
 
     fun resetBallRadialMenu() {
+        clearLivePreviewInt("ballRadialOpacity")
         val editor = sp.edit()
             .remove("ballRadialInteractionMode")
             .remove("ballRadialRadiusDp")
+            .remove("ballRadialColor")
+            .remove("ballRadialOpacity")
             .remove("ballRadialShowLabels")
             .remove("ballRadialKeepOpenRepeatable")
             .remove("ballRadialSlotCount")

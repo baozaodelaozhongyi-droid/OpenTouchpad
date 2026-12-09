@@ -247,6 +247,8 @@
     <string name="ball_radial_mode_drag_only_desc">绑定重按/长重按时按住划向图标松手直达，回中心松手取消；由单击/双击/滑动触发时仍支持点按。</string>
     <string name="set_ball_radial_radius">展开半径</string>
     <string name="ball_radial_radius_hint">工具图标中心距悬浮球圆心的展开距离；贴近屏幕边缘或角落时会自动调整弧度与双环排布防遮挡。</string>
+    <string name="set_ball_radial_color">环形菜单颜色</string>
+    <string name="set_ball_radial_opacity">环形菜单不透明度</string>
     <string name="switch_ball_radial_show_labels">显示图标文字标签</string>
     <string name="switch_ball_radial_show_labels_hint">在每个圆形快捷图标下方显示紧凑单行名称标签，便于快速识别。</string>
     <string name="switch_ball_radial_keep_open">连点类动作保持展开</string>
@@ -254,7 +256,6 @@
     <string name="set_ball_radial_slot_count">环形槽位数量</string>
     <string name="ball_radial_slot_count_fmt">%d 个</string>
     <string name="ball_radial_slot_label">槽位 %d</string>
-    <string name="radial_drag_hint">滑向图标松手触发 · 回中心取消</string>
     <string name="radial_hub_close_desc">关闭环形快捷工具栏</string>
     <string name="btn_reset_ball_gestures">重置悬浮球手势为默认值</string>
     <string name="set_cursor_opacity">光标不透明度</string>

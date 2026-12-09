@@ -1464,7 +1464,7 @@ class MainActivity : Activity() {
                             }
                         }
 
-                        val rowsRadial = ArrayList<View>(16).apply {
+                        val rowsRadial = ArrayList<View>(18).apply {
                             add(cardSubHeaderRow(getString(R.string.ball_group_radial_menu)))
                             add(
                                 hintText(getString(R.string.ball_radial_menu_hint)).apply {
@@ -1481,6 +1481,34 @@ class MainActivity : Activity() {
                                     unit = "dp",
                                     hint = getString(R.string.ball_radial_radius_hint),
                                     onChange = { prefs.ballRadialRadiusDp = it },
+                                ),
+                            )
+                            add(
+                                colorRow(
+                                    getString(R.string.set_ball_radial_color),
+                                    TOUCHPAD_COLORS,
+                                    { prefs.ballRadialColor },
+                                    { prefs.ballRadialColor = it },
+                                    onServiceUpdate = { TouchpadService.instance?.updateRadialMenuAppearance() },
+                                    allowCustomHex = true,
+                                    recreateOnChange = false,
+                                ),
+                            )
+                            add(
+                                slider(
+                                    getString(R.string.set_ball_radial_opacity),
+                                    BALL_RADIAL_OPACITY_MIN_PERCENT,
+                                    BALL_RADIAL_OPACITY_MAX_PERCENT,
+                                    prefs.ballRadialOpacityPercent,
+                                    unit = "%",
+                                    onPreview = {
+                                        prefs.previewBallRadialOpacityPercent(it)
+                                        TouchpadService.instance?.updateRadialMenuAppearance()
+                                    },
+                                    onChange = {
+                                        prefs.ballRadialOpacityPercent = it
+                                        TouchpadService.instance?.updateRadialMenuAppearance()
+                                    },
                                 ),
                             )
                             add(

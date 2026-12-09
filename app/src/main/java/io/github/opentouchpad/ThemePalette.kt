@@ -438,3 +438,103 @@ private fun resolveWarmFallbackTouchpadPalette(isDark: Boolean): TouchpadPalette
     )
 }
 
+/**
+ * 解析环形快捷工具栏材质调色板（支持 Context 感知的 Monet 动态壁纸取色）：
+ * - [customColor] == [COLOR_DYNAMIC]：
+ *   - Android 12+ (API 31+) 提取系统 Monet 调色板（`system_accent2_800`/`system_accent2_100` 按钮表面、
+ *     `system_accent2_100`/`system_accent2_900` 图标前景、`system_accent1_200`/`system_accent1_600` 强调色）；
+ *   - Android 8.1–11 (API 27–30) 通过壁纸取色合成动态 [SettingsTheme]；
+ *   - 更低版本回退至暖色默认主题。
+ * - 其余情况直接委托纯函数 [resolveRadialMenuPalette]。
+ */
+internal fun resolveRadialMenuMaterialPalette(
+    context: Context,
+    customColor: Int,
+    opacityPercent: Int,
+    isDark: Boolean,
+    theme: SettingsTheme,
+): RadialMenuPalette {
+    if (customColor == COLOR_DYNAMIC) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val monetTheme = runCatching { resolveMonetRadialSettingsTheme(context, isDark) }.getOrNull()
+            if (monetTheme != null) {
+                return resolveRadialMenuPalette(
+                    customColor = 0,
+                    opacityPercent = opacityPercent,
+                    isDark = isDark,
+                    theme = monetTheme,
+                )
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val dynTheme = resolveSettingsTheme(
+                context = context,
+                isDark = isDark,
+                isDynamic = true,
+                customAccentColor = COLOR_DYNAMIC,
+            )
+            return resolveRadialMenuPalette(
+                customColor = 0,
+                opacityPercent = opacityPercent,
+                isDark = isDark,
+                theme = dynTheme,
+            )
+        }
+        return resolveRadialMenuPalette(
+            customColor = 0,
+            opacityPercent = opacityPercent,
+            isDark = isDark,
+            theme = resolveWarmSettingsTheme(isDark, customAccentColor = 0),
+        )
+    }
+    return resolveRadialMenuPalette(
+        customColor = customColor,
+        opacityPercent = opacityPercent,
+        isDark = isDark,
+        theme = theme,
+    )
+}
+
+@TargetApi(Build.VERSION_CODES.S)
+private fun resolveMonetRadialSettingsTheme(context: Context, isDark: Boolean): SettingsTheme {
+    fun sysColor(resId: Int): Int = context.getColor(resId)
+
+    val surface = sysColor(if (isDark) android.R.color.system_accent2_800 else android.R.color.system_accent2_100)
+    val text = sysColor(if (isDark) android.R.color.system_accent2_100 else android.R.color.system_accent2_900)
+    val secondaryText = sysColor(if (isDark) android.R.color.system_accent2_200 else android.R.color.system_accent2_700)
+    val border = if (isDark) {
+        replaceAlpha(sysColor(android.R.color.system_accent2_500), 0x7A)
+    } else {
+        replaceAlpha(sysColor(android.R.color.system_accent2_400), 0x73)
+    }
+    val accent = sysColor(if (isDark) android.R.color.system_accent1_200 else android.R.color.system_accent1_600)
+    val onAccent = if (colorLuminance(accent) > 0.55f) 0xFF141413.toInt() else 0xFFFAF9F5.toInt()
+    val accentSoft = lerpArgb(surface, accent, if (isDark) 0.28f else 0.22f)
+    val accentSoftStrong = lerpArgb(surface, accent, if (isDark) 0.42f else 0.34f)
+    val ripple = if (isDark) {
+        replaceAlpha(sysColor(android.R.color.system_accent1_100), 0x38)
+    } else {
+        replaceAlpha(sysColor(android.R.color.system_accent1_800), 0x26)
+    }
+    val danger = if (isDark) 0xFFE5826F.toInt() else 0xFFB53333.toInt()
+
+    return SettingsTheme(
+        pageColor = surface,
+        surfaceColor = surface,
+        elevatedColor = surface,
+        trackColor = surface,
+        trackStrongColor = surface,
+        textColor = text,
+        secondaryTextColor = secondaryText,
+        tertiaryTextColor = secondaryText,
+        borderColor = border,
+        accentColor = accent,
+        onAccentColor = onAccent,
+        accentSoftColor = accentSoft,
+        accentSoftStrongColor = accentSoftStrong,
+        rippleColor = ripple,
+        dangerColor = danger,
+    )
+}
+
+

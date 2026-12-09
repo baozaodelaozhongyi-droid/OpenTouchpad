@@ -4922,6 +4922,10 @@ internal const val BALL_RADIAL_RADIUS_MAX_DP = 140
 internal const val BALL_RADIAL_RADIUS_DEFAULT_DP = 96
 internal const val BALL_RADIAL_BUTTON_SIZE_DP = 46
 internal const val BALL_RADIAL_BUTTON_MIN_DP = 38
+internal const val BALL_RADIAL_OPACITY_MIN_PERCENT = 20
+internal const val BALL_RADIAL_OPACITY_MAX_PERCENT = 100
+internal const val BALL_RADIAL_OPACITY_DEFAULT_PERCENT = 95
+internal const val BALL_RADIAL_DISMISS_DURATION_MS = 210L
 
 /** 当用户调小展开半径（< 76dp）时平滑收紧卫星按钮直径（46dp -> 38dp），保证 6–8 槽位在小半径下仍紧凑且零重叠。 */
 internal fun resolveBallRadialButtonSizeDp(radiusDp: Int): Int {
@@ -5479,6 +5483,291 @@ internal fun computeRadialTitlePillPosition(
         aboveY.coerceIn(topSafeMarginPx, maxY)
     }
     return PanelPosition(x, y)
+}
+
+/**
+ * 仅在划选态且手指正悬停/滑向某个有效环形动作按钮时显示顶部动作标题浮窗；
+ * 展开初始态、回到中心死区或滑出捕获区（hoveredIndex == -1）时一律不显示，避免「回中心取消」冗余弹窗干扰视觉。
+ */
+internal fun shouldShowRadialTitlePill(
+    dragPrompt: Boolean,
+    hoveredIndex: Int,
+    actionCount: Int,
+): Boolean = dragPrompt && hoveredIndex in 0 until actionCount
+
+/** 环形菜单收起动画单帧采样（位置收敛比例、缩放倍率与透明度倍率）。 */
+internal data class RadialDismissFrame(
+    val moveFraction: Float,
+    val scaleFactor: Float,
+    val alpha: Float,
+)
+
+/**
+ * 零分配计算环形菜单单个按钮的收起动画帧，写入 [out] = `[moveFraction, scaleFactor, alpha]`：
+ * - 未选中/取消项：带 24% 逆向错峰（末位先收、首位后收），使用强调缓入曲线向圆心加速收敛（scale 1 -> 0.34），
+ *   前 32% 行程维持高不透明度，随后在贴近中心悬浮球前平滑消隐，彻底消除「瞬间消失」割裂感；
+ * - 已选中触发项：立即在前 28% 做一次轻快的确认回弹（scale 1 -> 1.10、高不透明度定格），随后轻度向内收拢（0.32）并优雅缩隐（-> 0.52）。
+ */
+internal fun computeRadialDismissItemFrameInto(
+    out: FloatArray,
+    globalProgress: Float,
+    index: Int,
+    itemCount: Int,
+    isSelected: Boolean,
+) {
+    val p = if (globalProgress.isFinite()) globalProgress.coerceIn(0f, 1f) else 1f
+    if (isSelected) {
+        if (p <= 0.28f) {
+            val t = p / 0.28f
+            val easeOut = 1f - (1f - t) * (1f - t)
+            out[0] = 0f
+            out[1] = 1f + 0.10f * easeOut
+            out[2] = 1f
+        } else {
+            val t = ((p - 0.28f) / 0.72f).coerceIn(0f, 1f)
+            val easeIn = t * t * (0.4f + 0.6f * t)
+            val smooth = t * t * (3f - 2f * t)
+            out[0] = 0.32f * easeIn
+            out[1] = 1.10f + (0.52f - 1.10f) * smooth
+            out[2] = (1f - smooth).coerceIn(0f, 1f)
+        }
+        return
+    }
+
+    val safeCount = itemCount.coerceAtLeast(1)
+    val safeIdx = index.coerceIn(0, safeCount - 1)
+    val maxStagger = 0.24f
+    val local = if (safeCount <= 1) {
+        p
+    } else {
+        val reverseRank = (safeCount - 1 - safeIdx).toFloat() / (safeCount - 1).toFloat()
+        val start = reverseRank * maxStagger
+        ((p - start) / (1f - maxStagger)).coerceIn(0f, 1f)
+    }
+
+    val easeIn = local * local * (0.4f + 0.6f * local)
+    val move = easeIn
+    val scale = 1f - 0.66f * easeIn
+    val alpha = if (local <= 0.32f) {
+        1f
+    } else {
+        val fadeT = ((local - 0.32f) / 0.68f).coerceIn(0f, 1f)
+        (1f - fadeT * fadeT).coerceIn(0f, 1f)
+    }
+    out[0] = move
+    out[1] = scale
+    out[2] = alpha
+}
+
+internal fun computeRadialDismissItemFrame(
+    globalProgress: Float,
+    index: Int,
+    itemCount: Int,
+    isSelected: Boolean,
+): RadialDismissFrame {
+    val out = FloatArray(3)
+    computeRadialDismissItemFrameInto(out, globalProgress, index, itemCount, isSelected)
+    return RadialDismissFrame(moveFraction = out[0], scaleFactor = out[1], alpha = out[2])
+}
+
+/**
+ * 零分配计算无悬浮球绑定时独立中心环的收起动画帧，写入 [out] = `[moveFraction, scaleFactor, alpha]`：
+ * 前 35% 保持可见承接外围卫星收拢，后 65% 平滑收缩至 0.55× 并淡出至 0（`moveFraction` 同时驱动中心 `×` 由 45° 回旋至 0°）。
+ */
+internal fun computeRadialDismissHubFrameInto(
+    out: FloatArray,
+    globalProgress: Float,
+) {
+    val p = if (globalProgress.isFinite()) globalProgress.coerceIn(0f, 1f) else 1f
+    if (p <= 0.35f) {
+        out[0] = 0f
+        out[1] = 1f
+        out[2] = 1f
+        return
+    }
+    val t = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    val smooth = t * t * (3f - 2f * t)
+    out[0] = smooth
+    out[1] = 1f - 0.45f * smooth
+    out[2] = (1f - smooth).coerceIn(0f, 1f)
+}
+
+internal fun computeRadialDismissHubFrame(globalProgress: Float): RadialDismissFrame {
+    val out = FloatArray(3)
+    computeRadialDismissHubFrameInto(out, globalProgress)
+    return RadialDismissFrame(moveFraction = out[0], scaleFactor = out[1], alpha = out[2])
+}
+
+/** 环形快捷工具栏完整配色与阴影衰减方案（纯 ARGB 与浮点比例，兼容 JVM 单元测试与运行时原地刷新）。 */
+internal data class RadialMenuPalette(
+    val buttonNormalFill: Int,
+    val buttonNormalBorder: Int,
+    val buttonNormalIconTint: Int,
+    val buttonActiveFill: Int,
+    val buttonActiveBorder: Int,
+    val buttonActiveIconTint: Int,
+    val buttonHoverFill: Int,
+    val buttonHoverBorder: Int,
+    val buttonHoverIconTint: Int,
+    val rippleColor: Int,
+    val labelFill: Int,
+    val labelBorder: Int,
+    val labelTextColor: Int,
+    val labelActiveBorder: Int,
+    val labelActiveTextColor: Int,
+    val hubFill: Int,
+    val hubBorderNormal: Int,
+    val hubBorderActive: Int,
+    val hubIconTint: Int,
+    val titlePillFill: Int,
+    val titlePillBorder: Int,
+    val titlePillIconTint: Int,
+    val titlePillTextColor: Int,
+    val accentColor: Int,
+    val elevationScale: Float,
+)
+
+/** 感知加权 RGB 视觉距离（0..1），用于判断自定义底色与主题强调色是否过于接近。 */
+internal fun colorVisualDistance(colorA: Int, colorB: Int): Float {
+    val dr = (((colorA ushr 16) and 0xFF) - ((colorB ushr 16) and 0xFF)) / 255f
+    val dg = (((colorA ushr 8) and 0xFF) - ((colorB ushr 8) and 0xFF)) / 255f
+    val db = ((colorA and 0xFF) - (colorB and 0xFF)) / 255f
+    return kotlin.math.sqrt((2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db) / 9.0).toFloat()
+}
+
+/**
+ * 纯函数解析环形快捷工具栏配色板：
+ * - [customColor] == 0 或 [COLOR_DYNAMIC]：跟随传入的 [theme] 语义色阶，默认 95% 不透明度下保持原有质感；
+ * - 自定义实色（预设或 HEX）：自动计算高对比度图标/文字前景色、细腻描边、水波纹及智能悬停对比色
+ *   （当主题强调色与自定义底色视觉过近时，自动按明暗反转推导高辨识度悬停色），并按不透明度同步缩放阴影避免半透明灰底透底。
+ */
+internal fun resolveRadialMenuPalette(
+    customColor: Int,
+    opacityPercent: Int,
+    isDark: Boolean,
+    theme: SettingsTheme,
+): RadialMenuPalette {
+    val safeOpacityPct = opacityPercent.coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT)
+    val opacity = safeOpacityPct / 100f
+
+    fun alphaByte(fraction: Float): Int = (fraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+    fun scaleAlpha(color: Int, scale: Float): Int {
+        val baseA = (color ushr 24) and 0xFF
+        return replaceAlpha(color, (baseA * scale.coerceIn(0f, 1f)).roundToInt())
+    }
+
+    val normalFillAlpha = alphaByte(opacity)
+    val hubFillAlpha = alphaByte(opacity * 0.84f)
+    val labelFillAlpha = alphaByte(opacity * 0.90f)
+    val titlePillFillAlpha = alphaByte(minOf(1f, maxOf(opacity, 0.28f) + 0.04f))
+    val hoverFillOpacity = minOf(1f, opacity + 0.22f)
+    val hoverFillAlpha = alphaByte(hoverFillOpacity)
+
+    val contentAlphaFactor = (0.55f + 0.45f * opacity).coerceIn(0.55f, 1f)
+    val contentAlpha = alphaByte(contentAlphaFactor)
+    val hoverContentAlpha = alphaByte((contentAlphaFactor + 0.08f).coerceAtMost(1f))
+    val borderScale = (0.35f + 0.65f * opacity).coerceIn(0.35f, 1f)
+    val activeBorderScale = (0.60f + 0.40f * opacity).coerceIn(0.60f, 1f)
+    val elevationScale = ((opacity - 0.55f) / 0.45f).coerceIn(0f, 1f)
+
+    if (customColor == 0 || customColor == COLOR_DYNAMIC) {
+        val labelBaseRgb = if (isDark) 0xFF1C1B1A.toInt() else 0xFFFAF9F5.toInt()
+        return RadialMenuPalette(
+            buttonNormalFill = replaceAlpha(theme.surfaceColor, normalFillAlpha),
+            buttonNormalBorder = scaleAlpha(theme.borderColor, borderScale),
+            buttonNormalIconTint = replaceAlpha(theme.textColor, contentAlpha),
+            buttonActiveFill = replaceAlpha(theme.accentSoftColor, normalFillAlpha),
+            buttonActiveBorder = scaleAlpha(theme.accentColor, activeBorderScale),
+            buttonActiveIconTint = replaceAlpha(theme.accentColor, contentAlpha),
+            buttonHoverFill = replaceAlpha(theme.accentColor, hoverFillAlpha),
+            buttonHoverBorder = replaceAlpha(theme.onAccentColor, alphaByte(0.40f * hoverFillOpacity)),
+            buttonHoverIconTint = replaceAlpha(theme.onAccentColor, hoverContentAlpha),
+            rippleColor = theme.rippleColor,
+            labelFill = replaceAlpha(labelBaseRgb, labelFillAlpha),
+            labelBorder = scaleAlpha(theme.borderColor, borderScale),
+            labelTextColor = replaceAlpha(theme.textColor, contentAlpha),
+            labelActiveBorder = scaleAlpha(theme.accentColor, activeBorderScale),
+            labelActiveTextColor = replaceAlpha(theme.accentColor, contentAlpha),
+            hubFill = replaceAlpha(theme.surfaceColor, hubFillAlpha),
+            hubBorderNormal = scaleAlpha(theme.borderColor, borderScale),
+            hubBorderActive = replaceAlpha(theme.accentColor, alphaByte(0.72f * contentAlphaFactor)),
+            hubIconTint = replaceAlpha(theme.secondaryTextColor, contentAlpha),
+            titlePillFill = replaceAlpha(theme.surfaceColor, titlePillFillAlpha),
+            titlePillBorder = scaleAlpha(theme.accentColor, activeBorderScale),
+            titlePillIconTint = replaceAlpha(theme.accentColor, contentAlpha),
+            titlePillTextColor = replaceAlpha(theme.textColor, contentAlpha),
+            accentColor = theme.accentColor,
+            elevationScale = elevationScale,
+        )
+    }
+
+    val darkInk = 0xFF141413.toInt()
+    val lightInk = 0xFFFAF9F5.toInt()
+    val baseColor = replaceAlpha(customColor, 0xFF)
+    val baseLum = colorLuminance(baseColor)
+    val isLightBase = baseLum > 0.55f
+    val fgRgb = if (isLightBase) darkInk else lightInk
+    val subtleBorderRgb = if (isLightBase) darkInk else lightInk
+    val subtleBorderBaseAlpha = if (isLightBase) 0.22f else 0.26f
+    val normalBorder = replaceAlpha(subtleBorderRgb, alphaByte(subtleBorderBaseAlpha * borderScale))
+    val ripple = if (isLightBase) 0x26141413 else 0x33FAF9F5
+
+    val themeAccentOpaque = replaceAlpha(theme.accentColor, 0xFF)
+    val hoverBaseRgb = if (colorVisualDistance(baseColor, themeAccentOpaque) < 0.24f) {
+        if (isLightBase) {
+            lerpArgb(baseColor, darkInk, 0.72f)
+        } else {
+            lerpArgb(baseColor, lightInk, 0.80f)
+        }
+    } else {
+        themeAccentOpaque
+    }
+    val hoverIconRgb = if (colorLuminance(hoverBaseRgb) > 0.55f) darkInk else lightInk
+
+    val activeFillRgb = lerpArgb(baseColor, hoverBaseRgb, 0.34f)
+    val activeIconRgb = if (colorLuminance(activeFillRgb) > 0.55f) darkInk else lightInk
+
+    val labelFillRgb = if (isLightBase) darkenColor(baseColor, 0.06f) else darkenColor(baseColor, 0.14f)
+    val labelFillLum = colorLuminance(labelFillRgb)
+    val labelTextRgb = if (labelFillLum > 0.55f) darkInk else lightInk
+    val hoverLum = colorLuminance(hoverBaseRgb)
+    val labelActiveTextRgb = if (
+        colorVisualDistance(hoverBaseRgb, labelFillRgb) >= 0.28f &&
+        kotlin.math.abs(hoverLum - labelFillLum) >= 0.20f
+    ) {
+        hoverBaseRgb
+    } else {
+        labelTextRgb
+    }
+    val titlePillIconRgb = if (kotlin.math.abs(hoverLum - baseLum) >= 0.20f) hoverBaseRgb else fgRgb
+
+    return RadialMenuPalette(
+        buttonNormalFill = replaceAlpha(baseColor, normalFillAlpha),
+        buttonNormalBorder = normalBorder,
+        buttonNormalIconTint = replaceAlpha(fgRgb, contentAlpha),
+        buttonActiveFill = replaceAlpha(activeFillRgb, normalFillAlpha),
+        buttonActiveBorder = scaleAlpha(hoverBaseRgb, activeBorderScale),
+        buttonActiveIconTint = replaceAlpha(activeIconRgb, contentAlpha),
+        buttonHoverFill = replaceAlpha(hoverBaseRgb, hoverFillAlpha),
+        buttonHoverBorder = replaceAlpha(hoverIconRgb, alphaByte(0.40f * hoverFillOpacity)),
+        buttonHoverIconTint = replaceAlpha(hoverIconRgb, hoverContentAlpha),
+        rippleColor = ripple,
+        labelFill = replaceAlpha(labelFillRgb, labelFillAlpha),
+        labelBorder = normalBorder,
+        labelTextColor = replaceAlpha(labelTextRgb, contentAlpha),
+        labelActiveBorder = scaleAlpha(hoverBaseRgb, activeBorderScale),
+        labelActiveTextColor = replaceAlpha(labelActiveTextRgb, contentAlpha),
+        hubFill = replaceAlpha(baseColor, hubFillAlpha),
+        hubBorderNormal = normalBorder,
+        hubBorderActive = replaceAlpha(hoverBaseRgb, alphaByte(0.76f * contentAlphaFactor)),
+        hubIconTint = replaceAlpha(fgRgb, alphaByte(contentAlphaFactor * 0.85f)),
+        titlePillFill = replaceAlpha(baseColor, titlePillFillAlpha),
+        titlePillBorder = scaleAlpha(hoverBaseRgb, activeBorderScale),
+        titlePillIconTint = replaceAlpha(titlePillIconRgb, contentAlpha),
+        titlePillTextColor = replaceAlpha(fgRgb, contentAlpha),
+        accentColor = hoverBaseRgb,
+        elevationScale = elevationScale,
+    )
 }
 
 // ───────────────────────── P0 功耗与系统唤醒收敛纯逻辑 ─────────────────────────
