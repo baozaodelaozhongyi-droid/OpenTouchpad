@@ -19,30 +19,33 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
-@TargetApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
 internal object Api35FrameRate {
-    fun setCategory(view: View, category: Float) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            runCatching { view.requestedFrameRate = category }
-        }
-    }
-
     fun voteNoPreference(view: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            setCategory(view, View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
+            Api35FrameRateImpl.voteNoPreference(view)
         }
     }
 
     fun voteDecorative(view: View, conservePower: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            setCategory(
-                view,
-                if (conservePower) {
-                    View.REQUESTED_FRAME_RATE_CATEGORY_NORMAL
-                } else {
-                    View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-                },
-            )
+            Api35FrameRateImpl.voteDecorative(view, conservePower)
+        }
+    }
+}
+
+@TargetApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+private object Api35FrameRateImpl {
+    fun voteNoPreference(view: View) {
+        runCatching { view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE }
+    }
+
+    fun voteDecorative(view: View, conservePower: Boolean) {
+        runCatching {
+            view.requestedFrameRate = if (conservePower) {
+                View.REQUESTED_FRAME_RATE_CATEGORY_NORMAL
+            } else {
+                View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+            }
         }
     }
 }

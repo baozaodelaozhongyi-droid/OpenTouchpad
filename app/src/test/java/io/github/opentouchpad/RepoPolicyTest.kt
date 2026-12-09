@@ -420,4 +420,18 @@ class RepoPolicyTest {
             applicationOverlayCount >= 1,
         )
     }
+
+    @Test
+    fun refreshPanelScreenLocationAlwaysReadsFreshWindowCoords() {
+        val src = File(repoRoot(), "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val body = extractMethodBody(src, "private fun refreshPanelScreenLocation(")
+        assertTrue(
+            "refreshPanelScreenLocation() must call getLocationOnScreen(panelLocationOnScreen)",
+            body.contains("getLocationOnScreen(panelLocationOnScreen)"),
+        )
+        assertFalse(
+            "refreshPanelScreenLocation() must never cache getLocationOnScreen behind a dirty/isLaidOut flag (WMS relayout and scale transitions invalidate cached coords asynchronously)",
+            body.contains("panelLocationDirty") || body.contains("isLaidOut"),
+        )
+    }
 }
