@@ -72,7 +72,7 @@ class SelfHealCircuitBreaker(
 object AccessibilityKeepAlive {
 
     private const val ZOMBIE_REBIND_DELAY_MS = 180L
-    private const val SELF_UPDATE_GUARD_MS = 400L
+    private const val SELF_UPDATE_GUARD_MS = 750L
 
     private val circuitBreaker = SelfHealCircuitBreaker()
 
@@ -221,6 +221,11 @@ object AccessibilityKeepAlive {
             circuitBreaker.recordHealthy()
             onResult?.invoke(true)
             return true
+        }
+
+        if (!bypassCircuitBreaker && isSelfUpdating) {
+            onResult?.invoke(false)
+            return false
         }
 
         if (bypassCircuitBreaker) {

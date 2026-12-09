@@ -478,6 +478,7 @@ class KeepAliveService : Service() {
             sync(this)
             return
         }
+        if (AccessibilityKeepAlive.isSelfUpdating) return
         val state = AccessibilityKeepAlive.getRunState(this)
         if (state == AccessibilityRunState.RUNNING) {
             AccessibilityKeepAlive.recordHealthy()
