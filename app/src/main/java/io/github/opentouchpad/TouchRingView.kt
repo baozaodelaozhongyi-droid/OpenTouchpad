@@ -1,12 +1,14 @@
 package io.github.opentouchpad
 
 import android.animation.ValueAnimator
+import android.annotation.TargetApi
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.Build
 import android.view.Choreographer
 import android.view.View
 import kotlin.math.PI
@@ -16,6 +18,34 @@ import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
+
+@TargetApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+internal object Api35FrameRate {
+    fun setCategory(view: View, category: Float) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            runCatching { view.requestedFrameRate = category }
+        }
+    }
+
+    fun voteNoPreference(view: View) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            setCategory(view, View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
+        }
+    }
+
+    fun voteDecorative(view: View, conservePower: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            setCategory(
+                view,
+                if (conservePower) {
+                    View.REQUESTED_FRAME_RATE_CATEGORY_NORMAL
+                } else {
+                    View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+                },
+            )
+        }
+    }
+}
 
 /**
  * 光标点击 / 长按反馈动效视图（灵感源自 BASpark / Blue Archive UI 风格，纯 Android 硬件加速 Canvas 实现）：
@@ -100,6 +130,19 @@ class TouchRingView(context: Context) : View(context) {
 
     var onIdleListener: (() -> Unit)? = null
 
+    private var decorativeFrameIntervalNs: Long = DECORATIVE_FRAME_INTERVAL_NORMAL_NS
+    var conservePower: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            decorativeFrameIntervalNs = resolveDecorativeFrameIntervalNs(
+                if (value) PowerThermalMode.CONSERVE else PowerThermalMode.NORMAL,
+            )
+            if (frameLoopActive) {
+                Api35FrameRate.voteDecorative(this, value)
+            }
+        }
+
     private class WaveSlot {
         var active = false
         var ox = 0f
@@ -149,6 +192,10 @@ class TouchRingView(context: Context) : View(context) {
                 clear()
                 return
             }
+            if (lastFrameNanos > 0L && !shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, decorativeFrameIntervalNs)) {
+                Choreographer.getInstance().postFrameCallback(this)
+                return
+            }
             val deltaMs = if (lastFrameNanos == 0L) {
                 BASE_FRAME_MS
             } else {
@@ -177,6 +224,7 @@ class TouchRingView(context: Context) : View(context) {
         background = null
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         visibility = View.GONE
+        Api35FrameRate.voteNoPreference(this)
     }
 
     private fun releaseHoldHaloCache(recycle: Boolean = false) {
@@ -201,6 +249,7 @@ class TouchRingView(context: Context) : View(context) {
 
     private fun hideWhenIdle() {
         releaseHoldHaloCache(recycle = false)
+        Api35FrameRate.voteNoPreference(this)
         if (visibility != View.GONE) {
             visibility = View.GONE
         }
@@ -212,6 +261,7 @@ class TouchRingView(context: Context) : View(context) {
             return
         }
         ensureVisible()
+        Api35FrameRate.voteDecorative(this, conservePower)
         if (!frameLoopActive) {
             frameLoopActive = true
             lastFrameNanos = 0L
@@ -226,6 +276,7 @@ class TouchRingView(context: Context) : View(context) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
         }
         lastFrameNanos = 0L
+        Api35FrameRate.voteNoPreference(this)
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {

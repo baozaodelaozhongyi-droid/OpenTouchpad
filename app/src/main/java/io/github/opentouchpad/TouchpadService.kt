@@ -75,6 +75,31 @@ private object Api33TouchableRegion {
     }.getOrDefault(false)
 }
 
+@TargetApi(Build.VERSION_CODES.Q)
+private object Api29ThermalMonitor {
+    fun currentStatus(pm: PowerManager): Int =
+        runCatching { pm.currentThermalStatus }.getOrDefault(0)
+
+    fun moderateThreshold(): Int = PowerManager.THERMAL_STATUS_MODERATE
+
+    fun createListener(onChanged: (Int) -> Unit): Any =
+        PowerManager.OnThermalStatusChangedListener { status -> onChanged(status) }
+
+    fun register(context: Context, pm: PowerManager, listener: Any): Boolean = runCatching {
+        pm.addThermalStatusListener(
+            context.mainExecutor,
+            listener as PowerManager.OnThermalStatusChangedListener,
+        )
+        true
+    }.getOrDefault(false)
+
+    fun unregister(pm: PowerManager, listener: Any) {
+        runCatching {
+            pm.removeThermalStatusListener(listener as PowerManager.OnThermalStatusChangedListener)
+        }
+    }
+}
+
 /**
  * OpenTouchpad 的无障碍服务：在屏幕上放一块触控板 + 一枚光标 + 一排可自定义的大按钮，
  * 用小范围的手指动作去操作整块屏幕。
@@ -229,7 +254,7 @@ class TouchpadService : AccessibilityService() {
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
-        refreshHotPrefs()
+        refreshHotPrefKey(key)
         if (key == null ||
             key == "dynamicColor" ||
             key == "uiAccentColor" ||
@@ -248,13 +273,21 @@ class TouchpadService : AccessibilityService() {
         if (key == null ||
             key == "buttonCount" ||
             key.startsWith("buttons") ||
-            key.startsWith("ball")
+            key == "ballGesturesEnabled" ||
+            key == "ballDiagonalSwipesEnabled" ||
+            key.startsWith("ballAction") ||
+            key == "ballRadialSlotCount" ||
+            key.startsWith("ballRadialSlot")
         ) {
             syncTorchCallbackSubscription()
         }
     }
 
     private var isScreenOff = false
+    private var currentThermalStatus: Int = 0
+    private var currentPowerThermalMode: PowerThermalMode = PowerThermalMode.NORMAL
+    private var thermalListenerRegistered: Boolean = false
+    private var thermalStatusListener: Any? = null
     private val debouncedKeyboardMinimizeRunnable = Runnable {
         syncKeyboardMinimize()
     }
@@ -265,8 +298,67 @@ class TouchpadService : AccessibilityService() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> onScreenTurnedOff()
                 Intent.ACTION_SCREEN_ON -> onScreenTurnedOn()
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> refreshPowerThermalMode()
             }
         }
+    }
+
+    private fun applyPowerThermalMode() {
+        val conserve = currentPowerThermalMode == PowerThermalMode.CONSERVE
+        (padArea as? TouchpadSurfaceView)?.conservePower = conserve
+        touchRing?.conservePower = conserve
+        (cursorView as? CursorArrowView)?.conservePower = conserve
+    }
+
+    private fun updatePowerThermalModeFromState(isPowerSaveMode: Boolean, thermalStatus: Int) {
+        val moderateThreshold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Api29ThermalMonitor.moderateThreshold()
+        } else {
+            2
+        }
+        val nextMode = resolvePowerThermalMode(isPowerSaveMode, thermalStatus, moderateThreshold)
+        if (nextMode != currentPowerThermalMode) {
+            currentPowerThermalMode = nextMode
+            applyPowerThermalMode()
+        }
+    }
+
+    private fun refreshPowerThermalMode() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = pm?.isPowerSaveMode == true
+        currentThermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+            Api29ThermalMonitor.currentStatus(pm)
+        } else {
+            0
+        }
+        updatePowerThermalModeFromState(powerSave, currentThermalStatus)
+    }
+
+    private fun registerThermalListenerIfNeeded() {
+        if (cleanedUp || isScreenOff || thermalListenerRegistered) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val listener = thermalStatusListener ?: Api29ThermalMonitor.createListener { status ->
+            if (cleanedUp || isScreenOff) return@createListener
+            currentThermalStatus = status
+            val powerSave = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+            updatePowerThermalModeFromState(powerSave, status)
+        }.also { thermalStatusListener = it }
+        if (Api29ThermalMonitor.register(this, pm, listener)) {
+            thermalListenerRegistered = true
+        }
+    }
+
+    private fun unregisterThermalListenerIfNeeded() {
+        if (!thermalListenerRegistered) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val listener = thermalStatusListener
+            if (pm != null && listener != null) {
+                Api29ThermalMonitor.unregister(pm, listener)
+            }
+        }
+        thermalListenerRegistered = false
     }
 
     private var lastPanelScreenW = 0
@@ -394,8 +486,7 @@ class TouchpadService : AccessibilityService() {
     private val actionViews = mutableListOf<View>()
     private val actionSlots = mutableListOf<Int>()
 
-    private fun refreshHotPrefs() {
-        if (!this::prefs.isInitialized) return
+    private fun refreshPointerHotPrefs() {
         cachedSensitivity = prefs.sensitivity
         cachedPointerAccelEnabled = prefs.pointerAccelEnabled
         cachedPointerAccelMinMul = prefs.pointerAccelMinPercent / 100f
@@ -404,6 +495,9 @@ class TouchpadService : AccessibilityService() {
         if (!cachedPointerAccelEnabled) {
             pointerBallistics.reset()
         }
+    }
+
+    private fun refreshPadFeedbackHotPrefs() {
         cachedPressFeedback = prefs.pressFeedback
         cachedTouchRingEnabled = prefs.touchRingEnabled
         cachedPadEdgeDeadZoneDp = prefs.padEdgeDeadZoneDp
@@ -413,6 +507,10 @@ class TouchpadService : AccessibilityService() {
         if (!cachedHaptics || !cachedEdgeHaptics) {
             edgeHapticTracker.reset()
         }
+        (cursorView as? CursorArrowView)?.dynamicsEnabled = cachedPressFeedback
+    }
+
+    private fun refreshBallGestureHotPrefs() {
         cachedFloatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
         cachedBallGesturesEnabled = prefs.ballGesturesEnabled
         cachedBallDiagonalSwipesEnabled = prefs.ballDiagonalSwipesEnabled
@@ -488,12 +586,45 @@ class TouchpadService : AccessibilityService() {
         cachedBallLongSwipeRepeatDownLeft = prefs.ballLongSwipeRepeatDownLeft
         cachedBallLongSwipeRepeatDownRight = prefs.ballLongSwipeRepeatDownRight
         cachedBallLongSwipeRepeatIntervalMs = prefs.ballLongSwipeRepeatIntervalMs
+    }
+
+    private fun refreshBallRadialHotPrefs() {
         cachedBallRadialInteractionMode = prefs.ballRadialInteractionMode
         cachedBallRadialRadiusDp = prefs.ballRadialRadiusDp
         cachedBallRadialShowLabels = prefs.ballRadialShowLabels
         cachedBallRadialKeepOpenRepeatable = prefs.ballRadialKeepOpenRepeatable
         cachedBallRadialSlotActions = prefs.ballRadialSlotActions
-        (cursorView as? CursorArrowView)?.dynamicsEnabled = cachedPressFeedback
+    }
+
+    private fun refreshHotPrefs() {
+        if (!this::prefs.isInitialized) return
+        refreshPointerHotPrefs()
+        refreshPadFeedbackHotPrefs()
+        refreshBallGestureHotPrefs()
+        refreshBallRadialHotPrefs()
+    }
+
+    private fun refreshHotPrefKey(key: String?) {
+        if (!this::prefs.isInitialized) return
+        when {
+            key == null -> refreshHotPrefs()
+            key == "sensitivity" ||
+                key == "pointerAccelEnabled" ||
+                key == "pointerAccelMinPercent" ||
+                key == "pointerAccelMaxPercent" ||
+                key == "pointerAccelThresholdDpPerSec" -> refreshPointerHotPrefs()
+            key == "pressFeedback" ||
+                key == "touchRingEnabled" ||
+                key == "padEdgeDeadZone" ||
+                key == "longPressMs" ||
+                key == "haptics" ||
+                key == "edgeHaptics" -> refreshPadFeedbackHotPrefs()
+            key == "floatingBallSize" ->
+                cachedFloatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
+            key.startsWith("ballX") || key.startsWith("ballY") -> Unit
+            key.startsWith("ballRadial") -> refreshBallRadialHotPrefs()
+            key.startsWith("ball") -> refreshBallGestureHotPrefs()
+        }
     }
 
     private val panelTouchableRegion = Region()
@@ -1932,6 +2063,8 @@ class TouchpadService : AccessibilityService() {
         if (cleanedUp) return
         cleanedUp = true
         unregisterSystemListeners()
+        unregisterThermalListenerIfNeeded()
+        thermalStatusListener = null
         unregisterTorchCallbackIfNeeded()
         torchCameraId = null
         torchEnabled = false
@@ -1987,6 +2120,7 @@ class TouchpadService : AccessibilityService() {
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -1996,6 +2130,10 @@ class TouchpadService : AccessibilityService() {
                 screenStateReceiverRegistered = true
             }
         }
+        if (!isScreenOff) {
+            registerThermalListenerIfNeeded()
+        }
+        refreshPowerThermalMode()
     }
 
     private fun unregisterSystemListeners() {
@@ -2007,6 +2145,8 @@ class TouchpadService : AccessibilityService() {
 
     private fun onScreenTurnedOn() {
         isScreenOff = false
+        registerThermalListenerIfNeeded()
+        refreshPowerThermalMode()
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         syncScreenBoundsIfChanged(rebuildNow = true)
@@ -2025,6 +2165,7 @@ class TouchpadService : AccessibilityService() {
 
     private fun onScreenTurnedOff() {
         isScreenOff = true
+        unregisterThermalListenerIfNeeded()
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
@@ -2243,8 +2384,7 @@ class TouchpadService : AccessibilityService() {
                     return
                 }
                 pendingKeyboardMinimizeSync = false
-                prefs.minimizedByKeyboard = false
-                prefs.minimized = false
+                prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
                 syncAccessibilityEventSubscription()
                 buildPanel()
             } else {
@@ -2265,8 +2405,7 @@ class TouchpadService : AccessibilityService() {
                 return
             }
             pendingKeyboardMinimizeSync = false
-            prefs.minimizedByKeyboard = true
-            prefs.minimized = true
+            prefs.setMinimizedState(minimized = true, minimizedByKeyboard = true)
             buildPanel()
         } else if (!ime && prefs.minimizedByKeyboard) {
             if (shouldDeferRebuildNow()) {
@@ -2274,8 +2413,7 @@ class TouchpadService : AccessibilityService() {
                 return
             }
             pendingKeyboardMinimizeSync = false
-            prefs.minimizedByKeyboard = false
-            prefs.minimized = false
+            prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
             buildPanel()
         } else {
             pendingKeyboardMinimizeSync = false
@@ -2552,13 +2690,17 @@ class TouchpadService : AccessibilityService() {
                 icon.layoutParams = iconLp
             }
             if (lp.width != size || lp.height != size) {
+                val oldX = lp.x
+                val oldY = lp.y
                 lp.width = size
                 lp.height = size
                 val clampedX = clampCoordToScreen(lp.x, size, screenW)
                 val clampedY = clampCoordToScreen(lp.y, size, screenH)
                 lp.x = clampedX
                 lp.y = clampedY
-                prefs.setBallPosition(isLandscape(), clampedX, clampedY)
+                if (clampedX != oldX || clampedY != oldY) {
+                    prefs.setBallPosition(isLandscape(), clampedX, clampedY)
+                }
                 ballAnchorX = clampedX
                 ballAnchorY = clampedY
                 pendingPanelLayout = true
@@ -2620,8 +2762,7 @@ class TouchpadService : AccessibilityService() {
             else -> prefs.minimized
         }
         pendingKeyboardMinimizeSync = false
-        prefs.minimized = !currentlyMinimized
-        prefs.minimizedByKeyboard = false
+        prefs.setMinimizedState(minimized = !currentlyMinimized, minimizedByKeyboard = false)
         buildPanel(animate = true, dismissDialog = false)
     }
 
@@ -2676,6 +2817,7 @@ class TouchpadService : AccessibilityService() {
             pointerColor = prefs.cursorColor
             alpha = prefs.cursorOpacityPercent.coerceIn(10, 100) / 100f
             dynamicsEnabled = cachedPressFeedback
+            conservePower = currentPowerThermalMode == PowerThermalMode.CONSERVE
             setDragArmed(dragging, triggerPop = false)
         }
         cursorParams = WindowManager.LayoutParams(
@@ -3081,6 +3223,7 @@ class TouchpadService : AccessibilityService() {
             contentDescription = getString(R.string.touchpad_content_description)
             cameraDistance = 1400f * resources.displayMetrics.density
             isHapticFeedbackEnabled = false
+            conservePower = currentPowerThermalMode == PowerThermalMode.CONSERVE
             setOnTouchListener { v, e ->
                 if (e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
                 handlePadTouch(e)
@@ -6227,6 +6370,7 @@ class TouchpadService : AccessibilityService() {
             accent = resolveTouchRingColor()
             maxRadius = radius
             strokeWidthPx = stroke
+            conservePower = currentPowerThermalMode == PowerThermalMode.CONSERVE
             onIdleListener = {
                 main.removeCallbacks(removeIdleTouchRingRunnable)
                 main.postDelayed(removeIdleTouchRingRunnable, TOUCH_RING_IDLE_REMOVE_DELAY_MS)

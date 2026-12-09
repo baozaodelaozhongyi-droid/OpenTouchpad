@@ -94,15 +94,38 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("settingsBgScrimPercent", 70)
         set(v) = sp.edit().putInt("settingsBgScrimPercent", v.coerceIn(10, 95)).apply()
 
+    private fun getLiveInt(key: String, defaultValue: Int): Int {
+        if (hasLiveIntOverrides) {
+            liveIntOverrides[key]?.let { return it }
+        }
+        return sp.getInt(key, defaultValue)
+    }
+
+    private fun putLiveInt(key: String, value: Int) {
+        clearLivePreviewInt(key)
+        sp.edit().putInt(key, value).apply()
+    }
+
     /** 触控板自定义背景横向焦点位置 (0% ~ 100%)，默认 50% (居中) */
     var touchpadBgFocusXPercent: Int
-        get() = sp.getInt("touchpadBgFocusXPercent", 50)
-        set(v) = sp.edit().putInt("touchpadBgFocusXPercent", v.coerceIn(0, 100)).apply()
+        get() = getLiveInt("touchpadBgFocusXPercent", 50).coerceIn(0, 100)
+        set(v) = putLiveInt("touchpadBgFocusXPercent", v.coerceIn(0, 100))
 
     /** 触控板自定义背景纵向焦点位置 (0% ~ 100%)，0% 为顶部(脸部)，50% 为居中，100% 为底部，默认 50% */
     var touchpadBgFocusYPercent: Int
-        get() = sp.getInt("touchpadBgFocusYPercent", 50)
-        set(v) = sp.edit().putInt("touchpadBgFocusYPercent", v.coerceIn(0, 100)).apply()
+        get() = getLiveInt("touchpadBgFocusYPercent", 50).coerceIn(0, 100)
+        set(v) = putLiveInt("touchpadBgFocusYPercent", v.coerceIn(0, 100))
+
+    fun previewPanelWidthDp(v: Int) = setLivePreviewInt("panelWidthDp", v)
+    fun previewExtraHeightDp(v: Int) = setLivePreviewInt("extraHeightDp", v)
+    fun previewTouchpadBgFocusXPercent(v: Int) = setLivePreviewInt("touchpadBgFocusXPercent", v.coerceIn(0, 100))
+    fun previewTouchpadBgFocusYPercent(v: Int) = setLivePreviewInt("touchpadBgFocusYPercent", v.coerceIn(0, 100))
+    fun previewOpacityPercent(v: Int) = setLivePreviewInt("opacity", v)
+    fun previewButtonSpacingDp(v: Int) = setLivePreviewInt("buttonSpacing", v)
+    fun previewFloatingBallSizeDp(v: Int) = setLivePreviewInt("floatingBallSize", v)
+    fun previewFloatingBallOpacityPercent(v: Int) = setLivePreviewInt("floatingBallOpacity", v)
+    fun previewCursorSizeDp(v: Int) = setLivePreviewInt("cursorSize", v)
+    fun previewCursorOpacityPercent(v: Int) = setLivePreviewInt("cursorOpacity", v)
 
     // ── 光标 ──
     var sensitivity: Float
@@ -142,12 +165,12 @@ class Prefs(ctx: Context) {
             .apply()
 
     var cursorSizeDp: Int
-        get() = sp.getInt("cursorSize", 36)
-        set(v) = sp.edit().putInt("cursorSize", v).apply()
+        get() = getLiveInt("cursorSize", 36)
+        set(v) = putLiveInt("cursorSize", v)
 
     var cursorOpacityPercent: Int
-        get() = sp.getInt("cursorOpacity", 100)
-        set(v) = sp.edit().putInt("cursorOpacity", v).apply()
+        get() = getLiveInt("cursorOpacity", 100)
+        set(v) = putLiveInt("cursorOpacity", v)
 
     var cursorColor: Int
         get() = sp.getInt("cursorColor", 0xFF141413.toInt())
@@ -180,8 +203,8 @@ class Prefs(ctx: Context) {
 
     /** Absolute panel width in dp. 0 keeps the legacy percentage-based width. */
     var panelWidthDp: Int
-        get() = sp.getInt("panelWidthDp", DEFAULT_PANEL_WIDTH_DP)
-        set(v) = sp.edit().putInt("panelWidthDp", v).apply()
+        get() = getLiveInt("panelWidthDp", DEFAULT_PANEL_WIDTH_DP)
+        set(v) = putLiveInt("panelWidthDp", v)
 
     /** Overall overlay height in dp. 0 keeps the legacy pad-height preference. */
     var controlHeightDp: Int
@@ -195,16 +218,16 @@ class Prefs(ctx: Context) {
 
     /** 面板高度超出最紧凑网格的部分（dp），只加高触控板。0 = 最紧凑。 */
     var extraHeightDp: Int
-        get() = sp.getInt("extraHeightDp", 0)
-        set(v) = sp.edit().putInt("extraHeightDp", v).apply()
+        get() = getLiveInt("extraHeightDp", 0)
+        set(v) = putLiveInt("extraHeightDp", v)
 
     var opacityPercent: Int
-        get() = sp.getInt("opacity", 75)
-        set(v) = sp.edit().putInt("opacity", v).apply()
+        get() = getLiveInt("opacity", 75)
+        set(v) = putLiveInt("opacity", v)
 
     var floatingBallSizeDp: Int
-        get() = sp.getInt("floatingBallSize", 64)
-        set(v) = sp.edit().putInt("floatingBallSize", v).apply()
+        get() = getLiveInt("floatingBallSize", 64)
+        set(v) = putLiveInt("floatingBallSize", v)
 
     /** 收起时完全不显示悬浮球；从设置页「显示／隐藏触控板」展开。 */
     var hideFloatingBall: Boolean
@@ -217,8 +240,8 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putInt("floatingBallColor", v).apply()
 
     var floatingBallOpacityPercent: Int
-        get() = sp.getInt("floatingBallOpacity", 90)
-        set(v) = sp.edit().putInt("floatingBallOpacity", v).apply()
+        get() = getLiveInt("floatingBallOpacity", 90)
+        set(v) = putLiveInt("floatingBallOpacity", v)
 
     /** 面板左上角坐标；-1 表示"自动贴在底部居中"。 */
     var padX: Int
@@ -263,6 +286,8 @@ class Prefs(ctx: Context) {
     }
 
     fun setPanelSize(widthDp: Int, widthPercent: Int, extraHeightDp: Int) {
+        clearLivePreviewInt("panelWidthDp")
+        clearLivePreviewInt("extraHeightDp")
         sp.edit()
             .putInt("panelWidthDp", widthDp)
             .putInt("padWidthPercent", widthPercent)
@@ -332,6 +357,13 @@ class Prefs(ctx: Context) {
     var minimized: Boolean
         get() = sp.getBoolean("minimized", false)
         set(v) = sp.edit().putBoolean("minimized", v).apply()
+
+    fun setMinimizedState(minimized: Boolean, minimizedByKeyboard: Boolean) {
+        sp.edit()
+            .putBoolean("minimized", minimized)
+            .putBoolean("minimizedByKeyboard", minimizedByKeyboard)
+            .apply()
+    }
 
     var autoHideLandscape: Boolean
         get() = sp.getBoolean("autoHideLandscape", true)
@@ -852,8 +884,8 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putInt("buttonRadius", v).apply()
 
     var buttonSpacingDp: Int
-        get() = sp.getInt("buttonSpacing", DEFAULT_BUTTON_SPACING_DP)
-        set(v) = sp.edit().putInt("buttonSpacing", v).apply()
+        get() = getLiveInt("buttonSpacing", DEFAULT_BUTTON_SPACING_DP)
+        set(v) = putLiveInt("buttonSpacing", v)
 
     var longPressButtonToCustomize: Boolean
         get() = sp.getBoolean("longPressButtonToCustomize", true)
@@ -968,9 +1000,41 @@ class Prefs(ctx: Context) {
     }
 
     fun resetAll() {
+        clearAllLivePreviews()
         cachedButtonsCount = -1
         cachedButtonsRaw = null
         cachedButtonsList = null
         sp.edit().clear().apply()
     }
+
+    companion object {
+        private val liveIntOverrides = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+        @Volatile
+        private var hasLiveIntOverrides = false
+
+        internal fun setLivePreviewInt(key: String, value: Int) {
+            synchronized(liveIntOverrides) {
+                liveIntOverrides[key] = value
+                hasLiveIntOverrides = true
+            }
+        }
+
+        internal fun clearLivePreviewInt(key: String) {
+            if (!hasLiveIntOverrides) return
+            synchronized(liveIntOverrides) {
+                liveIntOverrides.remove(key)
+                hasLiveIntOverrides = liveIntOverrides.isNotEmpty()
+            }
+        }
+
+        fun clearAllLivePreviews() {
+            if (!hasLiveIntOverrides) return
+            synchronized(liveIntOverrides) {
+                liveIntOverrides.clear()
+                hasLiveIntOverrides = false
+            }
+        }
+    }
 }
+

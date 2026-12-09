@@ -5634,5 +5634,58 @@ class TouchpadMathTest {
         assertFalse(shouldDeferCursorPinholeCommit(true, 990L, 1000L))
         assertFalse(shouldDeferCursorPinholeCommit(true, 1010L, 1000L, 0L))
     }
+
+    @Test
+    fun resolvePowerThermalModeRespectsPowerSaveAndThermalThreshold() {
+        val moderate = 2
+        // Normal: power-save off and thermal below moderate (NONE=0, LIGHT=1)
+        assertEquals(PowerThermalMode.NORMAL, resolvePowerThermalMode(false, 0, moderate))
+        assertEquals(PowerThermalMode.NORMAL, resolvePowerThermalMode(false, 1, moderate))
+        // Power-save enabled alone triggers CONSERVE even with NONE thermal
+        assertEquals(PowerThermalMode.CONSERVE, resolvePowerThermalMode(true, 0, moderate))
+        // Moderate thermal triggers CONSERVE
+        assertEquals(PowerThermalMode.CONSERVE, resolvePowerThermalMode(false, 2, moderate))
+        // Severe / critical thermal triggers CONSERVE
+        assertEquals(PowerThermalMode.CONSERVE, resolvePowerThermalMode(false, 3, moderate))
+        assertEquals(PowerThermalMode.CONSERVE, resolvePowerThermalMode(true, 3, moderate))
+    }
+
+    @Test
+    fun resolveAmbientGlassAndDecorativeIntervalsMatchNormalAndConserveContracts() {
+        assertEquals(13L, resolveAmbientGlassIntervalMs(PowerThermalMode.NORMAL))
+        assertEquals(33L, resolveAmbientGlassIntervalMs(PowerThermalMode.CONSERVE))
+        assertEquals(0L, resolveDecorativeFrameIntervalNs(PowerThermalMode.NORMAL))
+        assertEquals(15_000_000L, resolveDecorativeFrameIntervalNs(PowerThermalMode.CONSERVE))
+    }
+
+    @Test
+    fun shouldStepPacedFramePaces120HzTo60HzWithoutSkipping60HzOrFirstFrame() {
+        val conserveNs = resolveDecorativeFrameIntervalNs(PowerThermalMode.CONSERVE)
+        val normalNs = resolveDecorativeFrameIntervalNs(PowerThermalMode.NORMAL)
+
+        // Normal unpaced mode always steps regardless of delta
+        assertTrue(shouldStepPacedFrame(1_008_333_333L, 1_000_000_000L, normalNs))
+
+        // First frame (lastStepNs == 0) always steps
+        assertTrue(shouldStepPacedFrame(1_000_000_000L, 0L, conserveNs))
+
+        // 120Hz VSync (~8.33ms): odd frame skipped, even frame (~16.67ms) stepped
+        val t0 = 1_000_000_000L
+        val t120Odd = t0 + 8_333_333L
+        val t120Even = t0 + 16_666_666L
+        assertFalse(shouldStepPacedFrame(t120Odd, t0, conserveNs))
+        assertTrue(shouldStepPacedFrame(t120Even, t0, conserveNs))
+
+        // 60Hz VSync (~16.67ms): never skipped under 15ms cap
+        val t60Next = t0 + 16_666_666L
+        assertTrue(shouldStepPacedFrame(t60Next, t0, conserveNs))
+
+        // Exact boundary (15ms) steps
+        assertTrue(shouldStepPacedFrame(t0 + 15_000_000L, t0, conserveNs))
+
+        // Monotonic clock wrap / backward timestamp safety: never stalls
+        assertTrue(shouldStepPacedFrame(900_000_000L, t0, conserveNs))
+    }
 }
+
 

@@ -239,8 +239,9 @@ object CustomBackgroundManager {
 
     /**
      * 从私有文件加载背景 Bitmap，自动进行精确下采样以控制内存与显存（无缝支持 WebP 与旧版 PNG）。
-     * - API 28+ 优先采用 ImageDecoder.setTargetSize 精确按需缩放（保持 ALLOCATOR_SOFTWARE 与无损 ARGB_8888）；
-     * - 失败或低版本自动降级到 BitmapFactory 下采样。
+     * - API 28+ 优先采用 ImageDecoder.setTargetSize 精确按需缩放（保持 ALLOCATOR_SOFTWARE 与 MEMORY_POLICY_LOW_RAM：
+     *   不透明图片自动以 RGB_565 2B/px 解码，内存与 GPU 纹理采样带宽减半；含 Alpha 透明通道图片自动保持 ARGB_8888）；
+     * - 失败或低版本自动降级到 BitmapFactory（首选 RGB_565，含透明通道图片自动回升 ARGB_8888）。
      */
     fun loadBackgroundBitmap(targetFile: File, maxDim: Int = 1920): Bitmap? {
         if (!targetFile.exists() || targetFile.length() == 0L) return null
@@ -259,7 +260,7 @@ object CustomBackgroundManager {
                         decoder.setTargetSize(targetW, targetH)
                     }
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_DEFAULT
+                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
                 }
             }.getOrNull()
             if (decoded != null) return decoded
@@ -274,7 +275,7 @@ object CustomBackgroundManager {
             }
             val decodeOptions = BitmapFactory.Options().apply {
                 inSampleSize = inSample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             BitmapFactory.decodeFile(targetFile.absolutePath, decodeOptions)
         }.getOrNull()
@@ -282,7 +283,9 @@ object CustomBackgroundManager {
 
     /**
      * 按 Center-Crop 最小覆盖尺寸加载触控板背景，既大幅削减默认小尺寸触控板的位图内存，
-     * 又确保竖屏长图/超宽图在任意焦点裁切下保持 >= 1:1 清晰度不发糊。
+     * 又确保竖屏长图/超宽图在任意焦点裁切下保持 >= 1:1 清晰度不发糊；
+     * API 28+ 启用 MEMORY_POLICY_LOW_RAM（API 26–27 使用首选 RGB_565），使不透明壁纸显存与纹理带宽再减半，
+     * 同时对含透明通道的图片自动保留 ARGB_8888。
      */
     internal fun loadBackgroundBitmapForCrop(
         targetFile: File,
@@ -304,7 +307,7 @@ object CustomBackgroundManager {
                         decoder.setTargetSize(plan.targetWidth, plan.targetHeight)
                     }
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_DEFAULT
+                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
                 }
             }.getOrNull()
             if (decoded != null) {
@@ -324,7 +327,7 @@ object CustomBackgroundManager {
             }
             val decodeOptions = BitmapFactory.Options().apply {
                 inSampleSize = inSample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.RGB_565
             }
             val raw = BitmapFactory.decodeFile(targetFile.absolutePath, decodeOptions) ?: return@runCatching null
             val bmp = if (raw.width > plan.targetWidth * 1.35f || raw.height > plan.targetHeight * 1.35f) {

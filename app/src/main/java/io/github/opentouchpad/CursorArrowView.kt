@@ -54,6 +54,7 @@ class CursorArrowView(context: Context) : View(context) {
     private var lastMotionEventNs = 0L
     private var frameLoopActive = false
     private var lastFrameNanos = 0L
+    private var decorativeFrameIntervalNs: Long = DECORATIVE_FRAME_INTERVAL_NORMAL_NS
     private var chargeStartScheduled = false
 
     private val startChargeRunnable = Runnable {
@@ -62,6 +63,18 @@ class CursorArrowView(context: Context) : View(context) {
             ensureFrameLoopRunning()
         }
     }
+
+    var conservePower: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            decorativeFrameIntervalNs = resolveDecorativeFrameIntervalNs(
+                if (value) PowerThermalMode.CONSERVE else PowerThermalMode.NORMAL,
+            )
+            if (frameLoopActive) {
+                Api35FrameRate.voteDecorative(this, value)
+            }
+        }
 
     var dynamicsEnabled: Boolean = true
         set(value) {
@@ -86,6 +99,10 @@ class CursorArrowView(context: Context) : View(context) {
             if (!frameLoopActive) return
             if (!canAnimate()) {
                 stopDynamics(resetVisuals = true)
+                return
+            }
+            if (lastFrameNanos > 0L && !shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, decorativeFrameIntervalNs)) {
+                Choreographer.getInstance().postFrameCallback(this)
                 return
             }
 
@@ -126,6 +143,7 @@ class CursorArrowView(context: Context) : View(context) {
                 }
                 frameLoopActive = false
                 lastFrameNanos = 0L
+                Api35FrameRate.voteNoPreference(this@CursorArrowView)
                 if (padFingerDown && !padMoved && !dragArmed && !longPressArmed && padDownTimeNs > 0L) {
                     val elapsedMs = ((frameTimeNanos - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
                     val remainingMs = resolveCursorChargeDelayRemainingMs(elapsedMs, longPressDurationMs)
@@ -143,6 +161,7 @@ class CursorArrowView(context: Context) : View(context) {
         background = null
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         contentDescription = context.getString(R.string.cursor_content_description)
+        Api35FrameRate.voteNoPreference(this)
     }
 
     private fun canAnimate(): Boolean =
@@ -186,6 +205,7 @@ class CursorArrowView(context: Context) : View(context) {
         if (!frameLoopActive) {
             frameLoopActive = true
             lastFrameNanos = 0L
+            Api35FrameRate.voteDecorative(this, conservePower)
             Choreographer.getInstance().postFrameCallback(dynamicsFrameCallback)
         }
     }
@@ -197,6 +217,7 @@ class CursorArrowView(context: Context) : View(context) {
             runCatching { Choreographer.getInstance().removeFrameCallback(dynamicsFrameCallback) }
         }
         lastFrameNanos = 0L
+        Api35FrameRate.voteNoPreference(this)
         if (resetVisuals) {
             val hadTransform = !dynamics.isIdentity
             padFingerDown = false

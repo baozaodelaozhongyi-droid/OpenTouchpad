@@ -177,15 +177,28 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         private set
 
     private var tiltAnimator: ValueAnimator? = null
+    private var ambientGlassIntervalMs: Long = AMBIENT_GLASS_UPDATE_INTERVAL_NORMAL_MS
+    private var lastVotedFrameRateState: Int = FRAME_RATE_UNSET
     private var lastGlassSurfaceUpdateMs: Long = -1000L
     private var pendingGlassSurfaceSync = false
     private var trailingGlassScheduled = false
+
+    var conservePower: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            ambientGlassIntervalMs = resolveAmbientGlassIntervalMs(
+                if (value) PowerThermalMode.CONSERVE else PowerThermalMode.NORMAL,
+            )
+            applyFrameRateHint()
+        }
 
     private val trailingGlassFlushRunnable = Runnable {
         trailingGlassScheduled = false
         if (!pendingGlassSurfaceSync) return@Runnable
         pendingGlassSurfaceSync = false
         lastGlassSurfaceUpdateMs = SystemClock.uptimeMillis()
+        applyFrameRateHint()
         if (computeLiquidGlassFactor(opacityPercent.coerceIn(20, 100)) > 0.01f) {
             surfaceMatricesDirty = true
             invalidate()
@@ -194,6 +207,22 @@ class TouchpadSurfaceView(context: Context) : View(context) {
 
     init {
         setWillNotDraw(false)
+        applyFrameRateHint()
+    }
+
+    private fun applyFrameRateHint() {
+        if (tiltIntensity == 0f && !pendingGlassSurfaceSync) {
+            if (lastVotedFrameRateState != FRAME_RATE_NO_PREF) {
+                lastVotedFrameRateState = FRAME_RATE_NO_PREF
+                Api35FrameRate.voteNoPreference(this)
+            }
+        } else {
+            val targetState = if (conservePower) FRAME_RATE_NORMAL else FRAME_RATE_DEFAULT
+            if (lastVotedFrameRateState != targetState) {
+                lastVotedFrameRateState = targetState
+                Api35FrameRate.voteDecorative(this, conservePower)
+            }
+        }
     }
 
     private fun markGlassSurfaceDirtyThrottled(prevIntensity: Float, newIntensity: Float) {
@@ -201,8 +230,9 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             pendingGlassSurfaceSync = false
             return
         }
+        val intervalMs = ambientGlassIntervalMs
         val nowMs = SystemClock.uptimeMillis()
-        if (shouldUpdateAmbientGlassShaders(nowMs, lastGlassSurfaceUpdateMs, prevIntensity, newIntensity, 13L)) {
+        if (shouldUpdateAmbientGlassShaders(nowMs, lastGlassSurfaceUpdateMs, prevIntensity, newIntensity, intervalMs)) {
             if (trailingGlassScheduled) {
                 removeCallbacks(trailingGlassFlushRunnable)
                 trailingGlassScheduled = false
@@ -213,7 +243,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         } else {
             pendingGlassSurfaceSync = true
             if (!trailingGlassScheduled) {
-                val delayMs = (13L - (nowMs - lastGlassSurfaceUpdateMs)).coerceIn(1L, 13L)
+                val delayMs = (intervalMs - (nowMs - lastGlassSurfaceUpdateMs)).coerceIn(1L, intervalMs)
                 trailingGlassScheduled = true
                 postDelayed(trailingGlassFlushRunnable, delayMs)
             }
@@ -235,6 +265,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         tiltIntensity = ni
         tiltShaderDirty = true
         markGlassSurfaceDirtyThrottled(prevIntensity, ni)
+        applyFrameRateHint()
         invalidate()
     }
 
@@ -266,6 +297,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                 tiltIntensity = ni
                 tiltShaderDirty = true
                 markGlassSurfaceDirtyThrottled(prevIntensity, ni)
+                applyFrameRateHint()
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -295,6 +327,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                         }
                         invalidate()
                     }
+                    applyFrameRateHint()
                 }
             })
         }
@@ -319,6 +352,8 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             trailingGlassScheduled = false
         }
         pendingGlassSurfaceSync = false
+        lastVotedFrameRateState = FRAME_RATE_NO_PREF
+        Api35FrameRate.voteNoPreference(this)
         cachedBgSource = null
         bgBitmapShader = null
         bitmapPaint.shader = null
@@ -723,6 +758,11 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     }
 
     private companion object {
+        const val FRAME_RATE_UNSET = -1
+        const val FRAME_RATE_NO_PREF = 0
+        const val FRAME_RATE_DEFAULT = 1
+        const val FRAME_RATE_NORMAL = 2
+
         // 仅在主线程 onDraw() 同步使用，避免每实例重复持有数组
         val colors3 = IntArray(3)
         val colors4 = IntArray(4)
@@ -735,3 +775,4 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         val posRim = floatArrayOf(0f, 0.36f, 0.68f, 1f)
     }
 }
+

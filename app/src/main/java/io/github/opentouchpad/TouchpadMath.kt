@@ -5657,3 +5657,45 @@ internal fun shouldDeferCursorPinholeCommit(
     return elapsed in 0L until minIntervalMs
 }
 
+// ───────────────────────── P2 热节流 / 省电自适应帧率步进纯逻辑 ─────────────────────────
+
+internal enum class PowerThermalMode {
+    NORMAL,
+    CONSERVE,
+}
+
+internal const val AMBIENT_GLASS_UPDATE_INTERVAL_NORMAL_MS = 13L
+internal const val AMBIENT_GLASS_UPDATE_INTERVAL_CONSERVE_MS = 33L
+internal const val DECORATIVE_FRAME_INTERVAL_NORMAL_NS = 0L
+/** 15ms 门限在 90/120/144Hz 屏幕下将装饰动画稳步降至 ~60Hz，同时在 60Hz 屏幕（16.67ms）上零跳帧。 */
+internal const val DECORATIVE_FRAME_INTERVAL_CONSERVE_NS = 15_000_000L
+
+internal fun resolvePowerThermalMode(
+    isPowerSaveMode: Boolean,
+    thermalStatus: Int,
+    moderateThreshold: Int,
+): PowerThermalMode = if (isPowerSaveMode || thermalStatus >= moderateThreshold) {
+    PowerThermalMode.CONSERVE
+} else {
+    PowerThermalMode.NORMAL
+}
+
+internal fun resolveAmbientGlassIntervalMs(mode: PowerThermalMode): Long = when (mode) {
+    PowerThermalMode.NORMAL -> AMBIENT_GLASS_UPDATE_INTERVAL_NORMAL_MS
+    PowerThermalMode.CONSERVE -> AMBIENT_GLASS_UPDATE_INTERVAL_CONSERVE_MS
+}
+
+internal fun resolveDecorativeFrameIntervalNs(mode: PowerThermalMode): Long = when (mode) {
+    PowerThermalMode.NORMAL -> DECORATIVE_FRAME_INTERVAL_NORMAL_NS
+    PowerThermalMode.CONSERVE -> DECORATIVE_FRAME_INTERVAL_CONSERVE_NS
+}
+
+internal fun shouldStepPacedFrame(
+    nowNs: Long,
+    lastStepNs: Long,
+    minIntervalNs: Long,
+): Boolean {
+    if (minIntervalNs <= 0L || lastStepNs <= 0L || nowNs < lastStepNs) return true
+    return (nowNs - lastStepNs) >= minIntervalNs
+}
+

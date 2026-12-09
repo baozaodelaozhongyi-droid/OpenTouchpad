@@ -151,6 +151,13 @@ class MainActivity : Activity() {
             recreateKeepingScroll()
         }
     }
+    private val activeSliderFlushers = LinkedHashSet<() -> Unit>()
+
+    private fun flushPendingSliders() {
+        if (activeSliderFlushers.isEmpty()) return
+        val pending = activeSliderFlushers.toList()
+        pending.forEach { it.invoke() }
+    }
 
     private fun getBgIoExecutor(): ThreadPoolExecutor {
         return bgIoExecutor ?: ThreadPoolExecutor(
@@ -403,6 +410,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        flushPendingSliders()
         super.onDestroy()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backInvokedCallback?.let {
@@ -429,6 +437,7 @@ class MainActivity : Activity() {
         settingsBgImageView?.setImageDrawable(null)
         settingsBgBitmap?.recycle()
         settingsBgBitmap = null
+        Prefs.clearAllLivePreviews()
     }
 
     @Deprecated("Deprecated in Java")
@@ -571,7 +580,13 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        flushPendingSliders()
+        super.onPause()
+    }
+
     override fun onStop() {
+        flushPendingSliders()
         isActivityStarted = false
         super.onStop()
         TouchpadService.onPanelResized = null
@@ -778,6 +793,9 @@ class MainActivity : Activity() {
                             prefs.settingsBgScrimPercent,
                             unit = "%",
                             hint = getString(R.string.set_settings_bg_scrim_hint),
+                            onPreview = {
+                                settingsBgScrimView?.setBackgroundColor(computeSettingsBgScrimColor(pageColor, it))
+                            },
                             onChange = {
                                 prefs.settingsBgScrimPercent = it
                                 settingsBgScrimView?.setBackgroundColor(computeSettingsBgScrimColor(pageColor, it))
@@ -814,6 +832,10 @@ class MainActivity : Activity() {
                         currentPanelWidth,
                         unit = "dp",
                         bind = { bindings.widthSliderController = it },
+                        onPreview = {
+                            prefs.previewPanelWidthDp(it)
+                            TouchpadService.instance?.updatePanelGeometry()
+                        },
                         onChange = {
                             prefs.panelWidthDp = it
                             TouchpadService.instance?.updatePanelGeometry()
@@ -827,6 +849,10 @@ class MainActivity : Activity() {
                         unit = "dp",
                         hint = getString(R.string.pad_height_hint),
                         bind = { bindings.heightSliderController = it },
+                        onPreview = {
+                            prefs.previewExtraHeightDp(it)
+                            TouchpadService.instance?.updatePanelGeometry()
+                        },
                         onChange = {
                             prefs.extraHeightDp = it
                             TouchpadService.instance?.updatePanelGeometry()
@@ -865,6 +891,10 @@ class MainActivity : Activity() {
                             prefs.touchpadBgFocusYPercent,
                             unit = "%",
                             hint = getString(R.string.set_touchpad_bg_focus_y_hint),
+                            onPreview = {
+                                prefs.previewTouchpadBgFocusYPercent(it)
+                                TouchpadService.instance?.updatePanelAppearance()
+                            },
                             onChange = {
                                 prefs.touchpadBgFocusYPercent = it
                                 TouchpadService.instance?.updatePanelAppearance()
@@ -879,6 +909,10 @@ class MainActivity : Activity() {
                             prefs.touchpadBgFocusXPercent,
                             unit = "%",
                             hint = getString(R.string.set_touchpad_bg_focus_x_hint),
+                            onPreview = {
+                                prefs.previewTouchpadBgFocusXPercent(it)
+                                TouchpadService.instance?.updatePanelAppearance()
+                            },
                             onChange = {
                                 prefs.touchpadBgFocusXPercent = it
                                 TouchpadService.instance?.updatePanelAppearance()
@@ -893,6 +927,10 @@ class MainActivity : Activity() {
                         100,
                         prefs.opacityPercent,
                         unit = "%",
+                        onPreview = {
+                            prefs.previewOpacityPercent(it)
+                            TouchpadService.instance?.updatePanelAppearance()
+                        },
                         onChange = {
                             prefs.opacityPercent = it
                             TouchpadService.instance?.updatePanelAppearance()
@@ -959,6 +997,10 @@ class MainActivity : Activity() {
                         BUTTON_SPACING_MAX_DP,
                         prefs.buttonSpacingDp,
                         unit = "dp",
+                        onPreview = {
+                            prefs.previewButtonSpacingDp(it)
+                            TouchpadService.instance?.updatePanelGeometry()
+                        },
                         onChange = {
                             prefs.buttonSpacingDp = it
                             TouchpadService.instance?.updatePanelGeometry()
@@ -1007,6 +1049,10 @@ class MainActivity : Activity() {
                         FLOATING_BALL_MAX_DP,
                         prefs.floatingBallSizeDp,
                         unit = "dp",
+                        onPreview = {
+                            prefs.previewFloatingBallSizeDp(it)
+                            TouchpadService.instance?.updateBallAppearance()
+                        },
                         onChange = {
                             prefs.floatingBallSizeDp = it
                             TouchpadService.instance?.updateBallAppearance()
@@ -1027,6 +1073,10 @@ class MainActivity : Activity() {
                         100,
                         prefs.floatingBallOpacityPercent,
                         unit = "%",
+                        onPreview = {
+                            prefs.previewFloatingBallOpacityPercent(it)
+                            TouchpadService.instance?.updateBallAppearance()
+                        },
                         onChange = {
                             prefs.floatingBallOpacityPercent = it
                             TouchpadService.instance?.updateBallAppearance()
@@ -1472,6 +1522,7 @@ class MainActivity : Activity() {
                                     BALL_RADIAL_SLOT_MAX,
                                     prefs.ballRadialSlotCount,
                                     format = { getString(R.string.ball_radial_slot_count_fmt, it) },
+                                    commitOnRelease = false,
                                     onChange = { count ->
                                         prefs.ballRadialSlotCount = count
                                         syncRadialSlotVisibility()
@@ -1550,6 +1601,10 @@ class MainActivity : Activity() {
                         CURSOR_MAX_DP,
                         prefs.cursorSizeDp,
                         unit = "dp",
+                        onPreview = {
+                            prefs.previewCursorSizeDp(it)
+                            TouchpadService.instance?.updateCursorAppearance()
+                        },
                         onChange = {
                             prefs.cursorSizeDp = it
                             TouchpadService.instance?.updateCursorAppearance()
@@ -1561,6 +1616,10 @@ class MainActivity : Activity() {
                         100,
                         prefs.cursorOpacityPercent,
                         unit = "%",
+                        onPreview = {
+                            prefs.previewCursorOpacityPercent(it)
+                            TouchpadService.instance?.updateCursorAppearance()
+                        },
                         onChange = {
                             prefs.cursorOpacityPercent = it
                             TouchpadService.instance?.updateCursorAppearance()
@@ -2584,6 +2643,8 @@ class MainActivity : Activity() {
         hint: String? = null,
         format: ((Int) -> String)? = null,
         bind: ((SliderController) -> Unit)? = null,
+        commitOnRelease: Boolean = true,
+        onPreview: ((Int) -> Unit)? = null,
         onChange: (Int) -> Unit,
     ): View {
         val colors = currentColorStateLists()
@@ -2609,6 +2670,17 @@ class MainActivity : Activity() {
         render(value)
         box.addView(head)
         if (hint != null) box.addView(hintText(hint))
+        var isTrackingTouch = false
+        var hasPendingCommit = false
+        var pendingValue = value
+        lateinit var flushCommit: () -> Unit
+        flushCommit = {
+            if (hasPendingCommit) {
+                hasPendingCommit = false
+                activeSliderFlushers.remove(flushCommit)
+                onChange(pendingValue)
+            }
+        }
         val sb = SeekBar(this).apply {
             this.max = max - min
             progress = (value - min).coerceIn(0, max - min)
@@ -2625,14 +2697,38 @@ class MainActivity : Activity() {
                     if (seekBar?.tag === SYNCING) return
                     val v = progress + min
                     render(v)
-                    onChange(v)
+                    if (!commitOnRelease || !isTrackingTouch) {
+                        hasPendingCommit = false
+                        activeSliderFlushers.remove(flushCommit)
+                        onChange(v)
+                    } else {
+                        pendingValue = v
+                        hasPendingCommit = true
+                        activeSliderFlushers.add(flushCommit)
+                        onPreview?.invoke(v)
+                    }
                 }
 
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    isTrackingTouch = true
+                }
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    isTrackingTouch = false
+                    flushCommit()
+                }
+            })
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    isTrackingTouch = false
+                    flushCommit()
+                }
             })
         }
         val controller = SliderController { newValue ->
+            hasPendingCommit = false
+            activeSliderFlushers.remove(flushCommit)
             val clamped = newValue.coerceIn(min, max)
             sb.tag = SYNCING
             sb.progress = clamped - min
@@ -3949,6 +4045,7 @@ class MainActivity : Activity() {
      * 这里先记下滚动位置，重建后再滚回去。
      */
     private fun recreateKeepingScroll() {
+        flushPendingSliders()
         pendingScrollY = scroller.scrollY
         recreate()
     }
