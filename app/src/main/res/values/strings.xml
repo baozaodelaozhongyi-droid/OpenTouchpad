@@ -253,9 +253,12 @@
     <string name="switch_ball_radial_show_labels_hint">Display a compact text label beneath each circular icon for quick recognition.</string>
     <string name="switch_ball_radial_keep_open">Keep Open for Repeatable Actions</string>
     <string name="switch_ball_radial_keep_open_hint">Tapping Volume, Media, Page Turn, or Rotate 90° keeps the radial menu open for rapid multi-taps.</string>
-    <string name="set_ball_radial_slot_count">Radial Slot Count</string>
-    <string name="ball_radial_slot_count_fmt">%d</string>
-    <string name="ball_radial_slot_label">Slot %d</string>
+    <string name="set_ball_radial_slot_layout">Radial Slot Layout</string>
+    <string name="ball_radial_slot_option_fmt">%d</string>
+    <string name="ball_radial_slot_option_desc_fmt">%d-Slot Layout</string>
+    <string name="ball_radial_slot_mode_desc">%1$d-Slot Layout: %1$d circular shortcut slots arranged clockwise from 12 o\'clock around the floating ball.</string>
+    <string name="ball_radial_slot_map_hint">Tap any slot around the ring to configure its action (clockwise from 12 o\'clock)</string>
+    <string name="ball_radial_slot_item_desc">Slot %1$d: %2$s</string>
     <string name="radial_hub_close_desc">Close Radial Quick Tools</string>
     <string name="btn_reset_ball_gestures">Reset Ball Gestures to Defaults</string>
     <string name="set_cursor_opacity">Cursor Opacity</string>

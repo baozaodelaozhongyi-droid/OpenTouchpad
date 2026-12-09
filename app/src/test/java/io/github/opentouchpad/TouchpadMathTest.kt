@@ -6008,6 +6008,145 @@ class TouchpadMathTest {
         assertEquals(0xFFD97757.toInt(), resolveTouchRingColor(COLOR_DYNAMIC, isDark = true, fallbackAccent = 0, dynamicAccent = 0))
         assertEquals(0xFFC96442.toInt(), resolveTouchRingColor(COLOR_DYNAMIC, isDark = false, fallbackAccent = 0, dynamicAccent = 0))
     }
+
+    @Test
+    fun computeRadialSlotPreviewLayoutMatchesClockwiseOrderAndStaysOverlapFree() {
+        fun rectsOverlap(l1: Int, t1: Int, r1: Int, b1: Int, l2: Int, t2: Int, r2: Int, b2: Int): Boolean =
+            l1 < r2 && r1 > l2 && t1 < b2 && b1 > t2
+
+        fun circleRectOverlap(cx: Float, cy: Float, radius: Float, left: Int, top: Int, right: Int, bottom: Int): Boolean {
+            val nx = cx.coerceIn(left.toFloat(), right.toFloat())
+            val ny = cy.coerceIn(top.toFloat(), bottom.toFloat())
+            return kotlin.math.hypot(cx - nx, cy - ny) < radius
+        }
+
+        // Clamping out-of-range slot counts and invalid density/width
+        val clampedLow = computeRadialSlotPreviewLayout(slotCount = 1, availableWidthPx = 900, density = 3f, labelHeightPx = 48)
+        assertEquals(BALL_RADIAL_SLOT_MIN, clampedLow.items.size)
+        val clampedHigh = computeRadialSlotPreviewLayout(slotCount = 12, availableWidthPx = 900, density = 3f, labelHeightPx = 48)
+        assertEquals(BALL_RADIAL_SLOT_MAX, clampedHigh.items.size)
+        val invalidEnv = computeRadialSlotPreviewLayout(slotCount = 6, availableWidthPx = -10, density = Float.NaN, labelHeightPx = 0)
+        assertEquals(6, invalidEnv.items.size)
+        assertTrue(invalidEnv.widthPx > 0 && invalidEnv.heightPx > 0 && invalidEnv.orbitRadiusPx.isFinite())
+
+        for (screenDp in listOf(320, 360, 412)) {
+            for (density in listOf(2f, 3f)) {
+                val availW = kotlin.math.round((screenDp - 64) * density).toInt()
+                for (labelDp in listOf(16, 19)) {
+                    val labelH = kotlin.math.round(labelDp * density).toInt()
+                    for (count in BALL_RADIAL_SLOT_MIN..BALL_RADIAL_SLOT_MAX) {
+                        val preview = computeRadialSlotPreviewLayout(
+                            slotCount = count,
+                            availableWidthPx = availW,
+                            density = density,
+                            labelHeightPx = labelH,
+                        )
+                        assertEquals(count, preview.items.size)
+                        assertTrue("widthPx=${preview.widthPx} must fit availW=$availW", preview.widthPx <= availW)
+                        assertTrue("orbit left inside canvas", preview.centerX - preview.orbitRadiusPx >= 0f)
+                        assertTrue("orbit right inside canvas", preview.centerX + preview.orbitRadiusPx <= preview.widthPx)
+                        assertTrue("orbit top inside canvas", preview.centerY - preview.orbitRadiusPx >= 0f)
+                        assertTrue("orbit bottom inside canvas", preview.centerY + preview.orbitRadiusPx <= preview.heightPx)
+
+                        // Exact angle alignment with full-circle live radial menu (starting at 12 o'clock clockwise)
+                        val liveFull = computeRadialMenuLayout(
+                            originX = 540f,
+                            originY = 1000f,
+                            itemCount = count,
+                            radiusPx = 96f * density,
+                            buttonSizePx = 46f * density,
+                            minGapPx = 8f * density,
+                            screenW = 1080,
+                            screenH = 2400,
+                            edgeMarginPx = 14f * density,
+                            topSafeMarginPx = 42f * density,
+                            bottomSafeMarginPx = 42f * density,
+                        )
+                        assertTrue(liveFull.isFullCircle)
+                        assertEquals(-90f, preview.items[0].angleDeg, 1e-3f)
+                        for (i in 0 until count) {
+                            assertEquals(i, preview.items[i].index)
+                            assertEquals(liveFull.items[i].angleDeg, preview.items[i].angleDeg, 1e-3f)
+                        }
+
+                        // Bounds & zero-overlap invariants
+                        val hubR = preview.hubSizePx * 0.5f
+                        val btnR = preview.buttonSizePx * 0.5f
+                        for (i in 0 until count) {
+                            val a = preview.items[i]
+                            assertTrue(a.buttonLeft >= 0 && a.buttonLeft + preview.buttonSizePx <= preview.widthPx)
+                            assertTrue(a.buttonTop >= 0 && a.buttonTop + preview.buttonSizePx <= preview.heightPx)
+                            assertTrue(a.labelLeft >= 0 && a.labelLeft + preview.labelWidthPx <= preview.widthPx)
+                            assertTrue(a.labelTop >= a.buttonTop + preview.buttonSizePx)
+                            assertTrue(a.labelTop + preview.labelHeightPx <= preview.heightPx)
+
+                            assertTrue(
+                                "Button $i must clear hub (screen=$screenDp, n=$count)",
+                                kotlin.math.hypot(a.centerX - preview.centerX, a.centerY - preview.centerY) > btnR + hubR,
+                            )
+                            assertFalse(
+                                "Label $i must clear hub (screen=$screenDp, n=$count)",
+                                circleRectOverlap(
+                                    preview.centerX,
+                                    preview.centerY,
+                                    hubR,
+                                    a.labelLeft,
+                                    a.labelTop,
+                                    a.labelLeft + preview.labelWidthPx,
+                                    a.labelTop + preview.labelHeightPx,
+                                ),
+                            )
+
+                            for (j in i + 1 until count) {
+                                val b = preview.items[j]
+                                assertTrue(
+                                    "Buttons $i & $j must not overlap (screen=$screenDp, n=$count)",
+                                    kotlin.math.hypot(a.centerX - b.centerX, a.centerY - b.centerY) > preview.buttonSizePx,
+                                )
+                                assertFalse(
+                                    "Labels $i & $j must not overlap (screen=$screenDp, n=$count)",
+                                    rectsOverlap(
+                                        a.labelLeft,
+                                        a.labelTop,
+                                        a.labelLeft + preview.labelWidthPx,
+                                        a.labelTop + preview.labelHeightPx,
+                                        b.labelLeft,
+                                        b.labelTop,
+                                        b.labelLeft + preview.labelWidthPx,
+                                        b.labelTop + preview.labelHeightPx,
+                                    ),
+                                )
+                                assertFalse(
+                                    "Label $i must not overlap button $j (screen=$screenDp, n=$count)",
+                                    circleRectOverlap(
+                                        b.centerX,
+                                        b.centerY,
+                                        btnR,
+                                        a.labelLeft,
+                                        a.labelTop,
+                                        a.labelLeft + preview.labelWidthPx,
+                                        a.labelTop + preview.labelHeightPx,
+                                    ),
+                                )
+                                assertFalse(
+                                    "Label $j must not overlap button $i (screen=$screenDp, n=$count)",
+                                    circleRectOverlap(
+                                        a.centerX,
+                                        a.centerY,
+                                        btnR,
+                                        b.labelLeft,
+                                        b.labelTop,
+                                        b.labelLeft + preview.labelWidthPx,
+                                        b.labelTop + preview.labelHeightPx,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 

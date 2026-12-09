@@ -137,3 +137,14 @@ enum class PadAction(
         fun isGrip(a: PadAction) = a == MOVE_PANEL || a == RESIZE_PANEL || a == MOVE_BALL
     }
 }
+
+/** 环形快捷工具栏与设置页环形预览共用的紧凑动作标签资源。 */
+internal fun radialItemLabelRes(action: PadAction): Int = when (action) {
+    PadAction.ROTATE_PORTRAIT -> R.string.rotation_btn_portrait
+    PadAction.ROTATE_LANDSCAPE -> R.string.rotation_btn_landscape
+    PadAction.ROTATE_REVERSE_LANDSCAPE -> R.string.rotation_btn_reverse_landscape
+    PadAction.ROTATE_REVERSE_PORTRAIT -> R.string.rotation_btn_reverse_portrait
+    PadAction.ROTATE_FULL_SENSOR -> R.string.rotation_btn_full_sensor
+    PadAction.ROTATE_SYSTEM -> R.string.rotation_btn_system
+    else -> action.labelRes
+}

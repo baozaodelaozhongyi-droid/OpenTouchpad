@@ -6990,16 +6990,6 @@ class TouchpadService : AccessibilityService() {
     private fun radialKindForAction(action: PadAction): RadialMenuKind =
         if (action == PadAction.ROTATION_CONTROL) RadialMenuKind.ROTATION_CONTROL else RadialMenuKind.QUICK_TOOLS
 
-    private fun radialItemLabelRes(action: PadAction): Int = when (action) {
-        PadAction.ROTATE_PORTRAIT -> R.string.rotation_btn_portrait
-        PadAction.ROTATE_LANDSCAPE -> R.string.rotation_btn_landscape
-        PadAction.ROTATE_REVERSE_LANDSCAPE -> R.string.rotation_btn_reverse_landscape
-        PadAction.ROTATE_REVERSE_PORTRAIT -> R.string.rotation_btn_reverse_portrait
-        PadAction.ROTATE_FULL_SENSOR -> R.string.rotation_btn_full_sensor
-        PadAction.ROTATE_SYSTEM -> R.string.rotation_btn_system
-        else -> action.labelRes
-    }
-
     private fun toggleRadialQuickTools(dragSession: Boolean, kind: RadialMenuKind = RadialMenuKind.QUICK_TOOLS) {
         if (radialMenuOverlay != null && !radialMenuDismissing && radialMenuActiveKind == kind) {
             dismissRadialQuickTools(immediate = false)

@@ -253,9 +253,12 @@
     <string name="switch_ball_radial_show_labels_hint">在每个圆形快捷图标下方显示紧凑单行名称标签，便于快速识别。</string>
     <string name="switch_ball_radial_keep_open">连点类动作保持展开</string>
     <string name="switch_ball_radial_keep_open_hint">点按音量调节、媒体控制、翻页或顺时针旋转 90° 后保持展开，方便连续多次点击。</string>
-    <string name="set_ball_radial_slot_count">环形槽位数量</string>
-    <string name="ball_radial_slot_count_fmt">%d 个</string>
-    <string name="ball_radial_slot_label">槽位 %d</string>
+    <string name="set_ball_radial_slot_layout">环形槽位方案</string>
+    <string name="ball_radial_slot_option_fmt">%d 槽</string>
+    <string name="ball_radial_slot_option_desc_fmt">%d 槽布局</string>
+    <string name="ball_radial_slot_mode_desc">%1$d 槽布局：围绕悬浮球从 12 点钟方向顺时针均匀分布 %1$d 个快捷槽位。</string>
+    <string name="ball_radial_slot_map_hint">点击环形槽位图标配置动作（从顶部 12 点钟方向顺时针排布）</string>
+    <string name="ball_radial_slot_item_desc">槽位 %1$d：%2$s</string>
     <string name="radial_hub_close_desc">关闭环形快捷工具栏</string>
     <string name="btn_reset_ball_gestures">重置悬浮球手势为默认值</string>
     <string name="set_cursor_opacity">光标不透明度</string>

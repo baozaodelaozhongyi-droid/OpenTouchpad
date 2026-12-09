@@ -5589,6 +5589,144 @@ internal fun shouldShowRadialTitlePill(
     actionCount: Int,
 ): Boolean = dragPrompt && hoveredIndex in 0 until actionCount
 
+internal data class RadialSlotPreviewItem(
+    val index: Int,
+    val centerX: Float,
+    val centerY: Float,
+    val angleDeg: Float,
+    val buttonLeft: Int,
+    val buttonTop: Int,
+    val labelLeft: Int,
+    val labelTop: Int,
+)
+
+internal data class RadialSlotPreviewLayout(
+    val widthPx: Int,
+    val heightPx: Int,
+    val centerX: Float,
+    val centerY: Float,
+    val orbitRadiusPx: Float,
+    val hubSizePx: Int,
+    val buttonSizePx: Int,
+    val labelWidthPx: Int,
+    val labelHeightPx: Int,
+    val labelGapPx: Int,
+    val items: List<RadialSlotPreviewItem>,
+)
+
+/**
+ * 设置页环形菜单槽位可视化缩略图的确定性几何布局求解器：
+ * - 槽位严格从 12 点钟方向（-90°）起顺时针均匀排布，与真实环形快捷工具栏 [computeRadialMenuLayout] 一致；
+ * - 按可用宽度与字号自适应缩放按钮直径、中心悬浮球圆盘及轨道半径，确保 3..8 槽位在窄屏与大字号下均零重叠、不裁切。
+ */
+internal fun computeRadialSlotPreviewLayout(
+    slotCount: Int,
+    availableWidthPx: Int,
+    density: Float,
+    labelHeightPx: Int,
+): RadialSlotPreviewLayout {
+    val count = slotCount.coerceIn(BALL_RADIAL_SLOT_MIN, BALL_RADIAL_SLOT_MAX)
+    val d = if (density.isFinite() && density > 0f) density else 1f
+    val minAvailW = (180f * d).roundToInt()
+    val availW = availableWidthPx.coerceAtLeast(minAvailW)
+    val sidePad = (4f * d).roundToInt().coerceAtLeast(2)
+    val vertPad = (6f * d).roundToInt().coerceAtLeast(4)
+
+    val widthScale = (availW / (296f * d)).coerceIn(0.78f, 1f)
+    val buttonSizePx = (44f * d * widthScale).roundToInt().coerceIn((36f * d).roundToInt(), (46f * d).roundToInt())
+    val labelWidthPx = maxOf(
+        buttonSizePx,
+        (68f * d * widthScale).roundToInt().coerceIn((54f * d).roundToInt(), (72f * d).roundToInt()),
+    )
+    val labelGapPx = (3f * d).roundToInt().coerceAtLeast(2)
+    val safeLabelH = labelHeightPx.coerceAtLeast((14f * d).roundToInt())
+    val hubSizePx = (52f * d * widthScale).roundToInt().coerceIn((42f * d).roundToInt(), (54f * d).roundToInt())
+
+    val halfBtn = buttonSizePx * 0.5f
+    val halfHub = hubSizePx * 0.5f
+    val halfItemW = maxOf(buttonSizePx, labelWidthPx) * 0.5f
+    val maxOrbitR = (availW * 0.5f - halfItemW - sidePad).coerceAtLeast(buttonSizePx * 1.1f)
+
+    val desiredR = when (count) {
+        3, 4 -> 86f * d
+        5, 6 -> 96f * d
+        else -> 104f * d
+    }
+    val minButtonChordR = ((buttonSizePx + 10f * d) / (2.0 * kotlin.math.sin(kotlin.math.PI / count))).toFloat()
+    val minHubClearR = halfHub + 8f * d + halfBtn + labelGapPx + safeLabelH
+    val minLabelClearR = if (count >= 7) {
+        (buttonSizePx + labelGapPx + safeLabelH + 3f * d) / 0.678f
+    } else {
+        0f
+    }
+    val orbitRadiusPx = maxOf(desiredR, minButtonChordR, minHubClearR, minLabelClearR).coerceAtMost(maxOrbitR)
+
+    val stepDeg = 360f / count
+    var minRelX = minOf(-orbitRadiusPx, -halfHub)
+    var maxRelX = maxOf(orbitRadiusPx, halfHub)
+    var minRelY = minOf(-orbitRadiusPx, -halfHub)
+    var maxRelY = maxOf(orbitRadiusPx, halfHub)
+
+    val rawCentersX = FloatArray(count)
+    val rawCentersY = FloatArray(count)
+    val rawAngles = FloatArray(count)
+    for (i in 0 until count) {
+        val deg = -90f + i * stepDeg
+        val rad = Math.toRadians(deg.toDouble())
+        val rx = orbitRadiusPx * kotlin.math.cos(rad).toFloat()
+        val ry = orbitRadiusPx * kotlin.math.sin(rad).toFloat()
+        rawCentersX[i] = rx
+        rawCentersY[i] = ry
+        rawAngles[i] = normalizeRadialAngleDeg(deg)
+        minRelX = minOf(minRelX, rx - halfItemW)
+        maxRelX = maxOf(maxRelX, rx + halfItemW)
+        minRelY = minOf(minRelY, ry - halfBtn)
+        maxRelY = maxOf(maxRelY, ry + halfBtn + labelGapPx + safeLabelH)
+    }
+
+    val halfSpanX = maxOf(-minRelX, maxRelX)
+    val widthPx = kotlin.math.ceil((halfSpanX * 2f + sidePad * 2).toDouble()).toInt().coerceAtMost(availW)
+    val centerX = widthPx * 0.5f
+    val centerY = -minRelY + vertPad
+    val baseHeightPx = kotlin.math.ceil((maxRelY - minRelY + vertPad * 2).toDouble()).toInt()
+
+    val maxBtnLeft = (widthPx - buttonSizePx).coerceAtLeast(0)
+    val maxLabelLeft = (widthPx - labelWidthPx).coerceAtLeast(0)
+    val items = List(count) { i ->
+        val cx = centerX + rawCentersX[i]
+        val cy = centerY + rawCentersY[i]
+        val btnLeft = (cx - halfBtn).roundToInt().coerceIn(0, maxBtnLeft)
+        val btnTop = (cy - halfBtn).roundToInt().coerceAtLeast(0)
+        val lblLeft = (cx - labelWidthPx * 0.5f).roundToInt().coerceIn(0, maxLabelLeft)
+        val lblTop = btnTop + buttonSizePx + labelGapPx
+        RadialSlotPreviewItem(
+            index = i,
+            centerX = cx,
+            centerY = cy,
+            angleDeg = rawAngles[i],
+            buttonLeft = btnLeft,
+            buttonTop = btnTop,
+            labelLeft = lblLeft,
+            labelTop = lblTop,
+        )
+    }
+    val heightPx = maxOf(baseHeightPx, items.maxOf { it.labelTop + safeLabelH } + vertPad)
+
+    return RadialSlotPreviewLayout(
+        widthPx = widthPx,
+        heightPx = heightPx,
+        centerX = centerX,
+        centerY = centerY,
+        orbitRadiusPx = orbitRadiusPx,
+        hubSizePx = hubSizePx,
+        buttonSizePx = buttonSizePx,
+        labelWidthPx = labelWidthPx,
+        labelHeightPx = safeLabelH,
+        labelGapPx = labelGapPx,
+        items = items,
+    )
+}
+
 /** 环形菜单收起动画单帧采样（位置收敛比例、缩放倍率与透明度倍率）。 */
 internal data class RadialDismissFrame(
     val moveFraction: Float,
