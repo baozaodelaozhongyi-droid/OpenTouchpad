@@ -4909,6 +4909,9 @@ class TouchpadService : AccessibilityService() {
                 lastBallSwipeDy = 0f
                 hideBallGestureHint(animated = false)
                 resetBallDeformation(animated = false)
+                if (!radialMenuBoundToBall) {
+                    setBallIconRes(R.drawable.ic_lu_touchpad)
+                }
                 if (ballAnchorX == 0 && ballAnchorY == 0 && (panelParams?.x ?: 0) != 0) {
                     val land = isLandscape()
                     ballAnchorX = panelParams?.x ?: prefs.getBallX(land).coerceAtLeast(0)
@@ -6847,6 +6850,12 @@ class TouchpadService : AccessibilityService() {
         radialMenuHubBg = null
         radialMenuHubRipple = null
         radialMenuHubIcon = null
+        radialMenuTitlePill?.let { pill ->
+            pill.animate().cancel()
+            if (pill.isAttachedToWindow) {
+                runCatching { wm.removeView(pill) }
+            }
+        }
         radialMenuTitlePill = null
         radialMenuTitlePillBg = null
         radialMenuTitlePillParams = null
@@ -6962,8 +6971,10 @@ class TouchpadService : AccessibilityService() {
                 .setDuration(105L)
                 .setInterpolator(transitionInterpolator)
                 .withEndAction {
-                    if (!radialMenuTitlePillAttached && radialMenuTitlePillGeneration == pillGen) {
-                        runCatching { wm.removeView(pill) }
+                    if (radialMenuTitlePill !== pill || (!radialMenuTitlePillAttached && radialMenuTitlePillGeneration == pillGen)) {
+                        if (pill.isAttachedToWindow) {
+                            runCatching { wm.removeView(pill) }
+                        }
                     }
                 }
                 .start()
