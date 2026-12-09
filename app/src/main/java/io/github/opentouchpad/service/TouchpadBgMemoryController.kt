@@ -19,6 +19,7 @@ internal class TouchpadBgMemoryController(
     private val dpToPx: (Int) -> Int,
     private val canReleaseNow: () -> Boolean,
     private val onClearViewBitmap: () -> Unit,
+    private val onUpsample: () -> Unit = {},
 ) {
     companion object {
         /** 面板收起/隐藏后延迟释放触控板自定义底图的防抖时长（避开 220ms 退场动画与快速反复切换）。 */
@@ -50,7 +51,9 @@ internal class TouchpadBgMemoryController(
     }
 
     private val bgUpsampleRunnable = Runnable {
-        pendingUpsampleAction?.invoke()
+        val action = pendingUpsampleAction
+        pendingUpsampleAction = null
+        (action ?: onUpsample).invoke()
     }
 
     fun refreshPresence() {
@@ -110,6 +113,13 @@ internal class TouchpadBgMemoryController(
 
     fun cancelPendingRelease() {
         handler.removeCallbacks(releaseTouchpadBgRunnable)
+    }
+
+    fun scheduleUpsample() {
+        if (!hasTouchpadBg || reachedCeiling) return
+        pendingUpsampleAction = null
+        handler.removeCallbacks(bgUpsampleRunnable)
+        handler.postDelayed(bgUpsampleRunnable, UPSAMPLE_DEBOUNCE_MS)
     }
 
     fun scheduleUpsample(onUpsampled: () -> Unit) {

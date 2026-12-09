@@ -473,4 +473,109 @@ class RepoPolicyTest {
             body.contains("panelLocationDirty") || body.contains("isLaidOut"),
         )
     }
+
+    private fun stripKotlinComments(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        val n = source.length
+        while (i < n) {
+            val c = source[i]
+            val next = if (i + 1 < n) source[i + 1] else '\u0000'
+            when {
+                // Triple-quoted raw string literal
+                c == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"' -> {
+                    out.append("\"\"\"")
+                    i += 3
+                    while (i < n) {
+                        if (source[i] == '"' && i + 2 < n && source[i + 1] == '"' && source[i + 2] == '"') {
+                            out.append("\"\"\"")
+                            i += 3
+                            break
+                        }
+                        out.append(source[i++])
+                    }
+                }
+                // Standard string literal
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = source[i++]
+                        out.append(sc)
+                        if (sc == '\\' && i < n) {
+                            out.append(source[i++])
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                }
+                // Char literal
+                c == '\'' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val cc = source[i++]
+                        out.append(cc)
+                        if (cc == '\\' && i < n) {
+                            out.append(source[i++])
+                        } else if (cc == '\'') {
+                            break
+                        }
+                    }
+                }
+                // Line comment
+                c == '/' && next == '/' -> {
+                    i += 2
+                    while (i < n && source[i] != '\n') i++
+                }
+                // Block comment (supports Kotlin nesting)
+                c == '/' && next == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+                            depth++
+                            i += 2
+                        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+                            depth--
+                            i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    out.append(' ')
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    @Test
+    fun serviceModulesDoNotReferenceTouchpadServiceConcreteClass() {
+        val root = repoRoot()
+        val serviceDir = File(root, "app/src/main/java/io/github/opentouchpad/service")
+        assertTrue("Expected service modules directory at ${serviceDir.path}", serviceDir.isDirectory)
+        val ktFiles = serviceDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .toList()
+        assertTrue("Expected Kotlin files under ${serviceDir.path}", ktFiles.isNotEmpty())
+
+        val forbidden = Regex("""\bTouchpadService\b""")
+        val violations = mutableListOf<String>()
+        for (file in ktFiles) {
+            val stripped = stripKotlinComments(file.readText())
+            if (forbidden.containsMatchIn(stripped)) {
+                violations += file.relativeTo(root).path
+            }
+        }
+        assertTrue(
+            "Service modules must follow strict layered DAG and never reference concrete TouchpadService; violations: $violations",
+            violations.isEmpty(),
+        )
+    }
 }
