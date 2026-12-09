@@ -5898,6 +5898,116 @@ class TouchpadMathTest {
         assertEquals(255, (exactMax.buttonNormalFill ushr 24) and 0xFF)
         assertEquals(1f, exactMax.elevationScale, 1e-5f)
     }
+
+    @Test
+    fun ballFirstTapReleaseAndHeavyPressSchedulingProtectDoubleTap() {
+        // First tap tolerates micro thumb-roll below swipeThreshold (symmetric with second tap)
+        assertTrue(
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = false,
+                isCancelledByReturn = false,
+                distPx = 0f,
+                swipeThresholdPx = 76.8f,
+            ),
+        )
+        assertTrue(
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = false,
+                isCancelledByReturn = false,
+                distPx = 42f,
+                swipeThresholdPx = 76.8f,
+            ),
+        )
+        // Armed swipe, return-cancelled swipe, >= threshold, or NaN are rejected
+        assertFalse(
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = true,
+                isCancelledByReturn = false,
+                distPx = 30f,
+                swipeThresholdPx = 76.8f,
+            ),
+        )
+        assertFalse(
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = false,
+                isCancelledByReturn = true,
+                distPx = 8f,
+                swipeThresholdPx = 76.8f,
+            ),
+        )
+        assertFalse(
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = false,
+                isCancelledByReturn = false,
+                distPx = 76.8f,
+                swipeThresholdPx = 76.8f,
+            ),
+        )
+        assertFalse(
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = false,
+                isCancelledByReturn = false,
+                distPx = Float.NaN,
+                swipeThresholdPx = 76.8f,
+            ),
+        )
+
+        // Heavy press must NOT hijack an armed second tap of a double-tap
+        assertTrue(shouldScheduleBallHeavyPress(scheduledHeavyPressMs = 200L, doubleTapArmed = false))
+        assertFalse(shouldScheduleBallHeavyPress(scheduledHeavyPressMs = 200L, doubleTapArmed = true))
+        assertFalse(shouldScheduleBallHeavyPress(scheduledHeavyPressMs = 0L, doubleTapArmed = false))
+
+        // Relaxed double-tap timeout when single tap is unbound (NONE)
+        assertEquals(BALL_DOUBLE_TAP_NO_SINGLE_TIMEOUT_MS, resolveBallDoubleTapTimeoutMs(PadAction.NONE))
+        assertEquals(BALL_DOUBLE_TAP_TIMEOUT_MS, resolveBallDoubleTapTimeoutMs(PadAction.BACK))
+        assertEquals(BALL_DOUBLE_TAP_TIMEOUT_MS, resolveBallDoubleTapTimeoutMs(PadAction.QUICK_TOOLS))
+        assertTrue(BALL_DOUBLE_TAP_NO_SINGLE_TIMEOUT_MS > BALL_DOUBLE_TAP_TIMEOUT_MS)
+    }
+
+    @Test
+    fun ballSwipePullScalePreventsMicroJitterShiftAndRampsSmoothly() {
+        val slop = 30f
+        val swipeThreshold = 76.8f
+
+        // Tiny micro-roll on Tap 1 (0..43.5px) produces zero window pull / stretch
+        assertEquals(0f, resolveBallSwipePullScale(0f, slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = false), 1e-5f)
+        assertEquals(0f, resolveBallSwipePullScale(31f, slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = false), 1e-5f)
+        assertEquals(0f, resolveBallSwipePullScale(43f, slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = false), 1e-5f)
+
+        // Smooth monotonic ramp between pullStart and swipeThreshold
+        var prev = 0f
+        for (d in 44..77) {
+            val s = resolveBallSwipePullScale(d.toFloat(), slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = false)
+            assertTrue("Pull scale must stay in 0..1 at d=$d (got $s)", s in 0f..1f)
+            assertTrue("Pull scale must be monotonic at d=$d ($s < $prev)", s >= prev - 1e-5f)
+            prev = s
+        }
+        assertEquals(1f, resolveBallSwipePullScale(swipeThreshold, slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = false), 1e-5f)
+
+        // Once armed or cancelling back to center, full 1f tracking stays active even at small distance
+        assertEquals(1f, resolveBallSwipePullScale(10f, slop, swipeThreshold, hasArmedSwipe = true, isCancelledByReturn = false), 1e-5f)
+        assertEquals(1f, resolveBallSwipePullScale(10f, slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = true), 1e-5f)
+    }
+
+    @Test
+    fun floatingBallAndTouchRingDynamicColorsResolveProperlyWithoutWhiteLeak() {
+        val dynDark = 0xFF7FA7D9.toInt()
+        val dynLight = 0xFF3E6396.toInt()
+        val themeAccent = 0xFFD97757.toInt()
+
+        // COLOR_DYNAMIC (-2) must NEVER leak raw -2 (0xFFFFFFFE) as a white color
+        assertEquals(dynDark, resolveFloatingBallColor(COLOR_DYNAMIC, isDark = true, themeAccent = themeAccent, dynamicAccent = dynDark))
+        assertEquals(dynLight, resolveFloatingBallColor(COLOR_DYNAMIC, isDark = false, themeAccent = themeAccent, dynamicAccent = dynLight))
+        assertEquals(themeAccent, resolveFloatingBallColor(0, isDark = true, themeAccent = themeAccent, dynamicAccent = dynDark))
+        assertEquals(0xFF1E293B.toInt(), resolveFloatingBallColor(0x001E293B, isDark = true, themeAccent = themeAccent, dynamicAccent = dynDark))
+        assertEquals(themeAccent, resolveFloatingBallColor(COLOR_DYNAMIC, isDark = true, themeAccent = themeAccent, dynamicAccent = 0))
+
+        assertEquals(dynDark, resolveTouchRingColor(COLOR_DYNAMIC, isDark = true, fallbackAccent = themeAccent, dynamicAccent = dynDark))
+        assertEquals(dynLight, resolveTouchRingColor(COLOR_DYNAMIC, isDark = false, fallbackAccent = themeAccent, dynamicAccent = dynLight))
+        assertEquals(themeAccent, resolveTouchRingColor(COLOR_DYNAMIC, isDark = true, fallbackAccent = themeAccent, dynamicAccent = 0))
+        assertEquals(0xFFD97757.toInt(), resolveTouchRingColor(COLOR_DYNAMIC, isDark = true, fallbackAccent = 0, dynamicAccent = 0))
+        assertEquals(0xFFC96442.toInt(), resolveTouchRingColor(COLOR_DYNAMIC, isDark = false, fallbackAccent = 0, dynamicAccent = 0))
+    }
 }
 
 

@@ -1883,15 +1883,55 @@ internal fun lerpAngleDeg(from: Float, to: Float, factor: Float): Float {
 }
 
 /**
- * 解析光圈颜色：0 表示跟随主题默认色（深色模式 0xFFD97757 珊瑚陶土，浅色模式 0xFFC96442 暖陶土）。
- * 若配置了界面强调色 [fallbackAccent]，默认跟随界面强调色。
+ * 解析光圈颜色：0 表示跟随主题默认色（深色模式 0xFFD97757 珊瑚陶土，浅色模式 0xFFC96442 暖陶土）；
+ * [COLOR_DYNAMIC] 表示跟随系统壁纸动态强调色 [dynamicAccent]（不可用时回退至 [fallbackAccent] 或主题默认色）。
+ * 若配置了界面强调色 [fallbackAccent]，0 时默认跟随界面强调色。
  */
-internal fun resolveTouchRingColor(customColor: Int, isDark: Boolean, fallbackAccent: Int = 0): Int {
+internal fun resolveTouchRingColor(
+    customColor: Int,
+    isDark: Boolean,
+    fallbackAccent: Int = 0,
+    dynamicAccent: Int = 0,
+): Int {
+    fun ensureOpaque(c: Int): Int = if ((c ushr 24) == 0) (c or 0xFF000000.toInt()) else c
+    if (customColor == COLOR_DYNAMIC) {
+        if (dynamicAccent != 0 && dynamicAccent != COLOR_DYNAMIC) return ensureOpaque(dynamicAccent)
+        if (fallbackAccent != 0 && fallbackAccent != COLOR_DYNAMIC) return ensureOpaque(fallbackAccent)
+        return if (isDark) 0xFFD97757.toInt() else 0xFFC96442.toInt()
+    }
     if (customColor != 0) return customColor
-    if (fallbackAccent != 0) {
-        return if ((fallbackAccent ushr 24) == 0) (fallbackAccent or 0xFF000000.toInt()) else fallbackAccent
+    if (fallbackAccent != 0 && fallbackAccent != COLOR_DYNAMIC) {
+        return ensureOpaque(fallbackAccent)
     }
     return if (isDark) 0xFFD97757.toInt() else 0xFFC96442.toInt()
+}
+
+/**
+ * 解析悬浮球主色：
+ * - 0 表示跟随当前主题/界面强调色 [themeAccent]；
+ * - [COLOR_DYNAMIC] 表示跟随系统壁纸动态强调色 [dynamicAccent]（杜绝把哨兵值 -2 当作白色 #FFFFFE 渲染）；
+ * - 其余值为用户指定的自定义颜色。
+ */
+internal fun resolveFloatingBallColor(
+    customColor: Int,
+    isDark: Boolean,
+    themeAccent: Int,
+    dynamicAccent: Int = 0,
+): Int {
+    fun ensureOpaque(c: Int): Int = if ((c ushr 24) == 0) (c or 0xFF000000.toInt()) else c
+    return when (customColor) {
+        0 -> if (themeAccent != 0 && themeAccent != COLOR_DYNAMIC) {
+            ensureOpaque(themeAccent)
+        } else {
+            if (isDark) 0xFFD97757.toInt() else 0xFFC96442.toInt()
+        }
+        COLOR_DYNAMIC -> when {
+            dynamicAccent != 0 && dynamicAccent != COLOR_DYNAMIC -> ensureOpaque(dynamicAccent)
+            themeAccent != 0 && themeAccent != COLOR_DYNAMIC -> ensureOpaque(themeAccent)
+            else -> if (isDark) 0xFFD97757.toInt() else 0xFFC96442.toInt()
+        }
+        else -> ensureOpaque(customColor)
+    }
 }
 
 /** 哨兵值：表示跟随系统壁纸 Material You Monet 动态色彩提取。 */
@@ -3771,8 +3811,24 @@ internal fun stepPanelDragSpringInPlace(
 /** 悬浮球双击等待时长（ms）：覆盖正常单手拇指双击节奏，同时保持单击响应干脆。 */
 internal const val BALL_DOUBLE_TAP_TIMEOUT_MS = 260L
 
+/** 当悬浮球未绑定单击动作（NONE）时使用的宽松双击等待时长（ms）：无单击延迟代价，显著提升双击容错。 */
+internal const val BALL_DOUBLE_TAP_NO_SINGLE_TIMEOUT_MS = 340L
+
 /** 主线程短暂抖动时的双击宽限时长（ms）：只要单击回调尚未触发，允许第二次按下平滑衔接为双击。 */
 internal const val BALL_DOUBLE_TAP_GRACE_MS = 100L
+
+/** 根据单击动作是否绑定解析悬浮球双击判定窗口时长。 */
+internal fun resolveBallDoubleTapTimeoutMs(singleTapAction: PadAction): Long =
+    if (singleTapAction == PadAction.NONE) BALL_DOUBLE_TAP_NO_SINGLE_TIMEOUT_MS else BALL_DOUBLE_TAP_TIMEOUT_MS
+
+/**
+ * 判断按下时是否应调度一阶重按计时器：
+ * 若本次按下已锁定为双击第二次点击（[doubleTapArmed]），则不再调度短时长重按，避免第二次点击略停顿即被重按劫持并吞掉双击。
+ */
+internal fun shouldScheduleBallHeavyPress(
+    scheduledHeavyPressMs: Long,
+    doubleTapArmed: Boolean,
+): Boolean = scheduledHeavyPressMs > 0L && !doubleTapArmed
 
 /**
  * 判断悬浮球第二次按下（ACTION_DOWN）是否落在双击判定窗口内。
@@ -3796,6 +3852,19 @@ internal fun resolveBallTapSlopPx(scaledTouchSlopPx: Float, minSlopPx: Float): F
     maxOf(scaledTouchSlopPx.coerceAtLeast(0f), minSlopPx.coerceAtLeast(0f))
 
 /**
+ * 悬浮球首次点击抬手（ACTION_UP）是否应视为有效点击（与 [shouldTreatBallReleaseAsDoubleTap] 对称）：
+ * 只要未跨过滑动阈值进入滑动状态、也未触发滑回中心取消，即认定为有效点击并启动双击等待，
+ * 彻底消除第一次点击因拇指微滑（slop..swipeThreshold）被静默吞掉而导致双击偶发失效与悬浮球粘滞感。
+ */
+internal fun shouldTreatBallReleaseAsSingleTap(
+    hasArmedSwipe: Boolean,
+    isCancelledByReturn: Boolean,
+    distPx: Float,
+    swipeThresholdPx: Float,
+): Boolean =
+    !hasArmedSwipe && !isCancelledByReturn && distPx.isFinite() && distPx < swipeThresholdPx
+
+/**
  * 悬浮球第二次抬手（ACTION_UP）是否应触发双击动作：
  * 只要第二次按下已锁定双击资格，且未进入滑动阈值或滑回取消区，即视为有效双击，消除 6dp–25dp 误判死区。
  */
@@ -3806,7 +3875,32 @@ internal fun shouldTreatBallReleaseAsDoubleTap(
     distPx: Float,
     swipeThresholdPx: Float,
 ): Boolean =
-    doubleTapArmed && !hasArmedSwipe && !isCancelledByReturn && distPx < swipeThresholdPx
+    doubleTapArmed && !hasArmedSwipe && !isCancelledByReturn && distPx.isFinite() && distPx < swipeThresholdPx
+
+/**
+ * 计算滑动未武装前悬浮球窗口位移与拉伸形变的渐进权重（0f..1f）：
+ * - 已进入滑动或处于滑回取消流程时保持 1f（全程完整跟手）；
+ * - 未进入滑动前，在轻微拇指滚动区间（<= pullStart）保持 0f，避免第一次轻点微抖就拉偏窗口并触发回弹卡顿；
+ * - 越过 pullStart 后平滑爬升至 swipeThreshold 处无缝衔接至 1f。
+ */
+internal fun resolveBallSwipePullScale(
+    distPx: Float,
+    slopPx: Float,
+    swipeThresholdPx: Float,
+    hasArmedSwipe: Boolean,
+    isCancelledByReturn: Boolean,
+): Float {
+    if (hasArmedSwipe || isCancelledByReturn) return 1f
+    if (!distPx.isFinite() || !swipeThresholdPx.isFinite() || swipeThresholdPx <= 0f) return 0f
+    val safeSlop = slopPx.coerceAtLeast(0f)
+    val pullStart = minOf(swipeThresholdPx * 0.70f, maxOf(safeSlop * 1.45f, swipeThresholdPx * 0.55f))
+    if (distPx <= pullStart) return 0f
+    if (distPx >= swipeThresholdPx) return 1f
+    val span = swipeThresholdPx - pullStart
+    if (span <= 1e-3f) return 1f
+    val t = ((distPx - pullStart) / span).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
 
 /**
  * 基于按钮未形变屏幕矩形 + 触摸容差 [slopPx] 判定点击落点：
