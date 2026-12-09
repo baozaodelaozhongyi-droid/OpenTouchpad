@@ -382,6 +382,11 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("keepAliveNotification", false)
         set(v) = sp.edit().putBoolean("keepAliveNotification", v).apply()
 
+    /** 是否开启强制保持无障碍运行（需通过 ADB 或 Root 授予 WRITE_SECURE_SETTINGS 权限）。 */
+    var forceKeepAccessibility: Boolean
+        get() = sp.getBoolean("forceKeepAccessibility", false)
+        set(v) = sp.edit().putBoolean("forceKeepAccessibility", v).apply()
+
     /** 当前的收起是不是「键盘弹出自动收起」造成的（键盘收起时据此自动还原；存下来，服务重启后也有效）。 */
     var minimizedByKeyboard: Boolean
         get() = sp.getBoolean("minimizedByKeyboard", false)

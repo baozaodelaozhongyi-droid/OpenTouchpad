@@ -9,10 +9,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.AlertDialog
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -119,8 +115,6 @@ class TouchpadService : AccessibilityService() {
         private const val OVERLAY_PASS_THROUGH_DELAY_MS = 50L
         /** 待派发非续接手势队列上限，防止极端连点造成积压。 */
         private const val MAX_GESTURE_QUEUE_SIZE = 8
-        private const val NOTIFICATION_CHANNEL_ID = "opentouchpad_keepalive"
-        private const val NOTIFICATION_ID_KEEPALIVE = 2001
         /** 面板收起/隐藏后延迟释放触控板自定义底图的防抖时长（避开 220ms 退场动画与快速反复切换）。 */
         private const val TOUCHPAD_BG_RELEASE_DELAY_MS = 4000L
         /** 滑块调整面板尺寸停止后按需升采样触控板底图的防抖时长。 */
@@ -2038,7 +2032,8 @@ class TouchpadService : AccessibilityService() {
         if (!isScreenOff) {
             syncKeyboardMinimize()
         }
-        updateKeepAliveNotification()
+        KeepAliveService.onAccessibilityConnected(this)
+        TouchpadTileService.requestTileUpdate(this)
 
         registerSystemListeners()
         syncTorchCallbackSubscription()
@@ -2072,7 +2067,6 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(radialScreenshotRunnable)
         removeRotationGuardView(immediate = true)
         activeRotationLockMode = ScreenRotationLockMode.SYSTEM
-        cancelKeepAliveNotification()
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -2086,6 +2080,8 @@ class TouchpadService : AccessibilityService() {
         resetGestureDispatchState(clearQueue = true)
         main.removeCallbacksAndMessages(null)
         instance = null
+        KeepAliveService.onAccessibilityDisconnected(this)
+        TouchpadTileService.requestTileUpdate(this)
         onPanelResized = null
         cancelDrag()
         removeTouchRing()
@@ -2463,61 +2459,13 @@ class TouchpadService : AccessibilityService() {
         updateKeepAliveNotification()
     }
 
-    /** 更新常驻通知栏保活。开启后在系统状态栏显示一条静音通知，让系统判定应用处于使用中。 */
+    /** 更新独立前台保活服务与常驻通知状态。 */
     fun updateKeepAliveNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (!prefs.keepAliveNotification) {
-            nm.cancel(NOTIFICATION_ID_KEEPALIVE)
-            return
-        }
-
-        val channel = NotificationChannel(
-            NOTIFICATION_CHANNEL_ID,
-            getString(R.string.notification_channel_name),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = getString(R.string.notification_channel_desc)
-            setShowBadge(false)
-            enableLights(false)
-            enableVibration(false)
-        }
-        nm.createNotificationChannel(channel)
-
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val openPi = PendingIntent.getActivity(this, 0, openIntent, flags)
-
-        val toggleIntent = Intent(this, TouchpadActionReceiver::class.java).apply {
-            action = TouchpadActionReceiver.ACTION_TOGGLE_PANEL
-        }
-        val togglePi = PendingIntent.getBroadcast(this, 1, toggleIntent, flags)
-
-        val toggleAction = Notification.Action.Builder(
-            null,
-            getString(R.string.notification_action_toggle),
-            togglePi
-        ).build()
-
-        val notification = Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_lu_touchpad)
-            .setContentTitle(getString(R.string.notification_keepalive_title))
-            .setContentText(getString(R.string.notification_keepalive_desc))
-            .setContentIntent(openPi)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .addAction(toggleAction)
-            .build()
-
-        runCatching {
-            nm.notify(NOTIFICATION_ID_KEEPALIVE, notification)
-        }
+        KeepAliveService.sync(this)
     }
 
     fun cancelKeepAliveNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        runCatching { nm.cancel(NOTIFICATION_ID_KEEPALIVE) }
+        KeepAliveService.sync(this)
     }
 
     /** 实时平滑更新触控板尺寸与边距（拖拽缩放键或滑动条时调用，绝不重建窗口，零闪烁）。 */
@@ -2757,6 +2705,7 @@ class TouchpadService : AccessibilityService() {
         pendingKeyboardMinimizeSync = false
         prefs.setMinimizedState(minimized = !currentlyMinimized, minimizedByKeyboard = false)
         buildPanel(animate = true, dismissDialog = false)
+        TouchpadTileService.requestTileUpdate(this)
     }
 
     // ───────────────────────── 视图构建 ─────────────────────────

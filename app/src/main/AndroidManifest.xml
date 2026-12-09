@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 说明：不需要 INTERNET 权限。这个 App 完全离线、无遥测。 -->
-    <!-- 后台保活：忽略电池优化与通知栏常驻权限（Android 13+） -->
+    <!-- 后台保活：忽略电池优化、通知栏常驻权限（Android 13+）、独立前台保活服务与开机恢复 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 可选：通过 ADB 或 Root 一次性授权后用于无障碍服务断连自愈守护 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <!-- 全局强制屏幕方向控制悬浮层权限（仅在用户主动使用屏幕方向锁定时按需申请） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -30,6 +38,38 @@
         <receiver
             android:name=".TouchpadActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".KeepAliveBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 独立前台保活与无障碍守护服务 -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the assistive touchpad accessibility service monitored and responsive in the background." />
+        </service>
+
+        <!-- 快捷设置磁贴：一键展开/收起面板或重连无障碍 -->
+        <service
+            android:name=".TouchpadTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_lu_touchpad"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- 无障碍服务：这是整个 App 的核心 -->
         <service

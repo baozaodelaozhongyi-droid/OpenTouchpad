@@ -101,9 +101,11 @@ class RepoPolicyTest {
         }
         assertTrue("Expected manifest components", components.isNotEmpty())
 
+        val seenFqcns = mutableSetOf<String>()
         for ((tag, el) in components) {
             val rawName = androidAttr(el, "name")
             val fqcn = if (rawName.startsWith(".")) "io.github.opentouchpad$rawName" else rawName
+            seenFqcns.add(fqcn)
             assertTrue(
                 "Manifest <$tag> '$fqcn' must be preserved in app/proguard-rules.pro",
                 proguard.contains("-keep class $fqcn"),
@@ -117,7 +119,36 @@ class RepoPolicyTest {
             if (fqcn == "io.github.opentouchpad.TouchpadActionReceiver") {
                 assertEquals("false", androidAttr(el, "exported"))
             }
+            if (fqcn == "io.github.opentouchpad.KeepAliveService") {
+                assertEquals("false", androidAttr(el, "exported"))
+                assertEquals("false", androidAttr(el, "stopWithTask"))
+                assertEquals("specialUse", androidAttr(el, "foregroundServiceType"))
+            }
+            if (fqcn == "io.github.opentouchpad.TouchpadTileService") {
+                assertEquals(
+                    "android.permission.BIND_QUICK_SETTINGS_TILE",
+                    androidAttr(el, "permission"),
+                )
+            }
+            if (fqcn == "io.github.opentouchpad.KeepAliveBootReceiver") {
+                val actions = childElements(el, "action").map { androidAttr(it, "name") }.toSet()
+                assertTrue(
+                    "KeepAliveBootReceiver must handle BOOT_COMPLETED",
+                    "android.intent.action.BOOT_COMPLETED" in actions,
+                )
+                assertTrue(
+                    "KeepAliveBootReceiver must handle MY_PACKAGE_REPLACED",
+                    "android.intent.action.MY_PACKAGE_REPLACED" in actions,
+                )
+                assertFalse(
+                    "KeepAliveBootReceiver must never use LOCKED_BOOT_COMPLETED with credential-encrypted SharedPreferences",
+                    "android.intent.action.LOCKED_BOOT_COMPLETED" in actions,
+                )
+            }
         }
+        assertTrue("KeepAliveService must be declared in AndroidManifest.xml", "io.github.opentouchpad.KeepAliveService" in seenFqcns)
+        assertTrue("KeepAliveBootReceiver must be declared in AndroidManifest.xml", "io.github.opentouchpad.KeepAliveBootReceiver" in seenFqcns)
+        assertTrue("TouchpadTileService must be declared in AndroidManifest.xml", "io.github.opentouchpad.TouchpadTileService" in seenFqcns)
     }
 
     @Test

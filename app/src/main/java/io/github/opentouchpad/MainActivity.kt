@@ -7,6 +7,8 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.DialogInterface
@@ -111,7 +113,10 @@ class MainActivity : Activity() {
         lateinit var statusView: TextView
         var showPanelSwitch: Switch? = null
         var keepAliveSwitch: Switch? = null
+        var forceKeepAliveSwitch: Switch? = null
+        var secureSettingsStatusTextView: TextView? = null
         var batteryStatusTextView: TextView? = null
+        var keepAliveSummaryChip: TextView? = null
         var widthSliderController: SliderController? = null
         var heightSliderController: SliderController? = null
         val cardControllers = mutableListOf<CollapsibleCardController>()
@@ -455,12 +460,8 @@ class MainActivity : Activity() {
         if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
             prefs.keepAliveNotification = granted
-            TouchpadService.instance?.updateKeepAliveNotification()
-            allActiveBindings().mapNotNull { it.keepAliveSwitch }.forEach { sw ->
-                sw.tag = SYNCING
-                sw.isChecked = granted
-                sw.tag = null
-            }
+            KeepAliveService.sync(this)
+            refreshKeepAliveUi()
             pendingKeepAliveToggle?.invoke(granted)
             pendingKeepAliveToggle = null
             if (!granted) {
@@ -623,9 +624,6 @@ class MainActivity : Activity() {
         invalidateThemeCache()
         applyExcludeFromRecents(prefs.excludeFromRecents)
         val bindingsList = allActiveBindings()
-        bindingsList.forEach { b ->
-            updateStatus(b.statusView, b.isDark)
-        }
         // 用户可能在面板上点了收起/展开，回到设置页时同步开关（不触发回调）
         val shown = !prefs.minimized
         bindingsList.mapNotNull { it.showPanelSwitch }.forEach { sw ->
@@ -638,23 +636,9 @@ class MainActivity : Activity() {
         // 若用户在系统设置中撤销了通知权限，回到设置页时自动同步关闭开关状态
         if (prefs.keepAliveNotification && !hasNotificationPermission()) {
             prefs.keepAliveNotification = false
-            TouchpadService.instance?.updateKeepAliveNotification()
+            KeepAliveService.sync(this)
         }
-        bindingsList.mapNotNull { it.keepAliveSwitch }.forEach { sw ->
-            if (sw.isChecked != prefs.keepAliveNotification) {
-                sw.tag = SYNCING
-                sw.isChecked = prefs.keepAliveNotification
-                sw.tag = null
-            }
-        }
-        val batteryLabel = if (isIgnoringBatteryOptimizations()) {
-            getString(R.string.btn_battery_whitelisted)
-        } else {
-            getString(R.string.btn_request_battery_whitelist)
-        }
-        bindingsList.mapNotNull { it.batteryStatusTextView }.forEach { tv ->
-            tv.text = batteryLabel
-        }
+        refreshKeepAliveUi()
         val maxPanelWidth = pixelsToDp(fullScreenWidthPx(), resources.displayMetrics.density)
             .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
         val w = if (prefs.panelWidthDp > 0) {
@@ -1761,21 +1745,13 @@ class MainActivity : Activity() {
             }
 
             // ── 后台保活与防杀加锁 ──
-            val isBattIgnored = isIgnoringBatteryOptimizations()
-            val keepAliveSummary = buildString {
-                if (prefs.keepAliveNotification) append(getString(R.string.summary_notif_enabled))
-                if (isBattIgnored) {
-                    if (isNotEmpty()) append(" · ")
-                    append(getString(R.string.summary_battery_whitelisted))
-                }
-                if (isEmpty()) append(getString(R.string.summary_keep_alive_suggested))
-            }
             addCollapsible(
                 cardId = "keep_alive",
                 title = getString(R.string.sec_keep_alive),
                 iconResId = R.drawable.ic_lu_lock,
-                summary = keepAliveSummary,
+                summary = buildKeepAliveSummary(),
                 defaultExpanded = false,
+                bindSummaryChip = { bindings.keepAliveSummaryChip = it },
             ) {
                 listOf(
                     FrameLayout(this).apply {
@@ -1789,13 +1765,29 @@ class MainActivity : Activity() {
                         bind = { bindings.keepAliveSwitch = it },
                         onChange = { enable ->
                             checkAndEnableKeepAliveNotification(enable) {
-                                TouchpadService.instance?.updateKeepAliveNotification()
+                                KeepAliveService.sync(this)
+                                refreshKeepAliveUi()
                             }
-                        }
+                        },
+                    ),
+                    switchRow(
+                        getString(R.string.switch_force_keep_alive),
+                        prefs.forceKeepAccessibility,
+                        hint = getString(R.string.switch_force_keep_alive_hint),
+                        bind = { bindings.forceKeepAliveSwitch = it },
+                        onChange = { enable ->
+                            handleForceKeepAliveToggle(enable)
+                        },
                     ),
                     actionRow(
+                        secureSettingsRowTitle(),
+                        bindTitle = { bindings.secureSettingsStatusTextView = it },
+                    ) {
+                        showWriteSecureSettingsDialog()
+                    },
+                    actionRow(
                         if (isIgnoringBatteryOptimizations()) getString(R.string.btn_battery_whitelisted) else getString(R.string.btn_request_battery_whitelist),
-                        bindTitle = { bindings.batteryStatusTextView = it }
+                        bindTitle = { bindings.batteryStatusTextView = it },
                     ) {
                         requestIgnoreBatteryOptimization()
                     },
@@ -1805,7 +1797,7 @@ class MainActivity : Activity() {
                     actionRow(getString(R.string.btn_vendor_keep_alive_guide)) {
                         showDialog(
                             getString(R.string.vendor_guide_title),
-                            getString(R.string.vendor_guide_body)
+                            getString(R.string.vendor_guide_body),
                         )
                     },
                 )
@@ -1827,6 +1819,8 @@ class MainActivity : Activity() {
                     },
                     actionRow(getString(R.string.btn_reset_all), destructive = true) {
                         prefs.resetAll()
+                        AccessibilityKeepAlive.resetCircuitBreaker()
+                        KeepAliveService.sync(this)
                         invalidateThemeCache()
                         CustomBackgroundManager.clearTouchpadBg(this)
                         CustomBackgroundManager.clearSettingsBg(this)
@@ -3583,12 +3577,14 @@ class MainActivity : Activity() {
     private fun checkAndEnableKeepAliveNotification(enable: Boolean, onComplete: (Boolean) -> Unit) {
         if (!enable) {
             prefs.keepAliveNotification = false
-            TouchpadService.instance?.updateKeepAliveNotification()
+            KeepAliveService.sync(this)
+            refreshKeepAliveUi()
             onComplete(false)
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             pendingKeepAliveToggle = onComplete
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE_POST_NOTIFICATIONS)
         } else if (!hasNotificationPermission()) {
@@ -3598,19 +3594,323 @@ class MainActivity : Activity() {
                 sw.isChecked = false
                 sw.tag = null
             }
+            KeepAliveService.sync(this)
+            refreshKeepAliveUi()
             toast(getString(R.string.notification_permission_denied))
             onComplete(false)
         } else {
             prefs.keepAliveNotification = true
-            TouchpadService.instance?.updateKeepAliveNotification()
+            KeepAliveService.sync(this)
+            refreshKeepAliveUi()
             onComplete(true)
         }
     }
 
+    private fun buildKeepAliveSummary(): String = buildString {
+        if (prefs.forceKeepAccessibility) append(getString(R.string.summary_force_keep_alive_enabled))
+        if (prefs.keepAliveNotification) {
+            if (isNotEmpty()) append(" · ")
+            append(getString(R.string.summary_notif_enabled))
+        }
+        if (isIgnoringBatteryOptimizations()) {
+            if (isNotEmpty()) append(" · ")
+            append(getString(R.string.summary_battery_whitelisted))
+        }
+        if (isEmpty()) append(getString(R.string.summary_keep_alive_suggested))
+    }
+
+    private fun secureSettingsRowTitle(): String = getString(
+        if (AccessibilityKeepAlive.hasWriteSecureSettings(this)) {
+            R.string.btn_secure_settings_granted
+        } else {
+            R.string.btn_secure_settings_not_granted
+        },
+    )
+
+    private fun refreshKeepAliveUi() {
+        val bindingsList = allActiveBindings()
+        val hasSecure = AccessibilityKeepAlive.hasWriteSecureSettings(this)
+        if (prefs.forceKeepAccessibility && !hasSecure) {
+            prefs.forceKeepAccessibility = false
+            KeepAliveService.sync(this)
+        }
+        bindingsList.forEach { b ->
+            updateStatus(b.statusView, b.isDark)
+        }
+        bindingsList.mapNotNull { it.keepAliveSwitch }.forEach { sw ->
+            if (sw.isChecked != prefs.keepAliveNotification) {
+                sw.tag = SYNCING
+                sw.isChecked = prefs.keepAliveNotification
+                sw.tag = null
+            }
+        }
+        bindingsList.mapNotNull { it.forceKeepAliveSwitch }.forEach { sw ->
+            if (sw.isChecked != prefs.forceKeepAccessibility) {
+                sw.tag = SYNCING
+                sw.isChecked = prefs.forceKeepAccessibility
+                sw.tag = null
+            }
+        }
+        val secureLabel = secureSettingsRowTitle()
+        bindingsList.mapNotNull { it.secureSettingsStatusTextView }.forEach { tv ->
+            tv.text = secureLabel
+        }
+        val batteryLabel = if (isIgnoringBatteryOptimizations()) {
+            getString(R.string.btn_battery_whitelisted)
+        } else {
+            getString(R.string.btn_request_battery_whitelist)
+        }
+        bindingsList.mapNotNull { it.batteryStatusTextView }.forEach { tv ->
+            tv.text = batteryLabel
+        }
+        val summary = buildKeepAliveSummary()
+        bindingsList.mapNotNull { it.keepAliveSummaryChip }.forEach { tv ->
+            tv.text = summary
+        }
+    }
+
+    private fun handleForceKeepAliveToggle(enable: Boolean) {
+        if (!enable) {
+            prefs.forceKeepAccessibility = false
+            KeepAliveService.sync(this)
+            refreshKeepAliveUi()
+            return
+        }
+        if (!AccessibilityKeepAlive.hasWriteSecureSettings(this)) {
+            prefs.forceKeepAccessibility = false
+            allActiveBindings().mapNotNull { it.forceKeepAliveSwitch }.forEach { sw ->
+                sw.tag = SYNCING
+                sw.isChecked = false
+                sw.tag = null
+            }
+            refreshKeepAliveUi()
+            showWriteSecureSettingsDialog()
+            return
+        }
+        prefs.forceKeepAccessibility = true
+        AccessibilityKeepAlive.resetCircuitBreaker()
+        KeepAliveService.sync(this)
+        if (AccessibilityKeepAlive.getRunState(this) != AccessibilityRunState.RUNNING) {
+            AccessibilityKeepAlive.healNow(this, mainHandler, bypassCircuitBreaker = true) {
+                mainHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed) refreshKeepAliveUi()
+                }, 500L)
+            }
+        }
+        refreshKeepAliveUi()
+    }
+
+    private fun triggerManualAccessibilityRepair() {
+        if (!AccessibilityKeepAlive.hasWriteSecureSettings(this)) {
+            openAccessibilitySettings()
+            return
+        }
+        if (AccessibilityKeepAlive.getRunState(this) == AccessibilityRunState.RUNNING) {
+            toast(getString(R.string.keepalive_already_running_toast))
+            KeepAliveService.sync(this)
+            refreshKeepAliveUi()
+            return
+        }
+        toast(getString(R.string.keepalive_reconnecting_toast))
+        val started = AccessibilityKeepAlive.healNow(this, mainHandler, bypassCircuitBreaker = true) { ok ->
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    refreshKeepAliveUi()
+                    if (!ok && AccessibilityKeepAlive.getRunState(this) != AccessibilityRunState.RUNNING) {
+                        toast(getString(R.string.keepalive_reconnect_failed_toast))
+                    }
+                }
+            }, 600L)
+        }
+        KeepAliveService.sync(this)
+        if (!started) {
+            toast(getString(R.string.keepalive_reconnect_failed_toast))
+        } else {
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) refreshKeepAliveUi()
+            }, 1_200L)
+        }
+    }
+
+    private fun showWriteSecureSettingsDialog() {
+        val dialogTheme = if (darkUi) R.style.WarmDialog_Dark else R.style.WarmDialog
+        val theme = getThemeFor(darkUi)
+        val adbCmd = AccessibilityKeepAlive.adbGrantCommand(packageName)
+
+        val statusTv = TextView(this).apply {
+            textSize = 14f
+            typeface = sansMedium
+            setTextColor(theme.textColor)
+            setLineSpacing(0f, 1.45f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedSurface(theme.trackColor, 10).apply {
+                setStroke(maxOf(1, dp(1)), theme.borderColor)
+            }
+        }
+
+        val cmdBox = TextView(this).apply {
+            text = adbCmd
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setTextColor(theme.textColor)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedSurface(theme.trackColor, 10).apply {
+                setStroke(maxOf(1, dp(1)), theme.borderColor)
+            }
+        }
+
+        fun dialogActionBtn(label: String, primary: Boolean = false): TextView = TextView(this).apply {
+            text = label
+            textSize = 14f
+            typeface = sansMedium
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            if (primary) {
+                setTextColor(theme.onAccentColor)
+                background = ripple(roundedSurface(theme.accentColor, 10), 0x33FAF9F5, 10)
+            } else {
+                setTextColor(theme.textColor)
+                background = ripple(
+                    roundedSurface(theme.trackColor, 10).apply {
+                        setStroke(maxOf(1, dp(1)), theme.borderColor)
+                    },
+                    theme.rippleColor,
+                    10,
+                )
+            }
+            isClickable = true
+        }
+
+        val copyBtn = dialogActionBtn(getString(R.string.secure_settings_btn_copy_adb), primary = true)
+        val rootBtn = dialogActionBtn(getString(R.string.secure_settings_btn_root_grant), primary = false)
+        val testReconnectBtn = dialogActionBtn(getString(R.string.secure_settings_btn_test_reconnect), primary = false)
+
+        fun refreshDialogViews() {
+            val granted = AccessibilityKeepAlive.hasWriteSecureSettings(this)
+            val runState = AccessibilityKeepAlive.getRunState(this)
+            val permBadge = getString(
+                if (granted) R.string.secure_settings_granted_badge else R.string.secure_settings_not_granted_badge,
+            )
+            val stateLabel = getString(
+                when (runState) {
+                    AccessibilityRunState.RUNNING -> R.string.secure_settings_state_running
+                    AccessibilityRunState.ZOMBIE -> R.string.secure_settings_state_zombie
+                    AccessibilityRunState.DISABLED -> R.string.secure_settings_state_disabled
+                },
+            )
+            statusTv.text = getString(R.string.secure_settings_status_label, permBadge, stateLabel)
+            testReconnectBtn.visibility = if (granted) View.VISIBLE else View.GONE
+        }
+
+        copyBtn.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("OpenTouchpad ADB", adbCmd))
+            toast(getString(R.string.keepalive_adb_copied))
+        }
+
+        rootBtn.setOnClickListener {
+            rootBtn.isEnabled = false
+            rootBtn.alpha = 0.55f
+            toast(getString(R.string.keepalive_root_granting))
+            val pkg = packageName
+            getBgIoExecutor().execute {
+                val result = AccessibilityKeepAlive.grantViaRoot(pkg)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    rootBtn.isEnabled = true
+                    rootBtn.alpha = 1f
+                    if (result.isSuccess && AccessibilityKeepAlive.hasWriteSecureSettings(this)) {
+                        toast(getString(R.string.keepalive_root_grant_success))
+                    } else {
+                        val reason = result.exceptionOrNull()?.message ?: "su unavailable"
+                        toast(getString(R.string.keepalive_root_grant_failed, reason))
+                    }
+                    refreshDialogViews()
+                    refreshKeepAliveUi()
+                }
+            }
+        }
+
+        testReconnectBtn.setOnClickListener {
+            triggerManualAccessibilityRepair()
+            mainHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    refreshDialogViews()
+                    refreshKeepAliveUi()
+                }
+            }, 650L)
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+            addView(statusTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = getString(R.string.secure_settings_adb_label)
+                    textSize = 13f
+                    setTextColor(theme.secondaryTextColor)
+                    setPadding(0, dp(14), 0, dp(6))
+                },
+            )
+            addView(cmdBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(
+                copyBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(12)
+                },
+            )
+            addView(
+                rootBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                },
+            )
+            addView(
+                testReconnectBtn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                },
+            )
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = getString(R.string.secure_settings_oem_tips)
+                    textSize = 12.5f
+                    setTextColor(theme.secondaryTextColor)
+                    setLineSpacing(0f, 1.45f)
+                    setPadding(0, dp(14), 0, dp(4))
+                },
+            )
+        }
+
+        val scroll = ScrollView(this).apply {
+            addView(container)
+        }
+
+        refreshDialogViews()
+
+        val dialog = AlertDialog.Builder(this, dialogTheme)
+            .setTitle(getString(R.string.secure_settings_dialog_title))
+            .setView(scroll)
+            .setPositiveButton(android.R.string.ok, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setTextColor(theme.accentColor)
+        }
+        showTrackedDialog(dialog)
+    }
+
     private fun updateStatus(targetView: TextView, isDark: Boolean = darkUi) {
-        val on = isServiceEnabled()
+        val state = AccessibilityKeepAlive.getRunState(this)
         val theme = getThemeFor(isDark)
-        targetView.text = getString(if (on) R.string.status_on else R.string.status_off)
+        targetView.text = getString(
+            when (state) {
+                AccessibilityRunState.RUNNING -> R.string.status_on
+                AccessibilityRunState.ZOMBIE -> R.string.status_zombie
+                AccessibilityRunState.DISABLED -> R.string.status_off
+            },
+        )
         if (hasCustomSettingsBg || isDark) {
             targetView.setTextColor(0xFFE8E6DC.toInt())
             targetView.background = roundedSurface(0x33000000.toInt(), 999).apply {
@@ -3622,11 +3922,30 @@ class MainActivity : Activity() {
                 setStroke(maxOf(1, dp(1)), theme.borderColor)
             }
         }
+        val dotColor = when (state) {
+            AccessibilityRunState.RUNNING -> 0xFF7A9A5B.toInt()
+            AccessibilityRunState.ZOMBIE -> 0xFFD49A3A.toInt()
+            AccessibilityRunState.DISABLED -> theme.accentColor
+        }
         targetView.setCompoundDrawablesRelativeWithIntrinsicBounds(GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (on) 0xFF7A9A5B.toInt() else theme.accentColor)
+            setColor(dotColor)
             setSize(dp(8), dp(8))
         }, null, null, null)
+        when (state) {
+            AccessibilityRunState.RUNNING -> {
+                targetView.isClickable = false
+                targetView.setOnClickListener(null)
+            }
+            AccessibilityRunState.ZOMBIE -> {
+                targetView.isClickable = true
+                targetView.setOnClickListener { triggerManualAccessibilityRepair() }
+            }
+            AccessibilityRunState.DISABLED -> {
+                targetView.isClickable = true
+                targetView.setOnClickListener { openAccessibilitySettings() }
+            }
+        }
     }
 
     private fun appVersion(): String = runCatching {
@@ -3645,17 +3964,6 @@ class MainActivity : Activity() {
         } else {
             resources.displayMetrics.widthPixels
         }
-
-    private fun isServiceEnabled(): Boolean {
-        val flat = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ) ?: return false
-        return flat.split(':').any {
-            it == "$packageName/.TouchpadService" ||
-                it == "$packageName/$packageName.TouchpadService"
-        }
-    }
 
     @Suppress("DEPRECATION")
     private fun updateSystemBars(

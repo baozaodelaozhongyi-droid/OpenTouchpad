@@ -4,6 +4,9 @@
 -keep class io.github.opentouchpad.MainActivity
 -keep class io.github.opentouchpad.TouchpadService
 -keep class io.github.opentouchpad.TouchpadActionReceiver
+-keep class io.github.opentouchpad.KeepAliveService
+-keep class io.github.opentouchpad.KeepAliveBootReceiver
+-keep class io.github.opentouchpad.TouchpadTileService
 
 # Keep custom View subclasses and their constructors
 -keepclassmembers class * extends android.view.View {
