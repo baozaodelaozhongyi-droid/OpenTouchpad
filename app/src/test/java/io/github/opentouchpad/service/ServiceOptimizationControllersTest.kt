@@ -1,0 +1,238 @@
+package io.github.opentouchpad.service
+
+import io.github.opentouchpad.BALL_CARDINAL_DIR_MASK
+import io.github.opentouchpad.BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+import io.github.opentouchpad.BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.SwipeDirection
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ServiceOptimizationControllersTest {
+
+    private class FakeFrameScheduler : OverlayFrameScheduler {
+        var postCount = 0
+        var removeCount = 0
+        var pending: Runnable? = null
+
+        override fun postFrame(callback: Runnable) {
+            postCount++
+            pending = callback
+        }
+
+        override fun removeFrame(callback: Runnable) {
+            removeCount++
+            if (pending === callback) {
+                pending = null
+            }
+        }
+
+        fun fireNextFrame() {
+            val cb = pending ?: return
+            pending = null
+            cb.run()
+        }
+    }
+
+    @Test
+    fun classifyHotPrefKeyRoutesEveryCategoryAccurately() {
+        assertEquals(HotPrefKeyGroup.ALL, classifyHotPrefKey(null))
+
+        for (k in listOf(
+            "sensitivity",
+            "pointerAccelEnabled",
+            "pointerAccelMinPercent",
+            "pointerAccelMaxPercent",
+            "pointerAccelThresholdDpPerSec",
+        )) {
+            assertEquals("key=$k", HotPrefKeyGroup.POINTER, classifyHotPrefKey(k))
+        }
+
+        for (k in listOf(
+            "pressFeedback",
+            "touchRingEnabled",
+            "padEdgeDeadZone",
+            "longPressMs",
+            "haptics",
+            "edgeHaptics",
+        )) {
+            assertEquals("key=$k", HotPrefKeyGroup.PAD_FEEDBACK, classifyHotPrefKey(k))
+        }
+
+        assertEquals(HotPrefKeyGroup.FLOATING_BALL_SIZE, classifyHotPrefKey("floatingBallSize"))
+
+        for (k in listOf("ballX", "ballXLand", "ballY", "ballYLand", "dynamicColor", "opacityPercent")) {
+            assertEquals("key=$k", HotPrefKeyGroup.IGNORE, classifyHotPrefKey(k))
+        }
+
+        for (k in listOf("ballRadialInteractionMode", "ballRadialRadiusDp", "ballRadialSlotCount", "ballRadialSlot0")) {
+            assertEquals("key=$k", HotPrefKeyGroup.BALL_RADIAL, classifyHotPrefKey(k))
+        }
+
+        for (k in listOf("ballGesturesEnabled", "ballActionSwipeUp", "ballLongSwipeMode", "ballDiagonalSwipesEnabled")) {
+            assertEquals("key=$k", HotPrefKeyGroup.BALL_GESTURE, classifyHotPrefKey(k))
+        }
+    }
+
+    @Test
+    fun hotPrefsCacheDefaultsAndResolversMatchContract() {
+        val cache = HotPrefsCache()
+        assertEquals(BALL_CARDINAL_DIR_MASK, cache.ballActiveDirectionMask)
+        assertEquals(PadAction.HOME, cache.resolveBallShortSwipeAction(SwipeDirection.UP))
+        assertEquals(PadAction.NOTIFICATIONS, cache.resolveBallShortSwipeAction(SwipeDirection.DOWN))
+        assertEquals(PadAction.RECENTS, cache.resolveBallShortSwipeAction(SwipeDirection.LEFT))
+        assertEquals(PadAction.RECENTS, cache.resolveBallShortSwipeAction(SwipeDirection.RIGHT))
+        assertEquals(PadAction.NONE, cache.resolveBallShortSwipeAction(SwipeDirection.UP_LEFT))
+        assertEquals(PadAction.NONE, cache.resolveBallShortSwipeAction(SwipeDirection.UP_RIGHT))
+        assertEquals(PadAction.NONE, cache.resolveBallShortSwipeAction(SwipeDirection.DOWN_LEFT))
+        assertEquals(PadAction.NONE, cache.resolveBallShortSwipeAction(SwipeDirection.DOWN_RIGHT))
+
+        for (dir in SwipeDirection.entries) {
+            assertEquals(PadAction.NONE, cache.resolveBallLongSwipeAction(dir))
+            assertEquals(BALL_LONG_SWIPE_HOLD_DEFAULT_MS, cache.resolveBallLongSwipeHoldMs(dir))
+            assertEquals(BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP, cache.resolveBallLongSwipeDistanceDp(dir))
+            assertFalse(cache.isBallLongSwipeRepeatEffective(dir, PadAction.VOLUME_UP))
+        }
+
+        val directActions = cache.collectBallDirectActions()
+        assertEquals(12, directActions.size)
+        assertEquals(PadAction.BACK, directActions[0])
+        assertEquals(PadAction.MINIMIZE, directActions[1])
+        assertEquals(PadAction.NONE, directActions[2])
+        assertEquals(PadAction.MOVE_BALL, directActions[3])
+    }
+
+    @Test
+    fun overlayLayoutBatcherCoalescesMultipleDirtyMarksIntoSingleFrame() {
+        val scheduler = FakeFrameScheduler()
+        var cursorFlushes = 0
+        var ringFlushes = 0
+        var panelFlushes = 0
+        var hintFlushes = 0
+        var lastPullX = Float.NaN
+        var lastPullY = Float.NaN
+        var pullFlushes = 0
+        var regionFlushes = 0
+        var lastRegionPanelMoved = false
+
+        lateinit var batcher: OverlayLayoutBatcher
+        batcher = OverlayLayoutBatcher(
+            onFlushCursor = { cursorFlushes++ },
+            onFlushRing = { ringFlushes++ },
+            onFlushPanel = {
+                panelFlushes++
+                true
+            },
+            onFlushHintPill = { hintFlushes++ },
+            onFlushBallHubPull = { tx, ty ->
+                pullFlushes++
+                lastPullX = tx
+                lastPullY = ty
+            },
+            shouldFlushTouchableRegion = { hasPending, panelMoved -> hasPending || panelMoved },
+            onFlushTouchableRegion = { panelMoved ->
+                regionFlushes++
+                lastRegionPanelMoved = panelMoved
+                batcher.clearTouchableRegionDirty()
+            },
+            frameScheduler = scheduler,
+        )
+
+        batcher.markCursorDirty()
+        batcher.scheduleFlush()
+        batcher.markRingDirty()
+        batcher.scheduleFlush()
+        batcher.markPanelDirty()
+        batcher.scheduleFlush()
+        batcher.markHintPillDirty()
+        batcher.scheduleFlush()
+        batcher.scheduleBallHubPull(12.5f, -7.25f)
+        batcher.scheduleBallHubPull(18.0f, -3.5f)
+        batcher.markTouchableRegionDirty()
+        batcher.scheduleFlush()
+
+        assertEquals(1, scheduler.postCount)
+        assertTrue(batcher.isFlushScheduled())
+        assertTrue(batcher.hasPendingPanel())
+        assertTrue(batcher.hasPendingTouchableRegion())
+
+        scheduler.fireNextFrame()
+
+        assertFalse(batcher.isFlushScheduled())
+        assertFalse(batcher.hasPendingPanel())
+        assertFalse(batcher.hasPendingTouchableRegion())
+        assertEquals(1, cursorFlushes)
+        assertEquals(1, ringFlushes)
+        assertEquals(1, panelFlushes)
+        assertEquals(1, hintFlushes)
+        assertEquals(1, pullFlushes)
+        assertEquals(18.0f, lastPullX, 0.001f)
+        assertEquals(-3.5f, lastPullY, 0.001f)
+        assertEquals(1, regionFlushes)
+        assertTrue(lastRegionPanelMoved)
+    }
+
+    @Test
+    fun overlayLayoutBatcherCancelAllAndConsumeAndDirectFlushWorkCorrectly() {
+        val scheduler = FakeFrameScheduler()
+        var panelFlushes = 0
+        var regionFlushes = 0
+        var allowRegionFlush = false
+
+        lateinit var batcher: OverlayLayoutBatcher
+        batcher = OverlayLayoutBatcher(
+            onFlushCursor = {},
+            onFlushRing = {},
+            onFlushPanel = {
+                panelFlushes++
+                true
+            },
+            onFlushHintPill = {},
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { hasPending, panelMoved ->
+                allowRegionFlush && (hasPending || panelMoved)
+            },
+            onFlushTouchableRegion = {
+                regionFlushes++
+                batcher.clearTouchableRegionDirty()
+            },
+            frameScheduler = scheduler,
+        )
+
+        batcher.markPanelDirty()
+        assertTrue(batcher.consumePanelDirty())
+        assertFalse(batcher.consumePanelDirty())
+
+        // Direct flushNow cancels pending scheduled frame callback and preserves region dirty flag when gated off
+        batcher.markPanelDirty()
+        batcher.markTouchableRegionDirty()
+        batcher.scheduleFlush()
+        assertEquals(1, scheduler.postCount)
+
+        batcher.flushNow()
+        assertFalse(batcher.isFlushScheduled())
+        assertEquals(1, scheduler.removeCount)
+        assertEquals(1, panelFlushes)
+        assertEquals(0, regionFlushes)
+        assertTrue(batcher.hasPendingTouchableRegion())
+
+        // Enabling region flush flushes pending touchable region on next flushNow
+        allowRegionFlush = true
+        batcher.flushNow()
+        assertEquals(1, regionFlushes)
+        assertFalse(batcher.hasPendingTouchableRegion())
+
+        // cancelAll clears flags and removes scheduled frame callback
+        batcher.markPanelDirty()
+        batcher.markTouchableRegionDirty()
+        batcher.scheduleBallHubPull(5f, 6f)
+        assertTrue(batcher.isFlushScheduled())
+        batcher.cancelAll()
+        assertFalse(batcher.isFlushScheduled())
+        assertFalse(batcher.hasPendingPanel())
+        assertFalse(batcher.hasPendingTouchableRegion())
+        assertEquals(2, scheduler.removeCount)
+    }
+}

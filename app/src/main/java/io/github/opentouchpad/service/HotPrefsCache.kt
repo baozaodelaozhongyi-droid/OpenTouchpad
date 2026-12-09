@@ -1,0 +1,453 @@
+package io.github.opentouchpad.service
+
+import io.github.opentouchpad.BALL_CARDINAL_DIR_MASK
+import io.github.opentouchpad.BALL_CARDINAL_SECTOR_DEFAULT_DEG
+import io.github.opentouchpad.BALL_HEAVY_PRESS_DEFAULT_MS
+import io.github.opentouchpad.BALL_LONG_PRESS_DEFAULT_MS
+import io.github.opentouchpad.BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+import io.github.opentouchpad.BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+import io.github.opentouchpad.BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
+import io.github.opentouchpad.BALL_RADIAL_DEFAULT_SLOTS
+import io.github.opentouchpad.BALL_RADIAL_OPACITY_DEFAULT_PERCENT
+import io.github.opentouchpad.BALL_RADIAL_RADIUS_DEFAULT_DP
+import io.github.opentouchpad.BALL_RADIAL_SLOT_DEFAULT_COUNT
+import io.github.opentouchpad.BallLongSwipeMode
+import io.github.opentouchpad.BallRadialInteractionMode
+import io.github.opentouchpad.BallSwipeTrackMode
+import io.github.opentouchpad.FLOATING_BALL_MAX_DP
+import io.github.opentouchpad.FLOATING_BALL_MIN_DP
+import io.github.opentouchpad.PAD_EDGE_DEAD_ZONE_DEFAULT_DP
+import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
+import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
+import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.isBallLongSwipeRepeatEffective as isActionLongSwipeRepeatEffective
+import io.github.opentouchpad.resolveBallLongSwipeAction as resolveBallLongSwipeActionForDir
+import io.github.opentouchpad.resolveBallPressSchedule
+import io.github.opentouchpad.resolveBallSwipeAction
+import io.github.opentouchpad.swipeDirectionBit
+
+internal enum class HotPrefKeyGroup {
+    ALL,
+    POINTER,
+    PAD_FEEDBACK,
+    FLOATING_BALL_SIZE,
+    BALL_RADIAL,
+    BALL_GESTURE,
+    IGNORE,
+}
+
+internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
+    key == null -> HotPrefKeyGroup.ALL
+    key == "sensitivity" ||
+        key == "pointerAccelEnabled" ||
+        key == "pointerAccelMinPercent" ||
+        key == "pointerAccelMaxPercent" ||
+        key == "pointerAccelThresholdDpPerSec" -> HotPrefKeyGroup.POINTER
+    key == "pressFeedback" ||
+        key == "touchRingEnabled" ||
+        key == "padEdgeDeadZone" ||
+        key == "longPressMs" ||
+        key == "haptics" ||
+        key == "edgeHaptics" -> HotPrefKeyGroup.PAD_FEEDBACK
+    key == "floatingBallSize" -> HotPrefKeyGroup.FLOATING_BALL_SIZE
+    key.startsWith("ballX") || key.startsWith("ballY") -> HotPrefKeyGroup.IGNORE
+    key.startsWith("ballRadial") -> HotPrefKeyGroup.BALL_RADIAL
+    key.startsWith("ball") -> HotPrefKeyGroup.BALL_GESTURE
+    else -> HotPrefKeyGroup.IGNORE
+}
+
+/**
+ * 热路径偏好内存缓存：消除 120–360Hz ACTION_MOVE 中对 SharedPreferences 的重复读写。
+ * 所有高频字段均为直接基本类型/枚举属性，热路径读取零堆分配。
+ */
+internal class HotPrefsCache(
+    private val onPointerAccelDisabled: () -> Unit = {},
+    private val onEdgeHapticsDisabled: () -> Unit = {},
+    private val onPressFeedbackChanged: (Boolean) -> Unit = {},
+    private val onBallGestureHintDisabled: () -> Unit = {},
+) {
+    var sensitivity: Float = 1.4f
+        private set
+    var pointerAccelEnabled: Boolean = false
+        private set
+    var pointerAccelMinMul: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
+        private set
+    var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
+        private set
+    var pointerAccelThresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+        private set
+
+    var pressFeedback: Boolean = true
+        private set
+    var touchRingEnabled: Boolean = true
+        private set
+    var padEdgeDeadZoneDp: Int = PAD_EDGE_DEAD_ZONE_DEFAULT_DP
+        private set
+    var longPressMs: Int = 600
+        private set
+    var haptics: Boolean = true
+        private set
+    var edgeHaptics: Boolean = true
+        private set
+
+    var floatingBallSizeDp: Int = 64
+        private set
+    var ballGesturesEnabled: Boolean = true
+        private set
+    var ballDiagonalSwipesEnabled: Boolean = false
+        private set
+    var ballSwipeTrackMode: BallSwipeTrackMode = BallSwipeTrackMode.MAGNETIC
+        private set
+    var ballSwipeSmartSectors: Boolean = true
+        private set
+    var ballSwipeCardinalSectorDeg: Int = BALL_CARDINAL_SECTOR_DEFAULT_DEG
+        private set
+    var ballGestureHintEnabled: Boolean = true
+        private set
+    var ballActiveDirectionMask: Int = BALL_CARDINAL_DIR_MASK
+        private set
+
+    var ballActionSingleTap: PadAction = PadAction.BACK
+        private set
+    var ballActionDoubleTap: PadAction = PadAction.MINIMIZE
+        private set
+    var ballActionHeavyPress: PadAction = PadAction.NONE
+        private set
+    var ballHeavyPressMs: Int = BALL_HEAVY_PRESS_DEFAULT_MS
+        private set
+    var ballActionLongPress: PadAction = PadAction.MOVE_BALL
+        private set
+    var ballLongPressMs: Int = BALL_LONG_PRESS_DEFAULT_MS
+        private set
+    var ballScheduledHeavyPressMs: Long = 0L
+        private set
+    var ballScheduledLongPressMs: Long = BALL_LONG_PRESS_DEFAULT_MS.toLong()
+        private set
+
+    var ballActionSwipeUp: PadAction = PadAction.HOME
+        private set
+    var ballActionSwipeDown: PadAction = PadAction.NOTIFICATIONS
+        private set
+    var ballActionSwipeLeft: PadAction = PadAction.RECENTS
+        private set
+    var ballActionSwipeRight: PadAction = PadAction.RECENTS
+        private set
+    var ballActionSwipeUpLeft: PadAction = PadAction.NONE
+        private set
+    var ballActionSwipeUpRight: PadAction = PadAction.NONE
+        private set
+    var ballActionSwipeDownLeft: PadAction = PadAction.NONE
+        private set
+    var ballActionSwipeDownRight: PadAction = PadAction.NONE
+        private set
+
+    var ballActionLongSwipeUp: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeDown: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeLeft: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeRight: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeUpLeft: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeUpRight: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeDownLeft: PadAction = PadAction.NONE
+        private set
+    var ballActionLongSwipeDownRight: PadAction = PadAction.NONE
+        private set
+
+    var ballLongSwipeMode: BallLongSwipeMode = BallLongSwipeMode.HYBRID
+        private set
+    var ballLongSwipeHoldMsUp: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsDown: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsLeft: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsRight: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsUpLeft: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsUpRight: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsDownLeft: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+    var ballLongSwipeHoldMsDownRight: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+        private set
+
+    var ballLongSwipeDistanceDpUp: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpDown: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpLeft: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpRight: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpUpLeft: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpUpRight: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpDownLeft: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+    var ballLongSwipeDistanceDpDownRight: Int = BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
+        private set
+
+    var ballLongSwipeRepeatUp: Boolean = false
+        private set
+    var ballLongSwipeRepeatDown: Boolean = false
+        private set
+    var ballLongSwipeRepeatLeft: Boolean = false
+        private set
+    var ballLongSwipeRepeatRight: Boolean = false
+        private set
+    var ballLongSwipeRepeatUpLeft: Boolean = false
+        private set
+    var ballLongSwipeRepeatUpRight: Boolean = false
+        private set
+    var ballLongSwipeRepeatDownLeft: Boolean = false
+        private set
+    var ballLongSwipeRepeatDownRight: Boolean = false
+        private set
+    var ballLongSwipeRepeatIntervalMs: Int = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
+        private set
+
+    var ballRadialInteractionMode: BallRadialInteractionMode = BallRadialInteractionMode.HYBRID
+        private set
+    var ballRadialRadiusDp: Int = BALL_RADIAL_RADIUS_DEFAULT_DP
+        private set
+    var ballRadialColor: Int = 0
+        private set
+    var ballRadialOpacityPercent: Int = BALL_RADIAL_OPACITY_DEFAULT_PERCENT
+        private set
+    var ballRadialShowLabels: Boolean = true
+        private set
+    var ballRadialKeepOpenRepeatable: Boolean = true
+        private set
+    var ballRadialSlotActions: List<PadAction> =
+        BALL_RADIAL_DEFAULT_SLOTS.take(BALL_RADIAL_SLOT_DEFAULT_COUNT)
+        private set
+
+    fun refreshPointer(prefs: Prefs) {
+        sensitivity = prefs.sensitivity
+        pointerAccelEnabled = prefs.pointerAccelEnabled
+        pointerAccelMinMul = prefs.pointerAccelMinPercent / 100f
+        pointerAccelMaxMul = prefs.pointerAccelMaxPercent / 100f
+        pointerAccelThresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec.toFloat()
+        if (!pointerAccelEnabled) {
+            onPointerAccelDisabled()
+        }
+    }
+
+    fun refreshPadFeedback(prefs: Prefs) {
+        pressFeedback = prefs.pressFeedback
+        touchRingEnabled = prefs.touchRingEnabled
+        padEdgeDeadZoneDp = prefs.padEdgeDeadZoneDp
+        longPressMs = prefs.longPressMs
+        haptics = prefs.haptics
+        edgeHaptics = prefs.edgeHaptics
+        if (!haptics || !edgeHaptics) {
+            onEdgeHapticsDisabled()
+        }
+        onPressFeedbackChanged(pressFeedback)
+    }
+
+    fun refreshBallGesture(prefs: Prefs) {
+        floatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
+        ballGesturesEnabled = prefs.ballGesturesEnabled
+        ballDiagonalSwipesEnabled = prefs.ballDiagonalSwipesEnabled
+        ballSwipeTrackMode = prefs.ballSwipeTrackMode
+        ballSwipeSmartSectors = prefs.ballSwipeSmartSectors
+        ballSwipeCardinalSectorDeg = prefs.ballSwipeCardinalSectorDeg
+        ballGestureHintEnabled = prefs.ballGestureHintEnabled
+        if (!ballGestureHintEnabled) {
+            onBallGestureHintDisabled()
+        }
+        ballActionSingleTap = prefs.ballActionSingleTap
+        ballActionDoubleTap = prefs.ballActionDoubleTap
+        ballActionHeavyPress = prefs.ballActionHeavyPress
+        ballHeavyPressMs = prefs.ballHeavyPressMs
+        ballActionLongPress = prefs.ballActionLongPress
+        ballLongPressMs = prefs.ballLongPressMs
+        val pressSchedule = resolveBallPressSchedule(
+            heavyAction = ballActionHeavyPress,
+            longHeavyAction = ballActionLongPress,
+            configuredHeavyPressMs = ballHeavyPressMs,
+            configuredLongPressMs = ballLongPressMs,
+        )
+        ballScheduledHeavyPressMs = pressSchedule.heavyPressMs
+        ballScheduledLongPressMs = pressSchedule.longHeavyPressMs
+        ballActionSwipeUp = prefs.ballActionSwipeUp
+        ballActionSwipeDown = prefs.ballActionSwipeDown
+        ballActionSwipeLeft = prefs.ballActionSwipeLeft
+        ballActionSwipeRight = prefs.ballActionSwipeRight
+        ballActionSwipeUpLeft = prefs.ballActionSwipeUpLeft
+        ballActionSwipeUpRight = prefs.ballActionSwipeUpRight
+        ballActionSwipeDownLeft = prefs.ballActionSwipeDownLeft
+        ballActionSwipeDownRight = prefs.ballActionSwipeDownRight
+        ballActionLongSwipeUp = prefs.ballActionLongSwipeUp
+        ballActionLongSwipeDown = prefs.ballActionLongSwipeDown
+        ballActionLongSwipeLeft = prefs.ballActionLongSwipeLeft
+        ballActionLongSwipeRight = prefs.ballActionLongSwipeRight
+        ballActionLongSwipeUpLeft = prefs.ballActionLongSwipeUpLeft
+        ballActionLongSwipeUpRight = prefs.ballActionLongSwipeUpRight
+        ballActionLongSwipeDownLeft = prefs.ballActionLongSwipeDownLeft
+        ballActionLongSwipeDownRight = prefs.ballActionLongSwipeDownRight
+        var activeDirMask = 0
+        for (dir in SwipeDirection.entries) {
+            if (resolveBallShortSwipeAction(dir) != PadAction.NONE ||
+                resolveBallLongSwipeAction(dir) != PadAction.NONE
+            ) {
+                activeDirMask = activeDirMask or swipeDirectionBit(dir)
+            }
+        }
+        ballActiveDirectionMask = activeDirMask
+        ballLongSwipeMode = prefs.ballLongSwipeMode
+        ballLongSwipeHoldMsUp = prefs.ballLongSwipeHoldMsUp
+        ballLongSwipeHoldMsDown = prefs.ballLongSwipeHoldMsDown
+        ballLongSwipeHoldMsLeft = prefs.ballLongSwipeHoldMsLeft
+        ballLongSwipeHoldMsRight = prefs.ballLongSwipeHoldMsRight
+        ballLongSwipeHoldMsUpLeft = prefs.ballLongSwipeHoldMsUpLeft
+        ballLongSwipeHoldMsUpRight = prefs.ballLongSwipeHoldMsUpRight
+        ballLongSwipeHoldMsDownLeft = prefs.ballLongSwipeHoldMsDownLeft
+        ballLongSwipeHoldMsDownRight = prefs.ballLongSwipeHoldMsDownRight
+        ballLongSwipeDistanceDpUp = prefs.ballLongSwipeDistanceDpUp
+        ballLongSwipeDistanceDpDown = prefs.ballLongSwipeDistanceDpDown
+        ballLongSwipeDistanceDpLeft = prefs.ballLongSwipeDistanceDpLeft
+        ballLongSwipeDistanceDpRight = prefs.ballLongSwipeDistanceDpRight
+        ballLongSwipeDistanceDpUpLeft = prefs.ballLongSwipeDistanceDpUpLeft
+        ballLongSwipeDistanceDpUpRight = prefs.ballLongSwipeDistanceDpUpRight
+        ballLongSwipeDistanceDpDownLeft = prefs.ballLongSwipeDistanceDpDownLeft
+        ballLongSwipeDistanceDpDownRight = prefs.ballLongSwipeDistanceDpDownRight
+        ballLongSwipeRepeatUp = prefs.ballLongSwipeRepeatUp
+        ballLongSwipeRepeatDown = prefs.ballLongSwipeRepeatDown
+        ballLongSwipeRepeatLeft = prefs.ballLongSwipeRepeatLeft
+        ballLongSwipeRepeatRight = prefs.ballLongSwipeRepeatRight
+        ballLongSwipeRepeatUpLeft = prefs.ballLongSwipeRepeatUpLeft
+        ballLongSwipeRepeatUpRight = prefs.ballLongSwipeRepeatUpRight
+        ballLongSwipeRepeatDownLeft = prefs.ballLongSwipeRepeatDownLeft
+        ballLongSwipeRepeatDownRight = prefs.ballLongSwipeRepeatDownRight
+        ballLongSwipeRepeatIntervalMs = prefs.ballLongSwipeRepeatIntervalMs
+    }
+
+    fun refreshBallRadial(prefs: Prefs) {
+        ballRadialInteractionMode = prefs.ballRadialInteractionMode
+        ballRadialRadiusDp = prefs.ballRadialRadiusDp
+        ballRadialColor = prefs.ballRadialColor
+        ballRadialOpacityPercent = prefs.ballRadialOpacityPercent
+        ballRadialShowLabels = prefs.ballRadialShowLabels
+        ballRadialKeepOpenRepeatable = prefs.ballRadialKeepOpenRepeatable
+        ballRadialSlotActions = prefs.ballRadialSlotActions
+    }
+
+    fun refreshAll(prefs: Prefs) {
+        refreshPointer(prefs)
+        refreshPadFeedback(prefs)
+        refreshBallGesture(prefs)
+        refreshBallRadial(prefs)
+    }
+
+    fun refreshForKey(prefs: Prefs, key: String?) {
+        when (classifyHotPrefKey(key)) {
+            HotPrefKeyGroup.ALL -> refreshAll(prefs)
+            HotPrefKeyGroup.POINTER -> refreshPointer(prefs)
+            HotPrefKeyGroup.PAD_FEEDBACK -> refreshPadFeedback(prefs)
+            HotPrefKeyGroup.FLOATING_BALL_SIZE ->
+                floatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
+            HotPrefKeyGroup.BALL_RADIAL -> refreshBallRadial(prefs)
+            HotPrefKeyGroup.BALL_GESTURE -> refreshBallGesture(prefs)
+            HotPrefKeyGroup.IGNORE -> Unit
+        }
+    }
+
+    fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction =
+        resolveBallSwipeAction(
+            direction = dir,
+            upAction = ballActionSwipeUp,
+            downAction = ballActionSwipeDown,
+            leftAction = ballActionSwipeLeft,
+            rightAction = ballActionSwipeRight,
+            upLeftAction = ballActionSwipeUpLeft,
+            upRightAction = ballActionSwipeUpRight,
+            downLeftAction = ballActionSwipeDownLeft,
+            downRightAction = ballActionSwipeDownRight,
+        )
+
+    fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction =
+        resolveBallLongSwipeActionForDir(
+            direction = dir,
+            upAction = ballActionLongSwipeUp,
+            downAction = ballActionLongSwipeDown,
+            leftAction = ballActionLongSwipeLeft,
+            rightAction = ballActionLongSwipeRight,
+            upLeftAction = ballActionLongSwipeUpLeft,
+            upRightAction = ballActionLongSwipeUpRight,
+            downLeftAction = ballActionLongSwipeDownLeft,
+            downRightAction = ballActionLongSwipeDownRight,
+        )
+
+    fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
+        SwipeDirection.UP -> ballLongSwipeHoldMsUp
+        SwipeDirection.DOWN -> ballLongSwipeHoldMsDown
+        SwipeDirection.LEFT -> ballLongSwipeHoldMsLeft
+        SwipeDirection.RIGHT -> ballLongSwipeHoldMsRight
+        SwipeDirection.UP_LEFT -> ballLongSwipeHoldMsUpLeft
+        SwipeDirection.UP_RIGHT -> ballLongSwipeHoldMsUpRight
+        SwipeDirection.DOWN_LEFT -> ballLongSwipeHoldMsDownLeft
+        SwipeDirection.DOWN_RIGHT -> ballLongSwipeHoldMsDownRight
+    }
+
+    fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
+        SwipeDirection.UP -> ballLongSwipeDistanceDpUp
+        SwipeDirection.DOWN -> ballLongSwipeDistanceDpDown
+        SwipeDirection.LEFT -> ballLongSwipeDistanceDpLeft
+        SwipeDirection.RIGHT -> ballLongSwipeDistanceDpRight
+        SwipeDirection.UP_LEFT -> ballLongSwipeDistanceDpUpLeft
+        SwipeDirection.UP_RIGHT -> ballLongSwipeDistanceDpUpRight
+        SwipeDirection.DOWN_LEFT -> ballLongSwipeDistanceDpDownLeft
+        SwipeDirection.DOWN_RIGHT -> ballLongSwipeDistanceDpDownRight
+    }
+
+    fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
+        val enabled = when (dir) {
+            SwipeDirection.UP -> ballLongSwipeRepeatUp
+            SwipeDirection.DOWN -> ballLongSwipeRepeatDown
+            SwipeDirection.LEFT -> ballLongSwipeRepeatLeft
+            SwipeDirection.RIGHT -> ballLongSwipeRepeatRight
+            SwipeDirection.UP_LEFT -> ballLongSwipeRepeatUpLeft
+            SwipeDirection.UP_RIGHT -> ballLongSwipeRepeatUpRight
+            SwipeDirection.DOWN_LEFT -> ballLongSwipeRepeatDownLeft
+            SwipeDirection.DOWN_RIGHT -> ballLongSwipeRepeatDownRight
+        }
+        return isActionLongSwipeRepeatEffective(action, enabled)
+    }
+
+    fun collectBallDirectActions(): List<PadAction> = buildList(20) {
+        add(ballActionSingleTap)
+        add(ballActionDoubleTap)
+        add(ballActionHeavyPress)
+        add(ballActionLongPress)
+        add(ballActionSwipeUp)
+        add(ballActionSwipeDown)
+        add(ballActionSwipeLeft)
+        add(ballActionSwipeRight)
+        add(ballActionLongSwipeUp)
+        add(ballActionLongSwipeDown)
+        add(ballActionLongSwipeLeft)
+        add(ballActionLongSwipeRight)
+        if (ballDiagonalSwipesEnabled) {
+            add(ballActionSwipeUpLeft)
+            add(ballActionSwipeUpRight)
+            add(ballActionSwipeDownLeft)
+            add(ballActionSwipeDownRight)
+            add(ballActionLongSwipeUpLeft)
+            add(ballActionLongSwipeUpRight)
+            add(ballActionLongSwipeDownLeft)
+            add(ballActionLongSwipeDownRight)
+        }
+    }
+}

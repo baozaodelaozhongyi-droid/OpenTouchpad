@@ -404,50 +404,58 @@ class RepoPolicyTest {
 
     @Test
     fun allVisibleAccessibilityOverlayWindowsEnableHardwareAcceleration() {
-        val src = File(repoRoot(), "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val root = repoRoot()
+        val srcRoot = File(root, "app/src/main/java/io/github/opentouchpad")
+        val ktFiles = srcRoot.walkTopDown().filter { it.isFile && it.extension == "kt" }.sortedBy { it.path }.toList()
+        assertTrue("Expected Kotlin sources under ${srcRoot.path}", ktFiles.isNotEmpty())
+
         val marker = "WindowManager.LayoutParams("
-        var searchFrom = 0
         var accessibilityOverlayCount = 0
         var applicationOverlayCount = 0
-        while (true) {
-            val idx = src.indexOf(marker, searchFrom)
-            if (idx < 0) break
-            var depth = 0
-            var end = idx + marker.length - 1
-            for (i in (idx + marker.length - 1) until src.length) {
-                when (src[i]) {
-                    '(' -> depth++
-                    ')' -> {
-                        depth--
-                        if (depth == 0) {
-                            end = i + 1
-                            break
+        for (file in ktFiles) {
+            val src = file.readText()
+            val relPath = file.relativeTo(root).path
+            var searchFrom = 0
+            while (true) {
+                val idx = src.indexOf(marker, searchFrom)
+                if (idx < 0) break
+                var depth = 0
+                var end = idx + marker.length - 1
+                for (i in (idx + marker.length - 1) until src.length) {
+                    when (src[i]) {
+                        '(' -> depth++
+                        ')' -> {
+                            depth--
+                            if (depth == 0) {
+                                end = i + 1
+                                break
+                            }
                         }
                     }
                 }
+                val call = src.substring(idx, end)
+                if (call.contains("TYPE_ACCESSIBILITY_OVERLAY")) {
+                    accessibilityOverlayCount++
+                    assertTrue(
+                        "Every visible TYPE_ACCESSIBILITY_OVERLAY window must set FLAG_HARDWARE_ACCELERATED to avoid CPU software rendering ($relPath):\n$call",
+                        call.contains("FLAG_HARDWARE_ACCELERATED"),
+                    )
+                } else if (call.contains("TYPE_APPLICATION_OVERLAY")) {
+                    applicationOverlayCount++
+                    assertFalse(
+                        "0x0 invisible TYPE_APPLICATION_OVERLAY guard window must omit FLAG_HARDWARE_ACCELERATED to allocate zero GPU surface ($relPath):\n$call",
+                        call.contains("FLAG_HARDWARE_ACCELERATED"),
+                    )
+                }
+                searchFrom = end
             }
-            val call = src.substring(idx, end)
-            if (call.contains("TYPE_ACCESSIBILITY_OVERLAY")) {
-                accessibilityOverlayCount++
-                assertTrue(
-                    "Every visible TYPE_ACCESSIBILITY_OVERLAY window must set FLAG_HARDWARE_ACCELERATED to avoid CPU software rendering:\n$call",
-                    call.contains("FLAG_HARDWARE_ACCELERATED"),
-                )
-            } else if (call.contains("TYPE_APPLICATION_OVERLAY")) {
-                applicationOverlayCount++
-                assertFalse(
-                    "0x0 invisible TYPE_APPLICATION_OVERLAY guard window must omit FLAG_HARDWARE_ACCELERATED to allocate zero GPU surface:\n$call",
-                    call.contains("FLAG_HARDWARE_ACCELERATED"),
-                )
-            }
-            searchFrom = end
         }
         assertTrue(
-            "Expected at least 7 TYPE_ACCESSIBILITY_OVERLAY windows in TouchpadService.kt, found $accessibilityOverlayCount",
+            "Expected at least 7 TYPE_ACCESSIBILITY_OVERLAY windows across app sources, found $accessibilityOverlayCount",
             accessibilityOverlayCount >= 7,
         )
         assertTrue(
-            "Expected 0x0 rotationGuardView TYPE_APPLICATION_OVERLAY window in TouchpadService.kt",
+            "Expected 0x0 rotationGuardView TYPE_APPLICATION_OVERLAY window across app sources",
             applicationOverlayCount >= 1,
         )
     }
