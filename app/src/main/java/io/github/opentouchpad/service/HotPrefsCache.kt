@@ -14,8 +14,10 @@ import io.github.opentouchpad.BALL_RADIAL_SLOT_DEFAULT_COUNT
 import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.BallSwipeTrackMode
+import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
+import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
 import io.github.opentouchpad.PAD_EDGE_DEAD_ZONE_DEFAULT_DP
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
@@ -50,6 +52,9 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "touchRingEnabled" ||
         key == "padEdgeDeadZone" ||
         key == "longPressMs" ||
+        key == "padDragLockGestureEnabled" ||
+        key == "padDragLockExtraHoldMs" ||
+        key == "dragLockTimeoutMs" ||
         key == "haptics" ||
         key == "edgeHaptics" -> HotPrefKeyGroup.PAD_FEEDBACK
     key == "floatingBallSize" -> HotPrefKeyGroup.FLOATING_BALL_SIZE
@@ -68,6 +73,7 @@ internal class HotPrefsCache(
     private val onEdgeHapticsDisabled: () -> Unit = {},
     private val onPressFeedbackChanged: (Boolean) -> Unit = {},
     private val onBallGestureHintDisabled: () -> Unit = {},
+    private val onPadDragLockPrefsChanged: () -> Unit = {},
 ) {
     var sensitivity: Float = 1.4f
         private set
@@ -87,6 +93,12 @@ internal class HotPrefsCache(
     var padEdgeDeadZoneDp: Int = PAD_EDGE_DEAD_ZONE_DEFAULT_DP
         private set
     var longPressMs: Int = 600
+        private set
+    var padDragLockGestureEnabled: Boolean = true
+        private set
+    var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+        private set
+    var dragLockTimeoutMs: Int = DRAG_LOCK_TIMEOUT_DEFAULT_MS
         private set
     var haptics: Boolean = true
         private set
@@ -248,12 +260,16 @@ internal class HotPrefsCache(
         touchRingEnabled = prefs.touchRingEnabled
         padEdgeDeadZoneDp = prefs.padEdgeDeadZoneDp
         longPressMs = prefs.longPressMs
+        padDragLockGestureEnabled = prefs.padDragLockGestureEnabled
+        padDragLockExtraHoldMs = prefs.padDragLockExtraHoldMs
+        dragLockTimeoutMs = prefs.dragLockTimeoutMs
         haptics = prefs.haptics
         edgeHaptics = prefs.edgeHaptics
         if (!haptics || !edgeHaptics) {
             onEdgeHapticsDisabled()
         }
         onPressFeedbackChanged(pressFeedback)
+        onPadDragLockPrefsChanged()
     }
 
     fun refreshBallGesture(prefs: Prefs) {

@@ -99,6 +99,16 @@ class TouchpadService : AccessibilityService() {
         onEdgeHapticsDisabled = { edgeHapticTracker.reset() },
         onPressFeedbackChanged = { enabled -> (cursorView as? CursorArrowView)?.dynamicsEnabled = enabled },
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
+        onPadDragLockPrefsChanged = {
+            if (this::prefs.isInitialized && gestureDispatch.dragging) {
+                val hasDragLockButton = PadAction.DRAG_LOCK in prefs.buttons.take(prefs.buttonCount)
+                if (!canFinishDragLock(hasDragLockButton, hotPrefs.padDragLockGestureEnabled)) {
+                    gestureDispatch.cancelDrag()
+                } else if (!padFingerDown) {
+                    gestureDispatch.refreshDragTimeout()
+                }
+            }
+        },
     )
 
     private val powerThermal: PowerThermalController = PowerThermalController(
@@ -227,6 +237,7 @@ class TouchpadService : AccessibilityService() {
             override val isTouchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
+            override val dragLockTimeoutMs: Int get() = hotPrefs.dragLockTimeoutMs
 
             override fun dpToPx(dp: Int): Int = dp(dp)
             override fun isUserTouchingOverlay(): Boolean = this@TouchpadService.isUserTouchingOverlay()
@@ -691,6 +702,7 @@ class TouchpadService : AccessibilityService() {
     private var longPressFired = false
 
     private var customSwipeArmed = false
+    private var dragLockTriggeredByPadHold = false
     private var customSwipeStartX = 0f
     private var customSwipeStartY = 0f
     private var customSwipeEndX = 0f
@@ -753,6 +765,18 @@ class TouchpadService : AccessibilityService() {
 
     // 键盘弹出时自动最小化的标记存在 Prefs.minimizedByKeyboard（服务重启后也能自动还原）
 
+    private val dragLockStage2Runnable = Runnable {
+        if (!moved && padFingerDown && longPressFired && customSwipeArmed &&
+            !gestureDispatch.isPassThroughActive && !gestureDispatch.dragging &&
+            hotPrefs.padDragLockGestureEnabled
+        ) {
+            customSwipeArmed = false
+            dragLockTriggeredByPadHold = true
+            touchRingOverlay.release()
+            gestureDispatch.startDrag(armTimeout = false)
+        }
+    }
+
     private val longPressRunnable = Runnable {
         if (!moved && padFingerDown && !gestureDispatch.isPassThroughActive) {
             longPressFired = true
@@ -770,6 +794,10 @@ class TouchpadService : AccessibilityService() {
             }
             (cursorView as? CursorArrowView)?.onLongPressLatched()
             hapticLatch()
+            if (shouldSchedulePadDragLockStage2(hotPrefs.padDragLockGestureEnabled, gestureDispatch.dragging)) {
+                main.removeCallbacks(dragLockStage2Runnable)
+                main.postDelayed(dragLockStage2Runnable, hotPrefs.padDragLockExtraHoldMs.toLong())
+            }
         }
     }
 
@@ -883,6 +911,7 @@ class TouchpadService : AccessibilityService() {
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         main.removeCallbacks(longPressRunnable)
+        main.removeCallbacks(dragLockStage2Runnable)
         main.removeCallbacks(lastAppSecondRecentsRunnable)
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -895,8 +924,10 @@ class TouchpadService : AccessibilityService() {
         activeButtonCancelCallback?.invoke()
         activeButtonCancelCallback = null
         actionButtonDownCount = 0
+        val wasPadFingerDown = padFingerDown
         padFingerDown = false
         padTouchIgnored = false
+        dragLockTriggeredByPadHold = false
         movingPanel = false
         resizingPanel = false
         stopPanelDeformation(resetVisuals = true)
@@ -909,6 +940,9 @@ class TouchpadService : AccessibilityService() {
         customSwipeArmed = false
         // 息屏时清空挂起/未完结的手势派发，防止系统息屏吞掉 GestureResultCallback 导致亮屏后永久死锁或卡在不可触摸态
         gestureDispatch.resetState(clearQueue = true)
+        if (wasPadFingerDown && gestureDispatch.dragging) {
+            gestureDispatch.refreshDragTimeout()
+        }
         // 始终清理退场过渡窗并恢复当前入场面板的静息透明度，避免息屏中断过渡动画导致透明可触摸窗残留
         panelTransition.cancelTransitions(immediate = false)
         panel?.let { current ->
@@ -1398,6 +1432,7 @@ class TouchpadService : AccessibilityService() {
             it.animate().cancel()
         }
         actionViews.forEach { PressFeedback.cancel(it) }
+        val wasPadFingerDown = padFingerDown
         padFingerDown = false
         resetPointerTouchTrackers()
         // 拖拽锁定状态（以及跟随光标的圆环）跨面板重建保留，不在这里结束
@@ -1423,6 +1458,11 @@ class TouchpadService : AccessibilityService() {
         // 手指还按在旧触控板上时面板被重建（转屏 / 键盘弹出 / 改设置），旧窗口收不到 UP：
         // 这里把长按计时取消，已经展开的长按圆环收起，避免之后在新面板上误触发、圆环卡住。
         main.removeCallbacks(longPressRunnable)
+        main.removeCallbacks(dragLockStage2Runnable)
+        dragLockTriggeredByPadHold = false
+        if (wasPadFingerDown && gestureDispatch.dragging) {
+            gestureDispatch.refreshDragTimeout()
+        }
         if (customSwipeArmed) touchRingOverlay.release()
         customSwipeArmed = false
         padTouchIgnored = false
@@ -1509,9 +1549,13 @@ class TouchpadService : AccessibilityService() {
             root.addView(button)
         }
         layoutControlChildren(root, widthPx, heightPx, updateAppearance = true, precomputedPalette = p, precomputedDark = dark)
-        // 拖拽锁定进行中，但新面板上已经没有「拖拽锁定」键（被换掉了）：再也没法按第二下结束，
-        // 而拖拽期间触控板不点击、不长按，等于整块失灵。直接结束拖拽（不注入手势）。
-        if (gestureDispatch.dragging && PadAction.DRAG_LOCK !in buttons.take(buttonCount)) gestureDispatch.cancelDrag()
+        // 拖拽锁定进行中，但当前面板与手势均无法结束拖拽（既没有「拖拽锁定」键，也关闭了触控板二阶拖拽手势）：
+        // 再也没法落位结束，直接取消拖拽（不注入手势）。
+        if (gestureDispatch.dragging &&
+            !canFinishDragLock(PadAction.DRAG_LOCK in buttons.take(buttonCount), hotPrefs.padDragLockGestureEnabled)
+        ) {
+            gestureDispatch.cancelDrag()
+        }
         if (gestureDispatch.dragging) refreshDragButtons(precomputedPalette = p, precomputedDark = dark)
 
         val lp = panelLayoutParams(widthPx, heightPx)
@@ -2066,11 +2110,16 @@ class TouchpadService : AccessibilityService() {
         val wasCustomSwipeArmed = customSwipeArmed
         padFingerDown = false
         padTouchIgnored = false
+        dragLockTriggeredByPadHold = false
         main.removeCallbacks(longPressRunnable)
+        main.removeCallbacks(dragLockStage2Runnable)
         resetPointerTouchTrackers()
         (cursorView as? CursorArrowView)?.onPadTouchUp()
         if (customSwipeArmed) touchRingOverlay.release()
         customSwipeArmed = false
+        if (gestureDispatch.dragging) {
+            gestureDispatch.refreshDragTimeout()
+        }
         if (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled) {
             if (isFullPanelVisible()) {
                 flushPanelTouchableRegionNow(force = true)
@@ -2163,6 +2212,7 @@ class TouchpadService : AccessibilityService() {
                 downTime = eventTimeNs / 1_000_000L
                 moved = false; longPressFired = false
                 customSwipeArmed = false
+                dragLockTriggeredByPadHold = false
                 customSwipeStartX = cursorX
                 customSwipeStartY = cursorY
                 customSwipeEndX = cursorX
@@ -2176,8 +2226,11 @@ class TouchpadService : AccessibilityService() {
                 )
                 (cursorView as? CursorArrowView)?.onPadTouchDown(eventTimeNs, hotPrefs.longPressMs.toLong())
                 main.removeCallbacks(longPressRunnable)
-                // 拖拽锁定期间触控板只移动光标，不点击、不长按
-                if (!gestureDispatch.dragging) {
+                main.removeCallbacks(dragLockStage2Runnable)
+                // 拖拽锁定期间触控板只移动光标，不点击、不长按，同时暂停无操作超时避免在滑动中途过期
+                if (gestureDispatch.dragging) {
+                    gestureDispatch.pauseDragTimeout()
+                } else {
                     if (shouldScheduleLongPress(dragging = false)) {
                         main.postDelayed(longPressRunnable, hotPrefs.longPressMs.toLong())
                     }
@@ -2200,6 +2253,7 @@ class TouchpadService : AccessibilityService() {
                     if (!moved) {
                         moved = true
                         main.removeCallbacks(longPressRunnable)
+                        main.removeCallbacks(dragLockStage2Runnable)
                         (cursorView as? CursorArrowView)?.onPadMovedPastSlop()
                     }
                 }
@@ -2259,13 +2313,16 @@ class TouchpadService : AccessibilityService() {
                 val eventTimeMs = eventTimeNs / 1_000_000L
                 val wasDown = padFingerDown
                 val wasCustomSwipeArmed = customSwipeArmed
+                val wasDragLockTriggeredByPadHold = dragLockTriggeredByPadHold
                 padFingerDown = false
+                dragLockTriggeredByPadHold = false
                 if (hotPrefs.pressFeedback) {
                     padArea?.let { pad ->
                         PressFeedback.applyPadRelease(pad)
                     }
                 }
                 main.removeCallbacks(longPressRunnable)
+                main.removeCallbacks(dragLockStage2Runnable)
                 val (vx, vy) = if (customSwipeArmed) {
                     swipeVelocityTracker.computeVelocity(eventTimeMs)
                 } else {
@@ -2275,6 +2332,9 @@ class TouchpadService : AccessibilityService() {
                 (cursorView as? CursorArrowView)?.onPadTouchUp()
                 if (!wasDown) {
                     customSwipeArmed = false
+                    if (gestureDispatch.dragging) {
+                        gestureDispatch.refreshDragTimeout()
+                    }
                     if (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled) {
                         flushPanelTouchableRegionNow(force = true)
                     }
@@ -2284,8 +2344,18 @@ class TouchpadService : AccessibilityService() {
                 }
                 val distance = kotlin.math.hypot(customSwipeEndX - customSwipeStartX, customSwipeEndY - customSwipeStartY)
                 if (gestureDispatch.dragging) {
-                    // 拖拽锁定期间圆环继续跟着光标，等第二次按拖拽锁定再收缩
+                    // 拖拽锁定期间：本次若开启触控板手势且原地轻点，直接落位结束；否则保持锁定并刷新无操作超时
                     customSwipeArmed = false
+                    val dragUpOutcome = resolveDragLockPadUpOutcome(
+                        triggeredByCurrentTouch = wasDragLockTriggeredByPadHold,
+                        moved = moved,
+                        padDragLockGestureEnabled = hotPrefs.padDragLockGestureEnabled,
+                    )
+                    if (dragUpOutcome == DragLockPadUpOutcome.COMMIT_DROP) {
+                        gestureDispatch.endDrag()
+                    } else {
+                        gestureDispatch.refreshDragTimeout()
+                    }
                     if (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled) {
                         flushPanelTouchableRegionNow(force = true)
                     }
@@ -2847,6 +2917,8 @@ class TouchpadService : AccessibilityService() {
         // 切入穿透态瞬间主动取消当前活跃的按钮/触控板/悬浮球长按计时，防止被穿透吞掉抬手事件后延迟误弹 ActionPicker 或误触发长按
         activeButtonCancelCallback?.invoke()
         main.removeCallbacks(longPressRunnable)
+        main.removeCallbacks(dragLockStage2Runnable)
+        dragLockTriggeredByPadHold = false
         floatingBall.onEnterPassThrough()
         if (!radialMenu.isPassThroughActive) {
             radialMenu.dismiss(immediate = true)

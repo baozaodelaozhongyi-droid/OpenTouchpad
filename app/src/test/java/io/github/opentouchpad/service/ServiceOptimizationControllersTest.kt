@@ -3,6 +3,8 @@ package io.github.opentouchpad.service
 import io.github.opentouchpad.BALL_CARDINAL_DIR_MASK
 import io.github.opentouchpad.BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP
 import io.github.opentouchpad.BALL_LONG_SWIPE_HOLD_DEFAULT_MS
+import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
+import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.SwipeDirection
 import org.junit.Assert.assertEquals
@@ -36,6 +38,49 @@ class ServiceOptimizationControllersTest {
         }
     }
 
+    private class FakeDispatchScheduler(var nowMs: Long = 1_000L) : GestureDispatchScheduler {
+        private data class ScheduledTask(
+            val runAtMs: Long,
+            val seq: Long,
+            val runnable: Runnable,
+        )
+
+        private var nextSeq = 0L
+        private val tasks = mutableListOf<ScheduledTask>()
+
+        override fun post(r: Runnable) {
+            tasks += ScheduledTask(nowMs, nextSeq++, r)
+        }
+
+        override fun postDelayed(r: Runnable, delayMs: Long) {
+            tasks += ScheduledTask(nowMs + delayMs.coerceAtLeast(0L), nextSeq++, r)
+        }
+
+        override fun removeCallbacks(r: Runnable) {
+            tasks.removeAll { it.runnable === r }
+        }
+
+        fun pendingCount(): Int = tasks.size
+
+        fun advanceBy(deltaMs: Long) {
+            val targetMs = nowMs + deltaMs.coerceAtLeast(0L)
+            while (true) {
+                val next = tasks
+                    .filter { it.runAtMs <= targetMs }
+                    .minWithOrNull(compareBy<ScheduledTask> { it.runAtMs }.thenBy { it.seq })
+                    ?: break
+                tasks.remove(next)
+                if (next.runAtMs > nowMs) {
+                    nowMs = next.runAtMs
+                }
+                next.runnable.run()
+            }
+            if (targetMs > nowMs) {
+                nowMs = targetMs
+            }
+        }
+    }
+
     @Test
     fun classifyHotPrefKeyRoutesEveryCategoryAccurately() {
         assertEquals(HotPrefKeyGroup.ALL, classifyHotPrefKey(null))
@@ -55,6 +100,9 @@ class ServiceOptimizationControllersTest {
             "touchRingEnabled",
             "padEdgeDeadZone",
             "longPressMs",
+            "padDragLockGestureEnabled",
+            "padDragLockExtraHoldMs",
+            "dragLockTimeoutMs",
             "haptics",
             "edgeHaptics",
         )) {
@@ -79,6 +127,10 @@ class ServiceOptimizationControllersTest {
     @Test
     fun hotPrefsCacheDefaultsAndResolversMatchContract() {
         val cache = HotPrefsCache()
+        assertTrue(cache.padDragLockGestureEnabled)
+        assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, cache.padDragLockExtraHoldMs)
+        assertEquals(DRAG_LOCK_TIMEOUT_DEFAULT_MS, cache.dragLockTimeoutMs)
+
         assertEquals(BALL_CARDINAL_DIR_MASK, cache.ballActiveDirectionMask)
         assertEquals(PadAction.HOME, cache.resolveBallShortSwipeAction(SwipeDirection.UP))
         assertEquals(PadAction.NOTIFICATIONS, cache.resolveBallShortSwipeAction(SwipeDirection.DOWN))
@@ -102,6 +154,90 @@ class ServiceOptimizationControllersTest {
         assertEquals(PadAction.MINIMIZE, directActions[1])
         assertEquals(PadAction.NONE, directActions[2])
         assertEquals(PadAction.MOVE_BALL, directActions[3])
+    }
+
+    @Test
+    fun dragLockTimeoutTrackerFiresPausesRefreshesAndGuardsTouch() {
+        val scheduler = FakeDispatchScheduler()
+        var dragging = false
+        var touching = false
+        var timeoutMs = 5_000
+        var timeoutCount = 0
+        val tracker = DragLockTimeoutTracker(
+            scheduler = scheduler,
+            isDragging = { dragging },
+            isUserTouchingOverlay = { touching },
+            resolveTimeoutMs = { timeoutMs },
+            onTimeout = {
+                timeoutCount++
+                dragging = false
+            },
+        )
+
+        // 1. Not dragging -> refresh does not schedule
+        tracker.refresh()
+        assertEquals(0, scheduler.pendingCount())
+
+        // 2. Dragging with timeoutMs = 0 -> never schedules
+        dragging = true
+        timeoutMs = 0
+        tracker.refresh()
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(10_000)
+        assertEquals(0, timeoutCount)
+
+        // 3. Fires after configured delay (5s)
+        timeoutMs = 5_000
+        tracker.refresh()
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(4_999)
+        assertEquals(0, timeoutCount)
+        assertTrue(dragging)
+        scheduler.advanceBy(1)
+        assertEquals(1, timeoutCount)
+        assertFalse(dragging)
+
+        // 4. pause() prevents firing
+        dragging = true
+        tracker.refresh()
+        scheduler.advanceBy(3_000)
+        tracker.pause()
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(10_000)
+        assertEquals(1, timeoutCount)
+
+        // 5. refresh() resets deadline
+        tracker.refresh()
+        scheduler.advanceBy(3_000)
+        tracker.refresh()
+        scheduler.advanceBy(4_000)
+        assertEquals(1, timeoutCount) // only 4s since refresh, not 5s
+        scheduler.advanceBy(1_000)
+        assertEquals(2, timeoutCount)
+        assertFalse(dragging)
+
+        // 6. !isDragging when runnable fires skips onTimeout
+        dragging = true
+        tracker.refresh()
+        dragging = false
+        scheduler.advanceBy(5_000)
+        assertEquals(2, timeoutCount)
+
+        // 7. isUserTouchingOverlay = true reschedules instead of cancelling
+        dragging = true
+        touching = true
+        tracker.refresh()
+        scheduler.advanceBy(5_000)
+        assertEquals(2, timeoutCount)
+        assertTrue(dragging)
+        assertEquals(1, scheduler.pendingCount())
+        // Release overlay touch -> fires on next full timeout
+        touching = false
+        scheduler.advanceBy(4_999)
+        assertEquals(2, timeoutCount)
+        scheduler.advanceBy(1)
+        assertEquals(3, timeoutCount)
+        assertFalse(dragging)
     }
 
     @Test

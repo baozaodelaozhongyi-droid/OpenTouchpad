@@ -26,6 +26,14 @@ internal const val DRAG_LOCK_HOLD_STEP_MS = 50
 internal const val DRAG_LOCK_END_SETTLE_MS = 160L
 internal const val DRAG_LOCK_MICRO_SHIFT_PX = 2f
 internal const val DRAG_LOCK_SETTLE_SHIFT_PX = 0.5f
+internal const val PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS = 200
+internal const val PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS = 1500
+internal const val PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS = 400
+internal const val PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS = 50
+internal const val DRAG_LOCK_TIMEOUT_MIN_MS = 0
+internal const val DRAG_LOCK_TIMEOUT_MAX_MS = 30_000
+internal const val DRAG_LOCK_TIMEOUT_DEFAULT_MS = 5_000
+internal const val DRAG_LOCK_TIMEOUT_STEP_MS = 1_000
 internal const val DRAG_TRAIL_MAX_POINTS = 120
 internal const val PAD_EDGE_DEAD_ZONE_DEFAULT_DP = 10
 internal const val PAD_EDGE_DEAD_ZONE_MAX_DP = 32
@@ -499,6 +507,12 @@ internal fun dragMoveDurationMs(lengthPx: Float): Long =
 
 internal fun resolveDragLockHoldMs(rawMs: Int): Int =
     rawMs.coerceIn(DRAG_LOCK_HOLD_MIN_MS, DRAG_LOCK_HOLD_MAX_MS)
+
+internal fun resolvePadDragLockExtraHoldMs(rawMs: Int): Int =
+    rawMs.coerceIn(PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS, PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS)
+
+internal fun resolveDragLockTimeoutMs(rawMs: Int): Int =
+    rawMs.coerceIn(DRAG_LOCK_TIMEOUT_MIN_MS, DRAG_LOCK_TIMEOUT_MAX_MS)
 
 internal fun computeMicroHoldEndpoint(
     anchorX: Float,

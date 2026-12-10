@@ -19,6 +19,7 @@ import io.github.opentouchpad.computeCoalescedTapTotalDurationMs
 import io.github.opentouchpad.isPointInsidePanelBounds
 import io.github.opentouchpad.planCustomSwipe
 import io.github.opentouchpad.planDragLockGesture
+import io.github.opentouchpad.resolveDragLockTimeoutMs
 
 internal interface GestureDispatchHost {
     val isCleanedUp: Boolean
@@ -35,6 +36,7 @@ internal interface GestureDispatchHost {
     val isTouchRingEnabled: Boolean
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
+    val dragLockTimeoutMs: Int
 
     fun dpToPx(dp: Int): Int
     fun isUserTouchingOverlay(): Boolean
@@ -74,6 +76,44 @@ internal class HandlerGestureDispatchScheduler(
 }
 
 /**
+ * 纯 JVM 可测的拖拽锁定无操作超时追踪器：
+ * - [pause]：移除挂起的超时回调（幂等）；
+ * - [refresh]：重新按 [resolveTimeoutMs] 计时；若未处于拖拽态或超时 <= 0 则保持静默；
+ * - 到期时若用户仍在触摸悬浮层则自动续期，绝不在手指操作中途强行取消拖拽锁定。
+ */
+internal class DragLockTimeoutTracker(
+    private val scheduler: GestureDispatchScheduler,
+    private val isDragging: () -> Boolean,
+    private val isUserTouchingOverlay: () -> Boolean,
+    private val resolveTimeoutMs: () -> Int,
+    private val onTimeout: () -> Unit,
+) {
+    private val timeoutRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isDragging()) return
+            if (isUserTouchingOverlay()) {
+                refresh()
+                return
+            }
+            onTimeout()
+        }
+    }
+
+    fun pause() {
+        scheduler.removeCallbacks(timeoutRunnable)
+    }
+
+    fun refresh() {
+        scheduler.removeCallbacks(timeoutRunnable)
+        if (!isDragging()) return
+        val ms = resolveDragLockTimeoutMs(resolveTimeoutMs())
+        if (ms > 0) {
+            scheduler.postDelayed(timeoutRunnable, ms.toLong())
+        }
+    }
+}
+
+/**
  * Android 侧手势注入与拖拽锁定控制器：
  * - 组合纯 JVM 状态机 [GestureQueueEngine] 与拖拽锁定轨迹状态（[dragging] / [dragTrail]）；
  * - 提供点击、长按、自定义滑动、滚动/翻页、拖拽锁定与连击合并重放的统一入口。
@@ -92,6 +132,19 @@ internal class GestureDispatchController(
 
     private val dragTrail = mutableListOf<TrailPoint>()
     private val coalescedTapCoordsScratch = FloatArray(MAX_COALESCED_TAPS * 2)
+
+    private val dragLockTimeout = DragLockTimeoutTracker(
+        scheduler = HandlerGestureDispatchScheduler(handler),
+        isDragging = { dragging },
+        isUserTouchingOverlay = { host.isUserTouchingOverlay() },
+        resolveTimeoutMs = { host.dragLockTimeoutMs },
+        onTimeout = {
+            cancelDrag()
+            if (host.isFullPanelVisible) {
+                host.hapticRelease()
+            }
+        },
+    )
 
     private val queueHost = object : GestureQueueHost {
         override val isCleanedUp: Boolean
@@ -187,7 +240,12 @@ internal class GestureDispatchController(
     val passThroughSynced: Boolean
         get() = engine.passThroughSynced
 
-    fun resetState(clearQueue: Boolean) = engine.resetState(clearQueue)
+    fun resetState(clearQueue: Boolean) {
+        if (clearQueue && !dragging) {
+            dragLockTimeout.pause()
+        }
+        engine.resetState(clearQueue)
+    }
 
     fun setOverlayTouchable(touchable: Boolean) = engine.setOverlayTouchable(touchable)
 
@@ -432,7 +490,11 @@ internal class GestureDispatchController(
         appendTrailPoint(dragTrail, x, y, host.dpToPx(4).toFloat())
     }
 
-    fun startDrag() {
+    fun pauseDragTimeout() = dragLockTimeout.pause()
+
+    fun refreshDragTimeout() = dragLockTimeout.refresh()
+
+    fun startDrag(armTimeout: Boolean = true) {
         dragging = true
         dragTrail.clear()
         dragTrail += TrailPoint(host.cursorX, host.cursorY)
@@ -443,10 +505,16 @@ internal class GestureDispatchController(
         host.onCursorDragArmedChanged(armed = true, triggerPop = true)
         host.hapticLatch()
         host.onDragStateChanged()
+        if (armTimeout) {
+            dragLockTimeout.refresh()
+        } else {
+            dragLockTimeout.pause()
+        }
     }
 
     /** 结束拖拽状态（不注入任何手势），圆环在当前位置收缩。 */
     fun cancelDrag() {
+        dragLockTimeout.pause()
         dragging = false
         dragTrail.clear()
         host.onCursorDragArmedChanged(armed = false, triggerPop = false)

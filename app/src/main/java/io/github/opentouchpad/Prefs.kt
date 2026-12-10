@@ -990,6 +990,21 @@ class Prefs(ctx: Context) {
         get() = resolveDragLockHoldMs(sp.getInt("dragLockHoldMs", DRAG_LOCK_HOLD_DEFAULT_MS))
         set(v) = sp.edit().putInt("dragLockHoldMs", resolveDragLockHoldMs(v)).apply()
 
+    /** 是否开启触控板二阶长按触发拖拽锁定（以及原地轻点触控板落位）。默认开启。 */
+    var padDragLockGestureEnabled: Boolean
+        get() = sp.getBoolean("padDragLockGestureEnabled", true)
+        set(v) = sp.edit().putBoolean("padDragLockGestureEnabled", v).apply()
+
+    /** 触控板二阶长按在触发一阶长按后额外按住的时长（200–1500 ms）。默认 400 ms。 */
+    var padDragLockExtraHoldMs: Int
+        get() = resolvePadDragLockExtraHoldMs(sp.getInt("padDragLockExtraHoldMs", PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS))
+        set(v) = sp.edit().putInt("padDragLockExtraHoldMs", resolvePadDragLockExtraHoldMs(v)).apply()
+
+    /** 拖拽锁定无操作自动取消超时时长（0–30000 ms）；0 表示关闭。默认 5000 ms。 */
+    var dragLockTimeoutMs: Int
+        get() = resolveDragLockTimeoutMs(sp.getInt("dragLockTimeoutMs", DRAG_LOCK_TIMEOUT_DEFAULT_MS))
+        set(v) = sp.edit().putInt("dragLockTimeoutMs", resolveDragLockTimeoutMs(v)).apply()
+
     /** 边缘触发宽度（dp）：从触控板边缘这一圈（含圆角外侧）开始的触摸整段忽略。0 = 关闭。 */
     var padEdgeDeadZoneDp: Int
         get() = sp.getInt("padEdgeDeadZone", PAD_EDGE_DEAD_ZONE_DEFAULT_DP).coerceIn(0, PAD_EDGE_DEAD_ZONE_MAX_DP)

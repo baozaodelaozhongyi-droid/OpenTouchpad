@@ -969,6 +969,48 @@ class MainActivity : Activity() {
                         onChange = { prefs.longPressMs = it },
                     )
                 )
+                var padDragLockExtraHoldRow: View? = null
+                padRows.add(
+                    switchRow(
+                        getString(R.string.switch_pad_drag_lock_gesture),
+                        prefs.padDragLockGestureEnabled,
+                        hint = getString(R.string.switch_pad_drag_lock_gesture_hint),
+                        onChange = { enabled ->
+                            prefs.padDragLockGestureEnabled = enabled
+                            padDragLockExtraHoldRow?.let { setCardRowVisibility(it, enabled) }
+                        },
+                    )
+                )
+                val extraHoldMinStep = PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS / PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS
+                val extraHoldMaxStep = PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS / PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS
+                padRows.add(
+                    slider(
+                        getString(R.string.set_pad_drag_lock_extra_hold),
+                        extraHoldMinStep,
+                        extraHoldMaxStep,
+                        (prefs.padDragLockExtraHoldMs.toFloat() / PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS).roundToInt()
+                            .coerceIn(extraHoldMinStep, extraHoldMaxStep),
+                        hint = getString(R.string.pad_drag_lock_extra_hold_hint),
+                        format = { "+${it * PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS} ms" },
+                        onChange = { prefs.padDragLockExtraHoldMs = it * PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS },
+                    ).also { padDragLockExtraHoldRow = it }.apply {
+                        visibility = if (prefs.padDragLockGestureEnabled) View.VISIBLE else View.GONE
+                    }
+                )
+                val dragTimeoutMaxStep = DRAG_LOCK_TIMEOUT_MAX_MS / DRAG_LOCK_TIMEOUT_STEP_MS
+                padRows.add(
+                    slider(
+                        getString(R.string.set_drag_lock_timeout),
+                        0,
+                        dragTimeoutMaxStep,
+                        (prefs.dragLockTimeoutMs.toFloat() / DRAG_LOCK_TIMEOUT_STEP_MS).roundToInt()
+                            .coerceIn(0, dragTimeoutMaxStep),
+                        offLabel = getString(R.string.label_off),
+                        hint = getString(R.string.drag_lock_timeout_hint),
+                        format = { "${it} s" },
+                        onChange = { prefs.dragLockTimeoutMs = it * DRAG_LOCK_TIMEOUT_STEP_MS },
+                    )
+                )
                 padRows.add(
                     switchRow(
                         getString(R.string.switch_press_feedback),

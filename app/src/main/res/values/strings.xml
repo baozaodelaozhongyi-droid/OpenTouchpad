@@ -114,6 +114,12 @@
     <string name="set_pointer_accel_threshold">Boost Trigger Speed</string>
     <string name="set_pointer_accel_threshold_hint">Finger speed where acceleration begins; higher values keep everyday motion steady at 1:1</string>
     <string name="set_long_press">Touchpad Long-Press Threshold</string>
+    <string name="switch_pad_drag_lock_gesture">Touchpad Two-Stage Long-Press Drag Lock</string>
+    <string name="switch_pad_drag_lock_gesture_hint">Keep holding on the touchpad past Stage 1 (custom swipe) for a second haptic latch to enter Drag Lock, then move the cursor and tap the touchpad in place to drop. Works even without a Drag Lock button.</string>
+    <string name="set_pad_drag_lock_extra_hold">Stage 2 Extra Hold Duration</string>
+    <string name="pad_drag_lock_extra_hold_hint">Extra hold time after Stage 1 long-press before locking Drag Lock; sliding after Stage 1 still triggers Custom Swipe.</string>
+    <string name="set_drag_lock_timeout">Drag Lock Auto-Cancel Timeout</string>
+    <string name="drag_lock_timeout_hint">Automatically cancels Drag Lock if there is no touchpad activity for this duration after lifting your finger. Set to Disabled to keep locked indefinitely.</string>
     <string name="set_scroll_distance">Scroll Step Distance</string>
     <string name="scroll_distance_hint">Controls simulated scroll distance per click for panel scroll buttons (↑ / ↓ / ← / →).</string>
     <string name="set_button_spacing">Button Spacing</string>
@@ -295,7 +301,7 @@
     <string name="cursor_hold_hint">Hold duration on screen when executing the "Long Press" action.</string>
     <string name="set_drag_lock_hold">Drag Lock Long-Press Duration</string>
     <string name="drag_lock_hold_hint">Duration to hold at the starting point before sliding during Drag Lock (default 600ms), enabling dragging app icons or reorderable items; set to Disabled (0ms) for immediate dragging without holding.</string>
-    <string name="drag_lock_hint">Drag Lock guide: Tap the button to lock the starting point, move the cursor to the destination, and tap again to execute "long-press at start → slide → settle &amp; release" (customize or disable the hold duration under Drag Lock Long-Press Duration below). Tap without moving to cancel.</string>
+    <string name="drag_lock_hint">Drag Lock guide: Tap the Drag Lock button (or keep holding on the touchpad past Stage 1 until the second haptic latch) to lock the starting point, move the cursor to the destination, and tap the button or tap the touchpad in place to execute "long-press at start → slide → settle &amp; release" (customize or disable the hold duration under Drag Lock Long-Press Duration below). Tap without moving to cancel, or wait for the inactivity auto-cancel timeout.</string>
     <string name="switch_show_panel">Show Touchpad Panel</string>
     <string name="switch_show_panel_hint">When disabled, minimizes the panel into a floating ball; tap the floating ball to expand at any time.</string>
     <string name="act_move_panel">Move Touchpad</string>

@@ -973,4 +973,51 @@ class TouchpadMathTest {
         val settleFromMoveEnd = kotlin.math.hypot(jitterPlan.settleEndX - moveEnd.x, jitterPlan.settleEndY - moveEnd.y)
         assertEquals(DRAG_LOCK_SETTLE_SHIFT_PX, settleFromMoveEnd, 1e-4f)
     }
+
+    @Test
+    fun resolvePadDragLockExtraHoldMsAndTimeoutMsClampBounds() {
+        assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS, resolvePadDragLockExtraHoldMs(-100))
+        assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS, resolvePadDragLockExtraHoldMs(199))
+        assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, resolvePadDragLockExtraHoldMs(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS))
+        assertEquals(750, resolvePadDragLockExtraHoldMs(750))
+        assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS, resolvePadDragLockExtraHoldMs(1500))
+        assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS, resolvePadDragLockExtraHoldMs(5000))
+
+        assertEquals(DRAG_LOCK_TIMEOUT_MIN_MS, resolveDragLockTimeoutMs(-1000))
+        assertEquals(0, resolveDragLockTimeoutMs(0))
+        assertEquals(DRAG_LOCK_TIMEOUT_DEFAULT_MS, resolveDragLockTimeoutMs(DRAG_LOCK_TIMEOUT_DEFAULT_MS))
+        assertEquals(12_000, resolveDragLockTimeoutMs(12_000))
+        assertEquals(DRAG_LOCK_TIMEOUT_MAX_MS, resolveDragLockTimeoutMs(30_000))
+        assertEquals(DRAG_LOCK_TIMEOUT_MAX_MS, resolveDragLockTimeoutMs(99_999))
+    }
+
+    @Test
+    fun dragLockPadHelpersCoverAllBooleanCombinations() {
+        for (triggeredByCurrentTouch in listOf(false, true)) {
+            for (moved in listOf(false, true)) {
+                for (padDragLockGestureEnabled in listOf(false, true)) {
+                    val expected = if (padDragLockGestureEnabled && !triggeredByCurrentTouch && !moved) {
+                        DragLockPadUpOutcome.COMMIT_DROP
+                    } else {
+                        DragLockPadUpOutcome.KEEP_LOCKED
+                    }
+                    assertEquals(
+                        "triggered=$triggeredByCurrentTouch, moved=$moved, enabled=$padDragLockGestureEnabled",
+                        expected,
+                        resolveDragLockPadUpOutcome(triggeredByCurrentTouch, moved, padDragLockGestureEnabled),
+                    )
+                }
+            }
+        }
+
+        assertFalse(canFinishDragLock(hasDragLockButton = false, padDragLockGestureEnabled = false))
+        assertTrue(canFinishDragLock(hasDragLockButton = true, padDragLockGestureEnabled = false))
+        assertTrue(canFinishDragLock(hasDragLockButton = false, padDragLockGestureEnabled = true))
+        assertTrue(canFinishDragLock(hasDragLockButton = true, padDragLockGestureEnabled = true))
+
+        assertFalse(shouldSchedulePadDragLockStage2(padDragLockGestureEnabled = false, dragging = false))
+        assertFalse(shouldSchedulePadDragLockStage2(padDragLockGestureEnabled = false, dragging = true))
+        assertTrue(shouldSchedulePadDragLockStage2(padDragLockGestureEnabled = true, dragging = false))
+        assertFalse(shouldSchedulePadDragLockStage2(padDragLockGestureEnabled = true, dragging = true))
+    }
 }

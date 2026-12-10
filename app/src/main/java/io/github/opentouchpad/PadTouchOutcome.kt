@@ -18,3 +18,29 @@ internal fun resolvePadTouchOutcome(
     longPressFired -> PadTouchOutcome.LONG_PRESS
     else -> PadTouchOutcome.CLICK
 }
+
+internal enum class DragLockPadUpOutcome {
+    KEEP_LOCKED,
+    COMMIT_DROP,
+}
+
+internal fun resolveDragLockPadUpOutcome(
+    triggeredByCurrentTouch: Boolean,
+    moved: Boolean,
+    padDragLockGestureEnabled: Boolean,
+): DragLockPadUpOutcome =
+    if (padDragLockGestureEnabled && !triggeredByCurrentTouch && !moved) {
+        DragLockPadUpOutcome.COMMIT_DROP
+    } else {
+        DragLockPadUpOutcome.KEEP_LOCKED
+    }
+
+internal fun canFinishDragLock(
+    hasDragLockButton: Boolean,
+    padDragLockGestureEnabled: Boolean,
+): Boolean = hasDragLockButton || padDragLockGestureEnabled
+
+internal fun shouldSchedulePadDragLockStage2(
+    padDragLockGestureEnabled: Boolean,
+    dragging: Boolean,
+): Boolean = padDragLockGestureEnabled && !dragging
