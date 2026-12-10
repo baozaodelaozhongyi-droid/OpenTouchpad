@@ -153,5 +153,54 @@ class FloatingBallLogicTest {
         assertTrue(isPanelTransitionCollapsing(hasIncoming = false, isIncomingMiniBall = false))
         assertTrue(isPanelTransitionCollapsing(hasIncoming = true, isIncomingMiniBall = true))
         assertFalse(isPanelTransitionCollapsing(hasIncoming = true, isIncomingMiniBall = false))
+
+        assertFalse(
+            shouldAnimatePanelEntrance(
+                animate = false,
+                hasOutgoing = true,
+                isMinimized = true,
+                hideFloatingBall = false,
+            ),
+        )
+        assertFalse(
+            shouldAnimatePanelEntrance(
+                animate = true,
+                hasOutgoing = true,
+                isMinimized = true,
+                hideFloatingBall = true,
+            ),
+        )
+        assertTrue(
+            shouldAnimatePanelEntrance(
+                animate = true,
+                hasOutgoing = true,
+                isMinimized = true,
+                hideFloatingBall = false,
+            ),
+        )
+        assertTrue(
+            shouldAnimatePanelEntrance(
+                animate = true,
+                hasOutgoing = true,
+                isMinimized = false,
+                hideFloatingBall = false,
+            ),
+        )
+        assertTrue(
+            shouldAnimatePanelEntrance(
+                animate = true,
+                hasOutgoing = false,
+                isMinimized = false,
+                hideFloatingBall = true,
+            ),
+        )
+        assertFalse(
+            shouldAnimatePanelEntrance(
+                animate = true,
+                hasOutgoing = false,
+                isMinimized = true,
+                hideFloatingBall = false,
+            ),
+        )
     }
 }

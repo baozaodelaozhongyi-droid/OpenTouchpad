@@ -47,6 +47,7 @@ import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.OverlayLayoutBatcher
 import io.github.opentouchpad.service.PanelTransitionController
 import io.github.opentouchpad.service.PanelTransitionHost
+import io.github.opentouchpad.service.shouldAnimatePanelEntrance
 import io.github.opentouchpad.service.PinholeRegionController
 import io.github.opentouchpad.service.PowerThermalController
 import io.github.opentouchpad.service.RadialMenuController
@@ -507,10 +508,10 @@ class TouchpadService : AccessibilityService() {
             buildPanel()
             syncCursorSizeForCurrentDensity()
             updateCursor(immediate = true)
-            syncKeyboardMinimize()
+            syncKeyboardMinimize(animate = false)
         } else if (pendingKeyboardMinimizeSync) {
             pendingKeyboardMinimizeSync = false
-            syncKeyboardMinimize()
+            syncKeyboardMinimize(animate = true)
         }
     }
 
@@ -796,7 +797,7 @@ class TouchpadService : AccessibilityService() {
         buildPanel()
         // 服务被重启时可能正处于「键盘自动收起」状态：键盘已经不在了就立刻还原
         if (!powerThermal.isScreenOff) {
-            syncKeyboardMinimize()
+            syncKeyboardMinimize(animate = false)
         }
         KeepAliveService.onAccessibilityConnected(this)
         TouchpadTileService.requestTileUpdate(this)
@@ -1035,7 +1036,7 @@ class TouchpadService : AccessibilityService() {
      * 「是不是键盘收起的」存在 Prefs 里：服务被系统重启后也能正确还原；
      * 自动收起期间关掉这个开关，也立即还原，不会一直卡在收起状态。
      */
-    fun syncKeyboardMinimize() {
+    fun syncKeyboardMinimize(animate: Boolean = true) {
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         if (!this::prefs.isInitialized || powerThermal.isScreenOff) return
         if (!prefs.minimizeOnKeyboard) {
@@ -1047,7 +1048,8 @@ class TouchpadService : AccessibilityService() {
                 pendingKeyboardMinimizeSync = false
                 prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
                 syncAccessibilityEventSubscription()
-                buildPanel()
+                buildPanel(animate = animate)
+                TouchpadTileService.requestTileUpdate(this)
             } else {
                 pendingKeyboardMinimizeSync = false
                 syncAccessibilityEventSubscription()
@@ -1067,7 +1069,8 @@ class TouchpadService : AccessibilityService() {
             }
             pendingKeyboardMinimizeSync = false
             prefs.setMinimizedState(minimized = true, minimizedByKeyboard = true)
-            buildPanel()
+            buildPanel(animate = animate)
+            TouchpadTileService.requestTileUpdate(this)
         } else if (!ime && prefs.minimizedByKeyboard) {
             if (shouldDeferRebuildNow()) {
                 pendingKeyboardMinimizeSync = true
@@ -1075,7 +1078,8 @@ class TouchpadService : AccessibilityService() {
             }
             pendingKeyboardMinimizeSync = false
             prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
-            buildPanel()
+            buildPanel(animate = animate)
+            TouchpadTileService.requestTileUpdate(this)
         } else {
             pendingKeyboardMinimizeSync = false
         }
@@ -1328,11 +1332,17 @@ class TouchpadService : AccessibilityService() {
         lastPanelDark = isDarkTheme()
         lastPanelDensity = resources.displayMetrics.density
         radialMenu.dismiss(immediate = true)
-        // 用户主动展开/收起时做过渡动画：旧窗口先摘下来单独播放退场，再建新窗口播放入场。
+        // 展开/收起（含手动切换与软键盘自动收起还原）时做过渡动画：旧窗口先摘下来单独播放退场，再建新窗口播放入场。
         val outgoing = if (animate) panelTransition.detachPanelForTransition() else null
         removePanel(dismissDialog = dismissDialog)
+        val animateEntrance = shouldAnimatePanelEntrance(
+            animate = animate,
+            hasOutgoing = outgoing != null,
+            isMinimized = prefs.minimized,
+            hideFloatingBall = prefs.hideFloatingBall,
+        )
         // 新窗口在 addView 之前就设为透明，第一帧不会以完整样子闪一下
-        panelTransition.enteringWithTransition = outgoing != null
+        panelTransition.enteringWithTransition = animateEntrance
         // 横屏时按设置自动隐藏整块触控板（光标保留）；若用户主动锁定屏幕方向则豁免自动隐藏
         if (isAutoHiddenInLandscape()) {
             cursorView?.visibility = View.VISIBLE
@@ -1364,7 +1374,11 @@ class TouchpadService : AccessibilityService() {
         }
         touchRingOverlay.clear()
         touchRingOverlay.markNeedsRaise()
-        if (outgoing != null) panelTransition.playTransition(outgoing)
+        if (outgoing != null) {
+            panelTransition.playTransition(outgoing)
+        } else if (animateEntrance) {
+            panelTransition.playEntrance()
+        }
     }
 
     private fun removePanel(immediate: Boolean = false, dismissDialog: Boolean = true) {

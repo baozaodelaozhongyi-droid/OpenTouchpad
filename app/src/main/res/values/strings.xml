@@ -76,10 +76,16 @@
     <string name="collapse_all">Collapse All</string>
     <string name="sec_appearance">Appearance &amp; Theme</string>
     <string name="sec_pad">Touchpad Panel</string>
+    <string name="pad_group_appearance">Size &amp; Appearance</string>
+    <string name="pad_group_interaction">Touch &amp; Feedback</string>
+    <string name="pad_group_visibility">Visibility &amp; Auto-Hide</string>
     <string name="sec_ball">Floating Ball</string>
     <string name="sec_cursor">Screen Cursor</string>
-    <string name="sec_feel">Handling &amp; Feedback</string>
+    <string name="cursor_group_appearance">Appearance &amp; Click Effect</string>
+    <string name="cursor_group_motion">Movement &amp; Control</string>
     <string name="sec_buttons">Control Buttons</string>
+    <string name="buttons_group_layout">Layout &amp; Assignments</string>
+    <string name="buttons_group_behavior">Behavior &amp; Tuning</string>
     <string name="sec_about">About &amp; Reset</string>
 
     <string name="theme_system">Follow System</string>
@@ -114,12 +120,12 @@
 
     <string name="switch_haptics">Haptic Vibration Feedback</string>
     <string name="switch_edge_haptics">Cursor Screen-Edge Haptics</string>
-    <string name="switch_edge_haptics_hint">Subtle tick vibration when the cursor reaches screen edges (with anti-buzz cooldown)</string>
+    <string name="switch_edge_haptics_hint">Subtle tick vibration when the cursor reaches screen edges (with anti-buzz cooldown; follows Haptic Vibration Feedback)</string>
     <string name="switch_press_feedback">3D Press Sink &amp; Tilt Animation</string>
     <string name="switch_autohide_landscape">Auto-Hide in Landscape Mode</string>
     <string name="switch_minimize_keyboard">Auto-Minimize when Keyboard Opens</string>
     <string name="switch_exclude_from_recents">Hide from Recent Tasks</string>
-    <string name="switch_exclude_from_recents_hint">When enabled, hides this app from the system\'s overview and recent apps list.</string>
+    <string name="switch_exclude_from_recents_hint">When enabled, hides this app from the system\'s overview and recent apps list (note: disables locking the task card in Recent Tasks).</string>
     <string name="btn_reset_position">Reset Panel &amp; Ball Positions</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>
@@ -289,7 +295,7 @@
     <string name="cursor_hold_hint">Hold duration on screen when executing the "Long Press" action.</string>
     <string name="set_drag_lock_hold">Drag Lock Long-Press Duration</string>
     <string name="drag_lock_hold_hint">Duration to hold at the starting point before sliding during Drag Lock (default 600ms), enabling dragging app icons or reorderable items; set to Disabled (0ms) for immediate dragging without holding.</string>
-    <string name="drag_lock_hint">Drag Lock guide: Tap the button to lock the starting point, move the cursor to the destination, and tap again to execute "long-press at start → slide → settle &amp; release" (customize or disable the hold duration under Handling &amp; Feedback → Drag Lock Long-Press Duration). Tap without moving to cancel.</string>
+    <string name="drag_lock_hint">Drag Lock guide: Tap the button to lock the starting point, move the cursor to the destination, and tap again to execute "long-press at start → slide → settle &amp; release" (customize or disable the hold duration under Drag Lock Long-Press Duration below). Tap without moving to cancel.</string>
     <string name="switch_show_panel">Show Touchpad Panel</string>
     <string name="switch_show_panel_hint">When disabled, minimizes the panel into a floating ball; tap the floating ball to expand at any time.</string>
     <string name="act_move_panel">Move Touchpad</string>
@@ -347,10 +353,9 @@
 
     <!-- Background Keep-Alive & Anti-Kill Lock -->
     <string name="sec_keep_alive">Background Keep-Alive &amp; Task Lock</string>
-    <string name="summary_notif_enabled">Ongoing notification enabled</string>
-    <string name="summary_battery_whitelisted">Battery optimization ignored</string>
-    <string name="summary_keep_alive_suggested">Keep-alive setup recommended</string>
-    <string name="summary_force_keep_alive_enabled">Accessibility guard active</string>
+    <string name="summary_keep_alive_active_fmt">%1$d/%2$d active</string>
+    <string name="summary_keep_alive_paused">Guard paused</string>
+    <string name="summary_keep_alive_suggested">Not set</string>
     <string name="status_zombie">Accessibility service disconnected · Tap to repair</string>
     <string name="keep_alive_explain_hint">【Why does the system say "Lock not supported"?】\nThe "App Lock" in system settings is a privacy password lock (requiring password to open). Many OEM systems restrict accessibility tools from privacy locking, and it does not prevent background termination!\nThe real way to prevent being killed is: lock the app card in the Recent Tasks overview 🔒, combined with the ongoing notification and battery whitelist below.</string>
     <string name="switch_keep_alive_notification">Ongoing Notification Keep-Alive</string>
@@ -385,7 +390,7 @@
     <string name="btn_open_app_details">Open System App Info (Auto-start &amp; Unrestricted battery)</string>
     <string name="btn_vendor_keep_alive_guide">Brand-Specific Background Lock &amp; Keep-Alive Guide</string>
     <string name="vendor_guide_title">Device Keep-Alive &amp; Task Lock Guide</string>
-    <string name="vendor_guide_body">1. Xiaomi / Redmi (HyperOS / MIUI):\n• Lock task: In Recent Tasks, long press the OpenTouchpad card and tap the Lock icon (or in Security app → Speed up settings → Lock apps).\n• Auto-start: Open App Info above → Enable "Auto-start".\n• Battery Saver: In App Info, set Battery saver to "No restrictions".\n• Note: Do not use the "App Lock" in system settings, which is a privacy password lock.\n\n2. vivo / iQOO (OriginOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down until the lock icon appears.\n• High background power: Settings → Battery → High background power consumption → Allow OpenTouchpad.\n• Auto-start: Enable "Auto-start" in permission management.\n\n3. OPPO / OnePlus / realme (ColorOS):\n• Lock task: In Recent Tasks, tap "⋮" on the card or pull down and select "Lock".\n• Battery: In App Info → Battery usage → Allow background activity and auto-launch.\n\n4. Huawei / Honor (HarmonyOS / MagicOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down to lock.\n• Launch management: Settings → Apps → App launch → Disable auto-manage, enable "Auto-launch" and "Run in background".\n• Battery optimization: Search "Battery optimization" in Settings and set to "Don\'t allow".\n\n5. General Tips:\n• Keep "Hide from Recent Tasks" disabled in Feel settings, otherwise the card will not appear in Recent Tasks.\n• Pressing the Back key will now move the app to background instead of finishing, ensuring the task stays lockable in Recent Tasks.</string>
+    <string name="vendor_guide_body">1. Xiaomi / Redmi (HyperOS / MIUI):\n• Lock task: In Recent Tasks, long press the OpenTouchpad card and tap the Lock icon (or in Security app → Speed up settings → Lock apps).\n• Auto-start: Open App Info above → Enable "Auto-start".\n• Battery Saver: In App Info, set Battery saver to "No restrictions".\n• Note: Do not use the "App Lock" in system settings, which is a privacy password lock.\n\n2. vivo / iQOO (OriginOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down until the lock icon appears.\n• High background power: Settings → Battery → High background power consumption → Allow OpenTouchpad.\n• Auto-start: Enable "Auto-start" in permission management.\n\n3. OPPO / OnePlus / realme (ColorOS):\n• Lock task: In Recent Tasks, tap "⋮" on the card or pull down and select "Lock".\n• Battery: In App Info → Battery usage → Allow background activity and auto-launch.\n\n4. Huawei / Honor (HarmonyOS / MagicOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down to lock.\n• Launch management: Settings → Apps → App launch → Disable auto-manage, enable "Auto-launch" and "Run in background".\n• Battery optimization: Search "Battery optimization" in Settings and set to "Don\'t allow".\n\n5. General Tips:\n• Keep "Hide from Recent Tasks" disabled in this section, otherwise the card will not appear in Recent Tasks.\n• Pressing the Back key will now move the app to background instead of finishing, ensuring the task stays lockable in Recent Tasks.</string>
     <string name="notification_channel_name">Background Keep-Alive Service</string>
     <string name="notification_channel_desc">Keeps OpenTouchpad running reliably in background and provides quick panel controls</string>
     <string name="notification_keepalive_title">OpenTouchpad Running</string>

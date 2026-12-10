@@ -18,6 +18,17 @@ internal fun isPanelTransitionCollapsing(
     isIncomingMiniBall: Boolean,
 ): Boolean = !hasIncoming || isIncomingMiniBall
 
+internal fun shouldAnimatePanelEntrance(
+    animate: Boolean,
+    hasOutgoing: Boolean,
+    isMinimized: Boolean,
+    hideFloatingBall: Boolean,
+): Boolean {
+    if (!animate) return false
+    if (isMinimized && hideFloatingBall) return false
+    return hasOutgoing || !isMinimized
+}
+
 internal interface PanelTransitionHost {
     val windowManager: WindowManager?
     val currentPanel: View?
@@ -176,6 +187,60 @@ internal class PanelTransitionController(
                 .setStartDelay(if (collapsing) 120L else 40L)
                 .setDuration(if (collapsing) 200L else 260L)
                 .setInterpolator(if (collapsing) OVERSHOOT_160 else TRANSITION_INTERPOLATOR)
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (host.currentPanel === incoming) {
+                            incoming.scaleX = 1f
+                            incoming.scaleY = 1f
+                            incoming.alpha = targetAlpha
+                        }
+                    }
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (host.currentPanel === incoming) {
+                            incoming.scaleX = 1f
+                            incoming.scaleY = 1f
+                            incoming.alpha = targetAlpha
+                        }
+                    }
+                })
+                .start()
+        }
+    }
+
+    /**
+     * 无退场窗口时的纯入场过渡动画（例如启用「收起面板时隐藏悬浮球」后，
+     * 软键盘收起自动还原或用户手动重新展开触控板）。
+     */
+    fun playEntrance() {
+        val incoming = host.currentPanel ?: return
+        val incomingIsBall = host.isMiniBall(incoming)
+        val targetAlpha = resolveBallRestAlphaForTransition(incomingIsBall, host.ballRestingAlpha())
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            incoming.alpha = targetAlpha
+            incoming.scaleX = 1f
+            incoming.scaleY = 1f
+            return
+        }
+        incoming.alpha = 0f
+        incoming.scaleX = if (incomingIsBall) 0.4f else 0.72f
+        incoming.scaleY = incoming.scaleX
+        incoming.post {
+            if (host.currentPanel !== incoming) {
+                return@post
+            }
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                incoming.scaleX = 1f
+                incoming.scaleY = 1f
+                incoming.alpha = targetAlpha
+                return@post
+            }
+            incoming.pivotX = incoming.width / 2f
+            incoming.pivotY = incoming.height / 2f
+            incoming.animate()
+                .scaleX(1f).scaleY(1f).alpha(targetAlpha)
+                .setDuration(if (incomingIsBall) 200L else 240L)
+                .setInterpolator(if (incomingIsBall) OVERSHOOT_160 else TRANSITION_INTERPOLATOR)
                 .setListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         if (host.currentPanel === incoming) {

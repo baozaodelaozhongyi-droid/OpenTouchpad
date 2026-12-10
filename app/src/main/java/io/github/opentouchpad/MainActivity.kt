@@ -122,6 +122,9 @@ class MainActivity : Activity() {
         var secureSettingsStatusTextView: TextView? = null
         var batteryStatusTextView: TextView? = null
         var keepAliveSummaryChip: TextView? = null
+        var padSummaryChip: TextView? = null
+        var cursorSummaryChip: TextView? = null
+        var edgeHapticsRow: View? = null
         var widthSliderController: SliderController? = null
         var heightSliderController: SliderController? = null
         val cardControllers = mutableListOf<CollapsibleCardController>()
@@ -655,9 +658,11 @@ class MainActivity : Activity() {
     }
 
     private fun updateResizedSliders(widthDp: Int, extraHeightDp: Int) {
+        val padSummary = "${widthDp}dp · ${prefs.opacityPercent}%"
         allActiveBindings().forEach { b ->
             b.widthSliderController?.setValue(widthDp)
             b.heightSliderController?.setValue(extraHeightDp)
+            b.padSummaryChip?.text = padSummary
         }
     }
 
@@ -801,19 +806,29 @@ class MainActivity : Activity() {
             val initPanelWidth = (prefs.panelWidthDp.takeIf { it > 0 }
                 ?: (initMaxPanelWidth * prefs.padWidthPercent / 100)).coerceIn(PANEL_MIN_WIDTH_DP, initMaxPanelWidth)
             val padSummary = "${initPanelWidth}dp · ${prefs.opacityPercent}%"
+            var latestPadWidthDp = initPanelWidth
+            fun updatePadSummary(widthDp: Int? = null, opacityPercent: Int = prefs.opacityPercent) {
+                val resolvedWidth = widthDp ?: (prefs.panelWidthDp.takeIf { it > 0 } ?: latestPadWidthDp)
+                latestPadWidthDp = resolvedWidth
+                val text = "${resolvedWidth}dp · ${opacityPercent}%"
+                allActiveBindings().mapNotNull { it.padSummaryChip }.forEach { it.text = text }
+            }
             addCollapsible(
                 cardId = "pad",
                 title = getString(R.string.sec_pad),
                 iconResId = R.drawable.ic_lu_touchpad,
                 summary = padSummary,
                 defaultExpanded = true,
+                bindSummaryChip = { bindings.padSummaryChip = it },
             ) {
                 val maxPanelWidth = pixelsToDp(fullScreenWidthPx(), resources.displayMetrics.density)
                     .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
                 val currentPanelWidth = (prefs.panelWidthDp.takeIf { it > 0 }
                     ?: (maxPanelWidth * prefs.padWidthPercent / 100)).coerceIn(PANEL_MIN_WIDTH_DP, maxPanelWidth)
+                latestPadWidthDp = currentPanelWidth
                 val hasTouchpadBg = CustomBackgroundManager.hasTouchpadBg(this)
-                val padRows = mutableListOf(
+                val padRows = mutableListOf<View>(
+                    cardSubHeaderRow(getString(R.string.pad_group_appearance)),
                     slider(
                         getString(R.string.set_pad_width),
                         PANEL_MIN_WIDTH_DP,
@@ -823,10 +838,12 @@ class MainActivity : Activity() {
                         bind = { bindings.widthSliderController = it },
                         onPreview = {
                             prefs.previewPanelWidthDp(it)
+                            updatePadSummary(widthDp = it)
                             TouchpadService.instance?.updatePanelGeometry()
                         },
                         onChange = {
                             prefs.panelWidthDp = it
+                            updatePadSummary(widthDp = it)
                             TouchpadService.instance?.updatePanelGeometry()
                         },
                     ),
@@ -918,14 +935,60 @@ class MainActivity : Activity() {
                         unit = "%",
                         onPreview = {
                             prefs.previewOpacityPercent(it)
+                            updatePadSummary(opacityPercent = it)
                             TouchpadService.instance?.updatePanelAppearance()
                         },
                         onChange = {
                             prefs.opacityPercent = it
+                            updatePadSummary(opacityPercent = it)
                             TouchpadService.instance?.updatePanelAppearance()
                         },
                     )
                 )
+                padRows.add(cardSubHeaderRow(getString(R.string.pad_group_interaction)))
+                padRows.add(
+                    slider(
+                        getString(R.string.set_pad_dead_zone),
+                        0,
+                        PAD_EDGE_DEAD_ZONE_MAX_DP,
+                        prefs.padEdgeDeadZoneDp,
+                        unit = "dp",
+                        offLabel = getString(R.string.label_off),
+                        hint = getString(R.string.pad_dead_zone_hint),
+                        onChange = { prefs.padEdgeDeadZoneDp = it },
+                    )
+                )
+                padRows.add(
+                    slider(
+                        getString(R.string.set_long_press),
+                        200,
+                        1500,
+                        prefs.longPressMs,
+                        unit = "ms",
+                        hint = getString(R.string.custom_swipe_hint),
+                        onChange = { prefs.longPressMs = it },
+                    )
+                )
+                padRows.add(
+                    switchRow(
+                        getString(R.string.switch_press_feedback),
+                        prefs.pressFeedback,
+                        onChange = { prefs.pressFeedback = it; reload() },
+                    )
+                )
+                padRows.add(
+                    switchRow(
+                        getString(R.string.switch_haptics),
+                        prefs.haptics,
+                        onChange = { enabled ->
+                            prefs.haptics = enabled
+                            allActiveBindings().mapNotNull { it.edgeHapticsRow }.forEach { row ->
+                                setCardRowVisibility(row, enabled)
+                            }
+                        },
+                    )
+                )
+                padRows.add(cardSubHeaderRow(getString(R.string.pad_group_visibility)))
                 padRows.add(
                     switchRow(
                         getString(R.string.switch_show_panel),
@@ -940,6 +1003,23 @@ class MainActivity : Activity() {
                             svc.toggleMinimize()
                         }
                     }
+                )
+                padRows.add(
+                    switchRow(
+                        getString(R.string.switch_autohide_landscape),
+                        prefs.autoHideLandscape,
+                        onChange = { prefs.autoHideLandscape = it; reload() },
+                    )
+                )
+                padRows.add(
+                    switchRow(
+                        getString(R.string.switch_minimize_keyboard),
+                        prefs.minimizeOnKeyboard,
+                        onChange = {
+                            prefs.minimizeOnKeyboard = it
+                            TouchpadService.instance?.syncKeyboardMinimize()
+                        },
+                    )
                 )
                 padRows.add(
                     actionRow(getString(R.string.btn_reset_position)) {
@@ -971,6 +1051,7 @@ class MainActivity : Activity() {
 
                 var holdSlider: View? = null
                 listOf(
+                    cardSubHeaderRow(getString(R.string.buttons_group_layout)),
                     buttonLayoutModeRow(bindings) { newCount ->
                         buttonsSummaryChip?.text = buttonModeLabel(newCount)
                         refreshSlotMap()
@@ -980,6 +1061,7 @@ class MainActivity : Activity() {
                         setPadding(dp(16), 0, dp(16), dp(10))
                         addView(hintText(getString(R.string.drag_lock_hint)))
                     },
+                    cardSubHeaderRow(getString(R.string.buttons_group_behavior)),
                     slider(
                         getString(R.string.set_button_spacing),
                         0,
@@ -994,6 +1076,26 @@ class MainActivity : Activity() {
                             prefs.buttonSpacingDp = it
                             TouchpadService.instance?.updatePanelGeometry()
                         },
+                    ),
+                    slider(
+                        getString(R.string.set_drag_lock_hold),
+                        0,
+                        DRAG_LOCK_HOLD_MAX_MS / DRAG_LOCK_HOLD_STEP_MS,
+                        (prefs.dragLockHoldMs.toFloat() / DRAG_LOCK_HOLD_STEP_MS).roundToInt()
+                            .coerceIn(0, DRAG_LOCK_HOLD_MAX_MS / DRAG_LOCK_HOLD_STEP_MS),
+                        offLabel = getString(R.string.label_off),
+                        hint = getString(R.string.drag_lock_hold_hint),
+                        format = { "${it * DRAG_LOCK_HOLD_STEP_MS} ms" },
+                        onChange = { prefs.dragLockHoldMs = it * DRAG_LOCK_HOLD_STEP_MS },
+                    ),
+                    slider(
+                        getString(R.string.set_scroll_distance),
+                        60,
+                        500,
+                        prefs.scrollDistanceDp,
+                        unit = "dp",
+                        hint = getString(R.string.scroll_distance_hint),
+                        onChange = { prefs.scrollDistanceDp = it },
                     ),
                     switchRow(
                         getString(R.string.switch_long_press_customize),
@@ -1578,16 +1680,26 @@ class MainActivity : Activity() {
             }
 
             // ── 光标 ──
-            val cursorSummary = "${prefs.cursorSizeDp}dp · ${prefs.cursorOpacityPercent}%"
+            fun formatCursorSummary(sizeDp: Int = prefs.cursorSizeDp, sensitivity: Float = prefs.sensitivity): String =
+                "${sizeDp}dp · ${String.format(java.util.Locale.US, "%.1f×", sensitivity)}"
+            fun updateCursorSummary(sizeDp: Int = prefs.cursorSizeDp, sensitivity: Float = prefs.sensitivity) {
+                val text = formatCursorSummary(sizeDp, sensitivity)
+                allActiveBindings().mapNotNull { it.cursorSummaryChip }.forEach { it.text = text }
+            }
             addCollapsible(
                 cardId = "cursor",
                 title = getString(R.string.sec_cursor),
                 iconResId = R.drawable.ic_lu_pointer,
-                summary = cursorSummary,
+                summary = formatCursorSummary(),
                 defaultExpanded = false,
+                bindSummaryChip = { bindings.cursorSummaryChip = it },
             ) {
                 var ringColorRow: View? = null
+                var pointerAccelMinRow: View? = null
+                var pointerAccelMaxRow: View? = null
+                var pointerAccelThresholdRow: View? = null
                 listOf(
+                    cardSubHeaderRow(getString(R.string.cursor_group_appearance)),
                     slider(
                         getString(R.string.set_cursor_size),
                         CURSOR_MIN_DP,
@@ -1596,10 +1708,12 @@ class MainActivity : Activity() {
                         unit = "dp",
                         onPreview = {
                             prefs.previewCursorSizeDp(it)
+                            updateCursorSummary(sizeDp = it)
                             TouchpadService.instance?.updateCursorAppearance()
                         },
                         onChange = {
                             prefs.cursorSizeDp = it
+                            updateCursorSummary(sizeDp = it)
                             TouchpadService.instance?.updateCursorAppearance()
                         },
                     ),
@@ -1648,24 +1762,20 @@ class MainActivity : Activity() {
                     ).also { ringColorRow = it }.apply {
                         visibility = if (prefs.touchRingEnabled) View.VISIBLE else View.GONE
                     },
-                )
-            }
-
-            // ── 手感 ──
-            val feelSummary = String.format(java.util.Locale.US, "%.1f×", prefs.sensitivity)
-            addCollapsible(
-                cardId = "feel",
-                title = getString(R.string.sec_feel),
-                iconResId = R.drawable.ic_lu_move,
-                summary = feelSummary,
-                defaultExpanded = false,
-            ) {
-                var pointerAccelMinRow: View? = null
-                var pointerAccelMaxRow: View? = null
-                var pointerAccelThresholdRow: View? = null
-                var edgeHapticsRow: View? = null
-                listOf(
-                    slider(getString(R.string.set_sensitivity), 5, 40, (prefs.sensitivity * 10).roundToInt(), format = { String.format(java.util.Locale.US, "%.1f×", it / 10f) }) { prefs.sensitivity = it / 10f },
+                    cardSubHeaderRow(getString(R.string.cursor_group_motion)),
+                    slider(
+                        getString(R.string.set_sensitivity),
+                        5,
+                        40,
+                        (prefs.sensitivity * 10).roundToInt(),
+                        format = { String.format(java.util.Locale.US, "%.1f×", it / 10f) },
+                        onPreview = { updateCursorSummary(sensitivity = it / 10f) },
+                        onChange = {
+                            val next = it / 10f
+                            prefs.sensitivity = next
+                            updateCursorSummary(sensitivity = next)
+                        },
+                    ),
                     switchRow(
                         getString(R.string.switch_pointer_accel),
                         prefs.pointerAccelEnabled,
@@ -1710,46 +1820,23 @@ class MainActivity : Activity() {
                     ).also { pointerAccelThresholdRow = it }.apply {
                         visibility = if (prefs.pointerAccelEnabled) View.VISIBLE else View.GONE
                     },
-                    slider(getString(R.string.set_pad_dead_zone), 0, PAD_EDGE_DEAD_ZONE_MAX_DP, prefs.padEdgeDeadZoneDp, unit = "dp",
-                        offLabel = getString(R.string.label_off), hint = getString(R.string.pad_dead_zone_hint),
-                        onChange = { prefs.padEdgeDeadZoneDp = it }),
-                    slider(getString(R.string.set_long_press), 200, 1500, prefs.longPressMs, unit = "ms", hint = getString(R.string.custom_swipe_hint), onChange = { prefs.longPressMs = it }),
-                    slider(getString(R.string.set_cursor_hold), CURSOR_HOLD_MIN_MS, CURSOR_HOLD_MAX_MS, prefs.cursorHoldMs, unit = "ms",
-                        hint = getString(R.string.cursor_hold_hint), onChange = { prefs.cursorHoldMs = it }),
                     slider(
-                        getString(R.string.set_drag_lock_hold),
-                        0,
-                        DRAG_LOCK_HOLD_MAX_MS / DRAG_LOCK_HOLD_STEP_MS,
-                        (prefs.dragLockHoldMs.toFloat() / DRAG_LOCK_HOLD_STEP_MS).roundToInt()
-                            .coerceIn(0, DRAG_LOCK_HOLD_MAX_MS / DRAG_LOCK_HOLD_STEP_MS),
-                        offLabel = getString(R.string.label_off),
-                        hint = getString(R.string.drag_lock_hold_hint),
-                        format = { "${it * DRAG_LOCK_HOLD_STEP_MS} ms" },
-                        onChange = { prefs.dragLockHoldMs = it * DRAG_LOCK_HOLD_STEP_MS },
+                        getString(R.string.set_cursor_hold),
+                        CURSOR_HOLD_MIN_MS,
+                        CURSOR_HOLD_MAX_MS,
+                        prefs.cursorHoldMs,
+                        unit = "ms",
+                        hint = getString(R.string.cursor_hold_hint),
+                        onChange = { prefs.cursorHoldMs = it },
                     ),
-                    slider(getString(R.string.set_scroll_distance), 60, 500, prefs.scrollDistanceDp, unit = "dp", hint = getString(R.string.scroll_distance_hint), onChange = { prefs.scrollDistanceDp = it }),
-                    switchRow(getString(R.string.switch_press_feedback), prefs.pressFeedback, onChange = { prefs.pressFeedback = it; reload() }),
-                    switchRow(getString(R.string.switch_haptics), prefs.haptics, onChange = { enabled ->
-                        prefs.haptics = enabled
-                        edgeHapticsRow?.let { setCardRowVisibility(it, enabled) }
-                    }),
                     switchRow(
                         getString(R.string.switch_edge_haptics),
                         prefs.edgeHaptics,
                         hint = getString(R.string.switch_edge_haptics_hint),
                         onChange = { prefs.edgeHaptics = it },
-                    ).also { edgeHapticsRow = it }.apply {
+                    ).also { bindings.edgeHapticsRow = it }.apply {
                         visibility = if (prefs.haptics) View.VISIBLE else View.GONE
                     },
-                    switchRow(getString(R.string.switch_autohide_landscape), prefs.autoHideLandscape, onChange = { prefs.autoHideLandscape = it; reload() }),
-                    switchRow(getString(R.string.switch_minimize_keyboard), prefs.minimizeOnKeyboard, onChange = {
-                        prefs.minimizeOnKeyboard = it
-                        TouchpadService.instance?.syncKeyboardMinimize()
-                    }),
-                    switchRow(getString(R.string.switch_exclude_from_recents), prefs.excludeFromRecents, hint = getString(R.string.switch_exclude_from_recents_hint), onChange = {
-                        prefs.excludeFromRecents = it
-                        applyExcludeFromRecents(it)
-                    }),
                 )
             }
 
@@ -1800,6 +1887,15 @@ class MainActivity : Activity() {
                     ) {
                         requestIgnoreBatteryOptimization()
                     },
+                    switchRow(
+                        getString(R.string.switch_exclude_from_recents),
+                        prefs.excludeFromRecents,
+                        hint = getString(R.string.switch_exclude_from_recents_hint),
+                        onChange = {
+                            prefs.excludeFromRecents = it
+                            applyExcludeFromRecents(it)
+                        },
+                    ),
                     actionRow(getString(R.string.btn_open_app_details)) {
                         openAppDetailsSettings()
                     },
@@ -2100,11 +2196,21 @@ class MainActivity : Activity() {
             textSize = 17f
             typeface = sansMedium
             setTextColor(textColor)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        header.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(
+            titleTv,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            },
+        )
 
-        // 实时状态摘要胶囊 (Status Chip)
+        // 实时状态摘要胶囊 (Status Chip)：限定单行与最大宽度，防止长文案挤扁标题或撑高卡片
         if (!summary.isNullOrBlank()) {
+            val chipMaxW = ((resources.displayMetrics.widthPixels - dp(112)) * 0.48f)
+                .roundToInt()
+                .coerceIn(dp(110), dp(180))
             val chip = TextView(this).apply {
                 if (cardId == "appearance") {
                     tag = APPEARANCE_SUMMARY_CHIP_TAG
@@ -2113,6 +2219,9 @@ class MainActivity : Activity() {
                 textSize = 12f
                 typeface = sansMedium
                 setTextColor(secondaryTextColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = chipMaxW
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 background = roundedSurface(trackColor, 999)
             }
@@ -3920,17 +4029,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildKeepAliveSummary(): String = buildString {
-        if (prefs.forceKeepAccessibility) append(getString(R.string.summary_force_keep_alive_enabled))
-        if (prefs.keepAliveNotification) {
-            if (isNotEmpty()) append(" · ")
-            append(getString(R.string.summary_notif_enabled))
+    private fun buildKeepAliveSummary(): String {
+        val forceGuardActive = prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(this)
+        if (forceGuardActive && AccessibilityKeepAlive.isCircuitBreakerTripped()) {
+            return getString(R.string.summary_keep_alive_paused)
         }
-        if (isIgnoringBatteryOptimizations()) {
-            if (isNotEmpty()) append(" · ")
-            append(getString(R.string.summary_battery_whitelisted))
+        val activeCount =
+            (if (forceGuardActive) 1 else 0) +
+                (if (prefs.keepAliveNotification) 1 else 0) +
+                (if (isIgnoringBatteryOptimizations()) 1 else 0)
+        return if (activeCount == 0) {
+            getString(R.string.summary_keep_alive_suggested)
+        } else {
+            getString(R.string.summary_keep_alive_active_fmt, activeCount, KEEP_ALIVE_STRATEGY_COUNT)
         }
-        if (isEmpty()) append(getString(R.string.summary_keep_alive_suggested))
     }
 
     private fun secureSettingsRowTitle(): String = getString(
@@ -4701,6 +4813,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val KEY_SCROLL_Y = "settings_scroll_y"
+        const val KEEP_ALIVE_STRATEGY_COUNT = 3
         const val THEME_SELECTOR_TRACK_TAG = "theme_selector_track"
         const val APPEARANCE_SUMMARY_CHIP_TAG = "appearance_summary_chip"
         const val REQUEST_CODE_PICK_TOUCHPAD_BG = 1001

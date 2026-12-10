@@ -76,10 +76,16 @@
     <string name="collapse_all">全部折叠</string>
     <string name="sec_appearance">外观与主题</string>
     <string name="sec_pad">触控板面板</string>
+    <string name="pad_group_appearance">尺寸与外观</string>
+    <string name="pad_group_interaction">触控与反馈</string>
+    <string name="pad_group_visibility">显示与自动收起</string>
     <string name="sec_ball">悬浮球设置</string>
     <string name="sec_cursor">屏幕光标</string>
-    <string name="sec_feel">操作手感与反馈</string>
+    <string name="cursor_group_appearance">外观与点击特效</string>
+    <string name="cursor_group_motion">移动与操控</string>
     <string name="sec_buttons">功能按键</string>
+    <string name="buttons_group_layout">按键布局与动作</string>
+    <string name="buttons_group_behavior">按键行为与调节</string>
     <string name="sec_about">关于与重置</string>
 
     <string name="theme_system">跟随系统</string>
@@ -114,12 +120,12 @@
 
     <string name="switch_haptics">触感震动反馈</string>
     <string name="switch_edge_haptics">光标触边微震反馈</string>
-    <string name="switch_edge_haptics_hint">光标首次触碰屏幕四边时提供轻微刻度震感（含防连震保护）</string>
+    <string name="switch_edge_haptics_hint">光标首次触碰屏幕四边时提供轻微刻度震感（含防连震保护，随「触感震动反馈」开关生效）</string>
     <string name="switch_press_feedback">3D 按压下沉与倾斜动效</string>
     <string name="switch_autohide_landscape">屏幕横向旋转时自动隐藏</string>
     <string name="switch_minimize_keyboard">软键盘弹出时自动最小化</string>
     <string name="switch_exclude_from_recents">隐藏后台</string>
-    <string name="switch_exclude_from_recents_hint">开启后，在系统的多任务与最近任务列表中隐藏本应用界面卡片。</string>
+    <string name="switch_exclude_from_recents_hint">开启后，在系统的多任务与最近任务列表中隐藏本应用界面卡片（注意：开启后将无法在多任务界面手动加锁防杀）。</string>
     <string name="btn_reset_position">重置面板与悬浮球位置</string>
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
@@ -289,7 +295,7 @@
     <string name="cursor_hold_hint">执行「原地长按」动作时在屏幕上保持按压的持续时间。</string>
     <string name="set_drag_lock_hold">拖拽锁定长按时长</string>
     <string name="drag_lock_hold_hint">执行「拖拽锁定」时先在起点按住的持续时间（默认 600ms），用于抓起桌面应用图标、列表项后再拖动；设为关闭（0ms）时不长按直接滑动拖拽。</string>
-    <string name="drag_lock_hint">拖拽锁定操作指南：点击按键锁定当前坐标为起始点；滑动光标至目标位置后再次点击按键，即自动执行「起点长按 → 滑动 → 落位松手」（可在「操作手感与反馈 → 拖拽锁定长按时长」中自定义时长或关闭起点长按）。若未移动光标再次点击则直接取消。</string>
+    <string name="drag_lock_hint">拖拽锁定操作指南：点击按键锁定当前坐标为起始点；滑动光标至目标位置后再次点击按键，即自动执行「起点长按 → 滑动 → 落位松手」（可在下方「拖拽锁定长按时长」中自定义时长或关闭起点长按）。若未移动光标再次点击则直接取消。</string>
     <string name="switch_show_panel">显示触控板面板</string>
     <string name="switch_show_panel_hint">关闭后将面板最小化收起并显示悬浮球；点击悬浮球可随时重新展开。</string>
     <string name="act_move_panel">移动触控板</string>
@@ -347,10 +353,9 @@
 
     <!-- 后台加锁与防杀保活 -->
     <string name="sec_keep_alive">后台保活与防杀加锁</string>
-    <string name="summary_notif_enabled">常驻通知已开启</string>
-    <string name="summary_battery_whitelisted">电池优化已忽略</string>
-    <string name="summary_keep_alive_suggested">建议配置防杀策略</string>
-    <string name="summary_force_keep_alive_enabled">无障碍守护已开启</string>
+    <string name="summary_keep_alive_active_fmt">已开启 %1$d/%2$d</string>
+    <string name="summary_keep_alive_paused">守护暂停</string>
+    <string name="summary_keep_alive_suggested">建议配置</string>
     <string name="status_zombie">无障碍服务已异常断开 · 点击一键修复</string>
     <string name="keep_alive_explain_hint">【为什么系统提示「不支持加锁」？】\n系统设置里的「应用锁」是隐私密码锁（用来输密码防别人偷看），国内定制系统限制无障碍工具加密码锁故提示不支持，且应用锁无法防止被杀！\n真正防止被杀的方式是：在多任务界面长按或下拉卡片进行「后台加锁」🔒，配合下方的「常驻通知」与「忽略电池优化」。</string>
     <string name="switch_keep_alive_notification">开启常驻通知栏保活</string>
@@ -385,7 +390,7 @@
     <string name="btn_open_app_details">前往系统应用设置（开启自启动 / 无限制）</string>
     <string name="btn_vendor_keep_alive_guide">主流手机品牌后台加锁与防杀步骤指南</string>
     <string name="vendor_guide_title">主流机型后台加锁与防杀完整指南</string>
-    <string name="vendor_guide_body">【1. 小米 / 红米 (HyperOS / 澎湃OS / MIUI)】\n• 多任务加锁：底部上滑悬停进入多任务，长按 OpenTouchpad 卡片点击「小锁」图标（或在手机管家→加速设定→锁定任务中勾选）。\n• 自启动：点击上方「前往系统应用设置」→ 开启「自启动」与「允许关联启动」。\n• 省电策略：应用信息页中点击「省电策略」修改为「无限制」。\n• 提醒：请勿使用系统设置里的「应用锁」，那是隐私密码锁。\n\n【2. vivo / iQOO (OriginOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动，出现锁定小锁即成功。\n• 后台高耗电：系统设置→电池→后台耗电管理→将 OpenTouchpad 设为「允许后台高耗电」。\n• 自启动：在系统权限管理中开启「自启动」。\n\n【3. OPPO / 一加 / realme (ColorOS)】\n• 多任务加锁：多任务界面点击 OpenTouchpad 卡片右上角「⋮」或向下拉动，点击「锁定」。\n• 耗电管理：前往系统应用设置→「耗电管理」→ 开启「允许完全后台行为」与「允许自启动」。\n\n【4. 华为 / 荣耀 (HarmonyOS / MagicOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动加锁。\n• 启动管理：应用设置→应用启动管理→找到本应用关闭「自动管理」，手动开启「允许自启动」、「允许后台活动」。\n• 电池优化：系统设置搜索「电池优化」设为「不允许优化」。\n\n【5. 重要通用设置】\n• 请勿开启本应用手感设置里的「隐藏后台」，开启后多任务卡片将不可见导致无法加锁。\n• 按返回键退出本设置界面时，应用会自动退至后台保持存活，确保多任务卡片可随时加锁。</string>
+    <string name="vendor_guide_body">【1. 小米 / 红米 (HyperOS / 澎湃OS / MIUI)】\n• 多任务加锁：底部上滑悬停进入多任务，长按 OpenTouchpad 卡片点击「小锁」图标（或在手机管家→加速设定→锁定任务中勾选）。\n• 自启动：点击上方「前往系统应用设置」→ 开启「自启动」与「允许关联启动」。\n• 省电策略：应用信息页中点击「省电策略」修改为「无限制」。\n• 提醒：请勿使用系统设置里的「应用锁」，那是隐私密码锁。\n\n【2. vivo / iQOO (OriginOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动，出现锁定小锁即成功。\n• 后台高耗电：系统设置→电池→后台耗电管理→将 OpenTouchpad 设为「允许后台高耗电」。\n• 自启动：在系统权限管理中开启「自启动」。\n\n【3. OPPO / 一加 / realme (ColorOS)】\n• 多任务加锁：多任务界面点击 OpenTouchpad 卡片右上角「⋮」或向下拉动，点击「锁定」。\n• 耗电管理：前往系统应用设置→「耗电管理」→ 开启「允许完全后台行为」与「允许自启动」。\n\n【4. 华为 / 荣耀 (HarmonyOS / MagicOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动加锁。\n• 启动管理：应用设置→应用启动管理→找到本应用关闭「自动管理」，手动开启「允许自启动」、「允许后台活动」。\n• 电池优化：系统设置搜索「电池优化」设为「不允许优化」。\n\n【5. 重要通用设置】\n• 请勿开启本分组中的「隐藏后台」，开启后多任务卡片将不可见导致无法加锁。\n• 按返回键退出本设置界面时，应用会自动退至后台保持存活，确保多任务卡片可随时加锁。</string>
     <string name="notification_channel_name">后台运行保活服务</string>
     <string name="notification_channel_desc">用于保持 OpenTouchpad 在后台稳定运行并提供快捷面板操作</string>
     <string name="notification_keepalive_title">OpenTouchpad 触控板运行中</string>
