@@ -1020,4 +1020,67 @@ class TouchpadMathTest {
         assertTrue(shouldSchedulePadDragLockStage2(padDragLockGestureEnabled = true, dragging = false))
         assertFalse(shouldSchedulePadDragLockStage2(padDragLockGestureEnabled = true, dragging = true))
     }
+
+    @Test
+    fun seekBarHorizontalPaddingPreventsThumbClippingAtBounds() {
+        // Standard Material 32dp thumb @ 3x (96px width, 48px thumbOffset & 16dp=48px minPadding)
+        assertEquals(
+            48,
+            computeSeekBarHorizontalPaddingPx(
+                minPaddingPx = 48,
+                defaultPaddingStartPx = 48,
+                defaultPaddingEndPx = 48,
+                thumbOffsetPx = 48,
+                thumbIntrinsicWidthPx = 96,
+            ),
+        )
+
+        // Larger OEM thumb (120px width -> half=60px) overrides smaller defaults
+        assertEquals(
+            60,
+            computeSeekBarHorizontalPaddingPx(
+                minPaddingPx = 48,
+                defaultPaddingStartPx = 32,
+                defaultPaddingEndPx = 32,
+                thumbOffsetPx = 54,
+                thumbIntrinsicWidthPx = 120,
+            ),
+        )
+
+        // Odd intrinsic width rounds up ((97 + 1) / 2 = 49)
+        assertEquals(
+            49,
+            computeSeekBarHorizontalPaddingPx(
+                minPaddingPx = 48,
+                defaultPaddingStartPx = 12,
+                defaultPaddingEndPx = 12,
+                thumbOffsetPx = 48,
+                thumbIntrinsicWidthPx = 97,
+            ),
+        )
+
+        // Small defaults and missing thumb fall back to minPaddingPx
+        assertEquals(
+            48,
+            computeSeekBarHorizontalPaddingPx(
+                minPaddingPx = 48,
+                defaultPaddingStartPx = 12,
+                defaultPaddingEndPx = 12,
+                thumbOffsetPx = 16,
+                thumbIntrinsicWidthPx = 0,
+            ),
+        )
+
+        // Negative inputs are clamped safely to 0
+        assertEquals(
+            0,
+            computeSeekBarHorizontalPaddingPx(
+                minPaddingPx = -10,
+                defaultPaddingStartPx = -5,
+                defaultPaddingEndPx = -8,
+                thumbOffsetPx = -12,
+                thumbIntrinsicWidthPx = -20,
+            ),
+        )
+    }
 }

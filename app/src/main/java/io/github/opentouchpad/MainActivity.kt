@@ -2804,6 +2804,8 @@ class MainActivity : Activity() {
         val colors = currentColorStateLists()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(16), dp(12), dp(16), dp(6))
         }
         val head = LinearLayout(this).apply {
@@ -2844,7 +2846,14 @@ class MainActivity : Activity() {
             progressTintMode = PorterDuff.Mode.SRC_IN
             thumbTintMode = PorterDuff.Mode.SRC_IN
             splitTrack = false
-            setPadding(dp(4), 0, dp(4), 0)
+            val safeHorizontalPad = computeSeekBarHorizontalPaddingPx(
+                minPaddingPx = dp(16),
+                defaultPaddingStartPx = maxOf(paddingStart, paddingLeft),
+                defaultPaddingEndPx = maxOf(paddingEnd, paddingRight),
+                thumbOffsetPx = thumbOffset,
+                thumbIntrinsicWidthPx = thumb?.intrinsicWidth ?: 0,
+            )
+            setPadding(safeHorizontalPad, 0, safeHorizontalPad, 0)
             contentDescription = title
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {

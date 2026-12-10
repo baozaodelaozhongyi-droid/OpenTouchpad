@@ -1087,3 +1087,71 @@ internal fun shouldStepPacedFrame(
     if (minIntervalNs <= 0L || lastStepNs <= 0L || nowNs < lastStepNs) return true
     return (nowNs - lastStepNs) >= minIntervalNs
 }
+
+// ───────────────────────── 键盘弹出自动收起边沿触发决策纯逻辑 ─────────────────────────
+
+internal enum class KeyboardMinimizeAction {
+    NONE,
+    MINIMIZE_FOR_KEYBOARD,
+    RESTORE_FROM_KEYBOARD,
+}
+
+internal data class KeyboardMinimizeDecision(
+    val action: KeyboardMinimizeAction,
+    val nextImeVisible: Boolean,
+    val nextAwaitImeBaseline: Boolean,
+)
+
+/**
+ * 边沿触发式键盘自动收起决策：
+ * - 仅在键盘从不可见变为可见（上升沿）且未处于手动展开抑制态时自动收起面板；
+ * - 若用户在键盘保持打开期间手动展开面板，则保持展开不再重复收起，直到键盘真正关闭后再重新武装；
+ * - 键盘关闭时若当前由键盘触发收起则自动还原，同时清除抑制态。
+ */
+internal fun resolveKeyboardMinimizeDecision(
+    minimizeOnKeyboard: Boolean,
+    minimized: Boolean,
+    minimizedByKeyboard: Boolean,
+    imeVisible: Boolean,
+    wasImeVisible: Boolean,
+    awaitImeBaseline: Boolean,
+): KeyboardMinimizeDecision {
+    if (!minimizeOnKeyboard) {
+        return KeyboardMinimizeDecision(
+            action = if (minimizedByKeyboard) KeyboardMinimizeAction.RESTORE_FROM_KEYBOARD else KeyboardMinimizeAction.NONE,
+            nextImeVisible = false,
+            nextAwaitImeBaseline = false,
+        )
+    }
+    if (minimized && !minimizedByKeyboard) {
+        return KeyboardMinimizeDecision(
+            action = KeyboardMinimizeAction.NONE,
+            nextImeVisible = imeVisible,
+            nextAwaitImeBaseline = false,
+        )
+    }
+    if (!imeVisible) {
+        return KeyboardMinimizeDecision(
+            action = if (minimizedByKeyboard) KeyboardMinimizeAction.RESTORE_FROM_KEYBOARD else KeyboardMinimizeAction.NONE,
+            nextImeVisible = false,
+            nextAwaitImeBaseline = false,
+        )
+    }
+    if (minimized) {
+        return KeyboardMinimizeDecision(
+            action = KeyboardMinimizeAction.NONE,
+            nextImeVisible = true,
+            nextAwaitImeBaseline = false,
+        )
+    }
+    return KeyboardMinimizeDecision(
+        action = if (!wasImeVisible && !awaitImeBaseline) {
+            KeyboardMinimizeAction.MINIMIZE_FOR_KEYBOARD
+        } else {
+            KeyboardMinimizeAction.NONE
+        },
+        nextImeVisible = true,
+        nextAwaitImeBaseline = false,
+    )
+}
+

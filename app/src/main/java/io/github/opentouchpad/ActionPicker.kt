@@ -8,10 +8,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
@@ -38,7 +40,8 @@ internal object ActionPicker {
         allowOverlayAbove: Boolean = false,
         onPick: (PadAction) -> Unit
     ): AlertDialog {
-        val themed = android.view.ContextThemeWrapper(context, if (dark) R.style.WarmDialog_Dark else R.style.WarmDialog)
+        val dialogThemeResId = if (dark) R.style.WarmDialog_Dark else R.style.WarmDialog
+        val themed = android.view.ContextThemeWrapper(context, dialogThemeResId)
         val dm = context.resources.displayMetrics
         val density = dm.density
         fun dp(v: Int) = (v * density).roundToInt()
@@ -290,43 +293,57 @@ internal object ActionPicker {
             addView(footer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        dialog = AlertDialog.Builder(themed)
-            .setView(rootCard)
-            .create()
+        val selectedIdx = effectiveActions.indexOf(current)
+        if (selectedIdx > 0) {
+            listView.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (listView.height <= 0 || listView.childCount <= 0) {
+                        return true
+                    }
+                    val vto = listView.viewTreeObserver
+                    if (vto.isAlive) {
+                        vto.removeOnPreDrawListener(this)
+                    }
+                    if (listView.canScrollVertically(1) || listView.canScrollVertically(-1)) {
+                        listView.setSelectionFromTop(selectedIdx, dp(84))
+                        return false
+                    }
+                    return true
+                }
+            })
+        }
 
-        fun configureWindow(afterShow: Boolean) {
-            dialog.window?.let { win ->
-                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                if (afterShow) {
-                    // 仅在 show() 完成 AlertController.installContent() 之后再访问 decorView，
-                    // 避免提前实例化 decorView 触发 requestFeature() 异常。
+        dialog = object : AlertDialog(context, dialogThemeResId) {
+            override fun onCreate(savedInstanceState: Bundle?) {
+                super.onCreate(savedInstanceState)
+                setContentView(
+                    rootCard,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                window?.let { win ->
+                    win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                     win.decorView.setPadding(0, 0, 0, 0)
-                }
-                val metrics = context.resources.displayMetrics
-                val lp = win.attributes
-                lp.width = computeActionPickerDialogWidth(metrics.widthPixels, density)
-                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-                lp.dimAmount = if (dark) 0.56f else 0.38f
-                if (allowOverlayAbove) {
-                    // 清除 FLAG_WATCH_OUTSIDE_TOUCH：点击叠在弹窗上方的悬浮触控板/悬浮球时，
-                    // 不再向弹窗派发 ACTION_OUTSIDE 导致误关闭；点击空白遮罩仍可正常关闭。
-                    lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
-                }
-                win.attributes = lp
-            }
-        }
-
-        configureWindow(afterShow = false)
-
-        dialog.setOnShowListener {
-            configureWindow(afterShow = true)
-            val idx = effectiveActions.indexOf(current)
-            if (idx >= 0) {
-                listView.post {
-                    listView.setSelectionFromTop(idx, dp(84))
+                    win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    val metrics = context.resources.displayMetrics
+                    val lp = win.attributes
+                    lp.width = computeActionPickerDialogWidth(metrics.widthPixels, density)
+                    lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+                    lp.gravity = Gravity.CENTER
+                    lp.dimAmount = if (dark) 0.56f else 0.38f
+                    if (allowOverlayAbove) {
+                        // 清除 FLAG_WATCH_OUTSIDE_TOUCH：点击叠在弹窗上方的悬浮触控板/悬浮球时，
+                        // 不再向弹窗派发 ACTION_OUTSIDE 导致误关闭；点击空白遮罩仍可正常关闭。
+                        lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
+                    }
+                    win.attributes = lp
                 }
             }
         }
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(true)
         return dialog
     }
 }

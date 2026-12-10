@@ -1213,4 +1213,227 @@ class GestureReliabilityMathTest {
         assertEquals(1f, resolveBallSwipePullScale(10f, slop, swipeThreshold, hasArmedSwipe = true, isCancelledByReturn = false), 1e-5f)
         assertEquals(1f, resolveBallSwipePullScale(10f, slop, swipeThreshold, hasArmedSwipe = false, isCancelledByReturn = true), 1e-5f)
     }
+
+    @Test
+    fun keyboardMinimizeDecisionIsEdgeTriggeredAndRespectsManualExpand() {
+        // 1. First IME popup (false -> true) triggers minimize
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.MINIMIZE_FOR_KEYBOARD,
+                nextImeVisible = true,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = false,
+                minimizedByKeyboard = false,
+                imeVisible = true,
+                wasImeVisible = false,
+                awaitImeBaseline = false,
+            ),
+        )
+
+        // Already minimized by keyboard while IME stays visible -> NONE, stays armed on IME visible
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = true,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = true,
+                imeVisible = true,
+                wasImeVisible = true,
+                awaitImeBaseline = false,
+            ),
+        )
+
+        // 2. Manual expand while IME stays open (wasImeVisible = true, imeVisible = true) returns NONE repeatedly
+        val firstStayOpen = resolveKeyboardMinimizeDecision(
+            minimizeOnKeyboard = true,
+            minimized = false,
+            minimizedByKeyboard = false,
+            imeVisible = true,
+            wasImeVisible = true,
+            awaitImeBaseline = false,
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = true,
+                nextAwaitImeBaseline = false,
+            ),
+            firstStayOpen,
+        )
+        val secondStayOpen = resolveKeyboardMinimizeDecision(
+            minimizeOnKeyboard = true,
+            minimized = false,
+            minimizedByKeyboard = false,
+            imeVisible = true,
+            wasImeVisible = firstStayOpen.nextImeVisible,
+            awaitImeBaseline = firstStayOpen.nextAwaitImeBaseline,
+        )
+        assertEquals(firstStayOpen, secondStayOpen)
+
+        // 3. IME hides (true -> false) while manually expanded resets nextImeVisible = false so next popup minimizes again
+        val imeHidWhileExpanded = resolveKeyboardMinimizeDecision(
+            minimizeOnKeyboard = true,
+            minimized = false,
+            minimizedByKeyboard = false,
+            imeVisible = false,
+            wasImeVisible = true,
+            awaitImeBaseline = false,
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = false,
+                nextAwaitImeBaseline = false,
+            ),
+            imeHidWhileExpanded,
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.MINIMIZE_FOR_KEYBOARD,
+                nextImeVisible = true,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = false,
+                minimizedByKeyboard = false,
+                imeVisible = true,
+                wasImeVisible = imeHidWhileExpanded.nextImeVisible,
+                awaitImeBaseline = imeHidWhileExpanded.nextAwaitImeBaseline,
+            ),
+        )
+
+        // 4. IME hides while minimizedByKeyboard = true restores panel
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.RESTORE_FROM_KEYBOARD,
+                nextImeVisible = false,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = true,
+                imeVisible = false,
+                wasImeVisible = true,
+                awaitImeBaseline = false,
+            ),
+        )
+
+        // 5. Manual expand from manually-minimized state (awaitImeBaseline = true)
+        val baselineImeOpen = resolveKeyboardMinimizeDecision(
+            minimizeOnKeyboard = true,
+            minimized = false,
+            minimizedByKeyboard = false,
+            imeVisible = true,
+            wasImeVisible = false,
+            awaitImeBaseline = true,
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = true,
+                nextAwaitImeBaseline = false,
+            ),
+            baselineImeOpen,
+        )
+        val baselineImeClosed = resolveKeyboardMinimizeDecision(
+            minimizeOnKeyboard = true,
+            minimized = false,
+            minimizedByKeyboard = false,
+            imeVisible = false,
+            wasImeVisible = false,
+            awaitImeBaseline = true,
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = false,
+                nextAwaitImeBaseline = false,
+            ),
+            baselineImeClosed,
+        )
+        assertEquals(
+            KeyboardMinimizeAction.MINIMIZE_FOR_KEYBOARD,
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = false,
+                minimizedByKeyboard = false,
+                imeVisible = true,
+                wasImeVisible = baselineImeClosed.nextImeVisible,
+                awaitImeBaseline = baselineImeClosed.nextAwaitImeBaseline,
+            ).action,
+        )
+
+        // 6. Disabling minimizeOnKeyboard restores if minimizedByKeyboard = true and resets flags
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.RESTORE_FROM_KEYBOARD,
+                nextImeVisible = false,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = false,
+                minimized = true,
+                minimizedByKeyboard = true,
+                imeVisible = true,
+                wasImeVisible = true,
+                awaitImeBaseline = true,
+            ),
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = false,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = false,
+                minimized = false,
+                minimizedByKeyboard = false,
+                imeVisible = true,
+                wasImeVisible = true,
+                awaitImeBaseline = true,
+            ),
+        )
+
+        // 7. Manually minimized state (minimized = true, minimizedByKeyboard = false) always returns NONE
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = true,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = false,
+                imeVisible = true,
+                wasImeVisible = false,
+                awaitImeBaseline = true,
+            ),
+        )
+        assertEquals(
+            KeyboardMinimizeDecision(
+                action = KeyboardMinimizeAction.NONE,
+                nextImeVisible = false,
+                nextAwaitImeBaseline = false,
+            ),
+            resolveKeyboardMinimizeDecision(
+                minimizeOnKeyboard = true,
+                minimized = true,
+                minimizedByKeyboard = false,
+                imeVisible = false,
+                wasImeVisible = true,
+                awaitImeBaseline = true,
+            ),
+        )
+    }
 }

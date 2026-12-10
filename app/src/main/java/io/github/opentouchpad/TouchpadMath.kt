@@ -857,3 +857,21 @@ internal fun panelPrefKey(isLandscape: Boolean, isY: Boolean): String {
     val axis = if (isY) "Y" else "X"
     return "pad${axis}_$suffix"
 }
+
+internal fun computeSeekBarHorizontalPaddingPx(
+    minPaddingPx: Int,
+    defaultPaddingStartPx: Int,
+    defaultPaddingEndPx: Int,
+    thumbOffsetPx: Int,
+    thumbIntrinsicWidthPx: Int,
+): Int {
+    val halfThumbPx = if (thumbIntrinsicWidthPx > 0) (thumbIntrinsicWidthPx + 1) / 2 else 0
+    return maxOf(
+        minPaddingPx.coerceAtLeast(0),
+        defaultPaddingStartPx.coerceAtLeast(0),
+        defaultPaddingEndPx.coerceAtLeast(0),
+        thumbOffsetPx.coerceAtLeast(0),
+        halfThumbPx,
+    )
+}
+

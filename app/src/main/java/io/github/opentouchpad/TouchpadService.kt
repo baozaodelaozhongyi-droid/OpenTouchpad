@@ -504,6 +504,8 @@ class TouchpadService : AccessibilityService() {
     private var activeButtonCancelCallback: (() -> Unit)? = null
     private var pendingBoundsRebuild = false
     private var pendingKeyboardMinimizeSync = false
+    private var lastObservedImeVisible = false
+    private var awaitImeBaselineOnNextSync = false
     private val deferredBoundsCheckRunnable = Runnable {
         if (!shouldDeferRebuildNow()) {
             syncScreenBoundsIfChanged(rebuildNow = true)
@@ -864,6 +866,8 @@ class TouchpadService : AccessibilityService() {
         pinholeRegion.cancelTrailingCommit()
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
+        lastObservedImeVisible = false
+        awaitImeBaselineOnNextSync = false
         gestureDispatch.resetState(clearQueue = true)
         main.removeCallbacksAndMessages(null)
         instance = null
@@ -920,6 +924,7 @@ class TouchpadService : AccessibilityService() {
         pinholeRegion.cancelTrailingCommit()
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
+        awaitImeBaselineOnNextSync = false
         cancelPendingLayouts()
         activeButtonCancelCallback?.invoke()
         activeButtonCancelCallback = null
@@ -1038,6 +1043,8 @@ class TouchpadService : AccessibilityService() {
         pinholeRegion.cancelTrailingCommit()
         pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
+        lastObservedImeVisible = false
+        awaitImeBaselineOnNextSync = false
         activeButtonCancelCallback?.invoke()
         activeButtonCancelCallback = null
         actionButtonDownCount = 0
@@ -1080,12 +1087,16 @@ class TouchpadService : AccessibilityService() {
                     return
                 }
                 pendingKeyboardMinimizeSync = false
+                lastObservedImeVisible = false
+                awaitImeBaselineOnNextSync = false
                 prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
                 syncAccessibilityEventSubscription()
                 buildPanel(animate = animate)
                 TouchpadTileService.requestTileUpdate(this)
             } else {
                 pendingKeyboardMinimizeSync = false
+                lastObservedImeVisible = false
+                awaitImeBaselineOnNextSync = false
                 syncAccessibilityEventSubscription()
             }
             return
@@ -1093,29 +1104,48 @@ class TouchpadService : AccessibilityService() {
         // 已由用户手动收起且非键盘触发时，无需再跨进程查询 getWindows()
         if (prefs.minimized && !prefs.minimizedByKeyboard) {
             pendingKeyboardMinimizeSync = false
+            awaitImeBaselineOnNextSync = false
             return
         }
         val ime = isImeVisible()
-        if (ime && !prefs.minimized) {
-            if (shouldDeferRebuildNow()) {
-                pendingKeyboardMinimizeSync = true
-                return
+        val decision = resolveKeyboardMinimizeDecision(
+            minimizeOnKeyboard = true,
+            minimized = prefs.minimized,
+            minimizedByKeyboard = prefs.minimizedByKeyboard,
+            imeVisible = ime,
+            wasImeVisible = lastObservedImeVisible,
+            awaitImeBaseline = awaitImeBaselineOnNextSync,
+        )
+        when (decision.action) {
+            KeyboardMinimizeAction.MINIMIZE_FOR_KEYBOARD -> {
+                if (shouldDeferRebuildNow()) {
+                    pendingKeyboardMinimizeSync = true
+                    return
+                }
+                pendingKeyboardMinimizeSync = false
+                lastObservedImeVisible = decision.nextImeVisible
+                awaitImeBaselineOnNextSync = decision.nextAwaitImeBaseline
+                prefs.setMinimizedState(minimized = true, minimizedByKeyboard = true)
+                buildPanel(animate = animate)
+                TouchpadTileService.requestTileUpdate(this)
             }
-            pendingKeyboardMinimizeSync = false
-            prefs.setMinimizedState(minimized = true, minimizedByKeyboard = true)
-            buildPanel(animate = animate)
-            TouchpadTileService.requestTileUpdate(this)
-        } else if (!ime && prefs.minimizedByKeyboard) {
-            if (shouldDeferRebuildNow()) {
-                pendingKeyboardMinimizeSync = true
-                return
+            KeyboardMinimizeAction.RESTORE_FROM_KEYBOARD -> {
+                if (shouldDeferRebuildNow()) {
+                    pendingKeyboardMinimizeSync = true
+                    return
+                }
+                pendingKeyboardMinimizeSync = false
+                lastObservedImeVisible = decision.nextImeVisible
+                awaitImeBaselineOnNextSync = decision.nextAwaitImeBaseline
+                prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
+                buildPanel(animate = animate)
+                TouchpadTileService.requestTileUpdate(this)
             }
-            pendingKeyboardMinimizeSync = false
-            prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
-            buildPanel(animate = animate)
-            TouchpadTileService.requestTileUpdate(this)
-        } else {
-            pendingKeyboardMinimizeSync = false
+            KeyboardMinimizeAction.NONE -> {
+                pendingKeyboardMinimizeSync = false
+                lastObservedImeVisible = decision.nextImeVisible
+                awaitImeBaselineOnNextSync = decision.nextAwaitImeBaseline
+            }
         }
     }
 
@@ -1279,8 +1309,35 @@ class TouchpadService : AccessibilityService() {
             floatingBall.ballView != null -> true
             else -> prefs.minimized
         }
+        val expanding = currentlyMinimized
+        val wasMinimizedByKeyboard = prefs.minimizedByKeyboard
         pendingKeyboardMinimizeSync = false
+        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         prefs.setMinimizedState(minimized = !currentlyMinimized, minimizedByKeyboard = false)
+        if (expanding && prefs.minimizeOnKeyboard) {
+            if (wasMinimizedByKeyboard) {
+                lastObservedImeVisible = true
+                awaitImeBaselineOnNextSync = false
+                if (!isAutoHiddenInLandscape()) {
+                    main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
+                }
+            } else if (!isAutoHiddenInLandscape()) {
+                if (isImeVisible()) {
+                    lastObservedImeVisible = true
+                    awaitImeBaselineOnNextSync = false
+                } else {
+                    lastObservedImeVisible = false
+                    awaitImeBaselineOnNextSync = true
+                    main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
+                }
+            } else {
+                lastObservedImeVisible = false
+                awaitImeBaselineOnNextSync = false
+            }
+        } else {
+            lastObservedImeVisible = false
+            awaitImeBaselineOnNextSync = false
+        }
         buildPanel(animate = true, dismissDialog = false)
         TouchpadTileService.requestTileUpdate(this)
     }
