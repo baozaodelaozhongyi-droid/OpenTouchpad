@@ -204,10 +204,12 @@ class ButtonSlotsTest {
             PadAction.MOVE_PANEL,
             PadAction.RESIZE_PANEL,
             PadAction.MOVE_BALL,
+            PadAction.NEXT_PAGE,
         )
         for (action in touchpadOnly) {
             assertFalse("Action $action should not be in BALL_ACTIONS", PadAction.BALL_ACTIONS.contains(action))
         }
+        assertFalse(PadAction.RADIAL_SLOT_ACTIONS.contains(PadAction.NEXT_PAGE))
         assertTrue(PadAction.BALL_ACTIONS.contains(PadAction.BACK))
         assertTrue(PadAction.BALL_ACTIONS.contains(PadAction.HOME))
         assertTrue(PadAction.BALL_ACTIONS.contains(PadAction.RECENTS))
@@ -222,6 +224,7 @@ class ButtonSlotsTest {
         assertFalse(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.CLICK))
         assertFalse(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.MOVE_PANEL))
         assertFalse(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.RESIZE_PANEL))
+        assertFalse(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.NEXT_PAGE))
         assertTrue(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.BACK))
     }
 
@@ -231,6 +234,22 @@ class ButtonSlotsTest {
         assertTrue(PadAction.TOUCHPAD_ACTIONS.contains(PadAction.CLICK))
         assertTrue(PadAction.TOUCHPAD_ACTIONS.contains(PadAction.MOVE_PANEL))
         assertTrue(PadAction.TOUCHPAD_ACTIONS.contains(PadAction.RESIZE_PANEL))
+        assertTrue(PadAction.TOUCHPAD_ACTIONS.contains(PadAction.NEXT_PAGE))
         assertTrue(PadAction.TOUCHPAD_ACTIONS.contains(PadAction.BACK))
+    }
+
+    @Test
+    fun decodePageSlotsAndUnguardedKeepExactSlotsWithoutInjectingMoveKey() {
+        val raw = "back,home,unknown_id"
+        val defaults = listOf(PadAction.CLICK, PadAction.NONE, PadAction.VOLUME_UP, PadAction.VOLUME_DOWN)
+        val decoded = decodePageSlots(raw, 4, defaults)
+        assertEquals(listOf(PadAction.BACK, PadAction.HOME, PadAction.NONE, PadAction.NONE), decoded)
+        assertFalse(PadAction.MOVE_PANEL in decoded)
+
+        assertEquals(defaults, decodePageSlots(null, 4, defaults))
+        assertEquals(defaults, decodePageSlots("", 4, defaults))
+
+        val unguarded = decodeButtonSlotsUnguarded("back,home,recents,click", 4)
+        assertEquals(listOf(PadAction.BACK, PadAction.HOME, PadAction.RECENTS, PadAction.CLICK), unguarded)
     }
 }

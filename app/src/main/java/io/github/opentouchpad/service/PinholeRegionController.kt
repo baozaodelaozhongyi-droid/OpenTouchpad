@@ -35,11 +35,19 @@ internal class PinholeRegionController(
     private val refreshPanelScreenLocation: () -> Unit,
     private val collectCandidatePoints: () -> Int,
     private val isAnyPointInsidePanel: (FloatArray) -> Boolean,
+    /**
+     * 把面板局部坐标系下「实际可见的子区域矩形」（触控板 + 各可见按键）按 left/top/right/bottom 写入数组，
+     * 返回矩形个数；返回 0 表示整块面板矩形都可触摸（预设布局、无空槽位时的默认行为）。
+     */
+    private val collectContentRects: (IntArray) -> Int = { 0 },
 ) {
     private val panelTouchableRegion = Region()
     private val pinholePointsScratch = FloatArray(24)
     private val pinholeRectsScratch = IntArray(64)
     private val committedPinholeRects = IntArray(64)
+    private val contentRectsScratch = IntArray(CONTENT_RECTS_CAPACITY * 4)
+    private val committedContentRects = IntArray(CONTENT_RECTS_CAPACITY * 4)
+    private var committedContentRectCount = 0
     private var committedPinholeRectCount = 0
     private var committedPinholePanelW = 0
     private var committedPinholePanelH = 0
@@ -67,6 +75,7 @@ internal class PinholeRegionController(
     fun reset() {
         cancelTrailingCommit()
         committedPinholeRectCount = 0
+        committedContentRectCount = 0
         committedPinholePanelW = 0
         committedPinholePanelH = 0
         hasCustomTouchableRegionApplied = false
@@ -129,10 +138,12 @@ internal class PinholeRegionController(
             panelW = w,
             panelH = h,
         )
-        if (newCount == 0) {
+        val contentCount = collectContentRects(contentRectsScratch).coerceIn(0, CONTENT_RECTS_CAPACITY)
+        if (newCount == 0 && contentCount == 0) {
             if (hasCustomTouchableRegionApplied && Api33TouchableRegion.apply(p, null)) {
                 hasCustomTouchableRegionApplied = false
                 committedPinholeRectCount = 0
+                committedContentRectCount = 0
                 committedPinholePanelW = 0
                 committedPinholePanelH = 0
                 lastCommitUptimeMs = 0L
@@ -143,7 +154,8 @@ internal class PinholeRegionController(
         if (hasCustomTouchableRegionApplied &&
             committedPinholePanelW == w &&
             committedPinholePanelH == h &&
-            arePinholeRectsEqual(committedPinholeRects, committedPinholeRectCount, pinholeRectsScratch, newCount)
+            arePinholeRectsEqual(committedPinholeRects, committedPinholeRectCount, pinholeRectsScratch, newCount) &&
+            arePinholeRectsEqual(committedContentRects, committedContentRectCount, contentRectsScratch, contentCount)
         ) {
             return
         }
@@ -181,7 +193,22 @@ internal class PinholeRegionController(
                 }
             }
         }
-        panelTouchableRegion.set(0, 0, w, h)
+        if (contentCount > 0) {
+            // 基于实际可见子区域矩形并集（触控板 + 各可见按键），自定义布局的空角 / 空槽位保持透明穿透
+            panelTouchableRegion.setEmpty()
+            for (i in 0 until contentCount) {
+                val base = i * 4
+                panelTouchableRegion.op(
+                    contentRectsScratch[base],
+                    contentRectsScratch[base + 1],
+                    contentRectsScratch[base + 2],
+                    contentRectsScratch[base + 3],
+                    Region.Op.UNION,
+                )
+            }
+        } else {
+            panelTouchableRegion.set(0, 0, w, h)
+        }
         for (i in 0 until newCount) {
             val base = i * 4
             panelTouchableRegion.op(
@@ -200,6 +227,8 @@ internal class PinholeRegionController(
             }
             System.arraycopy(pinholeRectsScratch, 0, committedPinholeRects, 0, newCount * 4)
             committedPinholeRectCount = newCount
+            System.arraycopy(contentRectsScratch, 0, committedContentRects, 0, contentCount * 4)
+            committedContentRectCount = contentCount
             committedPinholePanelW = w
             committedPinholePanelH = h
             hasCustomTouchableRegionApplied = true
@@ -238,5 +267,9 @@ internal class PinholeRegionController(
             i += 2
         }
         return hasCustomTouchableRegionApplied || !isAnyPointInsidePanel(startPoints)
+    }
+
+    private companion object {
+        const val CONTENT_RECTS_CAPACITY = 32
     }
 }

@@ -676,6 +676,26 @@ class MainActivity : Activity() {
         else -> getString(R.string.btn_mode_16)
     }
 
+    private fun buttonModePillRes(count: Int): Int = when (count) {
+        4 -> R.string.btn_mode_pill_4
+        8 -> R.string.btn_mode_pill_8
+        12 -> R.string.btn_mode_pill_12
+        18 -> R.string.btn_mode_pill_18
+        else -> R.string.btn_mode_pill_16
+    }
+
+    private fun buttonSummaryText(): String {
+        val pages = prefs.buttonPageCount
+        val base = if (prefs.customLayoutEnabled) {
+            getString(R.string.btn_mode_custom_short, prefs.customLayout.totalSlots)
+        } else if (pages > 1) {
+            getString(buttonModePillRes(prefs.buttonCount))
+        } else {
+            buttonModeLabel(prefs.buttonCount)
+        }
+        return if (pages > 1) getString(R.string.buttons_summary_pages_fmt, base, pages) else base
+    }
+
     private fun buildUi(isDark: Boolean): Pair<ScrollView, UiBindings> {
         val bindings = UiBindings(isDark, UiColorStateLists(getThemeFor(isDark), isDark))
         val scrollView = withUiContext(bindings) {
@@ -1078,32 +1098,133 @@ class MainActivity : Activity() {
                 cardId = "buttons",
                 title = getString(R.string.sec_buttons),
                 iconResId = R.drawable.ic_lu_mouse_pointer_click,
-                summary = buttonModeLabel(prefs.buttonCount),
+                summary = buttonSummaryText(),
                 defaultExpanded = true,
                 bindSummaryChip = { buttonsSummaryChip = it },
             ) {
+                var editingPage = 0
+                var selectedCustomSlot: Int? = null
                 val slotMapHost = FrameLayout(this)
+                var customEditorRow: View? = null
+                var autoReturnRow: View? = null
+                var holdSlider: View? = null
+                var refreshCustomEditorUi: (() -> Unit)? = null
+                var refreshLayoutModeDesc: (() -> Unit)? = null
+                var refreshPageTabsUi: (() -> Unit)? = null
+
+                fun updateButtonsSummary() {
+                    buttonsSummaryChip?.text = buttonSummaryText()
+                }
+
                 fun refreshSlotMap() {
+                    val pageCount = prefs.buttonPageCount
+                    editingPage = editingPage.coerceIn(0, pageCount - 1)
+                    if (!prefs.customLayoutEnabled || (selectedCustomSlot != null && selectedCustomSlot !in 0 until prefs.customLayout.totalSlots)) {
+                        selectedCustomSlot = null
+                    }
                     withUiContext(bindings) {
                         slotMapHost.removeAllViews()
-                        slotMapHost.addView(buttonSlotMap(bindings))
+                        slotMapHost.addView(
+                            buttonSlotMap(
+                                bindings = bindings,
+                                page = editingPage,
+                                selectedCustomSlot = selectedCustomSlot,
+                                onSelectCustomSlot = { selectedCustomSlot = it },
+                                onGeometryMutated = {
+                                    refreshCustomEditorUi?.invoke()
+                                    refreshLayoutModeDesc?.invoke()
+                                    updateButtonsSummary()
+                                },
+                                onSlotActionChanged = {
+                                    updateButtonsSummary()
+                                },
+                            )
+                        )
                     }
                 }
                 refreshSlotMap()
 
-                var holdSlider: View? = null
                 listOf(
                     cardSubHeaderRow(getString(R.string.buttons_group_layout)),
-                    buttonLayoutModeRow(bindings) { newCount ->
-                        buttonsSummaryChip?.text = buttonModeLabel(newCount)
-                        refreshSlotMap()
+                    buttonLayoutModeRow(
+                        bindings = bindings,
+                        bindDescRefresh = { refreshLayoutModeDesc = it },
+                        onModeChanged = {
+                            selectedCustomSlot = null
+                            customEditorRow?.let { setCardRowVisibility(it, prefs.customLayoutEnabled) }
+                            refreshCustomEditorUi?.invoke()
+                            refreshPageTabsUi?.invoke()
+                            updateButtonsSummary()
+                            refreshSlotMap()
+                        },
+                    ),
+                    customLayoutEditorRow(
+                        bindings = bindings,
+                        bindRefresh = { refreshCustomEditorUi = it },
+                        onLayoutChanged = { rebuildSlotMap ->
+                            selectedCustomSlot = null
+                            refreshLayoutModeDesc?.invoke()
+                            updateButtonsSummary()
+                            if (rebuildSlotMap) {
+                                refreshSlotMap()
+                            } else {
+                                slotMapHost.getChildAt(0)?.requestLayout()
+                            }
+                        },
+                    ).also { customEditorRow = it }.apply {
+                        visibility = if (prefs.customLayoutEnabled) View.VISIBLE else View.GONE
                     },
+                    buttonPagesControlRow(
+                        bindings = bindings,
+                        getEditingPage = { editingPage },
+                        setEditingPage = { editingPage = it },
+                        bindRefresh = { refreshPageTabsUi = it },
+                        onPageCountChanged = { newCount ->
+                            selectedCustomSlot = null
+                            editingPage = editingPage.coerceIn(0, newCount - 1)
+                            autoReturnRow?.let { setCardRowVisibility(it, newCount > 1) }
+                            updateButtonsSummary()
+                            refreshSlotMap()
+                        },
+                        onEditingPageChanged = {
+                            selectedCustomSlot = null
+                            refreshSlotMap()
+                        },
+                    ),
                     slotMapHost,
                     FrameLayout(this).apply {
                         setPadding(dp(16), 0, dp(16), dp(10))
                         addView(hintText(getString(R.string.drag_lock_hint)))
                     },
                     cardSubHeaderRow(getString(R.string.buttons_group_behavior)),
+                    switchRow(
+                        getString(R.string.switch_button_page_auto_return),
+                        prefs.buttonPageAutoReturn,
+                        hint = getString(R.string.switch_button_page_auto_return_hint),
+                        onChange = { prefs.buttonPageAutoReturn = it },
+                    ).also { autoReturnRow = it }.apply {
+                        visibility = if (prefs.buttonPageCount > 1) View.VISIBLE else View.GONE
+                    },
+                    switchRow(
+                        getString(R.string.switch_panel_position_lock),
+                        prefs.panelPositionLocked,
+                        hint = getString(R.string.switch_panel_position_lock_hint),
+                        onChange = { locked ->
+                            val needsRepairToast = !locked && !isButtonPageGuardSatisfied(
+                                prefs.allStoredButtonPages().take(prefs.buttonPageCount),
+                                positionLocked = false,
+                            )
+                            prefs.panelPositionLocked = locked
+                            if (!locked) {
+                                if (needsRepairToast) {
+                                    prefs.setButtonPages(prefs.buttonPages())
+                                    toast(getString(R.string.button_page_repaired_toast))
+                                }
+                                refreshSlotMap()
+                            }
+                            reload()
+                        },
+                    ),
                     slider(
                         getString(R.string.set_button_spacing),
                         0,
@@ -3164,7 +3285,8 @@ class MainActivity : Activity() {
 
     private fun buttonLayoutModeRow(
         bindings: UiBindings,
-        onModeChanged: (Int) -> Unit,
+        bindDescRefresh: ((() -> Unit) -> Unit)? = null,
+        onModeChanged: () -> Unit,
     ): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3174,36 +3296,48 @@ class MainActivity : Activity() {
             setPadding(dp(16), 0, dp(16), dp(8))
         })
 
-        val track = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = roundedSurface(trackColor, 12)
         }
-        val modes = listOf(
-            ButtonLayoutMode.FOUR to R.string.btn_mode_4,
-            ButtonLayoutMode.EIGHT to R.string.btn_mode_8,
-            ButtonLayoutMode.TWELVE to R.string.btn_mode_12,
-            ButtonLayoutMode.SIXTEEN to R.string.btn_mode_16,
-            ButtonLayoutMode.EIGHTEEN to R.string.btn_mode_18,
+        val rows = listOf(
+            listOf(
+                ButtonLayoutMode.FOUR as ButtonLayoutMode? to R.string.btn_mode_pill_4,
+                ButtonLayoutMode.EIGHT as ButtonLayoutMode? to R.string.btn_mode_pill_8,
+                ButtonLayoutMode.TWELVE as ButtonLayoutMode? to R.string.btn_mode_pill_12,
+            ),
+            listOf(
+                ButtonLayoutMode.SIXTEEN as ButtonLayoutMode? to R.string.btn_mode_pill_16,
+                ButtonLayoutMode.EIGHTEEN as ButtonLayoutMode? to R.string.btn_mode_pill_18,
+                null as ButtonLayoutMode? to R.string.btn_mode_pill_custom,
+            ),
         )
 
-        fun descResFor(count: Int): Int = when (count) {
-            4 -> R.string.btn_mode_4_desc
-            8 -> R.string.btn_mode_8_desc
-            12 -> R.string.btn_mode_12_desc
-            18 -> R.string.btn_mode_18_desc
-            else -> R.string.btn_mode_16_desc
+        fun currentDescText(): String = if (prefs.customLayoutEnabled) {
+            getString(R.string.btn_mode_custom_desc, prefs.customLayout.totalSlots)
+        } else {
+            val res = when (prefs.buttonCount) {
+                4 -> R.string.btn_mode_4_desc
+                8 -> R.string.btn_mode_8_desc
+                12 -> R.string.btn_mode_12_desc
+                18 -> R.string.btn_mode_18_desc
+                else -> R.string.btn_mode_16_desc
+            }
+            getString(res)
         }
 
-        val modeViews = ArrayList<Pair<ButtonLayoutMode, TextView>>(modes.size)
-        val descView = hintText(getString(descResFor(prefs.buttonCount))).apply {
+        val optionViews = ArrayList<Pair<ButtonLayoutMode?, TextView>>(6)
+        val descView = hintText(currentDescText()).apply {
             setPadding(dp(16), dp(6), dp(16), 0)
         }
 
-        fun renderSelection(selectedCount: Int) {
+        fun renderSelection() {
             withUiContext(bindings) {
-                modeViews.forEach { (mode, tv) ->
-                    val selected = selectedCount == mode.count
+                val isCustom = prefs.customLayoutEnabled
+                val count = prefs.buttonCount
+                optionViews.forEach { (mode, tv) ->
+                    val selected = if (mode == null) isCustom else (!isCustom && count == mode.count)
                     tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
                     tv.setTextColor(if (selected) textColor else secondaryTextColor)
                     tv.background = if (selected) {
@@ -3213,38 +3347,455 @@ class MainActivity : Activity() {
                     }
                     tv.elevation = if (selected) dp(1).toFloat() else 0f
                 }
-                descView.text = getString(descResFor(selectedCount))
+                descView.text = currentDescText()
             }
         }
+        bindDescRefresh?.invoke(::renderSelection)
 
-        modes.forEach { (mode, labelRes) ->
-            val tv = TextView(this).apply {
-                text = getString(labelRes)
-                textSize = 14f
-                gravity = Gravity.CENTER
-                isClickable = true
-                contentDescription = getString(labelRes)
-                setOnClickListener {
-                    if (prefs.buttonCount != mode.count) {
-                        prefs.buttonCount = mode.count
-                        renderSelection(mode.count)
-                        reload()
-                        onModeChanged(mode.count)
+        rows.forEachIndexed { rowIdx, items ->
+            val rowLayout = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            items.forEach { (mode, labelRes) ->
+                val tv = TextView(this).apply {
+                    text = getString(labelRes)
+                    textSize = 13.5f
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    contentDescription = getString(labelRes)
+                    setOnClickListener {
+                        haptic(this)
+                        if (mode == null) {
+                            if (!prefs.customLayoutEnabled) {
+                                prefs.customLayoutEnabled = true
+                                renderSelection()
+                                reload()
+                                onModeChanged()
+                            }
+                        } else {
+                            if (prefs.customLayoutEnabled || prefs.buttonCount != mode.count) {
+                                prefs.customLayoutEnabled = false
+                                prefs.buttonCount = mode.count
+                                renderSelection()
+                                reload()
+                                onModeChanged()
+                            }
+                        }
                     }
                 }
+                optionViews.add(mode to tv)
+                rowLayout.addView(tv, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                })
             }
-            modeViews.add(mode to tv)
-            track.addView(tv, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                setMargins(dp(2), 0, dp(2), 0)
+            container.addView(rowLayout, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (rowIdx > 0) topMargin = dp(4)
             })
         }
-        renderSelection(prefs.buttonCount)
+        renderSelection()
 
-        col.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        col.addView(container, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(16), 0, dp(16), 0)
         })
         col.addView(descView)
 
+        return col
+    }
+
+    private fun customLayoutEditorRow(
+        bindings: UiBindings,
+        bindRefresh: (() -> Unit) -> Unit,
+        onLayoutChanged: (rebuildSlotMap: Boolean) -> Unit,
+    ): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+        }
+
+        // 1. 快捷模板 & 左右镜像
+        col.addView(TextView(this).apply {
+            text = getString(R.string.custom_templates_label)
+            textSize = 13f
+            typeface = sansMedium
+            setTextColor(secondaryTextColor)
+            setPadding(0, 0, 0, dp(6))
+        })
+
+        val tplMeta = listOf(
+            CUSTOM_TEMPLATE_BALANCED to R.string.custom_tpl_balanced,
+            CUSTOM_TEMPLATE_RIGHT_L to R.string.custom_tpl_right_l,
+            CUSTOM_TEMPLATE_BOTTOM_BAR to R.string.custom_tpl_bottom_bar,
+        )
+        val tplViews = ArrayList<Pair<CustomLayoutTemplate, TextView>>(3)
+        var refreshEditorUi: (() -> Unit)? = null
+
+        fun applyTemplate(tpl: CustomLayoutTemplate) {
+            val pages = templatePages(tpl, prefs.buttonPageCount)
+            val repaired = if (prefs.panelPositionLocked) pages else repairButtonPages(pages, positionLocked = false)
+            prefs.customLayout = tpl.config
+            prefs.setButtonPages(repaired)
+            reload()
+            refreshEditorUi?.invoke()
+            onLayoutChanged(true)
+        }
+
+        fun makeActionChip(label: String, onClick: (View) -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 13f
+            typeface = sansMedium
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isClickable = true
+            setPadding(dp(8), 0, dp(8), 0)
+            setOnClickListener {
+                haptic(it)
+                onClick(it)
+            }
+        }
+
+        val mirrorBtn = makeActionChip(getString(R.string.custom_btn_mirror)) {
+            val oldCfg = prefs.customLayout
+            val oldPages = prefs.allStoredButtonPages()
+            val (mCfg, mPages) = mirrorCustomLayoutHorizontally(oldCfg, oldPages)
+            prefs.customLayout = mCfg
+            prefs.setButtonPages(mPages)
+            reload()
+            refreshEditorUi?.invoke()
+            onLayoutChanged(true)
+        }
+        tplMeta.forEach { (tpl, labelRes) ->
+            val tv = makeActionChip(getString(labelRes)) { applyTemplate(tpl) }
+            tplViews.add(tpl to tv)
+        }
+
+        val tplGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tplRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val tplRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tplRow1.addView(tplViews[0].second, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        tplRow1.addView(tplViews[1].second, LinearLayout.LayoutParams(0, dp(36), 1f))
+        tplRow2.addView(tplViews[2].second, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+        tplRow2.addView(mirrorBtn, LinearLayout.LayoutParams(0, dp(36), 1f))
+        tplGrid.addView(tplRow1)
+        tplGrid.addView(tplRow2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+        col.addView(tplGrid)
+
+        // 2. 四角归属
+        col.addView(TextView(this).apply {
+            text = getString(R.string.custom_corners_label)
+            textSize = 13f
+            typeface = sansMedium
+            setTextColor(secondaryTextColor)
+            setPadding(0, dp(12), 0, dp(6))
+        })
+
+        val cornerTrack = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedSurface(trackColor, 11)
+        }
+        val corners = listOf(
+            CornerOwnership.HORIZONTAL_FULL to R.string.custom_corner_hfull,
+            CornerOwnership.VERTICAL_FULL to R.string.custom_corner_vfull,
+            CornerOwnership.OPEN_CORNERS to R.string.custom_corner_open,
+        )
+        val cornerViews = ArrayList<Pair<CornerOwnership, TextView>>(3)
+
+        // 3. 四边键数微调（2x2 步进器）
+        val edgeCountLabels = HashMap<CustomEdge, TextView>(4)
+        val edgeMinusBtns = HashMap<CustomEdge, TextView>(4)
+        val edgePlusBtns = HashMap<CustomEdge, TextView>(4)
+
+        fun renderEditorState() {
+            withUiContext(bindings) {
+                val cfg = prefs.customLayout
+                val matched = templateMatching(cfg)
+                tplViews.forEach { (tpl, tv) ->
+                    val selected = matched == tpl
+                    tv.setTextColor(if (selected) accentColor else textColor)
+                    tv.background = ripple(
+                        if (selected) {
+                            borderedSurface(accentSoftColor, accentColor, 10)
+                        } else {
+                            borderedSurface(trackColor, borderColor, 10)
+                        },
+                        rippleColor,
+                        10,
+                    )
+                }
+                mirrorBtn.setTextColor(textColor)
+                mirrorBtn.background = ripple(borderedSurface(trackColor, borderColor, 10), rippleColor, 10)
+
+                cornerViews.forEach { (c, tv) ->
+                    val selected = cfg.corners == c
+                    tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
+                    tv.setTextColor(if (selected) textColor else secondaryTextColor)
+                    tv.background = if (selected) {
+                        roundedSurface(elevatedColor, 8).apply { setStroke(maxOf(1, dp(1)), borderColor) }
+                    } else {
+                        ripple(null, rippleColor, 8)
+                    }
+                    tv.elevation = if (selected) dp(1).toFloat() else 0f
+                }
+
+                val total = cfg.totalSlots
+                CustomEdge.ALL.forEach { edge ->
+                    val cnt = cfg.countOf(edge)
+                    edgeCountLabels[edge]?.text = cnt.toString()
+                    val canDec = cnt > 0 && total > 1
+                    val canInc = cnt < CUSTOM_EDGE_MAX_COUNT
+                    edgeMinusBtns[edge]?.apply {
+                        alpha = if (canDec) 1f else 0.35f
+                        setTextColor(if (canDec) textColor else tertiaryTextColor)
+                    }
+                    edgePlusBtns[edge]?.apply {
+                        alpha = if (canInc) 1f else 0.35f
+                        setTextColor(if (canInc) textColor else tertiaryTextColor)
+                    }
+                }
+            }
+        }
+        refreshEditorUi = ::renderEditorState
+        bindRefresh(::renderEditorState)
+
+        corners.forEach { (c, labelRes) ->
+            val tv = TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = true
+                setOnClickListener {
+                    haptic(this)
+                    val cur = prefs.customLayout
+                    if (cur.corners != c) {
+                        prefs.customLayout = cur.withCorners(c)
+                        TouchpadService.instance?.updatePanelGeometry()
+                        renderEditorState()
+                        onLayoutChanged(true)
+                    }
+                }
+            }
+            cornerViews.add(c to tv)
+            cornerTrack.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        col.addView(cornerTrack)
+
+        col.addView(TextView(this).apply {
+            text = getString(R.string.custom_edges_label)
+            textSize = 13f
+            typeface = sansMedium
+            setTextColor(secondaryTextColor)
+            setPadding(0, dp(12), 0, dp(6))
+        })
+
+        fun applyEdgeCount(edge: CustomEdge, target: Int) {
+            val oldCfg = prefs.customLayout
+            val cur = oldCfg.countOf(edge)
+            if (target == cur) return
+            if (target < cur && oldCfg.totalSlots <= 1) {
+                toast(getString(R.string.custom_edge_need_one_toast))
+                return
+            }
+            val newCfg = oldCfg.withCount(edge, target)
+            val remappedAll = remapPagesForConfigChange(oldCfg, newCfg, prefs.allStoredButtonPages())
+            val pageCount = prefs.buttonPageCount
+            val enabled = remappedAll.take(pageCount)
+            val repaired = repairButtonPages(enabled, prefs.panelPositionLocked)
+            if (!prefs.panelPositionLocked && repaired != enabled) {
+                toast(getString(R.string.button_page_repaired_toast))
+            }
+            prefs.customLayout = newCfg
+            prefs.setButtonPages(repaired + remappedAll.drop(pageCount))
+            reload()
+            renderEditorState()
+            onLayoutChanged(true)
+        }
+
+        fun buildStepper(edge: CustomEdge, labelRes: Int): View {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+                background = borderedSurface(trackColor, borderColor, 10)
+            }
+            box.addView(TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 13f
+                typeface = sansMedium
+                setTextColor(textColor)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            fun stepBtn(symbol: String, desc: String, onTap: () -> Unit): TextView = TextView(this).apply {
+                text = symbol
+                textSize = 16f
+                typeface = sansMedium
+                gravity = Gravity.CENTER
+                contentDescription = desc
+                isClickable = true
+                background = ripple(roundedSurface(elevatedColor, 8), rippleColor, 8)
+                setOnClickListener {
+                    haptic(it)
+                    onTap()
+                }
+            }
+            val minus = stepBtn("−", "${getString(labelRes)} -") {
+                applyEdgeCount(edge, prefs.customLayout.countOf(edge) - 1)
+            }
+            val valTv = TextView(this).apply {
+                textSize = 14f
+                typeface = sansMedium
+                gravity = Gravity.CENTER
+                setTextColor(textColor)
+            }
+            val plus = stepBtn("+", "${getString(labelRes)} +") {
+                applyEdgeCount(edge, prefs.customLayout.countOf(edge) + 1)
+            }
+            edgeMinusBtns[edge] = minus
+            edgeCountLabels[edge] = valTv
+            edgePlusBtns[edge] = plus
+            box.addView(minus, LinearLayout.LayoutParams(dp(28), dp(28)))
+            box.addView(valTv, LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.WRAP_CONTENT))
+            box.addView(plus, LinearLayout.LayoutParams(dp(28), dp(28)))
+            return box
+        }
+
+        val stepRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        stepRow1.addView(buildStepper(CustomEdge.TOP, R.string.custom_edge_top), LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        stepRow1.addView(buildStepper(CustomEdge.BOTTOM, R.string.custom_edge_bottom), LinearLayout.LayoutParams(0, dp(40), 1f))
+        val stepRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        stepRow2.addView(buildStepper(CustomEdge.LEFT, R.string.custom_edge_left), LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        stepRow2.addView(buildStepper(CustomEdge.RIGHT, R.string.custom_edge_right), LinearLayout.LayoutParams(0, dp(40), 1f))
+        col.addView(stepRow1)
+        col.addView(stepRow2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6)
+        })
+
+        renderEditorState()
+        return col
+    }
+
+    private fun buttonPagesControlRow(
+        bindings: UiBindings,
+        getEditingPage: () -> Int,
+        setEditingPage: (Int) -> Unit,
+        bindRefresh: (() -> Unit) -> Unit,
+        onPageCountChanged: (Int) -> Unit,
+        onEditingPageChanged: (Int) -> Unit,
+    ): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+        }
+        col.addView(titleText(getString(R.string.set_button_page_count)).apply {
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        val countTrack = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedSurface(trackColor, 12)
+        }
+        val countViews = ArrayList<Pair<Int, TextView>>(BUTTON_PAGE_MAX)
+        val tabsTrack = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedSurface(trackColor, 11)
+        }
+
+        fun styleTabs() {
+            withUiContext(bindings) {
+                val pageCount = prefs.buttonPageCount
+                val activeEdit = getEditingPage().coerceIn(0, pageCount - 1)
+                tabsTrack.visibility = if (pageCount > 1) View.VISIBLE else View.GONE
+                tabsTrack.removeAllViews()
+                if (pageCount <= 1) return@withUiContext
+                for (p in 0 until pageCount) {
+                    val selected = p == activeEdit
+                    val tv = TextView(this@MainActivity).apply {
+                        text = getString(R.string.button_page_tab_fmt, p + 1)
+                        textSize = 13f
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        typeface = if (selected) sansMedium else Typeface.DEFAULT
+                        setTextColor(if (selected) accentColor else secondaryTextColor)
+                        background = if (selected) {
+                            roundedSurface(elevatedColor, 8).apply { setStroke(maxOf(1, dp(1)), accentColor) }
+                        } else {
+                            ripple(null, rippleColor, 8)
+                        }
+                        elevation = if (selected) dp(1).toFloat() else 0f
+                        isClickable = true
+                        setOnClickListener {
+                            haptic(this)
+                            if (getEditingPage() != p) {
+                                setEditingPage(p)
+                                styleTabs()
+                                onEditingPageChanged(p)
+                            }
+                        }
+                    }
+                    tabsTrack.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                        setMargins(dp(2), 0, dp(2), 0)
+                    })
+                }
+            }
+        }
+
+        fun renderPageSelector() {
+            withUiContext(bindings) {
+                val pageCount = prefs.buttonPageCount
+                countViews.forEach { (n, tv) ->
+                    val selected = pageCount == n
+                    tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
+                    tv.setTextColor(if (selected) textColor else secondaryTextColor)
+                    tv.background = if (selected) {
+                        roundedSurface(elevatedColor, 9).apply { setStroke(maxOf(1, dp(1)), borderColor) }
+                    } else {
+                        ripple(null, rippleColor, 9)
+                    }
+                    tv.elevation = if (selected) dp(1).toFloat() else 0f
+                }
+                styleTabs()
+            }
+        }
+        bindRefresh(::renderPageSelector)
+
+        for (n in BUTTON_PAGE_MIN..BUTTON_PAGE_MAX) {
+            val labelRes = if (n == 1) R.string.button_page_count_fmt else R.string.button_page_count_plural_fmt
+            val tv = TextView(this).apply {
+                text = getString(labelRes, n)
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                isClickable = true
+                setOnClickListener {
+                    haptic(this)
+                    if (prefs.buttonPageCount != n) {
+                        prefs.applyButtonPageCount(n)
+                        renderPageSelector()
+                        reload()
+                        onPageCountChanged(n)
+                    }
+                }
+            }
+            countViews.add(n to tv)
+            countTrack.addView(tv, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            })
+        }
+        renderPageSelector()
+
+        col.addView(countTrack)
+        col.addView(tabsTrack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
         return col
     }
 
@@ -3807,11 +4358,23 @@ class MainActivity : Activity() {
 
     /**
      * 按钮槽位编辑：画一张和真实面板同布局的自适应缩略图，
-     * 中间是触控板；根据所选模式（4/8/12/16/18 键）呈现对应布局与形状。
+     * 中间是触控板；预设模式单击直接换动作，自定义模式支持选中微调 / 再点换动作 / 拖动同边手柄调宽。
      */
-    private fun buttonSlotMap(bindings: UiBindings): View {
-        val count = prefs.buttonCount
-        val slots = prefs.buttons.take(count).toMutableList()
+    private fun buttonSlotMap(
+        bindings: UiBindings,
+        page: Int,
+        selectedCustomSlot: Int?,
+        onSelectCustomSlot: (Int?) -> Unit,
+        onGeometryMutated: () -> Unit,
+        onSlotActionChanged: () -> Unit,
+    ): View {
+        val isCustom = prefs.customLayoutEnabled
+        var liveCfg = prefs.customLayout.normalized()
+        val pageCount = prefs.buttonPageCount
+        val activeEditPage = page.coerceIn(0, pageCount - 1)
+        val count = if (isCustom) liveCfg.totalSlots else prefs.buttonCount
+        val pageButtons = prefs.buttonPages().getOrElse(activeEditPage) { emptyList() }
+        val slots = pageButtons.take(count).toMutableList()
         while (slots.size < count) slots.add(PadAction.NONE)
         val pressFeedbackEnabled = { prefs.pressFeedback }
 
@@ -3819,6 +4382,7 @@ class MainActivity : Activity() {
         val available = resources.displayMetrics.widthPixels - dp(16) * 4
         val cell = ((available - 5 * gap) / 6).coerceAtMost(dp(50))
         val span = 4 * cell + 3 * gap
+        val totalW = 6 * cell + 5 * gap
         val map = FrameLayout(this)
 
         fun place(v: View, x: Int, y: Int, w: Int, h: Int) {
@@ -3828,69 +4392,132 @@ class MainActivity : Activity() {
             })
         }
 
-        val padX = cell + gap
-        val padY = cell + gap
-        val minPadH = controlMinPadHeight(cell, gap, count)
-        val padH = minPadH
-        val totalH = 2 * cell + 2 * gap + padH
+        fun applyRect(v: View, r: ControlRect) {
+            val lp = (v.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(r.w, r.h)
+            lp.width = r.w
+            lp.height = r.h
+            lp.leftMargin = r.x
+            lp.topMargin = r.y
+            v.layoutParams = lp
+        }
+
+        val totalH: Int
+        val padRect: ControlRect
+        val initialRects: List<ControlRect>
+        if (isCustom) {
+            val tracks = (if (liveCfg.countOf(CustomEdge.TOP) > 0) cell + gap else 0) +
+                (if (liveCfg.countOf(CustomEdge.BOTTOM) > 0) cell + gap else 0)
+            val basePad = 2 * cell + gap
+            val sideMinH = customMinPadHeight(cell, gap, liveCfg)
+            totalH = if (liveCfg.corners == CornerOwnership.VERTICAL_FULL) {
+                maxOf(tracks + basePad, sideMinH)
+            } else {
+                tracks + sideMinH
+            }
+            val customLayout = layoutCustomRects(liveCfg, cell, gap, 0, totalW, 0, totalH)
+            padRect = customLayout.pad
+            initialRects = customLayout.slots
+        } else {
+            val padX = cell + gap
+            val padY = cell + gap
+            val padH = controlMinPadHeight(cell, gap, count)
+            totalH = 2 * cell + 2 * gap + padH
+            padRect = ControlRect(padX, padY, span, padH)
+            initialRects = if (count == 18) {
+                val step = cell + gap
+                BUTTON_SLOT_CELLS.map { (c, r) ->
+                    ControlRect(c * step, r * step, cell, cell)
+                }
+            } else {
+                val edgeCount = count / 4
+                val bottomY = padY + padH + gap
+                val rightX = padX + span + gap
+                val rects = mutableListOf<ControlRect>()
+                for (i in 0 until edgeCount) {
+                    val (off, size) = edgeItemOffsetAndSize(i, span, edgeCount, gap)
+                    rects.add(ControlRect(padX + off, 0, size, cell))
+                }
+                for (i in 0 until edgeCount) {
+                    val (off, size) = edgeItemOffsetAndSize(i, span, edgeCount, gap)
+                    rects.add(ControlRect(padX + off, bottomY, size, cell))
+                }
+                for (i in 0 until edgeCount) {
+                    val (off, size) = edgeItemOffsetAndSize(i, padH, edgeCount, gap)
+                    rects.add(ControlRect(0, padY + off, cell, size))
+                }
+                for (i in 0 until edgeCount) {
+                    val (off, size) = edgeItemOffsetAndSize(i, padH, edgeCount, gap)
+                    rects.add(ControlRect(rightX, padY + off, cell, size))
+                }
+                rects
+            }
+        }
+        val slotRectsMut = initialRects.toMutableList()
 
         // 中间触控板底衬与提示
         place(View(this).apply {
             background = borderedSurface(trackColor, borderColor, 16)
-        }, padX, padY, span, padH)
+        }, padRect.x, padRect.y, padRect.w, padRect.h)
 
         place(TextView(this).apply {
             text = getString(R.string.btn_edit_buttons)
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(secondaryTextColor)
-            setPadding(dp(10), 0, dp(10), 0)
-        }, padX, padY, span, padH)
+            setPadding(dp(8), 0, dp(8), dp(if (pageCount > 1) 10 else 0))
+        }, padRect.x, padRect.y, padRect.w, padRect.h)
 
-        val slotRects = if (count == 18) {
-            val step = cell + gap
-            BUTTON_SLOT_CELLS.map { (c, r) ->
-                ControlRect(c * step, r * step, cell, cell)
+        if (pageCount > 1 && padRect.w >= dp(36) && padRect.h >= dp(28)) {
+            val dotBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
             }
-        } else {
-            val edgeCount = count / 4
-            val bottomY = padY + padH + gap
-            val rightX = padX + span + gap
-            val rects = mutableListOf<ControlRect>()
-            // Top
-            for (i in 0 until edgeCount) {
-                val (off, size) = edgeItemOffsetAndSize(i, span, edgeCount, gap)
-                rects.add(ControlRect(padX + off, 0, size, cell))
+            val dotH = dp(4)
+            for (p in 0 until pageCount) {
+                val active = p == activeEditPage
+                val dotW = if (active) dp(12) else dotH
+                val dot = View(this).apply {
+                    background = roundedSurface(if (active) accentColor else tertiaryTextColor, 999)
+                    alpha = if (active) 0.9f else 0.45f
+                }
+                dotBar.addView(dot, LinearLayout.LayoutParams(dotW, dotH).apply {
+                    if (p > 0) marginStart = dp(4)
+                })
             }
-            // Bottom
-            for (i in 0 until edgeCount) {
-                val (off, size) = edgeItemOffsetAndSize(i, span, edgeCount, gap)
-                rects.add(ControlRect(padX + off, bottomY, size, cell))
-            }
-            // Left
-            for (i in 0 until edgeCount) {
-                val (off, size) = edgeItemOffsetAndSize(i, padH, edgeCount, gap)
-                rects.add(ControlRect(0, padY + off, cell, size))
-            }
-            // Right
-            for (i in 0 until edgeCount) {
-                val (off, size) = edgeItemOffsetAndSize(i, padH, edgeCount, gap)
-                rects.add(ControlRect(rightX, padY + off, cell, size))
-            }
-            rects
+            place(dotBar, padRect.x, padRect.y + padRect.h - dp(12), padRect.w, dp(8))
         }
 
-        fun styleSlotView(iv: ImageView, face: GradientDrawable, index: Int, action: PadAction) {
+        var activeSelection: Int? = selectedCustomSlot?.takeIf { isCustom && it in slots.indices }
+        val slotViews = ArrayList<ImageView>(slotRectsMut.size)
+        val slotFaces = ArrayList<GradientDrawable>(slotRectsMut.size)
+        val slotMasks = ArrayList<GradientDrawable>(slotRectsMut.size)
+
+        fun describeSlot(index: Int): String = if (isCustom) {
+            slotPositionDescription(index, liveCfg, this)
+        } else {
+            slotPositionDescription(index, count, this)
+        }
+
+        fun styleSlotView(index: Int) {
+            val iv = slotViews.getOrNull(index) ?: return
+            val face = slotFaces.getOrNull(index) ?: return
+            val action = slots.getOrElse(index) { PadAction.NONE }
             withUiContext(bindings) {
+                val selected = isCustom && activeSelection == index
                 val empty = action == PadAction.NONE
                 val grip = PadAction.isGrip(action)
                 iv.setImageResource(action.iconRes)
                 iv.imageTintList = when {
+                    selected && empty -> bindings.colors.accent
                     empty -> bindings.colors.tertiaryText
                     grip -> bindings.colors.accent
                     else -> bindings.colors.text
                 }
                 when {
+                    selected -> {
+                        face.setColor(if (empty || grip) accentSoftColor else elevatedColor)
+                        face.setStroke(maxOf(2, dp(2)), accentColor)
+                    }
                     empty -> {
                         face.setColor(Color.TRANSPARENT)
                         face.setStroke(maxOf(1, dp(1) / 2), tertiaryTextColor, dp(3).toFloat(), dp(3).toFloat())
@@ -3904,13 +4531,66 @@ class MainActivity : Activity() {
                         face.setStroke(maxOf(1, dp(1) / 2), borderColor)
                     }
                 }
-                iv.elevation = if (!empty && !grip) dp(1).toFloat() else 0f
-                iv.contentDescription = "${slotPositionDescription(index, count, this@MainActivity)}: ${getString(action.labelRes)}"
+                iv.elevation = if (selected || (!empty && !grip)) dp(1).toFloat() else 0f
+                iv.contentDescription = "${describeSlot(index)}: ${getString(action.labelRes)}"
                 iv.invalidate()
             }
         }
 
-        slotRects.forEachIndexed { index, rect ->
+        fun refreshSlotGeometry(index: Int, rect: ControlRect) {
+            val iv = slotViews.getOrNull(index) ?: return
+            val face = slotFaces.getOrNull(index) ?: return
+            val mask = slotMasks.getOrNull(index) ?: return
+            val radius = minOf(rect.w, rect.h) / 2f
+            val standardIconPx = (cell * 0.54f).roundToInt()
+            val maxIconPx = (minOf(rect.w, rect.h) - dp(4)).coerceAtLeast(dp(8))
+            val iconPx = minOf(standardIconPx, maxIconPx).coerceAtLeast(dp(8))
+            val padHoriz = ((rect.w - iconPx) / 2).coerceAtLeast(0)
+            val padVert = ((rect.h - iconPx) / 2).coerceAtLeast(0)
+            face.cornerRadius = radius
+            mask.cornerRadius = radius
+            iv.setPadding(padHoriz, padVert, padHoriz, padVert)
+            applyRect(iv, rect)
+            face.invalidateSelf()
+        }
+
+        // 无障碍精调栏引用（仅自定义模式创建并填充）
+        var selectionBar: LinearLayout? = null
+        var selectedTitleTv: TextView? = null
+        var narrowBtn: TextView? = null
+        var widenBtn: TextView? = null
+        var equalizeBtn: TextView? = null
+        var changeActionBtn: TextView? = null
+
+        fun edgeTotalSpan(edge: CustomEdge, cfg: CustomLayoutConfig): Int = if (edge.isHorizontal) {
+            if (cfg.corners == CornerOwnership.HORIZONTAL_FULL) totalW else padRect.w
+        } else {
+            if (cfg.corners == CornerOwnership.VERTICAL_FULL) totalH else padRect.h
+        }
+
+        fun updateSelectionBar() {
+            val bar = selectionBar ?: return
+            val slot = activeSelection
+            if (!isCustom || slot == null || slot !in slots.indices) {
+                bar.visibility = View.GONE
+                return
+            }
+            withUiContext(bindings) {
+                bar.visibility = View.VISIBLE
+                val action = slots[slot]
+                val actionTitle = getString(action.labelRes)
+                selectedTitleTv?.text = getString(R.string.custom_selected_slot_fmt, describeSlot(slot), actionTitle)
+                val edgeInfo = liveCfg.locate(slot)
+                val multiOnEdge = edgeInfo != null && liveCfg.countOf(edgeInfo.first) >= 2
+                listOfNotNull(narrowBtn, widenBtn, equalizeBtn).forEach { btn ->
+                    btn.isEnabled = multiOnEdge
+                    btn.isClickable = multiOnEdge
+                    btn.alpha = if (multiOnEdge) 1f else 0.38f
+                }
+            }
+        }
+
+        slotRectsMut.forEachIndexed { index, rect ->
             val radius = minOf(rect.w, rect.h) / 2f
             val standardIconPx = (cell * 0.54f).roundToInt()
             val maxIconPx = (minOf(rect.w, rect.h) - dp(4)).coerceAtLeast(dp(8))
@@ -3933,25 +4613,261 @@ class MainActivity : Activity() {
                 isClickable = true
                 PressFeedback.attach(this, maxTiltX = 5.5f, maxTiltY = 6f, pressScale = 0.93f, sinkDp = 1.5f, isEnabled = pressFeedbackEnabled)
                 setOnClickListener {
-                    pickAction(bindings, index, slots[index]) { picked ->
-                        slots[index] = picked
-                        styleSlotView(this, face, index, picked)
+                    haptic(this)
+                    if (isCustom && activeSelection != index) {
+                        val prev = activeSelection
+                        activeSelection = index
+                        onSelectCustomSlot(index)
+                        if (prev != null) styleSlotView(prev)
+                        styleSlotView(index)
+                        updateSelectionBar()
+                    } else {
+                        pickAction(bindings, activeEditPage, index, slots[index]) { picked ->
+                            slots[index] = picked
+                            styleSlotView(index)
+                            updateSelectionBar()
+                            onSlotActionChanged()
+                        }
                     }
                 }
             }
-            styleSlotView(iv, face, index, slots.getOrElse(index) { PadAction.NONE })
+            slotViews.add(iv)
+            slotFaces.add(face)
+            slotMasks.add(mask)
+            styleSlotView(index)
             place(iv, rect.x, rect.y, rect.w, rect.h)
         }
 
-        val totalW = 6 * cell + 5 * gap
-        return FrameLayout(this).apply {
-            setPadding(0, dp(16), 0, dp(12))
-            addView(map, FrameLayout.LayoutParams(totalW, totalH, Gravity.CENTER_HORIZONTAL))
+        // 同边胶囊间拖拽调宽手柄（仅自定义模式）
+        val edgeDividers = HashMap<CustomEdge, MutableList<Triple<FrameLayout, View, Int>>>()
+        fun repositionEdgeDividers(edge: CustomEdge) {
+            val list = edgeDividers[edge] ?: return
+            val start = liveCfg.edgeStart(edge)
+            for ((handleBox, _, divIdx) in list) {
+                val a = slotRectsMut.getOrNull(start + divIdx) ?: continue
+                val b = slotRectsMut.getOrNull(start + divIdx + 1) ?: continue
+                if (edge.isHorizontal) {
+                    val cx = (a.x + a.w + b.x) / 2
+                    val hw = minOf(dp(20), gap + dp(14))
+                    val hh = maxOf(dp(24), a.h - dp(4))
+                    applyRect(handleBox, ControlRect(cx - hw / 2, a.y + (a.h - hh) / 2, hw, hh))
+                } else {
+                    val cy = (a.y + a.h + b.y) / 2
+                    val hw = maxOf(dp(24), a.w - dp(4))
+                    val hh = minOf(dp(20), gap + dp(14))
+                    applyRect(handleBox, ControlRect(a.x + (a.w - hw) / 2, cy - hh / 2, hw, hh))
+                }
+            }
         }
+
+        fun applyUpdatedEdgeGeometry(edge: CustomEdge, updatedCfg: CustomLayoutConfig) {
+            liveCfg = updatedCfg
+            val newLayout = layoutCustomRects(liveCfg, cell, gap, 0, totalW, 0, totalH)
+            val start = liveCfg.edgeStart(edge)
+            val cnt = liveCfg.countOf(edge)
+            for (i in 0 until cnt) {
+                val slot = start + i
+                val rect = newLayout.slots.getOrNull(slot) ?: continue
+                slotRectsMut[slot] = rect
+                refreshSlotGeometry(slot, rect)
+            }
+            repositionEdgeDividers(edge)
+            prefs.customLayout = liveCfg
+            TouchpadService.instance?.updatePanelGeometry()
+        }
+
+        if (isCustom) {
+            CustomEdge.ALL.forEach { edge ->
+                val cnt = liveCfg.countOf(edge)
+                if (cnt < 2) return@forEach
+                val list = ArrayList<Triple<FrameLayout, View, Int>>(cnt - 1)
+                for (divIdx in 0 until cnt - 1) {
+                    val grip = View(this).apply {
+                        background = roundedSurface(tertiaryTextColor, 999)
+                        alpha = 0.7f
+                    }
+                    val gripLp = if (edge.isHorizontal) {
+                        FrameLayout.LayoutParams(dp(3), dp(14), Gravity.CENTER)
+                    } else {
+                        FrameLayout.LayoutParams(dp(14), dp(3), Gravity.CENTER)
+                    }
+                    val box = FrameLayout(this).apply {
+                        contentDescription = getString(R.string.custom_divider_drag_desc)
+                        addView(grip, gripLp)
+                    }
+                    var startRaw = 0f
+                    var startWeights: List<Float> = emptyList()
+                    var startCfg = liveCfg
+                    var spanPx = 0
+                    box.setOnTouchListener { v, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                startRaw = if (edge.isHorizontal) ev.rawX else ev.rawY
+                                startCfg = liveCfg
+                                startWeights = startCfg.weightsOf(edge)
+                                spanPx = edgeTotalSpan(edge, startCfg)
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                                withUiContext(bindings) {
+                                    grip.background = roundedSurface(accentColor, 999)
+                                    grip.alpha = 1f
+                                }
+                                haptic(v)
+                                true
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                val delta = (if (edge.isHorizontal) ev.rawX else ev.rawY) - startRaw
+                                val nextWeights = dragEdgeDivider(startWeights, divIdx, delta, spanPx, gap, cell)
+                                val nextCfg = startCfg.withWeights(edge, nextWeights)
+                                if (nextCfg != liveCfg) {
+                                    applyUpdatedEdgeGeometry(edge, nextCfg)
+                                }
+                                true
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                                withUiContext(bindings) {
+                                    grip.background = roundedSurface(tertiaryTextColor, 999)
+                                    grip.alpha = 0.7f
+                                }
+                                onGeometryMutated()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    map.addView(box)
+                    list.add(Triple(box, grip, divIdx))
+                }
+                edgeDividers[edge] = list
+                repositionEdgeDividers(edge)
+            }
+        }
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(16), 0, dp(8))
+        }
+        wrapper.addView(map, LinearLayout.LayoutParams(totalW, totalH).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+
+        if (isCustom) {
+            val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = borderedSurface(trackColor, borderColor, 14)
+            }
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleTv = TextView(this).apply {
+                textSize = 13.5f
+                typeface = sansMedium
+                setTextColor(textColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val actionBtn = TextView(this).apply {
+                text = getString(R.string.custom_btn_change_action)
+                textSize = 12.5f
+                typeface = sansMedium
+                setTextColor(onAccentColor)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = ripple(roundedSurface(accentColor, 999), 0x33FAF9F5, 999)
+                isClickable = true
+                setOnClickListener {
+                    haptic(it)
+                    val slot = activeSelection ?: return@setOnClickListener
+                    pickAction(bindings, activeEditPage, slot, slots[slot]) { picked ->
+                        slots[slot] = picked
+                        styleSlotView(slot)
+                        updateSelectionBar()
+                        onSlotActionChanged()
+                    }
+                }
+            }
+            topRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            })
+            topRow.addView(actionBtn)
+            bar.addView(topRow)
+
+            fun fineBtn(label: String, onTap: (Int) -> Unit): TextView = TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = sansMedium
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(textColor)
+                background = ripple(borderedSurface(elevatedColor, borderColor, 10), rippleColor, 10)
+                isClickable = true
+                setOnClickListener {
+                    haptic(it)
+                    val slot = activeSelection ?: return@setOnClickListener
+                    onTap(slot)
+                }
+            }
+
+            fun nudgeSelected(slot: Int, stepDelta: Float) {
+                val (edge, innerIdx) = liveCfg.locate(slot) ?: return
+                val updated = nudgeEdgeItemWeight(
+                    weights = liveCfg.weightsOf(edge),
+                    itemIndex = innerIdx,
+                    stepDelta = stepDelta,
+                    totalSpan = edgeTotalSpan(edge, liveCfg),
+                    gap = gap,
+                    minItemSize = cell,
+                )
+                val nextCfg = liveCfg.withWeights(edge, updated)
+                if (nextCfg != liveCfg) {
+                    applyUpdatedEdgeGeometry(edge, nextCfg)
+                    onGeometryMutated()
+                }
+            }
+
+            val narrow = fineBtn(getString(R.string.custom_btn_narrow)) { nudgeSelected(it, -CUSTOM_WEIGHT_NUDGE_STEP) }
+            val widen = fineBtn(getString(R.string.custom_btn_widen)) { nudgeSelected(it, CUSTOM_WEIGHT_NUDGE_STEP) }
+            val equalize = fineBtn(getString(R.string.custom_btn_equalize)) { slot ->
+                val (edge, _) = liveCfg.locate(slot) ?: return@fineBtn
+                val nextCfg = liveCfg.withWeights(edge, equalizeEdgeWeights(liveCfg.countOf(edge)))
+                if (nextCfg != liveCfg) {
+                    applyUpdatedEdgeGeometry(edge, nextCfg)
+                    onGeometryMutated()
+                }
+            }
+
+            val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            btnRow.addView(narrow, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+            btnRow.addView(widen, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+            btnRow.addView(equalize, LinearLayout.LayoutParams(0, dp(36), 1f))
+            bar.addView(btnRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            })
+
+            selectionBar = bar
+            selectedTitleTv = titleTv
+            narrowBtn = narrow
+            widenBtn = widen
+            equalizeBtn = equalize
+            changeActionBtn = actionBtn
+            updateSelectionBar()
+
+            wrapper.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(16), dp(12), dp(16), 0)
+            })
+            wrapper.addView(hintText(getString(R.string.custom_slot_map_hint)).apply {
+                setPadding(dp(16), dp(8), dp(16), 0)
+            })
+        }
+
+        return wrapper
     }
 
     private fun pickAction(
         bindings: UiBindings,
+        page: Int,
         index: Int,
         current: PadAction,
         onUpdated: (PadAction) -> Unit,
@@ -3965,12 +4881,14 @@ class MainActivity : Activity() {
                 actions = PadAction.TOUCHPAD_ACTIONS,
                 accentColor = theme.accentColor,
             ) { picked ->
-                val list = replaceSlot(prefs.buttons, index, picked, prefs.buttonCount)
-                if (list == null) {
-                    toast(getString(R.string.need_move_key))
+                val pageCount = prefs.buttonPageCount
+                val targetPage = page.coerceIn(0, pageCount - 1)
+                val updated = replacePageSlot(prefs.buttonPages(), targetPage, index, picked, prefs.panelPositionLocked)
+                if (updated == null) {
+                    toast(getString(if (pageCount > 1) R.string.need_move_key_pages else R.string.need_move_key))
                     return@build
                 }
-                prefs.buttons = list
+                prefs.setButtonPage(targetPage, updated[targetPage])
                 reload()
                 onUpdated(picked)
             }

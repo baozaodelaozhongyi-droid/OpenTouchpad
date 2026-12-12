@@ -63,6 +63,9 @@ enum class PadAction(
     RECENTS("recents", R.string.act_recents, "▢", R.drawable.ic_lu_layers_2),
     LAST_APP("lastapp", R.string.act_last_app, "⇄", R.drawable.ic_lu_arrow_left_right),
 
+    /** 触控板键位翻页：循环切到下一页按键（页数在设置里配置，仅触控板按钮可用）。 */
+    NEXT_PAGE("nextpage", R.string.act_next_page, "⇄", R.drawable.ic_lu_repeat_2),
+
     /** 按住拖动这个键移动整个触控板（不是点一下触发）。至少要保留一个。 */
     MOVE_PANEL("movepanel", R.string.act_move_panel, "✥", R.drawable.ic_lu_move),
     /** 按住拖动这个键缩放触控板。 */
@@ -130,7 +133,7 @@ enum class PadAction(
         /** 悬浮球长按手势专属候选动作（置顶「拖动悬浮球」，并提供全套悬浮球可用动作） */
         val BALL_LONG_PRESS_ACTIONS: List<PadAction> = listOf(MOVE_BALL) + BALL_ACTIONS
 
-        /** 触控板按钮槽位专用动作（排除仅限悬浮球长按拖动的 MOVE_BALL） */
+        /** 触控板按钮槽位专用动作（排除仅限悬浮球长按拖动的 MOVE_BALL；含仅触控板可用的翻页键 NEXT_PAGE） */
         val TOUCHPAD_ACTIONS: List<PadAction> = entries.filter { it != MOVE_BALL }
 
         /** 拖动型按键：按下后跟手拖动，而不是点击触发。 */

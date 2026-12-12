@@ -85,7 +85,11 @@ internal fun defaultButtonsFor(count: Int): List<PadAction> = when (count) {
     else -> DEFAULT_BUTTONS_16
 }
 
-internal fun decodeButtonSlots(raw: String?, count: Int = 16): List<PadAction> {
+internal fun decodeButtonSlots(raw: String?, count: Int = 16): List<PadAction> =
+    ensureMoveKey(decodeButtonSlotsUnguarded(raw, count), count)
+
+/** 与 [decodeButtonSlots] 相同的解码，但不强制保留移动键（多页 / 锁定位置时由页面守卫统一修复）。 */
+internal fun decodeButtonSlotsUnguarded(raw: String?, count: Int = 16): List<PadAction> {
     val defaults = defaultButtonsFor(count)
     if (raw == null) return defaults
 
@@ -93,7 +97,7 @@ internal fun decodeButtonSlots(raw: String?, count: Int = 16): List<PadAction> {
     if (decoded.none { it != null }) return defaults
 
     val kept = decoded.take(count).map { it ?: PadAction.NONE }
-    val filled = if (count == 18) {
+    return if (count == 18) {
         if (kept.size >= 12) {
             kept + DEFAULT_BUTTONS_18.drop(kept.size)
         } else {
@@ -104,7 +108,18 @@ internal fun decodeButtonSlots(raw: String?, count: Int = 16): List<PadAction> {
     } else {
         kept + defaults.drop(kept.size)
     }
-    return ensureMoveKey(filled, count)
+}
+
+/** 副页 / 自定义布局页的解码：缺失槽位补「无」，全无效时回退 [defaults]。 */
+internal fun decodePageSlots(raw: String?, count: Int, defaults: List<PadAction>): List<PadAction> {
+    if (count <= 0) return emptyList()
+    if (raw == null) return defaults.take(count).let { it + List(count - it.size) { PadAction.NONE } }
+    val decoded = raw.split(',').map { PadAction.fromId(it) }
+    if (decoded.none { it != null }) {
+        return defaults.take(count).let { it + List(count - it.size) { PadAction.NONE } }
+    }
+    val kept = decoded.take(count).map { it ?: PadAction.NONE }
+    return kept + List(count - kept.size) { PadAction.NONE }
 }
 
 /** 面板至少要有一个移动键，否则再也拖不动；万一一个都没有，放回默认按键位置。 */
@@ -137,22 +152,38 @@ internal fun slotPositionDescription(index: Int, count: Int, context: Context): 
         return positions.getOrElse(index) { "${index + 1}" }
     }
     val edgeCount = (count / 4).coerceAtLeast(1)
-    val edge = index / edgeCount
+    val edge = when (index / edgeCount) {
+        0 -> CustomEdge.TOP
+        1 -> CustomEdge.BOTTOM
+        2 -> CustomEdge.LEFT
+        else -> CustomEdge.RIGHT
+    }
     val edgeIndex = (index % edgeCount) + 1
+    return edgeSlotDescription(edge, edgeIndex, edgeCount, context)
+}
+
+/** 获取自定义弹性布局中槽位 [index] 的方向+序号说明。 */
+internal fun slotPositionDescription(index: Int, custom: CustomLayoutConfig, context: Context): String {
+    val (edge, innerIndex) = custom.locate(index) ?: return "${index + 1}"
+    val edgeCount = custom.countOf(edge).coerceAtLeast(1)
+    return edgeSlotDescription(edge, innerIndex + 1, edgeCount, context)
+}
+
+private fun edgeSlotDescription(edge: CustomEdge, oneBasedIndex: Int, edgeCount: Int, context: Context): String {
     val res = if (edgeCount == 1) {
         when (edge) {
-            0 -> R.string.slot_top_single
-            1 -> R.string.slot_bottom_single
-            2 -> R.string.slot_left_single
-            else -> R.string.slot_right_single
+            CustomEdge.TOP -> R.string.slot_top_single
+            CustomEdge.BOTTOM -> R.string.slot_bottom_single
+            CustomEdge.LEFT -> R.string.slot_left_single
+            CustomEdge.RIGHT -> R.string.slot_right_single
         }
     } else {
         when (edge) {
-            0 -> R.string.slot_top_indexed
-            1 -> R.string.slot_bottom_indexed
-            2 -> R.string.slot_left_indexed
-            else -> R.string.slot_right_indexed
+            CustomEdge.TOP -> R.string.slot_top_indexed
+            CustomEdge.BOTTOM -> R.string.slot_bottom_indexed
+            CustomEdge.LEFT -> R.string.slot_left_indexed
+            CustomEdge.RIGHT -> R.string.slot_right_indexed
         }
     }
-    return if (edgeCount == 1) context.getString(res) else context.getString(res, edgeIndex)
+    return if (edgeCount == 1) context.getString(res) else context.getString(res, oneBasedIndex)
 }

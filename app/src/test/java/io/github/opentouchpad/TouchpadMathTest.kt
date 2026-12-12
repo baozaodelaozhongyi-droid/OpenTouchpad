@@ -1083,4 +1083,23 @@ class TouchpadMathTest {
             ),
         )
     }
+
+    @Test
+    fun controlLayoutDispatchersPreservePresetsAndDelegateCustom() {
+        val width = 600
+        val density = 3f
+        val gap = 18
+        for (count in listOf(4, 8, 12, 16, 18)) {
+            val hPreset = controlGridHeight(width, density, gap, count)
+            assertEquals(hPreset, controlGridHeightFor(width, density, gap, count, null))
+            val expected = computeControlLayout(width, hPreset + 24, density, gap, count)
+            assertEquals(expected, computeControlLayoutFor(width, hPreset + 24, density, gap, count, null))
+        }
+
+        val custom = CUSTOM_TEMPLATE_RIGHT_L.config
+        val hCustom = customControlGridHeight(width, density, gap, custom)
+        assertEquals(hCustom, controlGridHeightFor(width, density, gap, 18, custom))
+        val expectedCustom = computeCustomControlLayout(width, hCustom + 24, density, gap, custom)
+        assertEquals(expectedCustom, computeControlLayoutFor(width, hCustom + 24, density, gap, 18, custom))
+    }
 }

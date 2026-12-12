@@ -168,6 +168,35 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             invalidate()
         }
 
+    /** 键位页数；仅 >1 时在底部内侧边缘居中绘制极简页码指示（当前页为短胶囊，其余为微圆点）。 */
+    var pageCount: Int = 1
+        set(value) {
+            val v = value.coerceIn(1, 4)
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+
+    var activePage: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /** 页码指示器主色（通常是主题 accent / 描边色）。 */
+    var pageIndicatorColor: Int = 0xFFFFFFFF.toInt()
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    private val pageIndicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val pageIndicatorRect = RectF()
+
     // 动态 3D 倾斜光影参数
     var tiltNormX: Float = 0f
         private set
@@ -755,6 +784,29 @@ class TouchpadSurfaceView(context: Context) : View(context) {
 
         // 5. 外轮廓描边
         canvas.drawRoundRect(strokeRect, cachedStrokeRadius, cachedStrokeRadius, strokePaint)
+
+        // 6. 极简页码指示器（多页时才画；预分配 Paint / RectF，零每帧分配，不拦截触摸）
+        if (pageCount > 1) drawPageIndicator(canvas, w, h, density)
+    }
+
+    private fun drawPageIndicator(canvas: Canvas, w: Float, h: Float, density: Float) {
+        val dotD = 3.2f * density
+        val pillW = 9f * density
+        val spacing = 4.5f * density
+        val totalW = pillW + (pageCount - 1) * (dotD + spacing)
+        if (h < 30f * density || w < totalW + 16f * density) return
+        val cy = h - 5.5f * density
+        var x = (w - totalW) / 2f
+        val baseAlpha = (opacityPercent.coerceIn(20, 100) * 255 / 100).coerceIn(90, 255)
+        for (i in 0 until pageCount) {
+            val active = i == activePage
+            pageIndicatorPaint.color = pageIndicatorColor
+            pageIndicatorPaint.alpha = if (active) baseAlpha else baseAlpha * 5 / 12
+            val itemW = if (active) pillW else dotD
+            pageIndicatorRect.set(x, cy - dotD / 2f, x + itemW, cy + dotD / 2f)
+            canvas.drawRoundRect(pageIndicatorRect, dotD / 2f, dotD / 2f, pageIndicatorPaint)
+            x += itemW + spacing
+        }
     }
 
     private companion object {

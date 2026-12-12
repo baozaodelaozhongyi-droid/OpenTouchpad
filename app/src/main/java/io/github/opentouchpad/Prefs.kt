@@ -970,10 +970,191 @@ class Prefs(ctx: Context) {
         sp.edit().putString("buttons_$count", encoded).apply()
     }
 
-    /** 当前键位模式下的按键列表。 */
+    /** 当前键位模式下第 1 页的按键列表（多页时请用 [buttonPages]）。 */
     var buttons: List<PadAction>
-        get() = buttonsFor(buttonCount)
-        set(v) = setButtonsFor(buttonCount, v)
+        get() = buttonPages().firstOrNull() ?: buttonsFor(buttonCount)
+        set(v) = setButtonPage(0, v)
+
+    // ── 自定义弹性胶囊布局 / 多页翻页 / 位置锁定 ──
+
+    /** 是否启用自定义弹性胶囊布局（与 4/8/12/16/18 并列的第 6 个选项）。默认关闭，老用户零影响。 */
+    var customLayoutEnabled: Boolean
+        get() = sp.getBoolean("customLayoutEnabled", false)
+        set(v) = sp.edit().putBoolean("customLayoutEnabled", v).apply()
+
+    private var cachedCustomLayoutRaw: String? = null
+    private var cachedCustomLayout: CustomLayoutConfig? = null
+
+    /** 自定义布局配置（键数 / 四角归属 / 同边权重）；未保存或损坏时回落到「均衡弹性 10 键」。 */
+    var customLayout: CustomLayoutConfig
+        get() {
+            val raw = sp.getString("customLayout", null)
+            val cached = cachedCustomLayout
+            if (cached != null && cachedCustomLayoutRaw == raw) return cached
+            val decoded = CustomLayoutConfig.decode(raw) ?: CUSTOM_DEFAULT_CONFIG
+            cachedCustomLayoutRaw = raw
+            cachedCustomLayout = decoded
+            return decoded
+        }
+        set(v) {
+            val normalized = v.normalized()
+            val encoded = normalized.encode()
+            cachedCustomLayoutRaw = encoded
+            cachedCustomLayout = normalized
+            sp.edit().putString("customLayout", encoded).apply()
+        }
+
+    /** 当前生效的自定义布局；预设模式下为 null。 */
+    val activeCustomLayout: CustomLayoutConfig?
+        get() = if (customLayoutEnabled) customLayout else null
+
+    /** 当前布局的槽位总数（自定义布局取四边键数之和，否则取预设键数）。 */
+    val activeSlotCount: Int
+        get() = activeCustomLayout?.totalSlots ?: buttonCount
+
+    /** 键位页数 1..4。默认 1 页，对老用户零侵入。 */
+    var buttonPageCount: Int
+        get() = coerceButtonPageCount(sp.getInt("buttonPageCount", 1))
+        set(v) = sp.edit().putInt("buttonPageCount", coerceButtonPageCount(v)).apply()
+
+    /** 副页点击功能键后是否自动回到第 1 页。默认开启。 */
+    var buttonPageAutoReturn: Boolean
+        get() = sp.getBoolean("buttonPageAutoReturn", true)
+        set(v) = sp.edit().putBoolean("buttonPageAutoReturn", v).apply()
+
+    /** 锁定面板位置：开启后允许不放移动键，并拒绝拖动面板（设置页「重置位置」仍可归位）。 */
+    var panelPositionLocked: Boolean
+        get() = sp.getBoolean("panelPositionLocked", false)
+        set(v) = sp.edit().putBoolean("panelPositionLocked", v).apply()
+
+    /**
+     * 第 [page] 页的存储键。第 1 页沿用旧版 `buttons_<count>`（向后兼容）；
+     * 副页与自定义布局使用独立键，且都以 `buttons` 开头以触发服务端订阅刷新。
+     */
+    private fun pageKey(page: Int, custom: Boolean, count: Int): String = when {
+        custom -> "buttonsCustom_p$page"
+        page == 0 -> "buttons_$count"
+        else -> "buttons_p${page}_$count"
+    }
+
+    private fun rawPage(page: Int, custom: Boolean, count: Int): String? {
+        val key = pageKey(page, custom, count)
+        return when {
+            sp.contains(key) -> sp.getString(key, null)
+            !custom && page == 0 && sp.contains("buttons") -> sp.getString("buttons", null)
+            else -> null
+        }
+    }
+
+    private var pagesSignature: Array<String?>? = null
+    private var cachedPages: List<List<PadAction>>? = null
+
+    /** 当前布局下全部已启用页的按键（含移动键 / 翻页键守卫修复），按 [buttonPageCount] 页返回。 */
+    fun buttonPages(): List<List<PadAction>> {
+        val custom = activeCustomLayout
+        val count = custom?.totalSlots ?: buttonCount
+        val pageCount = buttonPageCount
+        val locked = panelPositionLocked
+        val signature = arrayOfNulls<String>(pageCount + 4)
+        signature[0] = if (custom != null) custom.encode() else "p$count"
+        signature[1] = pageCount.toString()
+        signature[2] = locked.toString()
+        signature[3] = count.toString()
+        for (p in 0 until pageCount) signature[4 + p] = rawPage(p, custom != null, count)
+        val cached = cachedPages
+        if (cached != null && pagesSignature?.contentEquals(signature) == true) return cached
+
+        val raw = List(pageCount) { p ->
+            when {
+                custom != null -> decodePageSlots(
+                    signature[4 + p], count, customDefaultPageButtons(custom, p, pageCount),
+                )
+                p == 0 -> decodeButtonSlotsUnguarded(signature[4], count)
+                else -> decodePageSlots(signature[4 + p], count, secondaryPageDefaults(count))
+            }
+        }
+        val repaired = repairButtonPages(raw, locked)
+        pagesSignature = signature
+        cachedPages = repaired
+        return repaired
+    }
+
+    /** 写入第 [page] 页（0 起）。越界页被忽略。 */
+    fun setButtonPage(page: Int, list: List<PadAction>) {
+        if (page !in 0 until BUTTON_PAGE_MAX) return
+        val custom = activeCustomLayout
+        val count = custom?.totalSlots ?: buttonCount
+        val encoded = list.take(count).joinToString(",") { it.id }
+        sp.edit().putString(pageKey(page, custom != null, count), encoded).apply()
+        pagesSignature = null
+        cachedPages = null
+        if (custom == null && page == 0) {
+            cachedButtonsCount = -1
+            cachedButtonsRaw = null
+            cachedButtonsList = null
+        }
+    }
+
+    /** 一次写入多页（用于模板 / 镜像 / 修复后的整体落盘）。 */
+    fun setButtonPages(pages: List<List<PadAction>>) {
+        val custom = activeCustomLayout
+        val count = custom?.totalSlots ?: buttonCount
+        val editor = sp.edit()
+        pages.take(BUTTON_PAGE_MAX).forEachIndexed { p, list ->
+            editor.putString(pageKey(p, custom != null, count), list.take(count).joinToString(",") { it.id })
+        }
+        editor.apply()
+        pagesSignature = null
+        cachedPages = null
+        cachedButtonsCount = -1
+        cachedButtonsRaw = null
+        cachedButtonsList = null
+    }
+
+    /** 读出全部 [BUTTON_PAGE_MAX] 页（含未启用页）的按键，供模板 / 镜像 / 键数变更整体变换。 */
+    fun allStoredButtonPages(): List<List<PadAction>> {
+        val custom = activeCustomLayout
+        val count = custom?.totalSlots ?: buttonCount
+        val pageCount = buttonPageCount
+        val enabled = buttonPages()
+        return List(BUTTON_PAGE_MAX) { p ->
+            if (p < pageCount) {
+                enabled[p]
+            } else {
+                val raw = rawPage(p, custom != null, count)
+                decodePageSlots(raw, count, if (custom != null) customDefaultPageButtons(custom, p, pageCount) else secondaryPageDefaults(count))
+            }
+        }
+    }
+
+    /**
+     * 修改页数并立即把守卫修复后的结果落盘（例如 1→2 页时在第 1 页补一颗翻页键）。
+     */
+    fun applyButtonPageCount(newCount: Int) {
+        val target = coerceButtonPageCount(newCount)
+        if (target == buttonPageCount) return
+        val custom = activeCustomLayout
+        val count = custom?.totalSlots ?: buttonCount
+        val locked = panelPositionLocked
+        buttonPageCount = target
+        pagesSignature = null
+        cachedPages = null
+        val raw = List(target) { p ->
+            when {
+                custom != null -> decodePageSlots(
+                    rawPage(p, true, count), count, customDefaultPageButtons(custom, p, target),
+                )
+                p == 0 -> decodeButtonSlotsUnguarded(rawPage(0, false, count), count)
+                else -> decodePageSlots(rawPage(p, false, count), count, secondaryPageDefaults(count))
+            }
+        }
+        val repaired = repairButtonPages(raw, locked)
+        if (repaired != raw) {
+            repaired.forEachIndexed { p, list ->
+                if (list != raw[p]) setButtonPage(p, list)
+            }
+        }
+    }
 
     // ── 手感 ──
     var longPressMs: Int
@@ -1043,6 +1224,10 @@ class Prefs(ctx: Context) {
         cachedButtonsCount = -1
         cachedButtonsRaw = null
         cachedButtonsList = null
+        pagesSignature = null
+        cachedPages = null
+        cachedCustomLayoutRaw = null
+        cachedCustomLayout = null
         sp.edit().clear().apply()
     }
 

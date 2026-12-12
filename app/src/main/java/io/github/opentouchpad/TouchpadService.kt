@@ -76,6 +76,10 @@ class TouchpadService : AccessibilityService() {
         private const val IME_WINDOW_EVENT_DEBOUNCE_MS = 50L
         /** 亮屏恢复无障碍交互窗口订阅后的同步校验延迟，等待 AccessibilityManagerService 刷新窗口列表。 */
         private const val SCREEN_ON_IME_SYNC_DELAY_MS = 80L
+        /** 面板位置锁定态下拒绝拖动时的提示最小间隔，避免连续触摸刷屏 Toast。 */
+        private const val POSITION_LOCKED_TOAST_INTERVAL_MS = 2000L
+        /** 切页微动效中按键图标缩放起点（110ms 内恢复到 1）。 */
+        private const val PAGE_SWITCH_ICON_SCALE = 0.82f
 
         @SuppressLint("StaticFieldLeak")
         @Volatile
@@ -101,8 +105,7 @@ class TouchpadService : AccessibilityService() {
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
         onPadDragLockPrefsChanged = {
             if (this::prefs.isInitialized && gestureDispatch.dragging) {
-                val hasDragLockButton = PadAction.DRAG_LOCK in prefs.buttons.take(prefs.buttonCount)
-                if (!canFinishDragLock(hasDragLockButton, hotPrefs.padDragLockGestureEnabled)) {
+                if (!canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled)) {
                     gestureDispatch.cancelDrag()
                 } else if (!padFingerDown) {
                     gestureDispatch.refreshDragTimeout()
@@ -174,6 +177,7 @@ class TouchpadService : AccessibilityService() {
         refreshPanelScreenLocation = { refreshPanelScreenLocation() },
         collectCandidatePoints = { collectPinholeCandidatePoints() },
         isAnyPointInsidePanel = { points -> gestureDispatch.isAnyPointInsidePanel(points) },
+        collectContentRects = { out -> collectPanelContentRects(out) },
     )
 
     private val touchRingOverlay: TouchRingOverlayController = TouchRingOverlayController(
@@ -480,6 +484,10 @@ class TouchpadService : AccessibilityService() {
         }
         if (key == null ||
             key == "buttonCount" ||
+            key == "customLayoutEnabled" ||
+            key == "customLayout" ||
+            key == "buttonPageCount" ||
+            key == "panelPositionLocked" ||
             key.startsWith("buttons") ||
             key == "ballGesturesEnabled" ||
             key == "ballDiagonalSwipesEnabled" ||
@@ -616,6 +624,12 @@ class TouchpadService : AccessibilityService() {
     private var padControlRect = ControlRect(0, 0, 0, 0)
     private val actionViews = mutableListOf<View>()
     private val actionSlots = mutableListOf<Int>()
+
+    /** 当前显示的键位页（0 起）。面板收起再展开 / 配置变更重建时归零。 */
+    private var activePage = 0
+    private var lastControlLayout: ControlLayout? = null
+    private var lastPositionLockedToastMs = 0L
+    private val pageReturnRunnable: Runnable = Runnable { returnToFirstButtonPage(deferIfTouching = true) }
 
     private fun refreshHotPrefs() {
         if (!this::prefs.isInitialized) return
@@ -917,6 +931,11 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(longPressRunnable)
         main.removeCallbacks(dragLockStage2Runnable)
         main.removeCallbacks(lastAppSecondRecentsRunnable)
+        val wasSubPage = activePage != 0
+        resetButtonPageState()
+        if (wasSubPage && isFullPanelVisible()) {
+            (panel as? FrameLayout)?.let { refreshPageButtons(it, animate = false) }
+        }
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
         touchpadBg.cancelPendingUpsample()
@@ -1473,6 +1492,8 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun removePanel(immediate: Boolean = false, dismissDialog: Boolean = true) {
+        // 面板收起 / 重建 / 配置变更：键位页回到第 1 页并清理延迟回首页回调
+        resetButtonPageState()
         stopPanelDeformation(resetVisuals = false)
         ballHintPill.remove(immediate = immediate)
         if (dismissDialog) {
@@ -1590,17 +1611,10 @@ class TouchpadService : AccessibilityService() {
 
         // 槽位与布局一一对应；设为「无」的槽位留空，不会让后面的按钮挪位。
         // 背景由 layoutControlChildren 统一一次生成并后续原地更新，避免创建期重复分配。
-        val buttonCount = prefs.buttonCount
-        val buttons = prefs.buttons
-        buttons.take(buttonCount).forEachIndexed { slot, action ->
-            val button = when (action) {
-                PadAction.NONE -> return@forEachIndexed
-                PadAction.MOVE_PANEL -> makeHandle(action.iconRes) { v, e -> handleMoveTouch(v, e) }
-                    .also { it.contentDescription = getString(R.string.act_move_panel) }
-                PadAction.RESIZE_PANEL -> makeHandle(action.iconRes) { v, e -> handleResizeTouch(v, e) }
-                    .also { it.contentDescription = getString(R.string.act_resize_panel) }
-                else -> makeActionButton(slot, action)
-            }
+        val pages = prefs.buttonPages()
+        val buttons = pages.getOrElse(activePage) { pages[0] }
+        buttons.forEachIndexed { slot, action ->
+            val button = createSlotButton(slot, action) ?: return@forEachIndexed
             actionViews += button
             actionSlots += slot
             root.addView(button)
@@ -1609,7 +1623,7 @@ class TouchpadService : AccessibilityService() {
         // 拖拽锁定进行中，但当前面板与手势均无法结束拖拽（既没有「拖拽锁定」键，也关闭了触控板二阶拖拽手势）：
         // 再也没法落位结束，直接取消拖拽（不注入手势）。
         if (gestureDispatch.dragging &&
-            !canFinishDragLock(PadAction.DRAG_LOCK in buttons.take(buttonCount), hotPrefs.padDragLockGestureEnabled)
+            !canFinishDragLock(pages, hotPrefs.padDragLockGestureEnabled)
         ) {
             gestureDispatch.cancelDrag()
         }
@@ -1654,7 +1668,9 @@ class TouchpadService : AccessibilityService() {
 
     /** 面板高度 = 当前宽度下最紧凑的网格高度 + 用户加的额外高度，不超过屏幕。 */
     private fun panelHeightFor(widthPx: Int, extraDp: Int = prefs.extraHeightDp): Int {
-        val grid = controlGridHeight(widthPx, resources.displayMetrics.density, spacingPx(), prefs.buttonCount)
+        val grid = controlGridHeightFor(
+            widthPx, resources.displayMetrics.density, spacingPx(), prefs.buttonCount, prefs.activeCustomLayout,
+        )
         return (grid + dp(extraDp.coerceIn(0, CONTROL_EXTRA_HEIGHT_MAX_DP))).coerceAtMost(maxOf(grid, screenH))
     }
 
@@ -1690,12 +1706,13 @@ class TouchpadService : AccessibilityService() {
         updateAppearance: Boolean = true,
         precomputedPalette: TouchpadPalette? = null,
         precomputedDark: Boolean? = null,
+        updatePadAppearance: Boolean = updateAppearance,
     ) {
         val density = resources.displayMetrics.density
-        val buttonCount = prefs.buttonCount
-        val layout = computeControlLayout(
-            width, height, density, spacingPx(), buttonCount
+        val layout = computeControlLayoutFor(
+            width, height, density, spacingPx(), prefs.buttonCount, prefs.activeCustomLayout,
         )
+        lastControlLayout = layout
         padControlRect = layout.pad
         padCornerRadius = layout.button * 0.42f
 
@@ -1703,15 +1720,19 @@ class TouchpadService : AccessibilityService() {
 
         val dark = precomputedDark ?: isDarkTheme()
         val p = if (updateAppearance) (precomputedPalette ?: palette(dark)) else null
-        val buttons = prefs.buttons
+        val buttons = currentPageButtons()
+        val padPalette = if (updatePadAppearance) (p ?: precomputedPalette ?: palette(dark)) else null
 
         (padArea as? TouchpadSurfaceView)?.apply {
             cornerRadiusPx = padCornerRadius
-            if (updateAppearance && p != null) {
+            pageCount = prefs.buttonPageCount
+            activePage = this@TouchpadService.activePage
+            if (padPalette != null) {
+                pageIndicatorColor = getAccentColor(dark)
                 isDarkTheme = dark
-                baseColor = p.padBg
-                strokeColor = p.padStroke
-                glassTintColor = p.padTint
+                baseColor = padPalette.padBg
+                strokeColor = padPalette.padStroke
+                glassTintColor = padPalette.padTint
                 opacityPercent = prefs.opacityPercent
                 bgFocusXPercent = prefs.touchpadBgFocusXPercent
                 bgFocusYPercent = prefs.touchpadBgFocusYPercent
@@ -1753,6 +1774,7 @@ class TouchpadService : AccessibilityService() {
             }
         }
         root.requestLayout()
+        if (prefs.customLayoutEnabled || PadAction.NONE in buttons) scheduleTouchableRegionUpdate()
     }
 
     // ───────────────────────── 外观 ─────────────────────────
@@ -1846,6 +1868,20 @@ class TouchpadService : AccessibilityService() {
             cachedRippleColor = ripple
         }
         return RippleDrawable(rippleColorStateList(ripple), content, mask)
+    }
+
+    /** 按当前槽位动作创建对应按键子视图；「无」返回 null（留空，不会让后面的按钮挪位）。 */
+    private fun createSlotButton(slot: Int, action: PadAction): View? {
+        val view = when (action) {
+            PadAction.NONE -> return null
+            PadAction.MOVE_PANEL -> makeHandle(action.iconRes) { v, e -> handleMoveTouch(v, e) }
+                .also { it.contentDescription = getString(R.string.act_move_panel) }
+            PadAction.RESIZE_PANEL -> makeHandle(action.iconRes) { v, e -> handleResizeTouch(v, e) }
+                .also { it.contentDescription = getString(R.string.act_resize_panel) }
+            else -> makeActionButton(slot, action)
+        }
+        view.tag = action
+        return view
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -2048,6 +2084,7 @@ class TouchpadService : AccessibilityService() {
                         if (inside) {
                             v.performClick()
                             performAction(action)
+                            onPanelButtonActionPerformed(action)
                         }
                     }
                     gestureDispatch.flushCancelledTapsIfIdle()
@@ -2067,6 +2104,168 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
+    // ───────────────────────── 多页翻页 ─────────────────────────
+
+    /** 当前页的按键列表（页码越界时钳到有效范围）。 */
+    private fun currentPageButtons(): List<PadAction> {
+        val pages = prefs.buttonPages()
+        return pages[activePage.coerceIn(0, pages.lastIndex)]
+    }
+
+    private fun resetButtonPageState() {
+        activePage = 0
+        main.removeCallbacks(pageReturnRunnable)
+    }
+
+    private fun returnToFirstButtonPage(deferIfTouching: Boolean = false) {
+        main.removeCallbacks(pageReturnRunnable)
+        if (activePage == 0 || !isFullPanelVisible()) {
+            activePage = 0
+            return
+        }
+        if (deferIfTouching && (movingPanel || resizingPanel || actionButtonDownCount > 0 || padFingerDown)) {
+            main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
+            return
+        }
+        activePage = 0
+        (panel as? FrameLayout)?.let { refreshPageButtons(it, animate = true) }
+    }
+
+    private fun switchToNextButtonPage() {
+        main.removeCallbacks(pageReturnRunnable)
+        val root = panel as? FrameLayout ?: return
+        if (!isFullPanelVisible()) return
+        val pageCount = prefs.buttonPageCount
+        if (pageCount <= 1) return
+        activePage = nextButtonPage(activePage, pageCount)
+        refreshPageButtons(root, animate = true)
+    }
+
+    /**
+     * 面板按键动作执行完之后：翻页键原地切页；其余动作按「执行后自动返回第 1 页」决策
+     * 立即回首页 / 1500ms 无操作延迟回首页（连按顺延计时）/ 保持当前页。
+     */
+    private fun onPanelButtonActionPerformed(action: PadAction) {
+        if (action == PadAction.NEXT_PAGE) {
+            switchToNextButtonPage()
+            return
+        }
+        val pageCount = prefs.buttonPageCount
+        if (pageCount <= 1 || activePage <= 0) return
+        val policy = resolvePageAutoReturn(
+            action = action,
+            pageCount = pageCount,
+            activePage = activePage,
+            autoReturnEnabled = prefs.buttonPageAutoReturn,
+            pageHasNextKey = PadAction.NEXT_PAGE in currentPageButtons(),
+            dragLockActive = gestureDispatch.dragging,
+        )
+        when (policy) {
+            PageReturnPolicy.NONE -> Unit
+            PageReturnPolicy.IMMEDIATE -> returnToFirstButtonPage()
+            PageReturnPolicy.DEBOUNCED -> {
+                main.removeCallbacks(pageReturnRunnable)
+                main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
+            }
+        }
+    }
+
+    /**
+     * 原地刷新当前页按键：增 / 删 / 换槽位子视图，更新图标、回调、外观与可见性，
+     * 绝不销毁重建 WindowManager 面板窗口（各页共享同一外框几何，零闪烁）。
+     * 带 110ms 缩放 / 淡入微动效（尊重 [ValueAnimator.areAnimatorsEnabled]）。
+     */
+    private fun refreshPageButtons(root: FrameLayout, animate: Boolean) {
+        val window = panelParams ?: return
+        val pages = prefs.buttonPages()
+        val page = activePage.coerceIn(0, pages.lastIndex)
+        activePage = page
+        val target = pages[page]
+        val animateNow = animate && ValueAnimator.areAnimatorsEnabled()
+
+        // 1. 动作变化（含变 NONE）的槽位：旧视图退场
+        for (idx in actionViews.indices.reversed()) {
+            val slot = actionSlots[idx]
+            val view = actionViews[idx]
+            if ((view.tag as? PadAction) == target.getOrElse(slot) { PadAction.NONE }) continue
+            actionViews.removeAt(idx)
+            actionSlots.removeAt(idx)
+            retireButtonView(root, view, animateNow)
+        }
+        // 2. 新增 / 换动作的槽位：创建新视图并淡入
+        for (slot in target.indices) {
+            val action = target[slot]
+            if (action == PadAction.NONE || actionSlots.contains(slot)) continue
+            val button = createSlotButton(slot, action) ?: continue
+            actionViews += button
+            actionSlots += slot
+            root.addView(button)
+            if (animateNow) {
+                button.alpha = 0f
+                button.scaleX = PAGE_SWITCH_ICON_SCALE
+                button.scaleY = PAGE_SWITCH_ICON_SCALE
+                button.animate()
+                    .alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(PAGE_SWITCH_ANIM_MS)
+                    .start()
+            }
+        }
+        layoutControlChildren(root, window.width, window.height, updateAppearance = true, updatePadAppearance = false)
+        refreshDragButtons()
+        syncTorchCallbackSubscription()
+        flushPanelTouchableRegionNow(force = true)
+    }
+
+    private fun retireButtonView(root: FrameLayout, view: View, animate: Boolean) {
+        PressFeedback.cancel(view)
+        view.setOnTouchListener(null)
+        view.isPressed = false
+        view.isClickable = false
+        view.isEnabled = false
+        view.contentDescription = null
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (!animate) {
+            if (view.parent === root) root.removeView(view)
+            return
+        }
+        view.animate()
+            .alpha(0f).scaleX(PAGE_SWITCH_ICON_SCALE).scaleY(PAGE_SWITCH_ICON_SCALE)
+            .setDuration(PAGE_SWITCH_ANIM_MS)
+            .withEndAction { if (view.parent === root) root.removeView(view) }
+            .start()
+    }
+
+    /**
+     * 实际可见子区域矩形（面板局部坐标：触控板 + 各可见按键，向外各扩半个间距以覆盖按键间缝隙），
+     * 供 API 33+ 非矩形可触摸区域使用。预设布局且无空槽位时返回 0（整块面板可触摸，保持旧行为）。
+     */
+    private fun collectPanelContentRects(out: IntArray): Int {
+        val layout = lastControlLayout ?: return 0
+        if (!isFullPanelVisible()) return 0
+        val buttons = currentPageButtons()
+        if (!prefs.customLayoutEnabled && PadAction.NONE !in buttons) return 0
+        val panelW = panel?.width?.takeIf { it > 0 } ?: panelParams?.width ?: return 0
+        val panelH = panel?.height?.takeIf { it > 0 } ?: panelParams?.height ?: return 0
+        val inflate = (spacingPx() + 1) / 2
+        var n = 0
+        val capacity = out.size / 4
+        for (i in -1 until actionViews.size) {
+            if (n >= capacity) break
+            val r = if (i < 0) {
+                layout.pad
+            } else {
+                layout.slots.getOrNull(actionSlots.getOrNull(i) ?: continue) ?: continue
+            }
+            val base = n * 4
+            out[base] = (r.x - inflate).coerceAtLeast(0)
+            out[base + 1] = (r.y - inflate).coerceAtLeast(0)
+            out[base + 2] = (r.x + r.w + inflate).coerceAtMost(panelW)
+            out[base + 3] = (r.y + r.h + inflate).coerceAtMost(panelH)
+            n++
+        }
+        return n
+    }
+
     // ───────────────────────── 按钮长按换动作 ─────────────────────────
 
     private fun showActionPicker(slot: Int, current: PadAction) {
@@ -2081,19 +2280,16 @@ class TouchpadService : AccessibilityService() {
             accentColor = accent,
             allowOverlayAbove = true,
         ) { picked ->
-            val list = replaceSlot(prefs.buttons, slot, picked, prefs.buttonCount)
-            if (list == null) {
-                toast(getString(R.string.need_move_key))
+            val pageCount = prefs.buttonPageCount
+            val page = activePage.coerceIn(0, pageCount - 1)
+            val updated = replacePageSlot(prefs.buttonPages(), page, slot, picked, prefs.panelPositionLocked)
+            if (updated == null) {
+                toast(getString(if (pageCount > 1) R.string.need_move_key_pages else R.string.need_move_key))
                 return@build
             }
-            prefs.buttons = list
-            if (isFullPanelVisible()) {
-                if (shouldDeferRebuildNow()) {
-                    pendingBoundsRebuild = true
-                } else {
-                    buildPanel()
-                }
-            }
+            prefs.setButtonPage(page, updated[page])
+            // 各页共享同一外框几何：原地刷新当前页按键，不销毁重建面板窗口
+            (panel as? FrameLayout)?.takeIf { isFullPanelVisible() }?.let { refreshPageButtons(it, animate = true) }
         }
         dialog.setOnDismissListener {
             if (activeDialog === dialog) activeDialog = null
@@ -2748,6 +2944,15 @@ class TouchpadService : AccessibilityService() {
     private fun handleMoveTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (prefs.panelPositionLocked) {
+                    // 已锁定面板位置：拒绝拖动并给出温和提示（限频，避免连按刷屏）
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastPositionLockedToastMs > POSITION_LOCKED_TOAST_INTERVAL_MS) {
+                        lastPositionLockedToastMs = now
+                        toast(getString(R.string.panel_position_locked_toast))
+                    }
+                    return true
+                }
                 cancelPanelGlide(persistPosition = false)
                 syncScreenBoundsIfChanged(rebuildNow = false)
                 movingPanel = true
@@ -3002,7 +3207,7 @@ class TouchpadService : AccessibilityService() {
         precomputedDark: Boolean? = null,
     ) {
         if (actionViews.isEmpty()) return
-        val buttons = prefs.buttons
+        val buttons = currentPageButtons()
         var hasDragButton = false
         for (index in actionViews.indices) {
             val slot = actionSlots.getOrNull(index) ?: continue
@@ -3095,6 +3300,8 @@ class TouchpadService : AccessibilityService() {
             PadAction.MINIMIZE -> toggleMinimize()
             PadAction.QUICK_TOOLS -> radialMenu.toggle(dragSession = false)
             PadAction.MOVE_PANEL, PadAction.RESIZE_PANEL, PadAction.MOVE_BALL -> Unit
+            // 翻页键由面板按钮事件原地切页（见 onPanelButtonActionPerformed），这里不做任何事
+            PadAction.NEXT_PAGE -> Unit
             PadAction.NONE -> Unit
         }
         if (withHaptic && action != PadAction.DRAG_LOCK) {
@@ -3143,7 +3350,7 @@ class TouchpadService : AccessibilityService() {
 
     private fun syncTorchCallbackSubscription() {
         val active = !cleanedUp && this::prefs.isInitialized
-        val activeTouchpadButtons = if (active) prefs.buttons.take(prefs.buttonCount) else emptyList()
+        val activeTouchpadButtons = if (active) prefs.buttonPages().flatten() else emptyList()
         torchController.syncSubscription(
             active = active,
             screenOff = powerThermal.isScreenOff,
