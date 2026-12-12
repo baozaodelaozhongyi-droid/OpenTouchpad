@@ -982,35 +982,85 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("customLayoutEnabled", false)
         set(v) = sp.edit().putBoolean("customLayoutEnabled", v).apply()
 
-    private var cachedCustomLayoutRaw: String? = null
-    private var cachedCustomLayout: CustomLayoutConfig? = null
+    private fun customLayoutKey(page: Int): String = if (page <= 0) "customLayout" else "customLayout_p$page"
 
-    /** 自定义布局配置（键数 / 四角归属 / 同边权重）；未保存或损坏时回落到「均衡弹性 10 键」。 */
-    var customLayout: CustomLayoutConfig
-        get() {
-            val raw = sp.getString("customLayout", null)
-            val cached = cachedCustomLayout
-            if (cached != null && cachedCustomLayoutRaw == raw) return cached
-            val decoded = CustomLayoutConfig.decode(raw) ?: CUSTOM_DEFAULT_CONFIG
-            cachedCustomLayoutRaw = raw
-            cachedCustomLayout = decoded
+    private val cachedCustomLayoutRaws = arrayOfNulls<String>(BUTTON_PAGE_MAX)
+    private val cachedCustomLayouts = arrayOfNulls<CustomLayoutConfig>(BUTTON_PAGE_MAX)
+
+    /** 获取第 [page] 页的自定义布局配置；未独立保存的副页默认继承第 1 页。 */
+    fun customLayoutForPage(page: Int): CustomLayoutConfig {
+        val p = page.coerceIn(0, BUTTON_PAGE_MAX - 1)
+        val raw = sp.getString(customLayoutKey(p), null)
+        if (p > 0) {
+            if (raw == null) return customLayoutForPage(0)
+            val cached = cachedCustomLayouts[p]
+            if (cached != null && cachedCustomLayoutRaws[p] == raw) return cached
+            val decoded = CustomLayoutConfig.decode(raw) ?: return customLayoutForPage(0)
+            cachedCustomLayoutRaws[p] = raw
+            cachedCustomLayouts[p] = decoded
             return decoded
         }
-        set(v) {
-            val normalized = v.normalized()
-            val encoded = normalized.encode()
-            cachedCustomLayoutRaw = encoded
-            cachedCustomLayout = normalized
-            sp.edit().putString("customLayout", encoded).apply()
+        val cached = cachedCustomLayouts[0]
+        if (cached != null && cachedCustomLayoutRaws[0] == raw) return cached
+        val decoded = CustomLayoutConfig.decode(raw) ?: CUSTOM_DEFAULT_CONFIG
+        cachedCustomLayoutRaws[0] = raw
+        cachedCustomLayouts[0] = decoded
+        return decoded
+    }
+
+    /**
+     * 写入第 [page] 页的自定义布局配置。
+     * 防串改保护（Materialize-before-Mutate）：多页模式下修改任意一页之前，
+     * 先把其他已启用但尚未独立落盘的页面当前解析出的配置显式落盘，确保修改第 1 页绝不连带改变副页。
+     */
+    fun setCustomLayoutForPage(page: Int, config: CustomLayoutConfig) {
+        if (page !in 0 until BUTTON_PAGE_MAX) return
+        val normalized = config.normalized()
+        val encoded = normalized.encode()
+        val pageCount = buttonPageCount
+        val editor = sp.edit()
+        if (pageCount > 1) {
+            for (q in 0 until pageCount) {
+                if (q == page) continue
+                val qKey = customLayoutKey(q)
+                val qRaw = sp.getString(qKey, null)
+                if (qRaw == null || CustomLayoutConfig.decode(qRaw) == null) {
+                    val inherited = customLayoutForPage(q)
+                    val inhEncoded = inherited.encode()
+                    cachedCustomLayoutRaws[q] = inhEncoded
+                    cachedCustomLayouts[q] = inherited
+                    editor.putString(qKey, inhEncoded)
+                }
+            }
         }
+        cachedCustomLayoutRaws[page] = encoded
+        cachedCustomLayouts[page] = normalized
+        editor.putString(customLayoutKey(page), encoded)
+        editor.apply()
+        pagesSignature = null
+        cachedPages = null
+    }
 
-    /** 当前生效的自定义布局；预设模式下为 null。 */
+    /** 第 1 页自定义布局配置（键数 / 四角归属 / 同边权重）；未保存或损坏时回落到「均衡弹性 10 键」。 */
+    var customLayout: CustomLayoutConfig
+        get() = customLayoutForPage(0)
+        set(v) = setCustomLayoutForPage(0, v)
+
+    /** 指定页当前生效的自定义布局；预设模式下为 null。 */
+    fun activeCustomLayoutForPage(page: Int): CustomLayoutConfig? =
+        if (customLayoutEnabled) customLayoutForPage(page) else null
+
+    /** 当前已启用全部页的自定义布局列表；预设模式下为空列表。 */
+    fun activeCustomLayouts(): List<CustomLayoutConfig> =
+        if (customLayoutEnabled) List(buttonPageCount) { customLayoutForPage(it) } else emptyList()
+
+    /** 当前生效的第 1 页自定义布局；预设模式下为 null。 */
     val activeCustomLayout: CustomLayoutConfig?
-        get() = if (customLayoutEnabled) customLayout else null
+        get() = activeCustomLayoutForPage(0)
 
-    /** 当前布局的槽位总数（自定义布局取四边键数之和，否则取预设键数）。 */
+    /** 当前布局的槽位总数（自定义布局取第 1 页四边键数之和，否则取预设键数）。 */
     val activeSlotCount: Int
-        get() = activeCustomLayout?.totalSlots ?: buttonCount
+        get() = activeCustomLayoutForPage(0)?.totalSlots ?: buttonCount
 
     /** 键位页数 1..4。默认 1 页，对老用户零侵入。 */
     var buttonPageCount: Int
@@ -1051,26 +1101,35 @@ class Prefs(ctx: Context) {
 
     /** 当前布局下全部已启用页的按键（含移动键 / 翻页键守卫修复），按 [buttonPageCount] 页返回。 */
     fun buttonPages(): List<List<PadAction>> {
-        val custom = activeCustomLayout
-        val count = custom?.totalSlots ?: buttonCount
+        val isCustom = customLayoutEnabled
         val pageCount = buttonPageCount
         val locked = panelPositionLocked
-        val signature = arrayOfNulls<String>(pageCount + 4)
-        signature[0] = if (custom != null) custom.encode() else "p$count"
+        val customConfigs = if (isCustom) List(pageCount) { customLayoutForPage(it) } else emptyList()
+        val presetCount = buttonCount
+        val signature = arrayOfNulls<String>(pageCount * 2 + 3)
+        signature[0] = isCustom.toString()
         signature[1] = pageCount.toString()
         signature[2] = locked.toString()
-        signature[3] = count.toString()
-        for (p in 0 until pageCount) signature[4 + p] = rawPage(p, custom != null, count)
+        for (p in 0 until pageCount) {
+            val count = if (isCustom) customConfigs[p].totalSlots else presetCount
+            signature[3 + p * 2] = if (isCustom) customConfigs[p].encode() else "p$presetCount"
+            signature[3 + p * 2 + 1] = rawPage(p, isCustom, count)
+        }
         val cached = cachedPages
         if (cached != null && pagesSignature?.contentEquals(signature) == true) return cached
 
         val raw = List(pageCount) { p ->
-            when {
-                custom != null -> decodePageSlots(
-                    signature[4 + p], count, customDefaultPageButtons(custom, p, pageCount),
+            if (isCustom) {
+                val cfg = customConfigs[p]
+                decodePageSlots(
+                    signature[3 + p * 2 + 1],
+                    cfg.totalSlots,
+                    customDefaultPageButtons(cfg, p, pageCount),
                 )
-                p == 0 -> decodeButtonSlotsUnguarded(signature[4], count)
-                else -> decodePageSlots(signature[4 + p], count, secondaryPageDefaults(count))
+            } else if (p == 0) {
+                decodeButtonSlotsUnguarded(signature[4], presetCount)
+            } else {
+                decodePageSlots(signature[3 + p * 2 + 1], presetCount, secondaryPageDefaults(presetCount))
             }
         }
         val repaired = repairButtonPages(raw, locked)
@@ -1082,7 +1141,7 @@ class Prefs(ctx: Context) {
     /** 写入第 [page] 页（0 起）。越界页被忽略。 */
     fun setButtonPage(page: Int, list: List<PadAction>) {
         if (page !in 0 until BUTTON_PAGE_MAX) return
-        val custom = activeCustomLayout
+        val custom = activeCustomLayoutForPage(page)
         val count = custom?.totalSlots ?: buttonCount
         val encoded = list.take(count).joinToString(",") { it.id }
         sp.edit().putString(pageKey(page, custom != null, count), encoded).apply()
@@ -1097,11 +1156,12 @@ class Prefs(ctx: Context) {
 
     /** 一次写入多页（用于模板 / 镜像 / 修复后的整体落盘）。 */
     fun setButtonPages(pages: List<List<PadAction>>) {
-        val custom = activeCustomLayout
-        val count = custom?.totalSlots ?: buttonCount
+        val isCustom = customLayoutEnabled
+        val presetCount = buttonCount
         val editor = sp.edit()
         pages.take(BUTTON_PAGE_MAX).forEachIndexed { p, list ->
-            editor.putString(pageKey(p, custom != null, count), list.take(count).joinToString(",") { it.id })
+            val count = if (isCustom) customLayoutForPage(p).totalSlots else presetCount
+            editor.putString(pageKey(p, isCustom, count), list.take(count).joinToString(",") { it.id })
         }
         editor.apply()
         pagesSignature = null
@@ -1113,16 +1173,22 @@ class Prefs(ctx: Context) {
 
     /** 读出全部 [BUTTON_PAGE_MAX] 页（含未启用页）的按键，供模板 / 镜像 / 键数变更整体变换。 */
     fun allStoredButtonPages(): List<List<PadAction>> {
-        val custom = activeCustomLayout
-        val count = custom?.totalSlots ?: buttonCount
+        val isCustom = customLayoutEnabled
+        val presetCount = buttonCount
         val pageCount = buttonPageCount
         val enabled = buttonPages()
         return List(BUTTON_PAGE_MAX) { p ->
             if (p < pageCount) {
                 enabled[p]
             } else {
-                val raw = rawPage(p, custom != null, count)
-                decodePageSlots(raw, count, if (custom != null) customDefaultPageButtons(custom, p, pageCount) else secondaryPageDefaults(count))
+                val cfg = if (isCustom) customLayoutForPage(p) else null
+                val count = cfg?.totalSlots ?: presetCount
+                val raw = rawPage(p, isCustom, count)
+                decodePageSlots(
+                    raw,
+                    count,
+                    if (cfg != null) customDefaultPageButtons(cfg, p, pageCount) else secondaryPageDefaults(count),
+                )
             }
         }
     }
@@ -1134,19 +1200,23 @@ class Prefs(ctx: Context) {
         val oldCount = buttonPageCount
         val target = coerceButtonPageCount(newCount)
         if (target == oldCount) return
-        val custom = activeCustomLayout
-        val count = custom?.totalSlots ?: buttonCount
+        val isCustom = customLayoutEnabled
+        val presetCount = buttonCount
         val locked = panelPositionLocked
         buttonPageCount = target
         pagesSignature = null
         cachedPages = null
         val raw = List(target) { p ->
-            when {
-                custom != null -> decodePageSlots(
-                    rawPage(p, true, count), count, customDefaultPageButtons(custom, p, target),
+            if (isCustom) {
+                val cfg = customLayoutForPage(p)
+                val count = cfg.totalSlots
+                decodePageSlots(
+                    rawPage(p, true, count), count, customDefaultPageButtons(cfg, p, target),
                 )
-                p == 0 -> decodeButtonSlotsUnguarded(rawPage(0, false, count), count)
-                else -> decodePageSlots(rawPage(p, false, count), count, secondaryPageDefaults(count))
+            } else if (p == 0) {
+                decodeButtonSlotsUnguarded(rawPage(0, false, presetCount), presetCount)
+            } else {
+                decodePageSlots(rawPage(p, false, presetCount), presetCount, secondaryPageDefaults(presetCount))
             }
         }
         val withNext = if (oldCount <= 1 && target > 1) {
@@ -1232,8 +1302,8 @@ class Prefs(ctx: Context) {
         cachedButtonsList = null
         pagesSignature = null
         cachedPages = null
-        cachedCustomLayoutRaw = null
-        cachedCustomLayout = null
+        cachedCustomLayoutRaws.fill(null)
+        cachedCustomLayouts.fill(null)
         sp.edit().clear().apply()
     }
 
