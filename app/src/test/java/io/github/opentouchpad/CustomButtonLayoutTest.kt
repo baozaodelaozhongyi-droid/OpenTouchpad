@@ -305,6 +305,28 @@ class CustomButtonLayoutTest {
     }
 
     @Test
+    fun ensureFirstPageHasNextKeyInjectsNextKeyWhenEnablingMultiPage() {
+        // 8 键默认首页含 MOVE_PANEL 但无 NEXT_PAGE：1→2 页时应自动补一颗 NEXT_PAGE 且保留 MOVE_PANEL
+        val p0 = DEFAULT_BUTTONS_8
+        val p1 = secondaryPageDefaults(8)
+        val updated = ensureFirstPageHasNextKey(listOf(p0, p1), positionLocked = false)
+        assertTrue(PadAction.NEXT_PAGE in updated[0])
+        assertTrue(PadAction.MOVE_PANEL in updated[0])
+        assertTrue(isButtonPageGuardSatisfied(updated, positionLocked = false))
+
+        // 已有 NEXT_PAGE 时原样保留
+        assertEquals(updated, ensureFirstPageHasNextKey(updated, positionLocked = false))
+
+        // 仅 1 个槽位且未锁定位：不能覆盖唯一的 MOVE_PANEL
+        val singleUnlocked = listOf(listOf(PadAction.MOVE_PANEL), listOf(PadAction.NEXT_PAGE))
+        assertEquals(singleUnlocked, ensureFirstPageHasNextKey(singleUnlocked, positionLocked = false))
+
+        // 仅 1 个槽位但已锁定位：允许替换为 NEXT_PAGE
+        val singleLocked = ensureFirstPageHasNextKey(singleUnlocked, positionLocked = true)
+        assertEquals(listOf(PadAction.NEXT_PAGE), singleLocked[0])
+    }
+
+    @Test
     fun canFinishDragLockChecksOnlyReachablePages() {
         val p0NoNext = listOf(PadAction.CLICK, PadAction.MOVE_PANEL, PadAction.BACK, PadAction.HOME)
         val p0WithNext = listOf(PadAction.CLICK, PadAction.MOVE_PANEL, PadAction.BACK, PadAction.NEXT_PAGE)

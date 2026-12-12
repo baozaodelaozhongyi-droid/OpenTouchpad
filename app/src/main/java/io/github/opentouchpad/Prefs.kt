@@ -1131,8 +1131,9 @@ class Prefs(ctx: Context) {
      * 修改页数并立即把守卫修复后的结果落盘（例如 1→2 页时在第 1 页补一颗翻页键）。
      */
     fun applyButtonPageCount(newCount: Int) {
+        val oldCount = buttonPageCount
         val target = coerceButtonPageCount(newCount)
-        if (target == buttonPageCount) return
+        if (target == oldCount) return
         val custom = activeCustomLayout
         val count = custom?.totalSlots ?: buttonCount
         val locked = panelPositionLocked
@@ -1148,7 +1149,12 @@ class Prefs(ctx: Context) {
                 else -> decodePageSlots(rawPage(p, false, count), count, secondaryPageDefaults(count))
             }
         }
-        val repaired = repairButtonPages(raw, locked)
+        val withNext = if (oldCount <= 1 && target > 1) {
+            ensureFirstPageHasNextKey(raw, locked)
+        } else {
+            raw
+        }
+        val repaired = repairButtonPages(withNext, locked)
         if (repaired != raw) {
             repaired.forEachIndexed { p, list ->
                 if (list != raw[p]) setButtonPage(p, list)

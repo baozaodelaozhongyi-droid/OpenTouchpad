@@ -130,6 +130,23 @@ private fun nextKeySlot(list: List<PadAction>): Int {
 }
 
 /**
+ * 从单页升至多页（1 → 2..4）时，确保第 1 页至少有 1 颗翻页键，避免用户开启多页后
+ * 在第 1 页找不到翻页入口。若替换后会破坏移动键守卫（例如仅 1 个槽位且未锁定位），保持原样。
+ */
+internal fun ensureFirstPageHasNextKey(
+    pages: List<List<PadAction>>,
+    positionLocked: Boolean,
+): List<List<PadAction>> {
+    if (pages.size <= 1 || pages[0].isEmpty() || PadAction.NEXT_PAGE in pages[0]) return pages
+    val candidate = nextKeySlot(pages[0])
+    if (candidate < 0) return pages
+    val page0 = pages[0].toMutableList()
+    page0[candidate] = PadAction.NEXT_PAGE
+    val trial = pages.mapIndexed { idx, list -> if (idx == 0) page0 else list }
+    return if (isButtonPageGuardSatisfied(trial, positionLocked)) trial else pages
+}
+
+/**
  * 读取 / 变更页数或布局之后修复页面守卫：补移动键、补缺失的翻页键，保证永远拖得动且翻得到。
  * 已满足守卫的输入原样返回。
  */
