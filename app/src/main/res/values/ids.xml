@@ -2,4 +2,5 @@
 <resources>
     <item name="settings_scroll" type="id" />
     <item name="tag_press_spring" type="id" />
+    <item name="tag_theme_mode" type="id" />
 </resources>
