@@ -1,0 +1,309 @@
+package io.github.opentouchpad.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TouchpadBgMemoryControllerTest {
+
+    private class FakeBitmap(
+        val id: Int,
+        val w: Int,
+        val h: Int,
+        var recycled: Boolean = false,
+    )
+
+    private class FakeScheduler(var nowMs: Long = 1_000L) : GestureDispatchScheduler {
+        private data class ScheduledTask(
+            val runAtMs: Long,
+            val seq: Long,
+            val runnable: Runnable,
+        )
+
+        private var nextSeq = 0L
+        private val tasks = mutableListOf<ScheduledTask>()
+
+        override fun post(r: Runnable) {
+            tasks += ScheduledTask(nowMs, nextSeq++, r)
+        }
+
+        override fun postDelayed(r: Runnable, delayMs: Long) {
+            tasks += ScheduledTask(nowMs + delayMs.coerceAtLeast(0L), nextSeq++, r)
+        }
+
+        override fun removeCallbacks(r: Runnable) {
+            tasks.removeAll { it.runnable === r }
+        }
+
+        fun pendingCount(): Int = tasks.size
+
+        fun advanceBy(deltaMs: Long) {
+            val targetMs = nowMs + deltaMs.coerceAtLeast(0L)
+            while (true) {
+                val next = tasks
+                    .filter { it.runAtMs <= targetMs }
+                    .minWithOrNull(compareBy<ScheduledTask> { it.runAtMs }.thenBy { it.seq })
+                    ?: break
+                tasks.remove(next)
+                if (next.runAtMs > nowMs) {
+                    nowMs = next.runAtMs
+                }
+                next.runnable.run()
+            }
+            if (targetMs > nowMs) {
+                nowMs = targetMs
+            }
+        }
+    }
+
+    private class Harness {
+        val scheduler = FakeScheduler()
+        var canRelease = true
+        var fileExists = true
+        var nextDecodeCeiling = false
+        var decodeReturnsNull = false
+        var clearViewBitmapCount = 0
+        var defaultUpsampleCount = 0
+        val decodeRequests = mutableListOf<Triple<Int, Int, Int>>()
+        val createdBitmaps = mutableListOf<FakeBitmap>()
+        private var nextId = 1
+
+        val state = TouchpadBgMemoryState<FakeBitmap>(
+            scheduler = scheduler,
+            dpToPx = { dp -> dp * 2 },
+            canReleaseNow = { canRelease },
+            onClearViewBitmap = { clearViewBitmapCount++ },
+            hasBackgroundFile = { fileExists },
+            decodeBackground = { targetW, targetH, maxLongEdge ->
+                decodeRequests += Triple(targetW, targetH, maxLongEdge)
+                if (decodeReturnsNull) {
+                    null
+                } else {
+                    val bmp = FakeBitmap(nextId++, targetW, targetH)
+                    createdBitmaps += bmp
+                    DecodedBgHandle(bmp, reachedCeiling = nextDecodeCeiling)
+                }
+            },
+            recycleBitmap = { it.recycled = true },
+            onUpsample = { defaultUpsampleCount++ },
+        )
+    }
+
+    @Test
+    fun delayedReleaseFiresAfterReleaseDelayWhenSafeAndRecyclesBitmap() {
+        val h = Harness()
+        h.state.refreshPresence()
+        assertTrue(h.state.hasTouchpadBg)
+
+        val bmp = h.state.ensureLoadedForRect(400, 300)
+        assertNotNull(bmp)
+        assertEquals(400, h.state.decodedTargetW)
+        assertEquals(300, h.state.decodedTargetH)
+
+        h.canRelease = true
+        h.state.scheduleRelease()
+        assertEquals(1, h.scheduler.pendingCount())
+
+        // 1ms before 4s deadline -> bitmap still alive
+        h.scheduler.advanceBy(TouchpadBgMemoryController.RELEASE_DELAY_MS - 1L)
+        assertSame(bmp, h.state.bitmap)
+        assertFalse(bmp!!.recycled)
+        assertEquals(0, h.clearViewBitmapCount)
+
+        // At 4s -> view cleared and bitmap recycled
+        h.scheduler.advanceBy(1L)
+        assertNull(h.state.bitmap)
+        assertTrue(bmp.recycled)
+        assertEquals(1, h.clearViewBitmapCount)
+        assertEquals(0, h.state.decodedTargetW)
+        assertEquals(0, h.state.decodedTargetH)
+        assertFalse(h.state.reachedCeiling)
+    }
+
+    @Test
+    fun renderThreadSafetyGuardRefusesToRecycleWhenCanReleaseNowIsFalse() {
+        val h = Harness()
+        h.state.refreshPresence()
+        val bmp = h.state.ensureLoadedForRect(400, 300)!!
+
+        // Panel still visible or outgoing transition running -> canReleaseNow() is false
+        h.canRelease = false
+        h.state.scheduleRelease()
+        h.scheduler.advanceBy(TouchpadBgMemoryController.RELEASE_DELAY_MS)
+
+        assertSame(bmp, h.state.bitmap)
+        assertFalse(bmp.recycled)
+        assertEquals(0, h.clearViewBitmapCount)
+
+        // Direct releaseIfSafe(false) also preserves bitmap
+        h.state.releaseIfSafe(canRelease = false)
+        assertSame(bmp, h.state.bitmap)
+        assertFalse(bmp.recycled)
+    }
+
+    @Test
+    fun cancelPendingReleasePreventsScheduledRecycleOnQuickReopen() {
+        val h = Harness()
+        h.state.refreshPresence()
+        val bmp = h.state.ensureLoadedForRect(400, 300)!!
+
+        h.canRelease = true
+        h.state.scheduleRelease()
+        h.scheduler.advanceBy(2_000L)
+        h.state.cancelPendingRelease()
+        assertEquals(0, h.scheduler.pendingCount())
+
+        h.scheduler.advanceBy(10_000L)
+        assertSame(bmp, h.state.bitmap)
+        assertFalse(bmp.recycled)
+        assertEquals(0, h.clearViewBitmapCount)
+    }
+
+    @Test
+    fun upsampleDebounceCoalescesBurstsAndSkipsWhenNoBgOrAtCeiling() {
+        val h = Harness()
+
+        // Without touchpad bg -> skipped
+        h.fileExists = false
+        h.state.refreshPresence()
+        h.state.scheduleUpsample()
+        assertEquals(0, h.scheduler.pendingCount())
+
+        // Enable bg and load (not at ceiling)
+        h.fileExists = true
+        h.nextDecodeCeiling = false
+        h.state.refreshPresence()
+        h.state.loadForRect(300, 200)
+
+        // Burst of 3 scheduleUpsample calls coalesces into 1 firing after 200ms from last call
+        var customCount = 0
+        h.state.scheduleUpsample()
+        h.scheduler.advanceBy(100L)
+        h.state.scheduleUpsample { customCount++ }
+        h.scheduler.advanceBy(100L)
+        h.state.scheduleUpsample { customCount += 10 }
+        assertEquals(1, h.scheduler.pendingCount())
+
+        h.scheduler.advanceBy(TouchpadBgMemoryController.UPSAMPLE_DEBOUNCE_MS - 1L)
+        assertEquals(0, customCount)
+        assertEquals(0, h.defaultUpsampleCount)
+
+        h.scheduler.advanceBy(1L)
+        assertEquals(10, customCount)
+        assertEquals(0, h.defaultUpsampleCount)
+
+        // Default callback fires when scheduleUpsample() is used without override
+        h.state.scheduleUpsample()
+        h.scheduler.advanceBy(TouchpadBgMemoryController.UPSAMPLE_DEBOUNCE_MS)
+        assertEquals(1, h.defaultUpsampleCount)
+
+        // At ceiling -> scheduleUpsample is a no-op
+        h.nextDecodeCeiling = true
+        h.state.loadForRect(900, 600)
+        assertTrue(h.state.reachedCeiling)
+        h.state.scheduleUpsample()
+        h.state.scheduleUpsample { customCount += 100 }
+        assertEquals(0, h.scheduler.pendingCount())
+    }
+
+    @Test
+    fun ensureLoadedForRectReloadsOnUpsampleNeedAndSkipsRedundantDecodes() {
+        val h = Harness()
+        h.state.refreshPresence()
+
+        // First load at 300x200
+        val first = h.state.ensureLoadedForRect(300, 200)!!
+        assertEquals(1, h.decodeRequests.size)
+
+        // Same or smaller size -> skips decode
+        assertSame(first, h.state.ensureLoadedForRect(300, 200))
+        assertSame(first, h.state.ensureLoadedForRect(260, 180))
+        assertEquals(1, h.decodeRequests.size)
+
+        // Significantly larger size (>1.25x threshold) -> reloads without synchronously recycling old bitmap
+        val second = h.state.ensureLoadedForRect(600, 400)!!
+        assertEquals(2, h.decodeRequests.size)
+        assertFalse(first.recycled) // RenderThread safety: old bitmap left for GC/NativeAllocationRegistry
+        assertEquals(600, second.w)
+
+        // When reachedCeiling == true -> larger size does NOT trigger redundant decode
+        h.nextDecodeCeiling = true
+        val third = h.state.ensureLoadedForRect(1000, 700)!!
+        assertEquals(3, h.decodeRequests.size)
+        assertTrue(h.state.reachedCeiling)
+        assertSame(third, h.state.ensureLoadedForRect(1400, 1000))
+        assertEquals(3, h.decodeRequests.size)
+
+        // Zero dimensions fall back to dpToPx(120) x dpToPx(90)
+        h.state.releaseIfSafe(canRelease = true)
+        h.nextDecodeCeiling = false
+        h.state.loadForRect(0, 0)
+        assertEquals(Triple(240, 180, TouchpadBgMemoryController.MAX_LONG_EDGE_PX), h.decodeRequests.last())
+    }
+
+    @Test
+    fun maybeUpsampleReloadScreenOffTrimMemoryAndDestroyRespectLifecycleSafety() {
+        val h = Harness()
+        h.state.refreshPresence()
+        h.state.loadForRect(300, 200)
+
+        // maybeUpsample applies new bitmap only when full panel visible and upsample needed
+        var applied: FakeBitmap? = null
+        h.state.maybeUpsample(isFullPanelVisible = false, padW = 700, padH = 500) { applied = it }
+        assertNull(applied)
+        h.state.maybeUpsample(isFullPanelVisible = true, padW = 700, padH = 500) { applied = it }
+        assertNotNull(applied)
+        assertEquals(700, applied!!.w)
+
+        // onScreenOff / onTrimMemory do NOT release while full panel is visible
+        h.state.onScreenOff(isFullPanelVisible = true, hasRunningOutgoing = false)
+        h.state.onTrimMemory(isFullPanelVisible = true, hasRunningOutgoing = false)
+        assertNotNull(h.state.bitmap)
+        assertFalse(h.state.bitmap!!.recycled)
+
+        // onTrimMemory while hidden & running outgoing transition does NOT recycle
+        h.state.onTrimMemory(isFullPanelVisible = false, hasRunningOutgoing = true)
+        assertNotNull(h.state.bitmap)
+        assertFalse(h.state.bitmap!!.recycled)
+
+        // onScreenOff while hidden & no outgoing transition recycles safely
+        val beforeScreenOff = h.state.bitmap!!
+        h.state.onScreenOff(isFullPanelVisible = false, hasRunningOutgoing = false)
+        assertNull(h.state.bitmap)
+        assertTrue(beforeScreenOff.recycled)
+
+        // reload while hidden with outgoing animation clears ref WITHOUT synchronously recycling
+        h.state.loadForRect(400, 300)
+        val outgoingBmp = h.state.bitmap!!
+        h.state.reload(
+            isFullPanelVisible = false,
+            hasRunningOutgoing = true,
+            padW = 400,
+            padH = 300,
+        ) { error("must not apply view when hidden") }
+        assertNull(h.state.bitmap)
+        assertFalse(outgoingBmp.recycled)
+
+        // reload while visible applies decoded bitmap, then destroy recycles and cancels timers
+        var reloadApplied: FakeBitmap? = null
+        h.state.reload(
+            isFullPanelVisible = true,
+            hasRunningOutgoing = false,
+            padW = 500,
+            padH = 350,
+        ) { reloadApplied = it }
+        assertNotNull(reloadApplied)
+        h.state.scheduleRelease()
+        h.state.scheduleUpsample()
+        assertEquals(2, h.scheduler.pendingCount())
+
+        h.state.destroy()
+        assertEquals(0, h.scheduler.pendingCount())
+        assertNull(h.state.bitmap)
+        assertTrue(reloadApplied!!.recycled)
+    }
+}

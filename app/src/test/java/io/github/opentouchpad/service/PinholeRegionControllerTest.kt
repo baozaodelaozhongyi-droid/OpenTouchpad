@@ -1,0 +1,333 @@
+package io.github.opentouchpad.service
+
+import io.github.opentouchpad.CURSOR_PINHOLE_MOVE_INTERVAL_MS
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PinholeRegionControllerTest {
+
+    private class FakeClock(var nowMs: Long = 2_000L) : GestureClock {
+        override fun uptimeMillis(): Long = nowMs
+    }
+
+    private class FakeScheduler(private val clock: FakeClock) : GestureDispatchScheduler {
+        private data class ScheduledTask(
+            val runAtMs: Long,
+            val seq: Long,
+            val runnable: Runnable,
+        )
+
+        private var nextSeq = 0L
+        private val tasks = mutableListOf<ScheduledTask>()
+
+        override fun post(r: Runnable) {
+            tasks += ScheduledTask(clock.nowMs, nextSeq++, r)
+        }
+
+        override fun postDelayed(r: Runnable, delayMs: Long) {
+            tasks += ScheduledTask(clock.nowMs + delayMs.coerceAtLeast(0L), nextSeq++, r)
+        }
+
+        override fun removeCallbacks(r: Runnable) {
+            tasks.removeAll { it.runnable === r }
+        }
+
+        fun pendingCount(): Int = tasks.size
+
+        fun advanceBy(deltaMs: Long) {
+            val targetMs = clock.nowMs + deltaMs.coerceAtLeast(0L)
+            while (true) {
+                val next = tasks
+                    .filter { it.runAtMs <= targetMs }
+                    .minWithOrNull(compareBy<ScheduledTask> { it.runAtMs }.thenBy { it.seq })
+                    ?: break
+                tasks.remove(next)
+                if (next.runAtMs > clock.nowMs) {
+                    clock.nowMs = next.runAtMs
+                }
+                next.runnable.run()
+            }
+            if (targetMs > clock.nowMs) {
+                clock.nowMs = targetMs
+            }
+        }
+    }
+
+    private data class AppliedSnapshot(
+        val panelW: Int,
+        val panelH: Int,
+        val contentCount: Int,
+        val pinholeCount: Int,
+        val pinholeRects: List<Int>,
+    )
+
+    private class Harness {
+        val clock = FakeClock(2_000L)
+        val scheduler = FakeScheduler(clock)
+        val panelLoc = intArrayOf(100, 200)
+        var candidatePoints: FloatArray = floatArrayOf()
+        var contentRects: IntArray = intArrayOf()
+        var insidePanelPredicate: (FloatArray) -> Boolean = { true }
+        var clearPendingCount = 0
+        var trailingCommitCount = 0
+        var refreshLocCount = 0
+        var clearRegionCount = 0
+        var applySucceeds = true
+        val applied = mutableListOf<AppliedSnapshot>()
+
+        lateinit var state: PinholeRegionState
+
+        init {
+            state = PinholeRegionState(
+                scheduler = scheduler,
+                clock = clock,
+                onClearPendingRegionUpdate = { clearPendingCount++ },
+                onTrailingCommit = { trailingCommitCount++ },
+                refreshPanelScreenLocation = { refreshLocCount++ },
+                collectCandidatePoints = { state.appendPoints(0, candidatePoints) },
+                isAnyPointInsidePanel = { insidePanelPredicate(it) },
+                collectContentRects = { out ->
+                    val rectCount = contentRects.size / 4
+                    System.arraycopy(contentRects, 0, out, 0, rectCount * 4)
+                    rectCount
+                },
+            )
+        }
+
+        fun flush(
+            force: Boolean = false,
+            panelW: Int = 600,
+            panelH: Int = 500,
+            paramX: Int = 100,
+            paramY: Int = 200,
+            padFingerDown: Boolean = false,
+        ) {
+            state.flushGeometryNow(
+                force = force,
+                panelW = panelW,
+                panelH = panelH,
+                paramX = paramX,
+                paramY = paramY,
+                padFingerDown = padFingerDown,
+                panelLocationOnScreen = panelLoc,
+                clearRegion = {
+                    clearRegionCount++
+                    applySucceeds
+                },
+                applyRegion = { w, h, _, cCount, pRects, pCount ->
+                    if (applySucceeds) {
+                        applied += AppliedSnapshot(
+                            panelW = w,
+                            panelH = h,
+                            contentCount = cCount,
+                            pinholeCount = pCount,
+                            pinholeRects = (0 until pCount * 4).map { pRects[it] },
+                        )
+                    }
+                    applySucceeds
+                },
+            )
+        }
+    }
+
+    @Test
+    fun pointScratchBufferAppendsAndClampsAtCapacity() {
+        val h = Harness()
+
+        assertFalse(h.state.isPointScratchFull(0))
+        var count = 0
+        count = h.state.appendPoint(count, 10f, 20f)
+        assertEquals(1, count)
+
+        // Append more than remaining capacity (MAX_POINT_CAPACITY = 12)
+        val batch = FloatArray(30) { it.toFloat() }
+        count = h.state.appendPoints(count, batch)
+        assertEquals(PinholeRegionState.MAX_POINT_CAPACITY, count)
+        assertTrue(h.state.isPointScratchFull(count))
+
+        // Further appendPoint / appendPoints clamp cleanly without throwing
+        assertEquals(PinholeRegionState.MAX_POINT_CAPACITY, h.state.appendPoint(count, 99f, 99f))
+        assertEquals(PinholeRegionState.MAX_POINT_CAPACITY, h.state.appendPoints(count, floatArrayOf(1f, 2f)))
+    }
+
+    @Test
+    fun identicalGeometryAndPinholeRectsDeduplicateRedundantIpc() {
+        val h = Harness()
+        // Panel at (100, 200), size 600x500 -> point (250, 350) is inside panel
+        h.candidatePoints = floatArrayOf(250f, 350f)
+
+        h.flush()
+        assertEquals(1, h.applied.size)
+        assertTrue(h.state.hasCustomTouchableRegionApplied)
+        assertEquals(2_000L, h.state.lastCommitUptimeMs)
+
+        // Identical flush skips IPC completely
+        h.clock.nowMs += 100L
+        h.flush()
+        assertEquals(1, h.applied.size)
+
+        // Changing content rects triggers a fresh IPC
+        h.contentRects = intArrayOf(0, 0, 500, 400)
+        h.flush()
+        assertEquals(2, h.applied.size)
+        assertEquals(1, h.applied.last().contentCount)
+
+        // Identical content + pinhole rects again skips IPC
+        h.flush()
+        assertEquals(2, h.applied.size)
+
+        // Clearing both candidate points and content rects calls clearRegion once and resets applied flag
+        h.candidatePoints = floatArrayOf()
+        h.contentRects = intArrayOf()
+        h.flush()
+        assertEquals(1, h.clearRegionCount)
+        assertFalse(h.state.hasCustomTouchableRegionApplied)
+        assertEquals(0L, h.state.lastCommitUptimeMs)
+
+        // Repeated empty flush does NOT invoke clearRegion again
+        h.flush()
+        assertEquals(1, h.clearRegionCount)
+    }
+
+    @Test
+    fun ipcRateLimitingDefersRapidDragUpdatesAndForceBypassesThrottle() {
+        val h = Harness()
+        h.candidatePoints = floatArrayOf(250f, 350f)
+
+        // First commit succeeds immediately
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.applied.size)
+        assertFalse(h.state.isTrailingCommitScheduled)
+
+        // Move cursor 5ms later while finger down -> throttled, trailing commit scheduled
+        h.clock.nowMs += 5L
+        h.candidatePoints = floatArrayOf(320f, 350f)
+        h.flush(force = false, padFingerDown = true)
+        assertEquals(1, h.applied.size)
+        assertTrue(h.state.isTrailingCommitScheduled)
+        assertEquals(1, h.scheduler.pendingCount())
+
+        // Trailing commit fires once CURSOR_PINHOLE_MOVE_INTERVAL_MS elapses
+        h.scheduler.advanceBy(CURSOR_PINHOLE_MOVE_INTERVAL_MS)
+        assertFalse(h.state.isTrailingCommitScheduled)
+        assertEquals(1, h.trailingCommitCount)
+
+        // Force=true bypasses throttle immediately even 1ms after last IPC
+        h.flush(force = true, padFingerDown = true)
+        assertEquals(2, h.applied.size)
+        h.clock.nowMs += 1L
+        h.candidatePoints = floatArrayOf(400f, 350f)
+        h.flush(force = true, padFingerDown = true)
+        assertEquals(3, h.applied.size)
+        assertFalse(h.state.isTrailingCommitScheduled)
+    }
+
+    @Test
+    fun areStartPointsCoveredAccuratelyChecksCommittedPinholeRects() {
+        val h = Harness()
+        // Panel at (100, 200), size 600x500; cursor point inside panel at (250, 350)
+        h.candidatePoints = floatArrayOf(250f, 350f)
+
+        // Before any commit: inside-panel point is NOT covered
+        h.insidePanelPredicate = { true }
+        assertFalse(
+            h.state.areStartPointsCovered(
+                panelW = 600,
+                panelH = 500,
+                paramX = 100,
+                paramY = 200,
+                panelLocationOnScreen = h.panelLoc,
+                startPoints = floatArrayOf(250f, 350f),
+            ),
+        )
+
+        // Commit pinhole around (250, 350)
+        h.flush()
+        assertTrue(h.state.hasCustomTouchableRegionApplied)
+
+        // Point inside committed pinhole is covered
+        assertTrue(
+            h.state.areStartPointsCovered(
+                panelW = 600,
+                panelH = 500,
+                paramX = 100,
+                paramY = 200,
+                panelLocationOnScreen = h.panelLoc,
+                startPoints = floatArrayOf(250f, 350f),
+            ),
+        )
+
+        // Faraway point inside panel (not punched) is NOT covered
+        assertFalse(
+            h.state.areStartPointsCovered(
+                panelW = 600,
+                panelH = 500,
+                paramX = 100,
+                paramY = 200,
+                panelLocationOnScreen = h.panelLoc,
+                startPoints = floatArrayOf(550f, 550f),
+            ),
+        )
+
+        // Point completely outside panel returns true even when no pinhole covers it
+        h.insidePanelPredicate = { false }
+        assertTrue(
+            h.state.areStartPointsCovered(
+                panelW = 600,
+                panelH = 500,
+                paramX = 100,
+                paramY = 200,
+                panelLocationOnScreen = h.panelLoc,
+                startPoints = floatArrayOf(20f, 20f),
+            ),
+        )
+
+        // Invalid dimensions always return false
+        assertFalse(
+            h.state.areStartPointsCovered(
+                panelW = 0,
+                panelH = 500,
+                paramX = 100,
+                paramY = 200,
+                panelLocationOnScreen = h.panelLoc,
+                startPoints = floatArrayOf(250f, 350f),
+            ),
+        )
+    }
+
+    @Test
+    fun resetAndCancelTrailingCommitCancelPendingTimerAndClearCommittedState() {
+        val h = Harness()
+        h.candidatePoints = floatArrayOf(250f, 350f)
+        h.flush(padFingerDown = true)
+        assertTrue(h.state.hasCustomTouchableRegionApplied)
+
+        // Trigger a deferred trailing commit
+        h.clock.nowMs += 4L
+        h.candidatePoints = floatArrayOf(360f, 350f)
+        h.flush(force = false, padFingerDown = true)
+        assertTrue(h.state.isTrailingCommitScheduled)
+        assertEquals(1, h.scheduler.pendingCount())
+
+        // cancelTrailingCommit cancels scheduled runnable without wiping committed region
+        h.state.cancelTrailingCommit()
+        assertFalse(h.state.isTrailingCommitScheduled)
+        assertEquals(0, h.scheduler.pendingCount())
+        assertTrue(h.state.hasCustomTouchableRegionApplied)
+
+        // Schedule again then reset(): cancels timer AND clears committed state
+        h.flush(force = false, padFingerDown = true)
+        assertTrue(h.state.isTrailingCommitScheduled)
+        h.state.reset()
+        assertFalse(h.state.isTrailingCommitScheduled)
+        assertEquals(0, h.scheduler.pendingCount())
+        assertFalse(h.state.hasCustomTouchableRegionApplied)
+        assertEquals(0L, h.state.lastCommitUptimeMs)
+
+        // Advancing time fires zero trailing commits
+        h.scheduler.advanceBy(1_000L)
+        assertEquals(0, h.trailingCommitCount)
+    }
+}
