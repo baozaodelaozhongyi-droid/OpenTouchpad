@@ -3524,28 +3524,7 @@ class MainActivity : Activity() {
         })
         col.addView(tplGrid)
 
-        // 2. 四角归属
-        col.addView(TextView(this).apply {
-            text = getString(R.string.custom_corners_label)
-            textSize = 13f
-            typeface = sansMedium
-            setTextColor(secondaryTextColor)
-            setPadding(0, dp(12), 0, dp(6))
-        })
-
-        val cornerTrack = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            background = roundedSurface(trackColor, 11)
-        }
-        val corners = listOf(
-            CornerOwnership.HORIZONTAL_FULL to R.string.custom_corner_hfull,
-            CornerOwnership.VERTICAL_FULL to R.string.custom_corner_vfull,
-            CornerOwnership.OPEN_CORNERS to R.string.custom_corner_open,
-        )
-        val cornerViews = ArrayList<Pair<CornerOwnership, TextView>>(3)
-
-        // 3. 四边键数微调（2x2 步进器）
+        // 2. 四边键数微调（2x2 步进器）
         val edgeCountLabels = HashMap<CustomEdge, TextView>(4)
         val edgeMinusBtns = HashMap<CustomEdge, TextView>(4)
         val edgePlusBtns = HashMap<CustomEdge, TextView>(4)
@@ -3570,19 +3549,6 @@ class MainActivity : Activity() {
                 mirrorBtn.setTextColor(textColor)
                 mirrorBtn.background = ripple(borderedSurface(trackColor, borderColor, 10), rippleColor, 10)
 
-                val uniform = cfg.uniformCorners
-                cornerViews.forEach { (c, tv) ->
-                    val selected = uniform == c
-                    tv.typeface = if (selected) sansMedium else Typeface.DEFAULT
-                    tv.setTextColor(if (selected) textColor else secondaryTextColor)
-                    tv.background = if (selected) {
-                        roundedSurface(elevatedColor, 8).apply { setStroke(maxOf(1, dp(1)), borderColor) }
-                    } else {
-                        ripple(null, rippleColor, 8)
-                    }
-                    tv.elevation = if (selected) dp(1).toFloat() else 0f
-                }
-
                 val total = cfg.totalSlots
                 CustomEdge.ALL.forEach { edge ->
                     val cnt = cfg.countOf(edge)
@@ -3602,33 +3568,6 @@ class MainActivity : Activity() {
         }
         refreshEditorUi = ::renderEditorState
         bindRefresh(::renderEditorState)
-
-        corners.forEach { (c, labelRes) ->
-            val tv = TextView(this).apply {
-                text = getString(labelRes)
-                textSize = 12.5f
-                gravity = Gravity.CENTER
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                isClickable = true
-                setOnClickListener {
-                    haptic(this)
-                    val page = currentEditPage()
-                    val cur = prefs.customLayoutForPage(page)
-                    if (cur.uniformCorners != c) {
-                        prefs.setCustomLayoutForPage(page, cur.withCorners(c))
-                        TouchpadService.instance?.updatePanelGeometry()
-                        renderEditorState()
-                        onLayoutChanged(true)
-                    }
-                }
-            }
-            cornerViews.add(c to tv)
-            cornerTrack.addView(tv, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            })
-        }
-        col.addView(cornerTrack)
 
         col.addView(TextView(this).apply {
             text = getString(R.string.custom_edges_label)
