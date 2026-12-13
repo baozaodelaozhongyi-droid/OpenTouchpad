@@ -878,13 +878,15 @@ internal class BallSwipeTracker(
         rawDirection = direction,
         cancelOnDirectionChange = false,
         cancelTurnThresholdPx = 0f,
+        cancelOnReturn = true,
     )
 
     /**
      * 两阶段（IDLE / SHORT / LONG / CANCELLED）状态更新，热路径零分配。
-     * 当 [cancelOnDirectionChange] 为 true 时，已触发方向后滑向其他方向（跨方向扇区或远距侧向折转）
-     * 将立即进入锁存取消态 [BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE]，直至抬手 [reset] 才解锁，
-     * 避免误触发其他方向或单击/双击。
+     * - 当 [cancelOnReturn] 为 true 时，拉回中心圈（<= cancelThreshold）触发 [BallSwipeTransition.CANCELLED_BY_RETURN]；
+     * - 当 [cancelOnDirectionChange] 为 true 时，已触发方向后滑向其他方向（跨方向扇区或远距侧向折转）
+     *   将立即进入锁存取消态 [BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE]，直至抬手 [reset] 才解锁，
+     *   避免误触发其他方向或单击/双击。
      */
     fun updateMove(
         distPx: Float,
@@ -896,6 +898,7 @@ internal class BallSwipeTracker(
         rawDirection: SwipeDirection,
         cancelOnDirectionChange: Boolean,
         cancelTurnThresholdPx: Float = 0f,
+        cancelOnReturn: Boolean = true,
     ): BallSwipeTransition {
         if (isCancelledByDirectionChange) {
             return BallSwipeTransition.NONE
@@ -941,7 +944,7 @@ internal class BallSwipeTracker(
             return BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE
         }
 
-        val returnedToCenter = if (cancelOnDirectionChange && hasCoords) {
+        val returnedToCenter = cancelOnReturn && if (cancelOnDirectionChange && hasCoords) {
             val rawDist = kotlin.math.hypot(dx, dy)
             rawDist < swipeThresholdPx && rawDist <= cancelThresholdPx
         } else {
@@ -1064,10 +1067,11 @@ internal class BallSwipeTracker(
             }
         }
 
-        // 3. 仅当手指明显沿当前轨道正向推进（±36° 内）或笔直回拉（±20° 内）时同步推进轨道锚点，
-        // 既确保自然弧线滑动与二阶回拉降阶零误触发，又杜绝慢速侧移拖走锚点。
+        // 3. 仅当手指明显沿当前轨道正向推进（±36° 内）或笔直回拉（±20° 内且尚未进入中心圈）时同步推进轨道锚点，
+        // 既确保自然弧线滑动与二阶回拉降阶零误触发，又杜绝慢速侧移拖走锚点或穿心折返延迟。
+        val curAlong = dx * ux + dy * uy
         if ((stepAlong > 0f && stepAlong >= stepPerp * 1.35f) ||
-            (stepAlong < 0f && stepPerp <= (-stepAlong) * 0.36f)
+            (stepAlong < 0f && stepPerp <= (-stepAlong) * 0.36f && curAlong >= cancelThresholdPx)
         ) {
             railAnchorDx = dx
             railAnchorDy = dy

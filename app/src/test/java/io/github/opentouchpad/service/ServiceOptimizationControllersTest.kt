@@ -119,7 +119,14 @@ class ServiceOptimizationControllersTest {
             assertEquals("key=$k", HotPrefKeyGroup.BALL_RADIAL, classifyHotPrefKey(k))
         }
 
-        for (k in listOf("ballGesturesEnabled", "ballActionSwipeUp", "ballLongSwipeMode", "ballDiagonalSwipesEnabled", "ballSwipeCancelOnOtherDirection")) {
+        for (k in listOf(
+            "ballGesturesEnabled",
+            "ballActionSwipeUp",
+            "ballLongSwipeMode",
+            "ballDiagonalSwipesEnabled",
+            "ballSwipeCancelOnReturn",
+            "ballSwipeCancelOnOtherDirection",
+        )) {
             assertEquals("key=$k", HotPrefKeyGroup.BALL_GESTURE, classifyHotPrefKey(k))
         }
     }
@@ -128,6 +135,7 @@ class ServiceOptimizationControllersTest {
     fun hotPrefsCacheDefaultsAndResolversMatchContract() {
         val cache = HotPrefsCache()
         assertTrue(cache.padDragLockGestureEnabled)
+        assertTrue(cache.ballSwipeCancelOnReturn)
         assertTrue(cache.ballSwipeCancelOnOtherDirection)
         assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, cache.padDragLockExtraHoldMs)
         assertEquals(DRAG_LOCK_TIMEOUT_DEFAULT_MS, cache.dragLockTimeoutMs)

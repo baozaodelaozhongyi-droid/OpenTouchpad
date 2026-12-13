@@ -410,6 +410,11 @@ class Prefs(ctx: Context) {
         get() = BallSwipeTrackMode.fromId(sp.getString("ballSwipeTrackMode", null))
         set(v) = sp.edit().putString("ballSwipeTrackMode", v.id).apply()
 
+    /** 悬浮球滑出触发方向后，拉回中心区域是否打断取消。默认开启。 */
+    var ballSwipeCancelOnReturn: Boolean
+        get() = sp.getBoolean("ballSwipeCancelOnReturn", true)
+        set(v) = sp.edit().putBoolean("ballSwipeCancelOnReturn", v).apply()
+
     /** 悬浮球滑出触发方向后，滑向其他方向（跨扇区或侧向折转）是否立即打断取消。默认开启。 */
     var ballSwipeCancelOnOtherDirection: Boolean
         get() = sp.getBoolean("ballSwipeCancelOnOtherDirection", true)
@@ -849,6 +854,7 @@ class Prefs(ctx: Context) {
         sp.edit()
             .remove("ballDiagonalSwipesEnabled")
             .remove("ballSwipeTrackMode")
+            .remove("ballSwipeCancelOnReturn")
             .remove("ballSwipeCancelOnOtherDirection")
             .remove("ballSwipeSmartSectors")
             .remove("ballSwipeCardinalSectorDeg")

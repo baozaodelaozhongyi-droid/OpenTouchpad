@@ -260,6 +260,9 @@ internal class FloatingBallController(
     private var ballLongSwipeScaleBoost = 1f
     private var ballSwipePopAnimating = false
     private var ballSwipeVisualPulled = false
+    private var ballCancelledOffsetX = 0f
+    private var ballCancelledOffsetY = 0f
+    private var ballCancelledLastTimeNs = 0L
     private var ballX = 0
     private var ballY = 0
     private var ballAnchorX = 0
@@ -1146,13 +1149,14 @@ internal class FloatingBallController(
             val bg = ballBgView
             val iv = ballIconView
             if (bg != null) {
-                val bgAtRest = bg.rotation == 0f && bg.scaleX == 1f && bg.scaleY == 1f
+                val bgAtRest = bg.rotation == 0f && bg.scaleX == 1f && bg.scaleY == 1f && bg.alpha == 1f
                 bg.animate().cancel()
                 if (!bgAtRest) {
                     bg.animate()
                         .rotation(0f)
                         .scaleX(1f)
                         .scaleY(1f)
+                        .alpha(1f)
                         .setDuration(duration)
                         .setInterpolator(OVERSHOOT_140)
                         .start()
@@ -1185,12 +1189,96 @@ internal class FloatingBallController(
             ballBgView?.rotation = 0f
             ballBgView?.scaleX = 1f
             ballBgView?.scaleY = 1f
+            ballBgView?.alpha = 1f
             ballIconView?.rotation = 0f
             ballIconView?.translationX = 0f
             ballIconView?.translationY = 0f
             ballIconView?.scaleX = 1f
             ballIconView?.scaleY = 1f
             ballIconView?.alpha = 1f
+        }
+    }
+
+    /** 变向打断进入失活态：不突兀弹回中心，而是柔和褪去拉伸并略微收敛降亮，跟随手指直至抬手再归位。 */
+    private fun enterDirectionCancelledVisual(eventTimeNs: Long) {
+        val lpNow = host.panelParams
+        ballCancelledOffsetX = if (lpNow != null) (lpNow.x - ballAnchorX).toFloat() else 0f
+        ballCancelledOffsetY = if (lpNow != null) (lpNow.y - ballAnchorY).toFloat() else 0f
+        ballCancelledLastTimeNs = eventTimeNs
+        ballLongSwipeScaleBoost = 1f
+        ballSwipePopAnimating = false
+        ballSwipeVisualPulled = false
+        lastBallSwipeDx = 0f
+        lastBallSwipeDy = 0f
+        setBallRingHighlight(BALL_RING_ALPHA_REST)
+        setBallIconRes(R.drawable.ic_lu_touchpad)
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            ballBgView?.let { bg ->
+                bg.animate().cancel()
+                bg.animate()
+                    .rotation(0f)
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .alpha(0.74f)
+                    .setDuration(140L)
+                    .setInterpolator(TRANSITION_INTERPOLATOR)
+                    .start()
+            }
+            ballIconView?.let { iv ->
+                iv.animate().cancel()
+                iv.animate()
+                    .rotation(0f)
+                    .translationX(0f)
+                    .translationY(0f)
+                    .scaleX(0.90f)
+                    .scaleY(0.90f)
+                    .alpha(0.68f)
+                    .setDuration(140L)
+                    .setInterpolator(TRANSITION_INTERPOLATOR)
+                    .start()
+            }
+        } else {
+            ballBgView?.apply {
+                animate().cancel()
+                rotation = 0f
+                scaleX = 0.92f
+                scaleY = 0.92f
+                alpha = 0.74f
+            }
+            ballIconView?.apply {
+                animate().cancel()
+                rotation = 0f
+                translationX = 0f
+                translationY = 0f
+                scaleX = 0.90f
+                scaleY = 0.90f
+                alpha = 0.68f
+            }
+        }
+    }
+
+    /** 变向取消后的柔顺微跟手：按时间常数 EMA 平滑过渡至低张力圆形阻尼范围，彻底消除瞬跳与未松手抢弹回。 */
+    private fun updateCancelledSwipeVisualFollow(dx: Float, dy: Float, eventTimeNs: Long) {
+        val size = currentFrameSizePx()
+        computeDampedSwipeOffsetInto(ballOffsetOut, dx, dy, size * 0.32f)
+        val blendAlpha = if (ballCancelledLastTimeNs == 0L) {
+            0.25f
+        } else {
+            val dt = ((eventTimeNs - ballCancelledLastTimeNs) / 1_000_000_000f).coerceIn(0.001f, 0.100f)
+            computeVrrEmaAlpha(dt, 0.045f)
+        }
+        ballCancelledLastTimeNs = eventTimeNs
+        ballCancelledOffsetX += (ballOffsetOut[0] - ballCancelledOffsetX) * blendAlpha
+        ballCancelledOffsetY += (ballOffsetOut[1] - ballCancelledOffsetY) * blendAlpha
+        val cx = clampCoordToScreen((ballAnchorX + ballCancelledOffsetX).roundToInt(), size, host.screenW)
+        val cy = clampCoordToScreen((ballAnchorY + ballCancelledOffsetY).roundToInt(), size, host.screenH)
+        host.panelParams?.let { lp ->
+            if (lp.x != cx || lp.y != cy) {
+                lp.x = cx
+                lp.y = cy
+                host.markPanelLayoutDirty()
+                host.scheduleLayoutFlush()
+            }
         }
     }
 
@@ -1288,6 +1376,9 @@ internal class FloatingBallController(
         ballHeavyPressCancelled = false
         ballLongSwipeScaleBoost = 1f
         ballSwipePopAnimating = false
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
         ballSwipeTracker.reset()
         hintPill.hide(animated = true, durationMs = 120L)
         host.dismissRadial(immediate = true)
@@ -1559,7 +1650,7 @@ internal class FloatingBallController(
                 host.flushPendingBoundsRebuild()
                 return
             }
-            val dir = resolveBallSwipeDirection(
+            val dir = lockedDir ?: resolveBallSwipeDirection(
                 dx = dx,
                 dy = dy,
                 diagonalEnabled = hotPrefs.ballDiagonalSwipesEnabled,
@@ -1567,7 +1658,7 @@ internal class FloatingBallController(
                 smartSectorsEnabled = hotPrefs.ballSwipeSmartSectors,
                 activeDirectionMask = hotPrefs.ballActiveDirectionMask,
                 cardinalSectorDeg = hotPrefs.ballSwipeCardinalSectorDeg,
-                currentLockedOrActiveDir = lockedDir,
+                currentLockedOrActiveDir = null,
             )
             val longAct = hotPrefs.resolveBallLongSwipeAction(dir)
             val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
@@ -1694,6 +1785,9 @@ internal class FloatingBallController(
                 ballLongSwipeScaleBoost = 1f
                 ballSwipePopAnimating = false
                 ballSwipeVisualPulled = false
+                ballCancelledOffsetX = 0f
+                ballCancelledOffsetY = 0f
+                ballCancelledLastTimeNs = 0L
                 lastBallSwipeDx = 0f
                 lastBallSwipeDy = 0f
                 hintPill.hide(animated = false)
@@ -1892,8 +1986,11 @@ internal class FloatingBallController(
                             }
                         }
                     }
-                } else if (ballLongPressTriggered || ballHeavyPressCancelled || ballSwipeTracker.isCancelledByDirectionChange) {
-                    // 二阶非拖拽动作已触发、一阶长按已滑出取消或滑动已变向打断：保持静默等待抬手
+                } else if (ballLongPressTriggered || ballHeavyPressCancelled) {
+                    // 二阶非拖拽动作已触发或一阶长按已滑出取消：保持静默等待抬手
+                } else if (ballSwipeTracker.isCancelledByDirectionChange) {
+                    // 变向打断锁存态：柔和低张力跟手直至抬手，不再未松手抢弹回中心
+                    updateCancelledSwipeVisualFollow(dx, dy, motionEventTimeNs(e))
                 } else if (ballHeavyPressArmed) {
                     if (hotPrefs.ballActionHeavyPress == PadAction.MOVE_BALL) {
                         if (dist > slop) {
@@ -1950,8 +2047,11 @@ internal class FloatingBallController(
 
                     val size = currentFrameSizePx()
                     val lockedDir = ballSwipeTracker.activeDirection
+                    val cancelOnReturn = hotPrefs.ballSwipeCancelOnReturn
                     val cancelOnOtherDir = hotPrefs.ballSwipeCancelOnOtherDirection
-                    val dir = if (cancelOnOtherDir && lockedDir != null) {
+                    val dir = if (lockedDir != null &&
+                        (cancelOnOtherDir || (!cancelOnReturn && dist <= ballSwipeTracker.cancelThresholdPx))
+                    ) {
                         lockedDir
                     } else {
                         resolveBallSwipeDirection(
@@ -1994,6 +2094,7 @@ internal class FloatingBallController(
                         rawDirection = cancelProbeDir,
                         cancelOnDirectionChange = cancelOnOtherDir,
                         cancelTurnThresholdPx = cancelTurnThreshold,
+                        cancelOnReturn = cancelOnReturn,
                     )
                     when (transition) {
                         BallSwipeTransition.ENTERED_SHORT,
@@ -2049,15 +2150,9 @@ internal class FloatingBallController(
                         BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE -> {
                             handler.removeCallbacks(ballLongSwipeHoldRunnable)
                             handler.removeCallbacks(ballLongSwipeRepeatRunnable)
-                            ballLongSwipeScaleBoost = 1f
-                            ballSwipeVisualPulled = false
-                            lastBallSwipeDx = 0f
-                            lastBallSwipeDy = 0f
-                            setBallRingHighlight(BALL_RING_ALPHA_REST)
-                            setBallIconRes(R.drawable.ic_lu_touchpad)
                             hapticCancel()
                             hintPill.showCancelled()
-                            snapBackToAnchor()
+                            enterDirectionCancelledVisual(motionEventTimeNs(e))
                         }
                         BallSwipeTransition.NONE -> Unit
                     }
@@ -2211,6 +2306,9 @@ internal class FloatingBallController(
         ballLongSwipeScaleBoost = 1f
         ballSwipePopAnimating = false
         ballSwipeVisualPulled = false
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
         isDraggingBall = false
         ballLongPressTriggered = false
         ballMoved = false
@@ -2235,6 +2333,9 @@ internal class FloatingBallController(
         ballLongSwipeScaleBoost = 1f
         ballSwipePopAnimating = false
         ballSwipeVisualPulled = false
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
         ballMoved = false

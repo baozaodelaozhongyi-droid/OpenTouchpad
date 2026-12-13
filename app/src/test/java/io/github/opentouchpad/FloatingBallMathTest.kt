@@ -2052,4 +2052,62 @@ class FloatingBallMathTest {
         assertEquals(SwipeDirection.RIGHT, tracker.activeDirection)
         assertFalse(tracker.isCancelled)
     }
+
+    @Test
+    fun ballSwipeTrackerReturnCancelAndDirectionCancelOperateIndependently() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 26f, cancelThresholdPx = 13f)
+        tracker.configure(26f, 13f, 100f, 78f)
+
+        // 1. cancelOnReturn = false, cancelOnDirectionChange = true:
+        //    Pulling back into center circle must NOT cancel (LONG retracts to SHORT and stays armed on UP),
+        //    while crossing through center out into DOWN cancels cleanly via CANCELLED_BY_DIRECTION_CHANGE.
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(110f, SwipeDirection.UP, true, true, 0f, -110f, SwipeDirection.UP, true, 32f, cancelOnReturn = false),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(4f, SwipeDirection.UP, true, true, 0f, -4f, SwipeDirection.UP, true, 32f, cancelOnReturn = false),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertTrue(tracker.hasArmedSwipe)
+        assertFalse(tracker.isCancelled)
+        assertEquals(SwipeDirection.UP, tracker.activeDirection)
+
+        // Still inside center at (0, +4) -> does NOT cancel yet
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(4f, SwipeDirection.UP, true, true, 0f, 4f, SwipeDirection.DOWN, true, 32f, cancelOnReturn = false),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+
+        // Exits center into opposite direction DOWN at (0, +16) -> immediately cancels by direction change!
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            tracker.updateMove(16f, SwipeDirection.UP, true, true, 0f, 16f, SwipeDirection.DOWN, true, 32f, cancelOnReturn = false),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertTrue(tracker.isCancelledByDirectionChange)
+        assertFalse(tracker.isCancelledByReturn)
+
+        // 2. cancelOnReturn = false, cancelOnDirectionChange = false:
+        //    Neither returning to center nor changing direction cancels the swipe.
+        tracker.reset()
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(35f, SwipeDirection.UP, false, false, 0f, -35f, SwipeDirection.UP, false, 32f, cancelOnReturn = false),
+        )
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(3f, SwipeDirection.UP, false, false, 0f, -3f, SwipeDirection.UP, false, 32f, cancelOnReturn = false),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertFalse(tracker.isCancelled)
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT,
+            tracker.updateMove(35f, SwipeDirection.RIGHT, false, false, 35f, 0f, SwipeDirection.RIGHT, false, 32f, cancelOnReturn = false),
+        )
+        assertEquals(SwipeDirection.RIGHT, tracker.activeDirection)
+        assertFalse(tracker.isCancelled)
+    }
 }
