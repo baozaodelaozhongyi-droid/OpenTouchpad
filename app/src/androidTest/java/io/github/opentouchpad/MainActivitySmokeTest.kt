@@ -1,0 +1,365 @@
+package io.github.opentouchpad
+
+import android.app.Activity
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.opentouchpad.settings.SettingsUiKit
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * 轻量级 GMD（Gradle Managed Devices, Pixel 6 API 35 aosp-atd）端到端冒烟测试：
+ * 通过确定性 View Tag 校验核心启动、Edge-to-Edge Insets、惰性卡片展开/折叠、
+ * 双树主题快速切换、recreate/onTrimMemory 生命周期恢复、按钮/环形编辑器及保活弹窗。
+ */
+@RunWith(AndroidJUnit4::class)
+class MainActivitySmokeTest {
+
+    private val instrumentation
+        get() = InstrumentationRegistry.getInstrumentation()
+
+    private val targetContext: Context
+        get() = instrumentation.targetContext
+
+    @Before
+    fun setUp() {
+        resetAppState()
+    }
+
+    @After
+    fun tearDown() {
+        resetAppState()
+    }
+
+    private fun resetAppState() {
+        targetContext.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+        SettingsUiKit.resetCardExpansionState()
+    }
+
+    private fun waitForIdle() {
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun waitForCondition(
+        scenario: ActivityScenario<MainActivity>,
+        timeoutMs: Long = 3_000L,
+        predicate: (MainActivity) -> Boolean,
+    ): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            waitForIdle()
+            var satisfied = false
+            scenario.onActivity { activity ->
+                satisfied = predicate(activity)
+            }
+            if (satisfied) return true
+            SystemClock.sleep(50L)
+        }
+        return false
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : View> Activity.requireTag(tag: String): T {
+        val view = window.decorView.findViewWithTag<View>(tag)
+        assertNotNull("Expected view with tag '$tag' to exist in view hierarchy", view)
+        return view as T
+    }
+
+    private fun clickTag(scenario: ActivityScenario<MainActivity>, tag: String) {
+        scenario.onActivity { activity ->
+            val v = activity.requireTag<View>(tag)
+            assertTrue("Expected view with tag '$tag' to be clickable", v.isClickable)
+            v.performClick()
+        }
+        waitForIdle()
+    }
+
+    @Test
+    fun coldStartAppliesInsetsAndRendersAllEightCardHeaders() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            scenario.onActivity { activity ->
+                assertFalse(activity.isFinishing)
+                assertFalse(activity.isDestroyed)
+
+                val decor = activity.window.decorView
+                assertTrue("DecorView must have positive width", decor.width > 0)
+                assertTrue("DecorView must have positive height", decor.height > 0)
+
+                val scroll = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                assertNotNull("Settings ScrollView must exist", scroll)
+                assertTrue("ScrollView must have positive width", scroll.width > 0)
+                assertTrue("ScrollView must have positive height", scroll.height > 0)
+
+                ALL_CARD_IDS.forEach { cardId ->
+                    val header = activity.requireTag<View>("card_header_$cardId")
+                    assertEquals("Header '$cardId' should be visible", View.VISIBLE, header.visibility)
+                    assertNotNull("Header '$cardId' should carry accessibility contentDescription", header.contentDescription)
+                }
+
+                DEFAULT_EXPANDED_CARD_IDS.forEach { cardId ->
+                    val content = activity.requireTag<ViewGroup>("card_content_$cardId")
+                    assertEquals("Default expanded card '$cardId' should be VISIBLE", View.VISIBLE, content.visibility)
+                    assertTrue("Default expanded card '$cardId' should be inflated", content.childCount > 0)
+                }
+
+                DEFAULT_COLLAPSED_CARD_IDS.forEach { cardId ->
+                    val content = activity.requireTag<ViewGroup>("card_content_$cardId")
+                    assertEquals("Default collapsed card '$cardId' should start GONE", View.GONE, content.visibility)
+                    assertEquals("Default collapsed card '$cardId' should stay lazy before first expand", 0, content.childCount)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun expandAllAndCollapseAllInflatesEveryLazyCardWithoutCrash() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            clickTag(scenario, "btn_expand_all")
+            val allExpanded = waitForCondition(scenario) { activity ->
+                ALL_CARD_IDS.all { cardId ->
+                    val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_$cardId")
+                    content != null && content.visibility == View.VISIBLE && content.childCount > 0
+                }
+            }
+            assertTrue("All 8 lazy cards should expand and inflate after clicking btn_expand_all", allExpanded)
+
+            clickTag(scenario, "btn_expand_all")
+            val allCollapsed = waitForCondition(scenario) { activity ->
+                ALL_CARD_IDS.all { cardId ->
+                    val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_$cardId")
+                    content != null && content.visibility == View.GONE
+                }
+            }
+            assertTrue("All 8 cards should collapse to GONE after second btn_expand_all click", allCollapsed)
+        }
+    }
+
+    @Test
+    fun rapidThemeSwitchingWithRevealCompletesCleanly() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            val sequence = listOf(
+                ThemeMode.LIGHT,
+                ThemeMode.DARK,
+                ThemeMode.SYSTEM,
+                ThemeMode.DARK,
+                ThemeMode.LIGHT,
+            )
+            scenario.onActivity { activity ->
+                sequence.forEach { mode ->
+                    activity.requireTag<View>("theme_mode_${mode.id}").performClick()
+                }
+            }
+
+            val settled = waitForCondition(scenario) { activity ->
+                !activity.isFinishing &&
+                    !activity.isDestroyed &&
+                    Prefs(targetContext).themeMode == ThemeMode.LIGHT &&
+                    activity.window.decorView.findViewWithTag<View>("card_header_appearance") != null &&
+                    activity.window.decorView.findViewWithTag<View>("theme_mode_light") != null
+            }
+            assertTrue("Rapid theme reveal sequence should settle cleanly on ThemeMode.LIGHT", settled)
+            assertEquals(ThemeMode.LIGHT, Prefs(targetContext).themeMode)
+        }
+    }
+
+    @Test
+    fun recreateAndTrimMemoryRecoverCleanly() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            clickTag(scenario, "btn_expand_all")
+            assertTrue(
+                "Cards should expand before scroll/recreate",
+                waitForCondition(scenario) { activity ->
+                    ALL_CARD_IDS.all { id ->
+                        activity.window.decorView.findViewWithTag<ViewGroup>("card_content_$id")?.visibility == View.VISIBLE
+                    }
+                },
+            )
+
+            scenario.onActivity { activity ->
+                val scroll = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                scroll.scrollTo(0, 400)
+            }
+            waitForIdle()
+
+            scenario.recreate()
+            waitForIdle()
+
+            scenario.onActivity { activity ->
+                assertFalse(activity.isFinishing)
+                assertFalse(activity.isDestroyed)
+                ALL_CARD_IDS.forEach { cardId ->
+                    activity.requireTag<View>("card_header_$cardId")
+                }
+            }
+
+            // Simulate backgrounding (onStop -> isActivityStarted = false) followed by TRIM_MEMORY_UI_HIDDEN
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.onActivity { activity ->
+                activity.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            waitForIdle()
+
+            scenario.onActivity { activity ->
+                assertFalse(activity.isFinishing)
+                assertFalse(activity.isDestroyed)
+                assertNotNull(activity.findViewById<ScrollView>(R.id.settings_scroll))
+                activity.requireTag<View>("card_header_appearance")
+            }
+        }
+    }
+
+    @Test
+    fun buttonLayoutModeSwitchAndActionPickerDialogSmoke() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // Switch to custom layout mode and verify custom editor + slot 0 render
+            clickTag(scenario, "btn_layout_custom")
+            assertTrue("Custom layout preference should be enabled", Prefs(targetContext).customLayoutEnabled)
+            scenario.onActivity { activity ->
+                val customEditor = activity.requireTag<View>("custom_layout_editor")
+                assertEquals(View.VISIBLE, customEditor.visibility)
+                activity.requireTag<View>("btn_slot_0")
+            }
+
+            // Switch back to preset 16 mode and verify custom editor hides
+            clickTag(scenario, "btn_layout_16")
+            assertFalse("Custom layout preference should be disabled", Prefs(targetContext).customLayoutEnabled)
+            assertEquals(16, Prefs(targetContext).buttonCount)
+            scenario.onActivity { activity ->
+                val customEditor = activity.requireTag<View>("custom_layout_editor")
+                assertEquals(View.GONE, customEditor.visibility)
+                activity.requireTag<View>("btn_slot_0")
+            }
+
+            // Tap slot 0 to open ActionPicker dialog, assert it shows, then dismiss cleanly
+            clickTag(scenario, "btn_slot_0")
+            val dialogShown = waitForCondition(scenario) { activity ->
+                activity.activeDialogForTest?.isShowing == true
+            }
+            assertTrue("Tapping btn_slot_0 in preset mode should open ActionPicker dialog", dialogShown)
+
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.dismiss()
+            }
+            val dialogDismissed = waitForCondition(scenario) { activity ->
+                activity.activeDialogForTest == null
+            }
+            assertTrue("ActionPicker dialog should dismiss cleanly", dialogDismissed)
+        }
+    }
+
+    @Test
+    fun ballGesturesSegmentedControlsAndRadialEditorSmoke() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            clickTag(scenario, "card_header_ball_gestures")
+            val inflated = waitForCondition(scenario) { activity ->
+                val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_ball_gestures")
+                content != null && content.visibility == View.VISIBLE && content.childCount > 0
+            }
+            assertTrue("ball_gestures card should expand and inflate", inflated)
+
+            scenario.onActivity { activity ->
+                activity.requireTag<View>("radial_slot_0")
+                activity.requireTag<View>("ball_swipe_track_${BallSwipeTrackMode.LOCKED.id}").performClick()
+                activity.requireTag<View>("ball_radial_mode_${BallRadialInteractionMode.TAP_ONLY.id}").performClick()
+                activity.requireTag<View>("ball_radial_slot_count_6").performClick()
+            }
+            waitForIdle()
+
+            val prefs = Prefs(targetContext)
+            assertEquals(BallSwipeTrackMode.LOCKED, prefs.ballSwipeTrackMode)
+            assertEquals(BallRadialInteractionMode.TAP_ONLY, prefs.ballRadialInteractionMode)
+            assertEquals(6, prefs.ballRadialSlotCount)
+
+            // Verify radial slot 0 exists after slot-count rebuild and opens ActionPicker cleanly
+            clickTag(scenario, "radial_slot_0")
+            val dialogShown = waitForCondition(scenario) { activity ->
+                activity.activeDialogForTest?.isShowing == true
+            }
+            assertTrue("Tapping radial_slot_0 should open radial ActionPicker dialog", dialogShown)
+
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.dismiss()
+            }
+            assertTrue(
+                "Radial ActionPicker dialog should dismiss cleanly",
+                waitForCondition(scenario) { activity -> activity.activeDialogForTest == null },
+            )
+        }
+    }
+
+    @Test
+    fun keepAliveCardAndSecureSettingsDialogSmoke() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            clickTag(scenario, "card_header_keep_alive")
+            val inflated = waitForCondition(scenario) { activity ->
+                val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_keep_alive")
+                content != null && content.visibility == View.VISIBLE && content.childCount > 0
+            }
+            assertTrue("keep_alive card should expand and inflate", inflated)
+
+            scenario.onActivity { activity ->
+                val statusPill = activity.requireTag<TextView>("hero_status_pill")
+                assertTrue("Hero status pill must have non-blank text", statusPill.text.isNotBlank())
+
+                val summaryChip = activity.requireTag<TextView>("keep_alive_summary_chip")
+                assertTrue("Keep-alive summary chip must have non-blank text", summaryChip.text.isNotBlank())
+
+                activity.requireTag<View>("keep_alive_secure_settings_row")
+                activity.requireTag<View>("keep_alive_battery_row")
+            }
+
+            // Open WRITE_SECURE_SETTINGS guidance dialog on a clean emulator without elevated perms
+            clickTag(scenario, "keep_alive_secure_settings_row")
+            val dialogShown = waitForCondition(scenario) { activity ->
+                activity.activeDialogForTest?.isShowing == true
+            }
+            assertTrue("WRITE_SECURE_SETTINGS guidance dialog should show cleanly", dialogShown)
+
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.dismiss()
+            }
+            assertTrue(
+                "WRITE_SECURE_SETTINGS dialog should dismiss cleanly",
+                waitForCondition(scenario) { activity -> activity.activeDialogForTest == null },
+            )
+        }
+    }
+
+    private companion object {
+        val DEFAULT_EXPANDED_CARD_IDS = listOf("appearance", "pad", "buttons")
+        val DEFAULT_COLLAPSED_CARD_IDS = listOf("ball", "ball_gestures", "cursor", "keep_alive", "about")
+        val ALL_CARD_IDS = DEFAULT_EXPANDED_CARD_IDS + DEFAULT_COLLAPSED_CARD_IDS
+    }
+}
