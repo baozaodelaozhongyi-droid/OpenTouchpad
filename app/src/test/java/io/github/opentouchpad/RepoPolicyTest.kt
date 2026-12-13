@@ -578,4 +578,41 @@ class RepoPolicyTest {
             violations.isEmpty(),
         )
     }
+
+    @Test
+    fun settingsModulesDoNotReferenceMainActivityConcreteClass() {
+        val root = repoRoot()
+        val settingsDir = File(root, "app/src/main/java/io/github/opentouchpad/settings")
+        assertTrue("Expected settings modules directory at ${settingsDir.path}", settingsDir.isDirectory)
+        val ktFiles = settingsDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .toList()
+        assertTrue("Expected Kotlin files under ${settingsDir.path}", ktFiles.isNotEmpty())
+
+        val forbidden = Regex("""\bMainActivity\b""")
+        val violations = mutableListOf<String>()
+        for (file in ktFiles) {
+            val stripped = stripKotlinComments(file.readText())
+            if (forbidden.containsMatchIn(stripped)) {
+                violations += file.relativeTo(root).path
+            }
+        }
+        assertTrue(
+            "Settings modules must follow strict layered DAG and never reference concrete MainActivity; violations: $violations",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun appBuildGradleHasZeroRuntimeDependencies() {
+        val gradleFile = File(repoRoot(), "app/build.gradle.kts")
+        val stripped = stripKotlinComments(gradleFile.readText())
+        val runtimeDepRegex = Regex("""\b(?:implementation|api|runtimeOnly|compileOnly)\s*\(""")
+        val matches = runtimeDepRegex.findAll(stripped).map { it.value }.toList()
+        assertTrue(
+            "Release APK must stay zero-dependency pure Android SDK (only testImplementation/androidTestImplementation allowed); found: $matches",
+            matches.isEmpty(),
+        )
+    }
 }

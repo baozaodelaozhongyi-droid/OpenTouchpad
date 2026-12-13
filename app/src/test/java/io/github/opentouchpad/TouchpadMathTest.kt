@@ -591,7 +591,7 @@ class TouchpadMathTest {
     @Test
     fun sliderControllerClampsValuesProperly() {
         var recordedValue = -1
-        val controller = MainActivity.SliderController { newValue ->
+        val controller = io.github.opentouchpad.settings.SliderController { newValue ->
             recordedValue = newValue.coerceIn(10, 100)
         }
         controller.setValue(5)
