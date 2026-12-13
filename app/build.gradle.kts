@@ -5,6 +5,10 @@ plugins {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 android {
@@ -17,6 +21,7 @@ android {
         targetSdk = 35
         versionCode = 147
         versionName = "0.6.34"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // 仓库里绝不存密钥。CI 通过 GitHub Secrets 注入以下环境变量即可产出正式签名包：
@@ -45,6 +50,19 @@ android {
             )
             // 没配签名时就是"未签名 APK"，先保证能编译能装（debug 包）
             signingConfig = signingConfigs.findByName("release")
+        }
+    }
+
+    testOptions {
+        animationsDisabled = true
+        managedDevices {
+            localDevices {
+                create("pixel6Api35") {
+                    device = "Pixel 6"
+                    apiLevel = 35
+                    systemImageSource = "aosp-atd"
+                }
+            }
         }
     }
 
