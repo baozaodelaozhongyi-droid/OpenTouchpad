@@ -161,6 +161,7 @@ internal enum class BallSwipeTransition {
     DIRECTION_CHANGED_IN_LONG,
     RETRACTED_TO_SHORT,
     CANCELLED_BY_RETURN,
+    CANCELLED_BY_DIRECTION_CHANGE,
 }
 
 internal const val BALL_LONG_SWIPE_HOLD_MIN_MS = 200
@@ -689,9 +690,14 @@ internal fun resolveBallCancelThreshold(swipeThresholdPx: Float, minCancelPx: Fl
     return minOf(preferred, swipeThresholdPx * 0.75f)
 }
 
+private const val BALL_CANCEL_SECTOR_CROSS_MIN_ANGLE_DEG = 22f
+private const val BALL_CANCEL_TURN_MIN_ANGLE_DEG = 50f
+private const val BALL_CANCEL_TURN_MAX_ANGLE_DEG = 145f
+private const val BALL_CANCEL_TURN_PERP_RATIO = 0.72f
+
 /**
  * 悬浮球两阶段（短滑 / 长滑）手势追踪与回退打断状态机。
- * - 兼容单阶段短滑与中心迟滞取消（<= cancelThreshold）；
+ * - 兼容单阶段短滑、中心迟滞取消（<= cancelThreshold）与滑向其他方向锁存取消；
  * - 支持距离触发二阶长滑、回拉迟滞降回短滑（<= longSwipeRetractThresholdPx）、悬停升级锁定与方向切换重评估；
  * - 当目标方向未绑定长滑动作（NONE）时绝不进入 LONG 阶段，对原有短滑零干扰。
  */
@@ -719,6 +725,14 @@ internal class BallSwipeTracker(
         private set
     var isCancelledByReturn: Boolean = false
         private set
+    var isCancelledByDirectionChange: Boolean = false
+        private set
+    val isCancelled: Boolean
+        get() = isCancelledByReturn || isCancelledByDirectionChange
+    private var armAngleDeg: Float = 0f
+    private var railAnchorDx: Float = 0f
+    private var railAnchorDy: Float = 0f
+    private var hasMotionAnchor: Boolean = false
 
     init {
         longThresholdsByDir.fill(longSwipeThresholdPx)
@@ -847,20 +861,56 @@ internal class BallSwipeTracker(
     }
 
     /**
-     * 两阶段（IDLE / SHORT / LONG / CANCELLED）状态更新，热路径零分配。
+     * 两阶段（IDLE / SHORT / LONG / CANCELLED）状态更新（向后兼容 4 参重载），热路径零分配。
      */
     fun updateMove(
         distPx: Float,
         direction: SwipeDirection,
         hasLongAction: Boolean,
         allowDistanceLong: Boolean,
+    ): BallSwipeTransition = updateMove(
+        distPx = distPx,
+        direction = direction,
+        hasLongAction = hasLongAction,
+        allowDistanceLong = allowDistanceLong,
+        dx = Float.NaN,
+        dy = Float.NaN,
+        rawDirection = direction,
+        cancelOnDirectionChange = false,
+        cancelTurnThresholdPx = 0f,
+    )
+
+    /**
+     * 两阶段（IDLE / SHORT / LONG / CANCELLED）状态更新，热路径零分配。
+     * 当 [cancelOnDirectionChange] 为 true 时，已触发方向后滑向其他方向（跨方向扇区或远距侧向折转）
+     * 将立即进入锁存取消态 [BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE]，直至抬手 [reset] 才解锁，
+     * 避免误触发其他方向或单击/双击。
+     */
+    fun updateMove(
+        distPx: Float,
+        direction: SwipeDirection,
+        hasLongAction: Boolean,
+        allowDistanceLong: Boolean,
+        dx: Float,
+        dy: Float,
+        rawDirection: SwipeDirection,
+        cancelOnDirectionChange: Boolean,
+        cancelTurnThresholdPx: Float = 0f,
     ): BallSwipeTransition {
+        if (isCancelledByDirectionChange) {
+            return BallSwipeTransition.NONE
+        }
+
+        val hasCoords = dx.isFinite() && dy.isFinite()
+
         if (stage == BallSwipeStage.IDLE || stage == BallSwipeStage.CANCELLED) {
             if (distPx < swipeThresholdPx) return BallSwipeTransition.NONE
             activeDirection = direction
             isLongLatchedByHold = false
             isCancelledByReturn = false
+            isCancelledByDirectionChange = false
             hasArmedSwipe = true
+            seedMotionAnchor(dx, dy, hasCoords)
             return if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[direction.ordinal]) {
                 stage = BallSwipeStage.LONG
                 BallSwipeTransition.ENTERED_LONG_BY_DISTANCE
@@ -870,19 +920,52 @@ internal class BallSwipeTracker(
             }
         }
 
-        if (distPx < swipeThresholdPx && distPx <= cancelThresholdPx) {
+        val currentDir = activeDirection
+        if (cancelOnDirectionChange && currentDir != null &&
+            shouldCancelByDirectionChange(
+                currentDir = currentDir,
+                rawDirection = rawDirection,
+                dx = dx,
+                dy = dy,
+                hasCoords = hasCoords,
+                cancelTurnThresholdPx = cancelTurnThresholdPx,
+            )
+        ) {
+            stage = BallSwipeStage.CANCELLED
+            activeDirection = null
+            isLongLatchedByHold = false
+            hasArmedSwipe = false
+            isCancelledByReturn = false
+            isCancelledByDirectionChange = true
+            hasMotionAnchor = false
+            return BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE
+        }
+
+        val returnedToCenter = if (cancelOnDirectionChange && hasCoords) {
+            val rawDist = kotlin.math.hypot(dx, dy)
+            rawDist < swipeThresholdPx && rawDist <= cancelThresholdPx
+        } else {
+            distPx < swipeThresholdPx && distPx <= cancelThresholdPx
+        }
+        if (returnedToCenter) {
             stage = BallSwipeStage.CANCELLED
             activeDirection = null
             isLongLatchedByHold = false
             hasArmedSwipe = false
             isCancelledByReturn = true
+            isCancelledByDirectionChange = false
+            hasMotionAnchor = false
             return BallSwipeTransition.CANCELLED_BY_RETURN
         }
 
-        val dirChanged = activeDirection != direction
+        val effectiveDir = if (cancelOnDirectionChange && currentDir != null) currentDir else direction
+        val dirChanged = currentDir != effectiveDir
+        if (dirChanged) {
+            seedMotionAnchor(dx, dy, hasCoords)
+        }
         if (stage == BallSwipeStage.SHORT) {
-            activeDirection = direction
-            if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[direction.ordinal]) {
+            activeDirection = effectiveDir
+            if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[effectiveDir.ordinal]) {
                 stage = BallSwipeStage.LONG
                 isLongLatchedByHold = false
                 return BallSwipeTransition.ENTERED_LONG_BY_DISTANCE
@@ -896,9 +979,9 @@ internal class BallSwipeTracker(
 
         // stage == BallSwipeStage.LONG
         if (dirChanged) {
-            activeDirection = direction
+            activeDirection = effectiveDir
             isLongLatchedByHold = false
-            if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[direction.ordinal]) {
+            if (hasLongAction && allowDistanceLong && distPx >= longThresholdsByDir[effectiveDir.ordinal]) {
                 return BallSwipeTransition.DIRECTION_CHANGED_IN_LONG
             }
             stage = BallSwipeStage.SHORT
@@ -911,12 +994,85 @@ internal class BallSwipeTracker(
             return BallSwipeTransition.RETRACTED_TO_SHORT
         }
 
-        if (!isLongLatchedByHold && (!allowDistanceLong || distPx <= retractThresholdsByDir[direction.ordinal])) {
+        if (!isLongLatchedByHold && (!allowDistanceLong || distPx <= retractThresholdsByDir[effectiveDir.ordinal])) {
             stage = BallSwipeStage.SHORT
             return BallSwipeTransition.RETRACTED_TO_SHORT
         }
 
         return BallSwipeTransition.NONE
+    }
+
+    private fun seedMotionAnchor(dx: Float, dy: Float, hasCoords: Boolean) {
+        if (hasCoords) {
+            railAnchorDx = dx
+            railAnchorDy = dy
+            armAngleDeg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            hasMotionAnchor = true
+        } else {
+            railAnchorDx = 0f
+            railAnchorDy = 0f
+            armAngleDeg = 0f
+            hasMotionAnchor = false
+        }
+    }
+
+    private fun shouldCancelByDirectionChange(
+        currentDir: SwipeDirection,
+        rawDirection: SwipeDirection,
+        dx: Float,
+        dy: Float,
+        hasCoords: Boolean,
+        cancelTurnThresholdPx: Float,
+    ): Boolean {
+        if (!hasCoords) {
+            return rawDirection != currentDir
+        }
+        if (!hasMotionAnchor) {
+            seedMotionAnchor(dx, dy, true)
+            return false
+        }
+        val rawDist = kotlin.math.hypot(dx, dy)
+        val ux = swipeDirectionUnitX(currentDir)
+        val uy = swipeDirectionUnitY(currentDir)
+        val stepDx = dx - railAnchorDx
+        val stepDy = dy - railAnchorDy
+        val stepDist = kotlin.math.hypot(stepDx, stepDy)
+        val stepAlong = stepDx * ux + stepDy * uy
+        val stepPerp = kotlin.math.abs(-stepDx * uy + stepDy * ux)
+
+        // 1. 跨方向扇区取消：已离开中心取消圈，且相对锚点有真实转向位移与角度偏移，切入其他方向扇区即打断
+        val minSectorDiversionPx = swipeThresholdPx * 0.55f
+        if (rawDirection != currentDir && rawDist > cancelThresholdPx && stepDist >= minSectorDiversionPx) {
+            val curAngleDeg = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            if (angularDistanceDeg(curAngleDeg, armAngleDeg) >= BALL_CANCEL_SECTOR_CROSS_MIN_ANGLE_DEG) {
+                return true
+            }
+        }
+
+        // 2. 远距侧向折转取消（L 型 / 侧甩）：沿当前轨道拉远后向两侧明显折转时，无需跨越原扇区边界即可即时打断
+        val effectiveTurnThreshold = if (cancelTurnThresholdPx > 0f) {
+            cancelTurnThresholdPx
+        } else {
+            swipeThresholdPx * 1.25f
+        }
+        if (stepDist >= effectiveTurnThreshold && stepPerp >= effectiveTurnThreshold * BALL_CANCEL_TURN_PERP_RATIO) {
+            val turnAngleOffActive = Math.toDegrees(
+                kotlin.math.atan2(stepPerp.toDouble(), stepAlong.toDouble()),
+            ).toFloat()
+            if (turnAngleOffActive in BALL_CANCEL_TURN_MIN_ANGLE_DEG..BALL_CANCEL_TURN_MAX_ANGLE_DEG) {
+                return true
+            }
+        }
+
+        // 3. 仅当手指明显沿当前轨道正向推进（±36° 内）或笔直回拉（±20° 内）时同步推进轨道锚点，
+        // 既确保自然弧线滑动与二阶回拉降阶零误触发，又杜绝慢速侧移拖走锚点。
+        if ((stepAlong > 0f && stepAlong >= stepPerp * 1.35f) ||
+            (stepAlong < 0f && stepPerp <= (-stepAlong) * 0.36f)
+        ) {
+            railAnchorDx = dx
+            railAnchorDy = dy
+        }
+        return false
     }
 
     /**
@@ -935,6 +1091,11 @@ internal class BallSwipeTracker(
         isLongLatchedByHold = false
         hasArmedSwipe = false
         isCancelledByReturn = false
+        isCancelledByDirectionChange = false
+        armAngleDeg = 0f
+        railAnchorDx = 0f
+        railAnchorDy = 0f
+        hasMotionAnchor = false
     }
 }
 

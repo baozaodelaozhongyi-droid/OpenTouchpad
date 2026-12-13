@@ -113,6 +113,8 @@ internal class HotPrefsCache(
         private set
     var ballSwipeTrackMode: BallSwipeTrackMode = BallSwipeTrackMode.MAGNETIC
         private set
+    var ballSwipeCancelOnOtherDirection: Boolean = true
+        private set
     var ballSwipeSmartSectors: Boolean = true
         private set
     var ballSwipeCardinalSectorDeg: Int = BALL_CARDINAL_SECTOR_DEFAULT_DEG
@@ -277,6 +279,7 @@ internal class HotPrefsCache(
         ballGesturesEnabled = prefs.ballGesturesEnabled
         ballDiagonalSwipesEnabled = prefs.ballDiagonalSwipesEnabled
         ballSwipeTrackMode = prefs.ballSwipeTrackMode
+        ballSwipeCancelOnOtherDirection = prefs.ballSwipeCancelOnOtherDirection
         ballSwipeSmartSectors = prefs.ballSwipeSmartSectors
         ballSwipeCardinalSectorDeg = prefs.ballSwipeCardinalSectorDeg
         ballGestureHintEnabled = prefs.ballGestureHintEnabled

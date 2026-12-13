@@ -1658,4 +1658,398 @@ class FloatingBallMathTest {
         assertEquals(PanelPosition(520 - 240, 120 + 160 + 30), pos(SwipeDirection.UP_LEFT, anchorX = 440, anchorY = 120))
         assertEquals(PanelPosition(520, 120 + 160 + 30), pos(SwipeDirection.UP_RIGHT, anchorX = 440, anchorY = 120))
     }
+
+    @Test
+    fun ballSwipeTrackerCancelsAndLatchesOnSectorCrossInShortAndLong() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        tracker.configure(25f, 12f, 100f, 78f)
+
+        fun probe4(dx: Float, dy: Float, active: SwipeDirection?): SwipeDirection =
+            resolveBallSwipeDirection(
+                dx = dx,
+                dy = dy,
+                diagonalEnabled = false,
+                trackMode = BallSwipeTrackMode.MAGNETIC,
+                smartSectorsEnabled = false,
+                activeDirectionMask = BALL_ALL_DIR_MASK,
+                cardinalSectorDeg = 56,
+                currentLockedOrActiveDir = active,
+            )
+
+        // 1. Arm SHORT in UP at (0, -35), then cross into RIGHT at (35, -5) -> CANCELLED_BY_DIRECTION_CHANGE
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(
+                distPx = 35f,
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 0f,
+                dy = -35f,
+                rawDirection = SwipeDirection.UP,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            tracker.updateMove(
+                distPx = kotlin.math.hypot(35f, -5f),
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 35f,
+                dy = -5f,
+                rawDirection = probe4(35f, -5f, tracker.activeDirection),
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertNull(tracker.activeDirection)
+        assertFalse(tracker.hasArmedSwipe)
+        assertFalse(tracker.isCancelledByReturn)
+        assertTrue(tracker.isCancelledByDirectionChange)
+        assertTrue(tracker.isCancelled)
+
+        // 2. Stays strictly latched until reset(): moving further right or passing through center never re-arms
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(
+                distPx = 80f,
+                direction = SwipeDirection.RIGHT,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 80f,
+                dy = 0f,
+                rawDirection = SwipeDirection.RIGHT,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertTrue(tracker.isCancelledByDirectionChange)
+        assertFalse(tracker.upgradeToLongByHold(hasLongAction = true))
+
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(
+                distPx = 4f,
+                direction = SwipeDirection.RIGHT,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 4f,
+                dy = 0f,
+                rawDirection = SwipeDirection.RIGHT,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertTrue(tracker.isCancelledByDirectionChange)
+
+        // 3. Reset clears latched cancel; hold-latched LONG cancels cleanly on fast whip to opposite direction
+        tracker.reset()
+        assertFalse(tracker.isCancelled)
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(
+                distPx = 35f,
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = false,
+                dx = 0f,
+                dy = -35f,
+                rawDirection = SwipeDirection.UP,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertTrue(tracker.upgradeToLongByHold(hasLongAction = true))
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+
+        // Single-frame fast flick across origin straight to DOWN (skipping center circle) -> cancels instead of firing DOWN
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            tracker.updateMove(
+                distPx = 35f,
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = false,
+                dx = 0f,
+                dy = 35f,
+                rawDirection = probe4(0f, 35f, tracker.activeDirection),
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertTrue(tracker.isCancelledByDirectionChange)
+    }
+
+    @Test
+    fun ballSwipeTrackerDirectionChangeCancelWorksInLockedModeAndAvoidsWobbleFalseCancels() {
+        // 1. LOCKED mode: sliding sideways to (+40, -5) yields effectiveDist=5 <= cancelThreshold(12),
+        //    yet must latch CANCELLED_BY_DIRECTION_CHANGE (NOT return-to-center) so moving to (+55, -5) never re-arms RIGHT.
+        val locked = BallSwipeTracker(swipeThresholdPx = 26f, cancelThresholdPx = 13f)
+        locked.configure(26f, 13f, 100f, 78f)
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            locked.updateMove(
+                distPx = resolveBallEffectiveSwipeDistPx(0f, -40f, null, BallSwipeTrackMode.LOCKED),
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 0f,
+                dy = -40f,
+                rawDirection = SwipeDirection.UP,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        val probeSide = resolveBallSwipeDirection(
+            dx = 40f,
+            dy = -5f,
+            diagonalEnabled = false,
+            trackMode = BallSwipeTrackMode.MAGNETIC,
+            smartSectorsEnabled = false,
+            activeDirectionMask = BALL_ALL_DIR_MASK,
+            cardinalSectorDeg = 56,
+            currentLockedOrActiveDir = locked.activeDirection,
+        )
+        assertEquals(SwipeDirection.RIGHT, probeSide)
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            locked.updateMove(
+                distPx = resolveBallEffectiveSwipeDistPx(40f, -5f, locked.activeDirection, BallSwipeTrackMode.LOCKED),
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 40f,
+                dy = -5f,
+                rawDirection = probeSide,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertTrue(locked.isCancelledByDirectionChange)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            locked.updateMove(
+                distPx = resolveBallEffectiveSwipeDistPx(55f, -5f, locked.activeDirection, BallSwipeTrackMode.LOCKED),
+                direction = SwipeDirection.RIGHT,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = 55f,
+                dy = -5f,
+                rawDirection = SwipeDirection.RIGHT,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.CANCELLED, locked.stage)
+
+        // 2. Smart-sector 8-dir arming at -125 deg (maps to UP when UP_LEFT is unbound) must NOT self-cancel
+        //    while continuing straight along -126 deg, and must cancel once genuinely deflecting to LEFT.
+        val smart = BallSwipeTracker(swipeThresholdPx = 26f, cancelThresholdPx = 13f)
+        smart.configure(26f, 13f, 100f, 78f)
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            smart.updateMove(
+                distPx = kotlin.math.hypot(-16f, -23f),
+                direction = SwipeDirection.UP,
+                hasLongAction = false,
+                allowDistanceLong = false,
+                dx = -16f,
+                dy = -23f,
+                rawDirection = SwipeDirection.UP,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        // Continue straight along the same ray (-125.5 deg) where unconstrained 8-dir probes UP_LEFT
+        val straightProbe = resolveBallSwipeDirection(
+            dx = -33f,
+            dy = -46f,
+            diagonalEnabled = true,
+            trackMode = BallSwipeTrackMode.MAGNETIC,
+            smartSectorsEnabled = false,
+            activeDirectionMask = BALL_ALL_DIR_MASK,
+            cardinalSectorDeg = 56,
+            currentLockedOrActiveDir = smart.activeDirection,
+        )
+        assertEquals(SwipeDirection.UP_LEFT, straightProbe)
+        assertEquals(
+            BallSwipeTransition.NONE,
+            smart.updateMove(
+                distPx = kotlin.math.hypot(-33f, -46f),
+                direction = SwipeDirection.UP,
+                hasLongAction = false,
+                allowDistanceLong = false,
+                dx = -33f,
+                dy = -46f,
+                rawDirection = straightProbe,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.SHORT, smart.stage)
+        assertEquals(SwipeDirection.UP, smart.activeDirection)
+
+        // Genuine deflection to LEFT (-165 deg) cancels cleanly
+        val deflectProbe = resolveBallSwipeDirection(
+            dx = -60f,
+            dy = -16f,
+            diagonalEnabled = true,
+            trackMode = BallSwipeTrackMode.MAGNETIC,
+            smartSectorsEnabled = false,
+            activeDirectionMask = BALL_ALL_DIR_MASK,
+            cardinalSectorDeg = 56,
+            currentLockedOrActiveDir = smart.activeDirection,
+        )
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            smart.updateMove(
+                distPx = kotlin.math.hypot(-60f, -16f),
+                direction = SwipeDirection.UP,
+                hasLongAction = false,
+                allowDistanceLong = false,
+                dx = -60f,
+                dy = -16f,
+                rawDirection = deflectProbe,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+
+        // 3. Small boundary wobble near 8-dir diagonal (-59 deg -> -72 deg, ~6px travel) stays armed on UP_RIGHT
+        val diag = BallSwipeTracker(swipeThresholdPx = 26f, cancelThresholdPx = 13f)
+        diag.configure(26f, 13f, 100f, 78f)
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            diag.updateMove(
+                distPx = kotlin.math.hypot(13.4f, -22.3f),
+                direction = SwipeDirection.UP_RIGHT,
+                hasLongAction = false,
+                allowDistanceLong = false,
+                dx = 13.4f,
+                dy = -22.3f,
+                rawDirection = SwipeDirection.UP_RIGHT,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(
+            BallSwipeTransition.NONE,
+            diag.updateMove(
+                distPx = kotlin.math.hypot(8.0f, -25.5f),
+                direction = SwipeDirection.UP,
+                hasLongAction = false,
+                allowDistanceLong = false,
+                dx = 8.0f,
+                dy = -25.5f,
+                rawDirection = SwipeDirection.UP,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            ),
+        )
+        assertEquals(BallSwipeStage.SHORT, diag.stage)
+        assertEquals(SwipeDirection.UP_RIGHT, diag.activeDirection)
+    }
+
+    @Test
+    fun ballSwipeTrackerCancelsOnSidewaysTurnFromFarPullWithoutFalseCancellingCurvesOrRetracts() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 26f, cancelThresholdPx = 13f)
+        tracker.configure(26f, 13f, 100f, 78f)
+
+        // 1. Natural curved forward pull UP to Stage 2 LONG (~15 deg arc) -> zero false cancels
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(30f, SwipeDirection.UP, true, true, 0f, -30f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(kotlin.math.hypot(5f, -50f), SwipeDirection.UP, true, true, 5f, -50f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(
+            BallSwipeTransition.NONE,
+            tracker.updateMove(kotlin.math.hypot(12f, -80f), SwipeDirection.UP, true, true, 12f, -80f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(kotlin.math.hypot(18f, -110f), SwipeDirection.UP, true, true, 18f, -110f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(BallSwipeStage.LONG, tracker.stage)
+
+        // 2. Straight-back retraction along rail (LONG -> SHORT) does NOT falsely cancel
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(kotlin.math.hypot(16f, -68f), SwipeDirection.UP, true, true, 16f, -68f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+
+        // 3. Re-extend to far LONG at (16, -115), then make incremental high-Hz sideways flick right (+4px/step)
+        //    Note origin vector stays inside UP sector (~-65 deg), so sideways L-turn detector must fire!
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(kotlin.math.hypot(16f, -115f), SwipeDirection.UP, true, true, 16f, -115f, SwipeDirection.UP, true, 32f),
+        )
+        var cancelledAtStep = -1
+        for (step in 1..12) {
+            val sx = 16f + step * 4f
+            val sy = -115f - step * 0.5f // slight upward drift while moving sideways
+            val tr = tracker.updateMove(
+                distPx = kotlin.math.hypot(sx, sy),
+                direction = SwipeDirection.UP,
+                hasLongAction = true,
+                allowDistanceLong = true,
+                dx = sx,
+                dy = sy,
+                rawDirection = SwipeDirection.UP,
+                cancelOnDirectionChange = true,
+                cancelTurnThresholdPx = 32f,
+            )
+            if (tr == BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE) {
+                cancelledAtStep = step
+                break
+            }
+        }
+        assertTrue("Expected sideways L-turn cancel around step 8 (~32px), got $cancelledAtStep", cancelledAtStep in 7..9)
+        assertEquals(BallSwipeStage.CANCELLED, tracker.stage)
+        assertTrue(tracker.isCancelledByDirectionChange)
+
+        // 4. Retract straight back from (0, -110) to (0, -50), THEN flick sideways (+34, -50) -> cancels cleanly
+        tracker.reset()
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(110f, SwipeDirection.UP, true, true, 0f, -110f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(50f, SwipeDirection.UP, true, true, 0f, -50f, SwipeDirection.UP, true, 32f),
+        )
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            tracker.updateMove(kotlin.math.hypot(34f, -50f), SwipeDirection.UP, true, true, 34f, -50f, SwipeDirection.UP, true, 32f),
+        )
+        assertTrue(tracker.isCancelledByDirectionChange)
+    }
+
+    @Test
+    fun ballSwipeTrackerPreservesDirectionSwitchingWhenCancelOnOtherDirDisabled() {
+        val tracker = BallSwipeTracker(swipeThresholdPx = 25f, cancelThresholdPx = 12f)
+        tracker.configure(25f, 12f, 100f, 78f)
+        assertEquals(
+            BallSwipeTransition.ENTERED_SHORT,
+            tracker.updateMove(35f, SwipeDirection.UP, true, true, 0f, -35f, SwipeDirection.UP, false, 32f),
+        )
+        assertEquals(
+            BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT,
+            tracker.updateMove(35f, SwipeDirection.RIGHT, true, true, 35f, 0f, SwipeDirection.RIGHT, false, 32f),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+        assertEquals(SwipeDirection.RIGHT, tracker.activeDirection)
+        assertFalse(tracker.isCancelled)
+    }
 }

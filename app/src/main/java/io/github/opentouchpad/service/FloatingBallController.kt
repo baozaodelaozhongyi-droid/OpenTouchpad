@@ -22,6 +22,7 @@ import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import io.github.opentouchpad.BALL_ALL_DIR_MASK
 import io.github.opentouchpad.BALL_DOUBLE_TAP_GRACE_MS
 import io.github.opentouchpad.BALL_LONG_SWIPE_EDGE_MARGIN_DP
 import io.github.opentouchpad.BALL_LONG_SWIPE_MIN_GAP_DP
@@ -1515,8 +1516,8 @@ internal class FloatingBallController(
                 if (act != PadAction.DRAG_LOCK) host.hapticRelease(ballView)
                 host.performAction(act, withHaptic = false)
             }
-        } else if (ballSwipeTracker.isCancelledByReturn) {
-            // 用户拖回中心打断手势：不触发滑动动作，也不触发点击，平滑复位
+        } else if (ballSwipeTracker.isCancelled) {
+            // 用户拖回中心或滑向其他方向打断手势：不触发滑动动作，也不触发点击，平滑复位
             handler.removeCallbacks(ballSingleTapRunnable)
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
@@ -1588,7 +1589,7 @@ internal class FloatingBallController(
             shouldTreatBallReleaseAsDoubleTap(
                 doubleTapArmed = ballDoubleTapArmed,
                 hasArmedSwipe = ballSwipeTracker.hasArmedSwipe,
-                isCancelledByReturn = ballSwipeTracker.isCancelledByReturn,
+                isCancelledByReturn = ballSwipeTracker.isCancelled,
                 distPx = effectiveDist,
                 swipeThresholdPx = swipeThreshold,
             )
@@ -1607,7 +1608,7 @@ internal class FloatingBallController(
         } else if (
             shouldTreatBallReleaseAsSingleTap(
                 hasArmedSwipe = ballSwipeTracker.hasArmedSwipe,
-                isCancelledByReturn = ballSwipeTracker.isCancelledByReturn,
+                isCancelledByReturn = ballSwipeTracker.isCancelled,
                 distPx = effectiveDist,
                 swipeThresholdPx = swipeThreshold,
             )
@@ -1891,8 +1892,8 @@ internal class FloatingBallController(
                             }
                         }
                     }
-                } else if (ballLongPressTriggered || ballHeavyPressCancelled) {
-                    // 二阶非拖拽动作已触发或一阶重按已滑出取消：保持静默等待抬手
+                } else if (ballLongPressTriggered || ballHeavyPressCancelled || ballSwipeTracker.isCancelledByDirectionChange) {
+                    // 二阶非拖拽动作已触发、一阶长按已滑出取消或滑动已变向打断：保持静默等待抬手
                 } else if (ballHeavyPressArmed) {
                     if (hotPrefs.ballActionHeavyPress == PadAction.MOVE_BALL) {
                         if (dist > slop) {
@@ -1949,21 +1950,51 @@ internal class FloatingBallController(
 
                     val size = currentFrameSizePx()
                     val lockedDir = ballSwipeTracker.activeDirection
-                    val dir = resolveBallSwipeDirection(
-                        dx = dx,
-                        dy = dy,
-                        diagonalEnabled = hotPrefs.ballDiagonalSwipesEnabled,
-                        trackMode = hotPrefs.ballSwipeTrackMode,
-                        smartSectorsEnabled = hotPrefs.ballSwipeSmartSectors,
-                        activeDirectionMask = hotPrefs.ballActiveDirectionMask,
-                        cardinalSectorDeg = hotPrefs.ballSwipeCardinalSectorDeg,
-                        currentLockedOrActiveDir = lockedDir,
-                    )
+                    val cancelOnOtherDir = hotPrefs.ballSwipeCancelOnOtherDirection
+                    val dir = if (cancelOnOtherDir && lockedDir != null) {
+                        lockedDir
+                    } else {
+                        resolveBallSwipeDirection(
+                            dx = dx,
+                            dy = dy,
+                            diagonalEnabled = hotPrefs.ballDiagonalSwipesEnabled,
+                            trackMode = hotPrefs.ballSwipeTrackMode,
+                            smartSectorsEnabled = hotPrefs.ballSwipeSmartSectors,
+                            activeDirectionMask = hotPrefs.ballActiveDirectionMask,
+                            cardinalSectorDeg = hotPrefs.ballSwipeCardinalSectorDeg,
+                            currentLockedOrActiveDir = lockedDir,
+                        )
+                    }
+                    val cancelProbeDir = if (cancelOnOtherDir && lockedDir != null) {
+                        resolveBallSwipeDirection(
+                            dx = dx,
+                            dy = dy,
+                            diagonalEnabled = hotPrefs.ballDiagonalSwipesEnabled,
+                            trackMode = BallSwipeTrackMode.MAGNETIC,
+                            smartSectorsEnabled = false,
+                            activeDirectionMask = BALL_ALL_DIR_MASK,
+                            cardinalSectorDeg = hotPrefs.ballSwipeCardinalSectorDeg,
+                            currentLockedOrActiveDir = lockedDir,
+                        )
+                    } else {
+                        dir
+                    }
                     val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, hotPrefs.ballSwipeTrackMode)
                     val longAct = hotPrefs.resolveBallLongSwipeAction(dir)
                     val hasLongAct = longAct != PadAction.NONE
                     val allowDistanceLong = shouldAllowBallLongSwipeDistance(hotPrefs.ballLongSwipeMode)
-                    val transition = ballSwipeTracker.updateMove(effectiveDist, dir, hasLongAct, allowDistanceLong)
+                    val cancelTurnThreshold = maxOf(swipeThreshold * 1.25f, 30f * density)
+                    val transition = ballSwipeTracker.updateMove(
+                        distPx = effectiveDist,
+                        direction = dir,
+                        hasLongAction = hasLongAct,
+                        allowDistanceLong = allowDistanceLong,
+                        dx = dx,
+                        dy = dy,
+                        rawDirection = cancelProbeDir,
+                        cancelOnDirectionChange = cancelOnOtherDir,
+                        cancelTurnThresholdPx = cancelTurnThreshold,
+                    )
                     when (transition) {
                         BallSwipeTransition.ENTERED_SHORT,
                         BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT -> {
@@ -2015,10 +2046,23 @@ internal class FloatingBallController(
                             hapticCancel()
                             hintPill.showCancelled()
                         }
+                        BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE -> {
+                            handler.removeCallbacks(ballLongSwipeHoldRunnable)
+                            handler.removeCallbacks(ballLongSwipeRepeatRunnable)
+                            ballLongSwipeScaleBoost = 1f
+                            ballSwipeVisualPulled = false
+                            lastBallSwipeDx = 0f
+                            lastBallSwipeDy = 0f
+                            setBallRingHighlight(BALL_RING_ALPHA_REST)
+                            setBallIconRes(R.drawable.ic_lu_touchpad)
+                            hapticCancel()
+                            hintPill.showCancelled()
+                            snapBackToAnchor()
+                        }
                         BallSwipeTransition.NONE -> Unit
                     }
 
-                    if (ballMoved) {
+                    if (ballMoved && !ballSwipeTracker.isCancelledByDirectionChange) {
                         val pullScale = resolveBallSwipePullScale(
                             distPx = effectiveDist,
                             slopPx = slop,

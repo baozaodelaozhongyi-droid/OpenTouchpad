@@ -1626,6 +1626,12 @@ class MainActivity : Activity() {
                             ),
                             ballSwipeTrackModeRow(bindings),
                             switchRow(
+                                getString(R.string.switch_ball_swipe_cancel_other_dir),
+                                prefs.ballSwipeCancelOnOtherDirection,
+                                hint = getString(R.string.switch_ball_swipe_cancel_other_dir_hint),
+                                onChange = { prefs.ballSwipeCancelOnOtherDirection = it },
+                            ),
+                            switchRow(
                                 getString(R.string.switch_ball_smart_sectors),
                                 prefs.ballSwipeSmartSectors,
                                 hint = getString(R.string.switch_ball_smart_sectors_hint),

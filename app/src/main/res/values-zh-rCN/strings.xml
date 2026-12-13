@@ -176,6 +176,8 @@
     <string name="ball_swipe_track_mode_magnetic_desc">推荐：悬浮球沿正/斜向轨道磁吸滑动并带角度迟滞防抖，跨轨切换方向时提供清脆刻度震感。</string>
     <string name="ball_swipe_track_mode_locked_desc">滑出触发方向后全程严格锁死在该轨道轴线上，仅可沿轴进退（一阶滑动 ↔ 二阶滑动 ↔ 拉回中心取消），彻底杜绝误切相邻方向。</string>
     <string name="ball_swipe_track_mode_free_desc">经典 360° 自由跟手位移与拉伸形变；仍兼容智能扇区分配与角度防抖。</string>
+    <string name="switch_ball_swipe_cancel_other_dir">滑向其他方向打断手势</string>
+    <string name="switch_ball_swipe_cancel_other_dir_hint">开启后，滑出进入一阶或二阶滑动时，除拉回中心外，直接向其他方向折转或滑入其他方向扇区也可立即打断取消，松手前不会误触其他方向。</string>
     <string name="switch_ball_smart_sectors">仅已绑定方向占扇区（智能扇区）</string>
     <string name="switch_ball_smart_sectors_hint">开启后未绑定动作的方向不占用触发角度，相邻已绑定方向自动平分其扇区，消除盲区并大幅减少误滑。</string>
     <string name="set_ball_cardinal_sector_deg">正方向扇区宽度</string>
