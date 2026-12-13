@@ -46,93 +46,14 @@ import io.github.opentouchpad.computeRadialMenuLayout
 import io.github.opentouchpad.computeRadialMenuWindowBounds
 import io.github.opentouchpad.computeRadialTitlePillPosition
 import io.github.opentouchpad.hitTestRadialMenuItem
-import io.github.opentouchpad.isBallRadialRepeatableAction
 import io.github.opentouchpad.radialItemLabelRes
 import io.github.opentouchpad.resolveBallRadialButtonSizeDp
 import io.github.opentouchpad.resolveBallRadialMinGapDp
 import io.github.opentouchpad.resolveBallTapSlopPx
 import io.github.opentouchpad.resolveRadialMenuMaterialPalette
 import io.github.opentouchpad.rotationLockModeForAction
-import io.github.opentouchpad.shouldShowRadialTitlePill
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-
-internal enum class RadialMenuKind {
-    QUICK_TOOLS,
-    ROTATION_CONTROL,
-}
-
-internal enum class RadialToggleDecision {
-    DISMISS,
-    OPEN,
-}
-
-internal enum class RadialDragReleaseOutcome {
-    EXECUTE_HOVERED,
-    TRANSITION_TO_TAP_MODE,
-    CANCEL_AND_DISMISS,
-}
-
-internal enum class RadialActionExecutionPlan {
-    OPEN_ROTATION_CONTROL,
-    DISMISS_IMMEDIATE_AND_DELAY_SCREENSHOT,
-    KEEP_OPEN_PAGE_TURN_PASS_THROUGH,
-    KEEP_OPEN_PERFORM_DIRECT,
-    DISMISS_IMMEDIATE_AND_PERFORM,
-    DISMISS_ANIMATED_AND_PERFORM,
-}
-
-internal fun radialKindForAction(action: PadAction): RadialMenuKind =
-    if (action == PadAction.ROTATION_CONTROL) RadialMenuKind.ROTATION_CONTROL else RadialMenuKind.QUICK_TOOLS
-
-internal fun resolveRadialToggleDecision(
-    isOpen: Boolean,
-    isDismissing: Boolean,
-    activeKind: RadialMenuKind?,
-    requestedKind: RadialMenuKind,
-): RadialToggleDecision =
-    if (isOpen && !isDismissing && activeKind == requestedKind) {
-        RadialToggleDecision.DISMISS
-    } else {
-        RadialToggleDecision.OPEN
-    }
-
-internal fun resolveRadialDragReleaseOutcome(
-    hoveredIndex: Int,
-    actionCount: Int,
-    interactionMode: BallRadialInteractionMode,
-    enteredItem: Boolean,
-): RadialDragReleaseOutcome = when {
-    hoveredIndex in 0 until actionCount -> RadialDragReleaseOutcome.EXECUTE_HOVERED
-    interactionMode == BallRadialInteractionMode.HYBRID && !enteredItem ->
-        RadialDragReleaseOutcome.TRANSITION_TO_TAP_MODE
-    else -> RadialDragReleaseOutcome.CANCEL_AND_DISMISS
-}
-
-internal fun isRadialPageTurnAction(action: PadAction): Boolean =
-    action == PadAction.PAGE_UP ||
-        action == PadAction.PAGE_DOWN ||
-        action == PadAction.PAGE_LEFT ||
-        action == PadAction.PAGE_RIGHT
-
-internal fun resolveRadialActionExecutionPlan(
-    action: PadAction,
-    fromDragRelease: Boolean,
-    keepOpenRepeatable: Boolean,
-    hasOverlay: Boolean,
-): RadialActionExecutionPlan = when {
-    action == PadAction.ROTATION_CONTROL -> RadialActionExecutionPlan.OPEN_ROTATION_CONTROL
-    action == PadAction.SCREENSHOT -> RadialActionExecutionPlan.DISMISS_IMMEDIATE_AND_DELAY_SCREENSHOT
-    !fromDragRelease && keepOpenRepeatable && isBallRadialRepeatableAction(action) -> {
-        if (isRadialPageTurnAction(action) && hasOverlay) {
-            RadialActionExecutionPlan.KEEP_OPEN_PAGE_TURN_PASS_THROUGH
-        } else {
-            RadialActionExecutionPlan.KEEP_OPEN_PERFORM_DIRECT
-        }
-    }
-    action == PadAction.MINIMIZE -> RadialActionExecutionPlan.DISMISS_IMMEDIATE_AND_PERFORM
-    else -> RadialActionExecutionPlan.DISMISS_ANIMATED_AND_PERFORM
-}
 
 internal interface RadialMenuHost {
     val windowManager: WindowManager?
@@ -172,9 +93,9 @@ internal interface RadialMenuHost {
 }
 
 /**
- * 悬浮球环形快捷工具栏 & 环形旋转控制独立控制器：
+ * 悬浮球环形快捷工具栏 & 环形旋转控制 Android 视图控制器：
  * - 管理紧凑固定边界卫星环窗与独立不可触控动作标题浮窗（均开启硬件加速）；
- * - 统一承载弹出、划选悬停、松手决策、混合模式转点按、原地调色刷新、退场动画与翻页穿透状态；
+ * - 生命周期、代数防竞态、悬停/拖选决策、翻页穿透与延迟截屏状态机委托给纯 JVM 引擎 [RadialMenuStateEngine]；
  * - 通过窄宿主接口 [RadialMenuHost] 与悬浮球视觉层及服务动作派发解耦，热路径零堆分配。
  */
 internal class RadialMenuController(
@@ -184,10 +105,6 @@ internal class RadialMenuController(
     private val host: RadialMenuHost,
 ) {
     companion object {
-        private const val SCREENSHOT_DISMISS_DELAY_MS = 120L
-        private const val PAGE_TURN_RESTORE_DELAY_MS = 280L
-        private const val OUTSIDE_TOUCH_GUARD_MS = 160L
-
         private val LINEAR_INTERPOLATOR = LinearInterpolator()
         private val OVERSHOOT_130 = OvershootInterpolator(1.3f)
         private val TRANSITION_INTERPOLATOR = PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -195,14 +112,8 @@ internal class RadialMenuController(
 
     private var radialMenuOverlay: FrameLayout? = null
     private var radialMenuOverlayParams: WindowManager.LayoutParams? = null
-    private var radialMenuActiveKind: RadialMenuKind? = null
-    private var radialMenuBoundToBall = false
     private var radialMenuWindowBounds: RadialMenuWindowBounds? = null
-    private var radialMenuOpenedAtMs: Long = 0L
-    private var radialMenuPassThroughActive = false
-    private var pendingRadialPageTurnAction: PadAction? = null
     private var radialMenuLayout: RadialMenuLayout? = null
-    private var radialMenuActions: List<PadAction> = emptyList()
     private var radialMenuItemContainers: List<View> = emptyList()
     private var radialMenuButtonViews: List<FrameLayout> = emptyList()
     private var radialMenuIconViews: List<ImageView> = emptyList()
@@ -221,8 +132,6 @@ internal class RadialMenuController(
     private var radialMenuTitlePill: LinearLayout? = null
     private var radialMenuTitlePillBg: GradientDrawable? = null
     private var radialMenuTitlePillParams: WindowManager.LayoutParams? = null
-    private var radialMenuTitlePillAttached = false
-    private var radialMenuTitlePillGeneration = 0
     private var radialMenuTitleIcon: ImageView? = null
     private var radialMenuTitleText: TextView? = null
     private var radialMenuNormalIconTint: Int = Color.WHITE
@@ -236,11 +145,6 @@ internal class RadialMenuController(
     private var radialMenuButtonHoverElevationPx: Float = 0f
     private var radialMenuHubBaseElevationPx: Float = 0f
     private var radialMenuTitlePillBaseElevationPx: Float = 0f
-    private var radialMenuDragSession = false
-    private var radialMenuDragEnteredItem = false
-    private var radialMenuHoveredIndex = -1
-    private var radialMenuDismissing = false
-    private var radialMenuGeneration = 0
     private var radialMenuDismissAnimator: ValueAnimator? = null
     private var radialMenuCancelDeadzonePx = 0f
     private var radialMenuButtonHitRadiusPx = 0f
@@ -253,70 +157,143 @@ internal class RadialMenuController(
     private val ballOffsetOut = FloatArray(2)
     private val radialOriginOut = FloatArray(2)
 
-    private val radialScreenshotRunnable: Runnable = Runnable {
-        host.performAction(PadAction.SCREENSHOT, withHaptic = false)
+    private val stateHost: RadialMenuStateHost = object : RadialMenuStateHost {
+        override val interactionMode: BallRadialInteractionMode
+            get() = hotPrefs.ballRadialInteractionMode
+
+        override val keepOpenRepeatable: Boolean
+            get() = hotPrefs.ballRadialKeepOpenRepeatable
+
+        override fun areAnimatorsEnabled(): Boolean = ValueAnimator.areAnimatorsEnabled()
+
+        override fun requestShow(dragSession: Boolean, kind: RadialMenuKind) {
+            show(dragSession = dragSession, kind = kind)
+        }
+
+        override fun setOverlayTouchable(touchable: Boolean) {
+            setRadialMenuOverlayTouchable(touchable)
+        }
+
+        override fun setHoverVisual(index: Int, hovered: Boolean) {
+            setRadialHoverVisual(index, hovered)
+        }
+
+        override fun showOrUpdateTitlePill(action: PadAction, alreadyAttached: Boolean): Boolean =
+            showOrUpdateRadialTitlePill(action = action, alreadyAttached = alreadyAttached)
+
+        override fun hideTitlePill(immediate: Boolean, expectedGeneration: Int, wasAttached: Boolean) {
+            removeRadialTitlePillWindow(
+                immediate = immediate,
+                expectedGeneration = expectedGeneration,
+                wasAttached = wasAttached,
+            )
+        }
+
+        override fun animateRepeatablePressBounce(actionIndex: Int) {
+            animateRepeatablePressBounce(radialMenuButtonViews.getOrNull(actionIndex))
+        }
+
+        override fun startDismissAnimation(generation: Int, wasBoundToBall: Boolean, selectedIndex: Int) {
+            startRadialDismissAnimation(
+                gen = generation,
+                boundToBall = wasBoundToBall,
+                selectedIndex = selectedIndex,
+            )
+        }
+
+        override fun onDismissImmediate(wasBoundToBall: Boolean) {
+            val overlay = radialMenuOverlay
+            val containers = radialMenuItemContainers
+            val btnViews = radialMenuButtonViews
+            val hub = radialMenuHubView
+            val hubIcon = radialMenuHubIcon
+            radialMenuDismissAnimator?.let { anim ->
+                radialMenuDismissAnimator = null
+                anim.cancel()
+            }
+            overlay?.animate()?.cancel()
+            containers.forEach { it.animate().cancel() }
+            btnViews.forEach { it.animate().cancel() }
+            hub?.animate()?.cancel()
+            hubIcon?.animate()?.cancel()
+            clearRadialViewRefs()
+            if (wasBoundToBall) {
+                host.onBallBoundRestore(animated = false)
+            }
+            if (overlay != null) {
+                host.windowManager?.let { wm ->
+                    runCatching { wm.removeViewImmediate(overlay) }.onFailure { runCatching { wm.removeView(overlay) } }
+                }
+            }
+        }
+
+        override fun onClearOverlayAfterAnimatedDismiss() {
+            val overlay = radialMenuOverlay
+            clearRadialViewRefs()
+            if (overlay != null) {
+                host.windowManager?.let { wm -> runCatching { wm.removeView(overlay) } }
+            }
+        }
+
+        override fun onBallBoundOpen(dragSession: Boolean) = host.onBallBoundOpen(dragSession = dragSession)
+        override fun onBallBoundRestore(animated: Boolean) = host.onBallBoundRestore(animated = animated)
+        override fun onBallBoundTransitionToTapMode() = host.onBallBoundTransitionToTapMode()
+        override fun onStandaloneHubBorderNormal() {
+            radialMenuHubBg?.setStroke(maxOf(1, dp(1)), radialMenuHubBorderNormal)
+        }
+        override fun onNonDragSessionOpened() = host.onNonDragSessionOpened()
+        override fun clearBallHubPull() = host.clearBallHubPull()
+        override fun syncTorchCallbackSubscription() = host.syncTorchCallbackSubscription()
+        override fun performAction(action: PadAction, withHaptic: Boolean) =
+            host.performAction(action, withHaptic = withHaptic)
+
+        override fun haptic(actionIndex: Int) = host.haptic(radialMenuButtonViews.getOrNull(actionIndex))
+        override fun hapticLatch(actionIndex: Int) = host.hapticLatch(radialMenuButtonViews.getOrNull(actionIndex))
+        override fun hapticEdgeTick() = host.hapticEdgeTick(radialMenuOverlay)
+        override fun hapticCancel() = host.hapticCancel()
+        override fun hapticHub() = host.haptic(radialMenuHubView)
     }
-    private val radialPageTurnRestoreRunnable: Runnable = Runnable {
-        radialMenuPassThroughActive = false
-        setRadialMenuOverlayTouchable(true)
-    }
-    private val radialPageTurnDispatchRunnable: Runnable = Runnable {
-        val act = pendingRadialPageTurnAction ?: return@Runnable
-        pendingRadialPageTurnAction = null
-        host.performAction(act, withHaptic = false)
-        handler.removeCallbacks(radialPageTurnRestoreRunnable)
-        handler.postDelayed(radialPageTurnRestoreRunnable, PAGE_TURN_RESTORE_DELAY_MS)
-    }
+
+    private val stateEngine: RadialMenuStateEngine = RadialMenuStateEngine(
+        host = stateHost,
+        scheduler = HandlerGestureDispatchScheduler(handler),
+        clock = GestureClock { SystemClock.uptimeMillis() },
+    )
 
     val isOpen: Boolean
-        get() = radialMenuOverlay != null
+        get() = stateEngine.isOpen
 
     val isQuickToolsOpen: Boolean
-        get() = radialMenuOverlay != null &&
-            !radialMenuDismissing &&
-            radialMenuActiveKind == RadialMenuKind.QUICK_TOOLS
+        get() = stateEngine.isQuickToolsOpen
 
     val isBoundToBall: Boolean
-        get() = radialMenuBoundToBall
+        get() = stateEngine.boundToBall
 
     val isDragSession: Boolean
-        get() = radialMenuDragSession
+        get() = stateEngine.dragSession
 
     val isPassThroughActive: Boolean
-        get() = radialMenuPassThroughActive
+        get() = stateEngine.passThroughActive
 
     val activeKind: RadialMenuKind?
-        get() = radialMenuActiveKind
+        get() = stateEngine.activeKind
 
-    fun kindForAction(action: PadAction): RadialMenuKind = radialKindForAction(action)
+    fun kindForAction(action: PadAction): RadialMenuKind = stateEngine.kindForAction(action)
 
     fun toggle(dragSession: Boolean, kind: RadialMenuKind = RadialMenuKind.QUICK_TOOLS) {
-        when (
-            resolveRadialToggleDecision(
-                isOpen = radialMenuOverlay != null,
-                isDismissing = radialMenuDismissing,
-                activeKind = radialMenuActiveKind,
-                requestedKind = kind,
-            )
-        ) {
-            RadialToggleDecision.DISMISS -> dismiss(immediate = false)
-            RadialToggleDecision.OPEN -> show(dragSession = dragSession, kind = kind)
-        }
+        stateEngine.toggle(dragSession = dragSession, kind = kind)
     }
 
     fun dismissRotationControl(immediate: Boolean = false) {
-        if (radialMenuActiveKind == RadialMenuKind.ROTATION_CONTROL) {
-            dismiss(immediate = immediate)
-        }
+        stateEngine.dismissRotationControl(immediate = immediate)
     }
 
     fun cancelPendingScreenshot() {
-        handler.removeCallbacks(radialScreenshotRunnable)
+        stateEngine.cancelPendingScreenshot()
     }
 
     fun destroy() {
-        dismiss(immediate = true)
-        cancelPendingScreenshot()
+        stateEngine.destroy()
     }
 
     /**
@@ -327,41 +304,10 @@ internal class RadialMenuController(
     fun finishDragSessionOnRelease(
         onSessionConsumed: () -> Unit = {},
         onResetUnboundBall: () -> Unit = {},
-    ): Boolean {
-        if (!radialMenuDragSession) return false
-        val hoveredIdx = radialMenuHoveredIndex
-        val enteredItem = radialMenuDragEnteredItem
-        radialMenuDragSession = false
-        onSessionConsumed()
-        if (!radialMenuBoundToBall) {
-            onResetUnboundBall()
-        }
-        when (
-            resolveRadialDragReleaseOutcome(
-                hoveredIndex = hoveredIdx,
-                actionCount = radialMenuActions.size,
-                interactionMode = hotPrefs.ballRadialInteractionMode,
-                enteredItem = enteredItem,
-            )
-        ) {
-            RadialDragReleaseOutcome.EXECUTE_HOVERED -> {
-                executeRadialMenuAction(
-                    action = radialMenuActions[hoveredIdx],
-                    sourceView = radialMenuButtonViews.getOrNull(hoveredIdx),
-                    fromDragRelease = true,
-                    actionIndex = hoveredIdx,
-                )
-            }
-            RadialDragReleaseOutcome.TRANSITION_TO_TAP_MODE -> {
-                transitionRadialMenuToTapMode()
-            }
-            RadialDragReleaseOutcome.CANCEL_AND_DISMISS -> {
-                host.hapticCancel()
-                dismiss(immediate = false)
-            }
-        }
-        return true
-    }
+    ): Boolean = stateEngine.finishDragSessionOnRelease(
+        onSessionConsumed = onSessionConsumed,
+        onResetUnboundBall = onResetUnboundBall,
+    )
 
     private fun dp(v: Int): Int = host.dpToPx(v)
 
@@ -373,23 +319,15 @@ internal class RadialMenuController(
         }
     }
 
-    private fun clearRadialMenuRefs() {
+    private fun clearRadialViewRefs() {
         radialMenuDismissAnimator?.let { anim ->
             radialMenuDismissAnimator = null
             anim.cancel()
         }
         radialMenuOverlay = null
         radialMenuOverlayParams = null
-        radialMenuActiveKind = null
-        radialMenuBoundToBall = false
         radialMenuWindowBounds = null
-        radialMenuOpenedAtMs = 0L
-        radialMenuPassThroughActive = false
-        pendingRadialPageTurnAction = null
-        handler.removeCallbacks(radialPageTurnDispatchRunnable)
-        handler.removeCallbacks(radialPageTurnRestoreRunnable)
         radialMenuLayout = null
-        radialMenuActions = emptyList()
         radialMenuItemContainers = emptyList()
         radialMenuButtonViews = emptyList()
         radialMenuIconViews = emptyList()
@@ -414,8 +352,6 @@ internal class RadialMenuController(
         radialMenuTitlePill = null
         radialMenuTitlePillBg = null
         radialMenuTitlePillParams = null
-        radialMenuTitlePillAttached = false
-        radialMenuTitlePillGeneration++
         radialMenuTitleIcon = null
         radialMenuTitleText = null
         radialMenuElevationScale = 1f
@@ -423,23 +359,19 @@ internal class RadialMenuController(
         radialMenuButtonHoverElevationPx = 0f
         radialMenuHubBaseElevationPx = 0f
         radialMenuTitlePillBaseElevationPx = 0f
-        radialMenuDragSession = false
-        radialMenuDragEnteredItem = false
-        radialMenuHoveredIndex = -1
-        radialMenuDismissing = false
         radialMenuCancelDeadzonePx = 0f
         radialMenuButtonHitRadiusPx = 0f
         radialMenuOuterCaptureRadiusPx = 0f
         radialMenuMaxHubPullPx = 0f
-        host.clearBallHubPull()
-        host.syncTorchCallbackSubscription()
     }
 
-    private fun removeRadialTitlePillWindow(immediate: Boolean = false) {
+    private fun removeRadialTitlePillWindow(
+        immediate: Boolean,
+        expectedGeneration: Int,
+        wasAttached: Boolean,
+    ) {
         val pill = radialMenuTitlePill ?: return
-        val pillGen = ++radialMenuTitlePillGeneration
-        if (!radialMenuTitlePillAttached && !pill.isAttachedToWindow) return
-        radialMenuTitlePillAttached = false
+        if (!wasAttached && !pill.isAttachedToWindow) return
         pill.animate().cancel()
         if (immediate || !ValueAnimator.areAnimatorsEnabled()) {
             host.windowManager?.let { wm ->
@@ -453,7 +385,7 @@ internal class RadialMenuController(
                 .setDuration(105L)
                 .setInterpolator(TRANSITION_INTERPOLATOR)
                 .withEndAction {
-                    if (radialMenuTitlePill !== pill || (!radialMenuTitlePillAttached && radialMenuTitlePillGeneration == pillGen)) {
+                    if (radialMenuTitlePill !== pill || stateEngine.shouldRemoveTitlePillOnHideAnimationEnd(expectedGeneration)) {
                         if (pill.isAttachedToWindow) {
                             host.windowManager?.let { wm -> runCatching { wm.removeView(pill) } }
                         }
@@ -475,65 +407,20 @@ internal class RadialMenuController(
     }
 
     fun dismiss(immediate: Boolean = false, selectedIndex: Int = -1) {
-        radialMenuDragSession = false
-        radialMenuDragEnteredItem = false
-        radialMenuHoveredIndex = -1
-        radialMenuPassThroughActive = false
-        pendingRadialPageTurnAction = null
-        handler.removeCallbacks(radialPageTurnDispatchRunnable)
-        handler.removeCallbacks(radialPageTurnRestoreRunnable)
+        stateEngine.dismiss(immediate = immediate, selectedIndex = selectedIndex)
+    }
 
-        val overlay = radialMenuOverlay ?: run {
-            removeRadialTitlePillWindow(immediate = true)
-            if (radialMenuBoundToBall) {
-                radialMenuBoundToBall = false
-                host.onBallBoundRestore(animated = false)
-            }
-            return
-        }
-        val boundToBall = radialMenuBoundToBall
+    private fun startRadialDismissAnimation(gen: Int, boundToBall: Boolean, selectedIndex: Int) {
+        val overlay = radialMenuOverlay ?: return
         val layout = radialMenuLayout
         val containers = radialMenuItemContainers
         val btnViews = radialMenuButtonViews
         val hub = radialMenuHubView
         val hubIcon = radialMenuHubIcon
 
-        if (immediate || !ValueAnimator.areAnimatorsEnabled()) {
-            radialMenuGeneration++
-            radialMenuDismissAnimator?.let { anim ->
-                radialMenuDismissAnimator = null
-                anim.cancel()
-            }
-            overlay.animate().cancel()
-            containers.forEach { it.animate().cancel() }
-            btnViews.forEach { it.animate().cancel() }
-            hub?.animate()?.cancel()
-            hubIcon?.animate()?.cancel()
-            removeRadialTitlePillWindow(immediate = true)
-            clearRadialMenuRefs()
-            if (boundToBall) {
-                host.onBallBoundRestore(animated = false)
-            }
-            host.windowManager?.let { wm ->
-                runCatching { wm.removeViewImmediate(overlay) }.onFailure { runCatching { wm.removeView(overlay) } }
-            }
-            return
-        }
-
-        if (radialMenuDismissing) return
-        radialMenuDismissing = true
-        host.syncTorchCallbackSubscription()
-        radialMenuBoundToBall = false
-        val gen = ++radialMenuGeneration
         overlay.isClickable = false
-        setRadialMenuOverlayTouchable(false)
-        removeRadialTitlePillWindow(immediate = false)
         overlay.animate().cancel()
         overlay.alpha = 1f
-
-        if (boundToBall) {
-            host.onBallBoundRestore(animated = true)
-        }
 
         val count = if (layout != null) minOf(containers.size, layout.items.size) else 0
         val startTx = FloatArray(count)
@@ -617,9 +504,8 @@ internal class RadialMenuController(
                     if (radialMenuDismissAnimator === animation) {
                         radialMenuDismissAnimator = null
                     }
-                    if (!cancelled && radialMenuOverlay === overlay && radialMenuGeneration == gen) {
-                        clearRadialMenuRefs()
-                        host.windowManager?.let { wm -> runCatching { wm.removeView(overlay) } }
+                    if (!cancelled && radialMenuOverlay === overlay) {
+                        stateEngine.onDismissAnimationFinished(expectedGeneration = gen, cancelled = false)
                     }
                 }
             })
@@ -628,32 +514,13 @@ internal class RadialMenuController(
         animator.start()
     }
 
-    private fun transitionRadialMenuToTapMode() {
-        radialMenuDragSession = false
-        radialMenuDragEnteredItem = false
-        host.clearBallHubPull()
-        setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
-        radialMenuHoveredIndex = -1
-        if (radialMenuBoundToBall) {
-            host.onBallBoundTransitionToTapMode()
-        } else {
-            radialMenuHubBg?.setStroke(maxOf(1, dp(1)), radialMenuHubBorderNormal)
-        }
-        removeRadialTitlePillWindow(immediate = false)
-    }
-
-    private fun updateRadialTitlePill(hoveredIndex: Int, dragPrompt: Boolean) {
-        if (!shouldShowRadialTitlePill(dragPrompt, hoveredIndex, radialMenuActions.size)) {
-            removeRadialTitlePillWindow(immediate = false)
-            return
-        }
-        val wm = host.windowManager ?: return
-        val pill = radialMenuTitlePill ?: return
-        val pillLp = radialMenuTitlePillParams ?: return
-        val bounds = radialMenuWindowBounds ?: return
-        val icon = radialMenuTitleIcon ?: return
-        val text = radialMenuTitleText ?: return
-        val action = radialMenuActions.getOrNull(hoveredIndex) ?: return
+    private fun showOrUpdateRadialTitlePill(action: PadAction, alreadyAttached: Boolean): Boolean {
+        val wm = host.windowManager ?: return false
+        val pill = radialMenuTitlePill ?: return false
+        val pillLp = radialMenuTitlePillParams ?: return false
+        val bounds = radialMenuWindowBounds ?: return false
+        val icon = radialMenuTitleIcon ?: return false
+        val text = radialMenuTitleText ?: return false
         icon.setImageResource(action.iconRes)
         icon.setColorFilter(radialMenuTitlePillIconTint)
         text.text = context.getString(action.labelRes)
@@ -673,11 +540,9 @@ internal class RadialMenuController(
         )
         pillLp.x = pos.x
         pillLp.y = pos.y
-        if (!radialMenuTitlePillAttached) {
-            radialMenuTitlePillGeneration++
+        if (!alreadyAttached) {
             pill.animate().cancel()
             if (pill.isAttachedToWindow) {
-                radialMenuTitlePillAttached = true
                 runCatching { wm.updateViewLayout(pill, pillLp) }
                 if (ValueAnimator.areAnimatorsEnabled()) {
                     pill.animate()
@@ -692,6 +557,7 @@ internal class RadialMenuController(
                     pill.scaleX = 1f
                     pill.scaleY = 1f
                 }
+                return true
             } else {
                 if (ValueAnimator.areAnimatorsEnabled()) {
                     pill.alpha = 0f
@@ -706,21 +572,20 @@ internal class RadialMenuController(
                     wm.addView(pill, pillLp)
                     true
                 }.getOrDefault(false)
-                if (attached) {
-                    radialMenuTitlePillAttached = true
-                    if (ValueAnimator.areAnimatorsEnabled()) {
-                        pill.animate()
-                            .alpha(1f)
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(110L)
-                            .setInterpolator(TRANSITION_INTERPOLATOR)
-                            .start()
-                    }
+                if (attached && ValueAnimator.areAnimatorsEnabled()) {
+                    pill.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(110L)
+                        .setInterpolator(TRANSITION_INTERPOLATOR)
+                        .start()
                 }
+                return attached
             }
         } else {
             runCatching { wm.updateViewLayout(pill, pillLp) }
+            return true
         }
     }
 
@@ -765,7 +630,7 @@ internal class RadialMenuController(
         }
         val localX = rawX - offsetX
         val localY = rawY - offsetY
-        if (radialMenuBoundToBall) {
+        if (stateEngine.boundToBall) {
             val dxPull = localX - layout.originX
             val dyPull = localY - layout.originY
             computeDampedSwipeOffsetInto(ballOffsetOut, dxPull * 0.12f, dyPull * 0.12f, radialMenuMaxHubPullPx)
@@ -780,71 +645,7 @@ internal class RadialMenuController(
             buttonHitRadiusPx = radialMenuButtonHitRadiusPx,
             outerCaptureRadiusPx = radialMenuOuterCaptureRadiusPx,
         )
-        if (newIdx != radialMenuHoveredIndex) {
-            val prevIdx = radialMenuHoveredIndex
-            radialMenuHoveredIndex = newIdx
-            if (prevIdx >= 0) {
-                setRadialHoverVisual(prevIdx, hovered = false)
-            }
-            if (newIdx >= 0) {
-                radialMenuDragEnteredItem = true
-                setRadialHoverVisual(newIdx, hovered = true)
-                host.hapticEdgeTick(overlay)
-            }
-            updateRadialTitlePill(hoveredIndex = newIdx, dragPrompt = true)
-        }
-    }
-
-    private fun executeRadialMenuAction(
-        action: PadAction,
-        sourceView: View?,
-        fromDragRelease: Boolean,
-        actionIndex: Int = -1,
-    ) {
-        when (
-            resolveRadialActionExecutionPlan(
-                action = action,
-                fromDragRelease = fromDragRelease,
-                keepOpenRepeatable = hotPrefs.ballRadialKeepOpenRepeatable,
-                hasOverlay = radialMenuOverlay != null,
-            )
-        ) {
-            RadialActionExecutionPlan.OPEN_ROTATION_CONTROL -> {
-                if (fromDragRelease) host.hapticLatch(sourceView) else host.haptic(sourceView)
-                show(dragSession = false, kind = RadialMenuKind.ROTATION_CONTROL)
-            }
-            RadialActionExecutionPlan.DISMISS_IMMEDIATE_AND_DELAY_SCREENSHOT -> {
-                if (fromDragRelease) host.hapticLatch(sourceView) else host.haptic(sourceView)
-                dismiss(immediate = true)
-                handler.removeCallbacks(radialScreenshotRunnable)
-                handler.postDelayed(radialScreenshotRunnable, SCREENSHOT_DISMISS_DELAY_MS)
-            }
-            RadialActionExecutionPlan.KEEP_OPEN_PAGE_TURN_PASS_THROUGH -> {
-                host.haptic(sourceView)
-                animateRepeatablePressBounce(sourceView)
-                radialMenuPassThroughActive = true
-                pendingRadialPageTurnAction = action
-                setRadialMenuOverlayTouchable(false)
-                handler.removeCallbacks(radialPageTurnDispatchRunnable)
-                handler.removeCallbacks(radialPageTurnRestoreRunnable)
-                handler.postDelayed(radialPageTurnDispatchRunnable, GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
-            }
-            RadialActionExecutionPlan.KEEP_OPEN_PERFORM_DIRECT -> {
-                host.haptic(sourceView)
-                animateRepeatablePressBounce(sourceView)
-                host.performAction(action, withHaptic = false)
-            }
-            RadialActionExecutionPlan.DISMISS_IMMEDIATE_AND_PERFORM -> {
-                if (fromDragRelease) host.hapticLatch(sourceView) else host.haptic(sourceView)
-                dismiss(immediate = true, selectedIndex = actionIndex)
-                host.performAction(action, withHaptic = false)
-            }
-            RadialActionExecutionPlan.DISMISS_ANIMATED_AND_PERFORM -> {
-                if (fromDragRelease) host.hapticLatch(sourceView) else host.haptic(sourceView)
-                dismiss(immediate = false, selectedIndex = actionIndex)
-                host.performAction(action, withHaptic = false)
-            }
-        }
+        stateEngine.updateDragHoverIndex(newIdx)
     }
 
     private fun animateRepeatablePressBounce(sourceView: View?) {
@@ -869,7 +670,7 @@ internal class RadialMenuController(
     /** 实时原地更新已展开环形快捷工具栏的颜色、不透明度与阴影（零闪烁、不重建窗口）。 */
     fun updateAppearance() {
         if (!host.refreshRadialHotPrefs()) return
-        if (radialMenuOverlay == null || radialMenuDismissing) return
+        if (!stateEngine.isOpen || stateEngine.isDismissing) return
 
         val dark = host.isDarkTheme()
         val theme = host.resolveCachedServiceTheme(dark)
@@ -893,9 +694,11 @@ internal class RadialMenuController(
         radialMenuElevationScale = palette.elevationScale
 
         val activeRotMode = host.activeRotationLockMode
-        val updatedNormalTints = ArrayList<Int>(radialMenuActions.size)
-        for (i in radialMenuActions.indices) {
-            val action = radialMenuActions[i]
+        val actions = stateEngine.actions
+        val hoveredIdx = stateEngine.hoveredIndex
+        val updatedNormalTints = ArrayList<Int>(actions.size)
+        for (i in actions.indices) {
+            val action = actions[i]
             val isActiveRotation = rotationLockModeForAction(action)?.let { it == activeRotMode } == true
             val normalTint = if (isActiveRotation) palette.buttonActiveIconTint else palette.buttonNormalIconTint
             updatedNormalTints += normalTint
@@ -912,7 +715,7 @@ internal class RadialMenuController(
                 setColor(palette.buttonHoverFill)
                 setStroke(activeStrokePx, palette.buttonHoverBorder)
             }
-            val isHovered = i == radialMenuHoveredIndex
+            val isHovered = i == hoveredIdx
             radialMenuIconViews.getOrNull(i)?.setColorFilter(
                 if (isHovered) palette.buttonHoverIconTint else normalTint,
             )
@@ -932,13 +735,13 @@ internal class RadialMenuController(
         radialMenuHubBg?.apply {
             setColor(palette.hubFill)
             setStroke(
-                if (radialMenuDragSession) activeStrokePx else strokePx,
-                if (radialMenuDragSession) palette.hubBorderActive else palette.hubBorderNormal,
+                if (stateEngine.dragSession) activeStrokePx else strokePx,
+                if (stateEngine.dragSession) palette.hubBorderActive else palette.hubBorderNormal,
             )
         }
         radialMenuHubRipple?.setColor(rippleCsl)
         radialMenuHubIcon?.setColorFilter(palette.hubIconTint)
-        if (!radialMenuBoundToBall) {
+        if (!stateEngine.boundToBall) {
             radialMenuHubView?.elevation = radialMenuHubBaseElevationPx * palette.elevationScale
         }
 
@@ -962,9 +765,7 @@ internal class RadialMenuController(
         val wm = host.windowManager ?: return
 
         host.onBeforeShow()
-        if (radialMenuOverlay != null) {
-            dismiss(immediate = true)
-        }
+        stateEngine.onBeforeShowNewSession()
 
         val actions = if (kind == RadialMenuKind.ROTATION_CONTROL) {
             BALL_ROTATION_RADIAL_ACTIONS
@@ -1066,12 +867,7 @@ internal class RadialMenuController(
             isFocusable = false
             setOnTouchListener { _, ev ->
                 if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    if (!radialMenuDragSession &&
-                        !radialMenuPassThroughActive &&
-                        SystemClock.uptimeMillis() - radialMenuOpenedAtMs >= OUTSIDE_TOUCH_GUARD_MS
-                    ) {
-                        dismiss(immediate = false)
-                    }
+                    stateEngine.onOutsideTouch()
                     return@setOnTouchListener true
                 }
                 false
@@ -1137,8 +933,7 @@ internal class RadialMenuController(
                         hubDownX = e.rawX
                         hubDownY = e.rawY
                         hubDragged = false
-                        radialMenuDragEnteredItem = false
-                        radialMenuHoveredIndex = -1
+                        stateEngine.onHubDragDown()
                         if (hasBoundBall) {
                             host.onBallBoundHubPressChanged(pressed = true)
                         }
@@ -1163,25 +958,12 @@ internal class RadialMenuController(
                         if (hasBoundBall) {
                             host.onBallBoundHubDragEnd(animated = true)
                         }
-                        if (hubDragged) {
-                            val idx = radialMenuHoveredIndex
-                            hubDragged = false
-                            if (idx in radialMenuActions.indices) {
-                                executeRadialMenuAction(
-                                    action = radialMenuActions[idx],
-                                    sourceView = radialMenuButtonViews.getOrNull(idx),
-                                    fromDragRelease = true,
-                                    actionIndex = idx,
-                                )
-                            } else {
-                                host.hapticCancel()
-                                dismiss(immediate = false)
-                            }
-                        } else {
-                            host.haptic(v)
+                        val wasDragged = hubDragged
+                        hubDragged = false
+                        if (!wasDragged) {
                             v.performClick()
-                            dismiss(immediate = false)
                         }
+                        stateEngine.onHubDragRelease(wasDragged = wasDragged)
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> {
@@ -1189,16 +971,7 @@ internal class RadialMenuController(
                         if (hasBoundBall) {
                             host.onBallBoundHubDragCancel(wasDragged = wasDragged)
                         }
-                        if (wasDragged && radialMenuHoveredIndex >= 0) {
-                            setRadialHoverVisual(radialMenuHoveredIndex, hovered = false)
-                            radialMenuHoveredIndex = -1
-                        }
-                        if (wasDragged) {
-                            if (!hasBoundBall) {
-                                standaloneHubBg?.setStroke(strokePx, radialMenuHubBorderNormal)
-                            }
-                            removeRadialTitlePillWindow(immediate = false)
-                        }
+                        stateEngine.onHubDragCancel(wasDragged = wasDragged)
                         hubDragged = false
                         true
                     }
@@ -1268,10 +1041,9 @@ internal class RadialMenuController(
                 isClickable = true
                 contentDescription = context.getString(action.labelRes)
                 addView(iv, FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER))
-                setOnClickListener { view ->
-                    executeRadialMenuAction(
+                setOnClickListener {
+                    stateEngine.executeAction(
                         action = action,
-                        sourceView = view,
                         fromDragRelease = false,
                         actionIndex = i,
                     )
@@ -1424,15 +1196,10 @@ internal class RadialMenuController(
         }.getOrDefault(false)
         if (!added) return
 
-        radialMenuGeneration++
         radialMenuOverlay = overlayHost
         radialMenuOverlayParams = activeLp
-        radialMenuActiveKind = kind
-        radialMenuBoundToBall = hasBoundBall
         radialMenuWindowBounds = bounds
-        radialMenuOpenedAtMs = SystemClock.uptimeMillis()
         radialMenuLayout = layout
-        radialMenuActions = actions
         radialMenuItemContainers = containers
         radialMenuButtonViews = btnViews
         radialMenuIconViews = iconViews
@@ -1451,14 +1218,8 @@ internal class RadialMenuController(
         radialMenuTitlePill = titlePill
         radialMenuTitlePillBg = titlePillBg
         radialMenuTitlePillParams = titlePillLp
-        radialMenuTitlePillAttached = false
-        radialMenuTitlePillGeneration++
         radialMenuTitleIcon = titleIcon
         radialMenuTitleText = titleText
-        radialMenuDragSession = dragSession
-        radialMenuDragEnteredItem = false
-        radialMenuHoveredIndex = -1
-        radialMenuDismissing = false
         radialMenuCancelDeadzonePx = maxOf(dp(20).toFloat(), ballFrameSize * 0.40f)
         radialMenuButtonHitRadiusPx = btnSizePx * 0.72f
         val maxItemDist = layout.items.maxOfOrNull {
@@ -1469,14 +1230,15 @@ internal class RadialMenuController(
             maxItemDist + btnSizePx * 1.5f,
         )
         radialMenuMaxHubPullPx = dp(4).toFloat()
-        host.syncTorchCallbackSubscription()
-        if (!dragSession) {
-            host.onNonDragSessionOpened()
-        }
 
-        if (hasBoundBall) {
-            host.onBallBoundOpen(dragSession = dragSession)
-        } else if (ValueAnimator.areAnimatorsEnabled()) {
+        stateEngine.onSessionAttached(
+            kind = kind,
+            boundToBall = hasBoundBall,
+            dragSession = dragSession,
+            actions = actions,
+        )
+
+        if (!hasBoundBall && ValueAnimator.areAnimatorsEnabled()) {
             overlayHost.alpha = 1f
             hubView.alpha = 0f
             hubView.scaleX = 0.6f
