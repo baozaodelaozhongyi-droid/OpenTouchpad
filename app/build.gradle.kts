@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlinx.kover")
 }
 
 dependencies {
@@ -73,5 +74,33 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+}
+
+kover {
+    reports {
+        filters {
+            includes {
+                classes(
+                    "io.github.opentouchpad.*Math*",
+                    "io.github.opentouchpad.CustomButtonLayout*",
+                    "io.github.opentouchpad.ButtonSlots*",
+                    "io.github.opentouchpad.ButtonPages*",
+                    "io.github.opentouchpad.AccessibilityKeepAlive*",
+                    "io.github.opentouchpad.PadAction*",
+                    "io.github.opentouchpad.ThemeMode*",
+                    "io.github.opentouchpad.ThemePalette*",
+                    "io.github.opentouchpad.service.GestureQueueEngine*",
+                    "io.github.opentouchpad.service.FloatingBallGestureEngine*",
+                    "io.github.opentouchpad.service.RadialMenuStateEngine*",
+                    "io.github.opentouchpad.service.HotPrefsCache*",
+                    "io.github.opentouchpad.service.OverlayLayoutBatcher*",
+                    "io.github.opentouchpad.service.TouchpadBgMemoryController*",
+                    "io.github.opentouchpad.service.TouchpadBgMemoryState*",
+                    "io.github.opentouchpad.service.PinholeRegionController*",
+                    "io.github.opentouchpad.service.PinholeRegionState*",
+                )
+            }
+        }
     }
 }
