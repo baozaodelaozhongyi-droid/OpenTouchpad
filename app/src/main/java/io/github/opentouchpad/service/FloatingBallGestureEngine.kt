@@ -1,0 +1,1405 @@
+package io.github.opentouchpad.service
+
+import io.github.opentouchpad.BALL_ALL_DIR_MASK
+import io.github.opentouchpad.BALL_DOUBLE_TAP_GRACE_MS
+import io.github.opentouchpad.BALL_LONG_SWIPE_EDGE_MARGIN_DP
+import io.github.opentouchpad.BALL_LONG_SWIPE_MIN_GAP_DP
+import io.github.opentouchpad.BallLongSwipeMode
+import io.github.opentouchpad.BallRadialInteractionMode
+import io.github.opentouchpad.BallSwipeStage
+import io.github.opentouchpad.BallSwipeTrackMode
+import io.github.opentouchpad.BallSwipeTracker
+import io.github.opentouchpad.BallSwipeTransition
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.clampCoordToScreen
+import io.github.opentouchpad.computeBallDeformationInto
+import io.github.opentouchpad.computeDampedSwipeOffsetInto
+import io.github.opentouchpad.computeDragMotionStateInto
+import io.github.opentouchpad.computeVrrEmaAlpha
+import io.github.opentouchpad.isBallLongSwipeEdgeConstrained
+import io.github.opentouchpad.isBallRadialMenuAction
+import io.github.opentouchpad.isBallSecondTapDownWithinWindow
+import io.github.opentouchpad.lerpAngleDeg
+import io.github.opentouchpad.projectBallSwipeVectorInto
+import io.github.opentouchpad.resolveBallArmedPressCancelSlopPx
+import io.github.opentouchpad.resolveBallCancelThreshold
+import io.github.opentouchpad.resolveBallDoubleTapTimeoutMs
+import io.github.opentouchpad.resolveBallEffectiveSwipeDistPx
+import io.github.opentouchpad.resolveBallLongSwipeRepeatInitialDelayMs
+import io.github.opentouchpad.resolveBallLongSwipeRepeatIntervalMs
+import io.github.opentouchpad.resolveBallLongSwipeRetractThresholdPx
+import io.github.opentouchpad.resolveBallLongSwipeThresholdPx
+import io.github.opentouchpad.resolveBallSwipeDirection
+import io.github.opentouchpad.resolveBallSwipePullScale
+import io.github.opentouchpad.resolveBallTapSlopPx
+import io.github.opentouchpad.shouldAllowBallLongSwipeDistance
+import io.github.opentouchpad.shouldAllowBallLongSwipeHold
+import io.github.opentouchpad.shouldCancelBallLongPress
+import io.github.opentouchpad.shouldPromoteBallSwipeToLongOnRelease
+import io.github.opentouchpad.shouldScheduleBallHeavyPress
+import io.github.opentouchpad.shouldStartBallDragImmediatelyOnHeavyPress
+import io.github.opentouchpad.shouldSuppressBallReleaseActionAfterRepeat
+import io.github.opentouchpad.shouldTreatBallReleaseAsDoubleTap
+import io.github.opentouchpad.shouldTreatBallReleaseAsSingleTap
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+internal fun resolveBallRadialDragStart(interactionMode: BallRadialInteractionMode): Boolean =
+    interactionMode != BallRadialInteractionMode.TAP_ONLY
+
+internal fun shouldShowBallRadialOnHeavyPressTimeout(
+    heavyAction: PadAction,
+    longPressAction: PadAction,
+): Boolean = isBallRadialMenuAction(heavyAction) && longPressAction == PadAction.NONE
+
+internal fun shouldSuppressBallTouchWhilePassThrough(
+    ballTouchDown: Boolean,
+    isDraggingBall: Boolean,
+    ballLongPressTriggered: Boolean,
+    ballHeavyPressArmed: Boolean,
+    ballHeavyPressCancelled: Boolean,
+    isWaitingForDoubleTap: Boolean,
+    ballDoubleTapArmed: Boolean,
+): Boolean = ballTouchDown ||
+    isDraggingBall ||
+    ballLongPressTriggered ||
+    ballHeavyPressArmed ||
+    ballHeavyPressCancelled ||
+    isWaitingForDoubleTap ||
+    ballDoubleTapArmed
+
+internal fun shouldResetBallStateOnEnterPassThrough(
+    ballTouchDown: Boolean,
+    isWaitingForDoubleTap: Boolean,
+    ballDoubleTapArmed: Boolean,
+    ballHeavyPressArmed: Boolean,
+): Boolean = ballTouchDown ||
+    isWaitingForDoubleTap ||
+    ballDoubleTapArmed ||
+    ballHeavyPressArmed
+
+internal fun resolveBallEffectiveSlopPx(rawSlopPx: Float, swipeThresholdPx: Float): Float =
+    if (swipeThresholdPx > 0f) minOf(rawSlopPx, swipeThresholdPx * 0.8f) else rawSlopPx
+
+internal interface FloatingBallGestureHost {
+    // Dimensions, metrics & environment
+    val screenW: Int
+    val screenH: Int
+    val density: Float
+    val scaledTouchSlopPx: Float
+    val isPassThroughActive: Boolean
+    val isRadialBoundToBall: Boolean
+    val isRadialDragSession: Boolean
+
+    fun currentFrameSizePx(): Int
+    fun dpToPx(dp: Int): Int
+    fun syncScreenBoundsIfChanged(rebuildNow: Boolean)
+    fun flushPendingBoundsRebuild()
+    fun flushCancelledTapsIfIdle()
+    fun flushPendingLayoutsNow()
+
+    // Window position & anchor / drag coordination
+    var anchorX: Int
+    var anchorY: Int
+    fun currentWindowX(): Int?
+    fun currentWindowY(): Int?
+    fun resolveFallbackAnchorX(): Int
+    fun resolveFallbackAnchorY(): Int
+    fun snapWindowToAnchorImmediately()
+    fun moveWindowBatched(x: Int, y: Int)
+    fun keepInBounds()
+    fun snapBackToAnchor()
+    fun cancelSnapAnimator()
+
+    // Hot prefs
+    val ballGesturesEnabled: Boolean
+    val ballActionSingleTap: PadAction
+    val ballActionDoubleTap: PadAction
+    val ballActionHeavyPress: PadAction
+    val ballActionLongPress: PadAction
+    val ballScheduledHeavyPressMs: Long
+    val ballScheduledLongPressMs: Long
+    val ballDiagonalSwipesEnabled: Boolean
+    val ballSwipeTrackMode: BallSwipeTrackMode
+    val ballSwipeCancelOnReturn: Boolean
+    val ballSwipeCancelOnOtherDirection: Boolean
+    val ballSwipeSmartSectors: Boolean
+    val ballActiveDirectionMask: Int
+    val ballSwipeCardinalSectorDeg: Int
+    val ballLongSwipeMode: BallLongSwipeMode
+    val ballRadialInteractionMode: BallRadialInteractionMode
+    val ballLongSwipeRepeatIntervalMs: Int
+
+    fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction
+    fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction
+    fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int
+    fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int
+    fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean
+
+    // Visuals, deformation, icon, ring & pressed state
+    fun setPressedVisual(pressed: Boolean)
+    fun setRingHighlight(alphaByte: Int)
+    fun setIconAction(action: PadAction)
+    fun resetIconToDefault()
+    fun onRadialBoundOpenVisual(dragSession: Boolean)
+    fun animateHeavyPressArmed(action: PadAction)
+    fun animateLongPressAction()
+    fun animateLongSwipeHoldPop(bgScaleX: Float, bgScaleY: Float)
+    fun animateEnterDragMode()
+    fun applyDragMotion(
+        rotation: Float,
+        scaleX: Float,
+        scaleY: Float,
+        iconTx: Float,
+        iconTy: Float,
+        cancelRunningAnimators: Boolean,
+    )
+    fun animateDragHoverSettle()
+    fun animateExitDragModeOnRelease()
+    fun animateExitDragModeOnCancel()
+    fun applySwipeDeformation(dx: Float, dy: Float, maxOffset: Float, scaleBoost: Float)
+    fun resetDeformation(animated: Boolean, duration: Long = 220L)
+    fun enterDirectionCancelledVisual()
+    fun onClickPerformed()
+
+    // Hint pill
+    fun showHeavyPressHint(action: PadAction)
+    fun showLongPressHint(action: PadAction)
+    fun showSwipeShortHint(dir: SwipeDirection, shortAct: PadAction, longAct: PadAction)
+    fun showSwipeLongHint(dir: SwipeDirection, longAct: PadAction)
+    fun showCancelledHint()
+    fun hideHintPill(animated: Boolean, durationMs: Long = 120L)
+    fun hideHintPillIfNotCancelled(animated: Boolean, durationMs: Long = 120L)
+    fun updateHintPillPositionIfVisible(x: Int, y: Int, size: Int)
+
+    // Radial menu coordination
+    fun showRadialForAction(dragSession: Boolean, action: PadAction)
+    fun dismissRadial(immediate: Boolean)
+    fun updateRadialDragHover(rawX: Float, rawY: Float)
+    fun finishRadialDragSessionOnRelease(
+        onSessionConsumed: () -> Unit,
+        onResetUnboundBall: () -> Unit,
+    ): Boolean
+
+    // Actions & haptics
+    fun performAction(action: PadAction, withHaptic: Boolean)
+    fun haptic()
+    fun hapticLatch()
+    fun hapticRelease()
+    fun hapticEdgeTick()
+    fun hapticLongPress()
+    fun hapticCancel()
+}
+
+/**
+ * 纯 JVM 可测的悬浮球手势与定时器状态机：
+ * 1. 承载单击/双击窗口、一阶重按（拖拽/环形菜单/抬手触发）、二阶长按、四向/八向短滑与长滑（距离/停留/混合 + 持续触发）及极简模式完整流转；
+ * 2. 所有 5 个定时 Runnable 统一经 [GestureDispatchScheduler] 派发并在取消、穿透、息屏、中断、移除时成对清理；
+ * 3. 零 `android.*` 依赖，热路径复用固定基本类型数组，无额外堆分配。
+ */
+internal class FloatingBallGestureEngine(
+    private val host: FloatingBallGestureHost,
+    private val scheduler: GestureDispatchScheduler,
+    private val clock: GestureClock,
+) {
+    companion object {
+        const val INVALID_POINTER_ID = -1
+        const val BALL_RING_ALPHA_REST = 0x40
+        const val BALL_RING_ALPHA_STAGE1 = 0x78
+        const val BALL_RING_ALPHA_STAGE2 = 0x90
+    }
+
+    // 热路径零堆分配复用缓冲
+    private val ballOffsetOut = FloatArray(2)
+    private val ballRailVecOut = FloatArray(2)
+    private val ballDeformOut = FloatArray(5)
+
+    // 手势状态与坐标记录
+    private var ballTouchDown = false
+    private var ballActivePointerId = INVALID_POINTER_ID
+    private var isDraggingBall = false
+    private var ballLongPressTriggered = false
+    private var ballHeavyPressArmed = false
+    private var ballHeavyPressCancelled = false
+    private var ballMoved = false
+    private var lastBallTapTime = 0L
+    private var isWaitingForBallDoubleTap = false
+    private var ballDoubleTapArmed = false
+    private var ballFromX = 0f
+    private var ballFromY = 0f
+    private var lastBallSwipeDx = 0f
+    private var lastBallSwipeDy = 0f
+    private var ballLongSwipeScaleBoost = 1f
+    private var ballSwipeVisualPulled = false
+    private var ballCancelledOffsetX = 0f
+    private var ballCancelledOffsetY = 0f
+    private var ballCancelledLastTimeNs = 0L
+    private var ballDragStartX = 0
+    private var ballDragStartY = 0
+    private val ballSwipeTracker = BallSwipeTracker(0f, 0f)
+    private var lastDragRawX = 0f
+    private var lastDragRawY = 0f
+    private var ballDragLastTimeNs = 0L
+    private var ballDragVelocityX = 0f
+    private var ballDragVelocityY = 0f
+    private var ballDragCurrentRotation = 0f
+    private var ballDragHoverSettled = true
+    private var ballLongSwipeRepeatFired = false
+
+    // 只读状态查询
+    val isTouchDown: Boolean get() = ballTouchDown
+    val activePointerId: Int get() = ballActivePointerId
+    val isDragging: Boolean get() = isDraggingBall
+    val isWaitingForDoubleTap: Boolean get() = isWaitingForBallDoubleTap
+    val isDoubleTapArmed: Boolean get() = ballDoubleTapArmed
+    val isHeavyPressArmed: Boolean get() = ballHeavyPressArmed
+    val isHeavyPressCancelled: Boolean get() = ballHeavyPressCancelled
+    val isLongPressTriggered: Boolean get() = ballLongPressTriggered
+    val longSwipeScaleBoost: Float get() = ballLongSwipeScaleBoost
+    val swipeStage: BallSwipeStage get() = ballSwipeTracker.stage
+    val swipeDirection: SwipeDirection? get() = ballSwipeTracker.activeDirection
+    val isSwipeCancelled: Boolean get() = ballSwipeTracker.isCancelled
+
+    fun resetVisualScaleBoost() {
+        ballLongSwipeScaleBoost = 1f
+    }
+
+    // ───────────────────────── 定时 Runnable ─────────────────────────
+
+    private val ballSingleTapRunnable = Runnable {
+        if (isWaitingForBallDoubleTap) {
+            isWaitingForBallDoubleTap = false
+            val act = host.ballActionSingleTap
+            if (act != PadAction.NONE) {
+                host.performAction(act, withHaptic = false)
+            }
+            host.flushPendingBoundsRebuild()
+        }
+    }
+
+    private val ballHeavyPressRunnable: Runnable = Runnable {
+        if (ballMoved ||
+            !ballTouchDown ||
+            host.isPassThroughActive ||
+            isDraggingBall ||
+            ballLongPressTriggered ||
+            ballHeavyPressCancelled
+        ) {
+            return@Runnable
+        }
+        val act = host.ballActionHeavyPress
+        if (act == PadAction.NONE) return@Runnable
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        scheduler.removeCallbacks(ballSingleTapRunnable)
+        if (shouldStartBallDragImmediatelyOnHeavyPress(act, host.ballScheduledLongPressMs)) {
+            scheduler.removeCallbacks(ballLongPressRunnable)
+            ballHeavyPressArmed = false
+            ballLongPressTriggered = true
+            host.hapticLongPress()
+            enterDragMode(ballFromX, ballFromY)
+            return@Runnable
+        }
+        if (shouldShowBallRadialOnHeavyPressTimeout(act, host.ballActionLongPress)) {
+            scheduler.removeCallbacks(ballLongPressRunnable)
+            ballHeavyPressArmed = false
+            ballLongPressTriggered = true
+            host.haptic()
+            host.hideHintPill(animated = false)
+            host.setRingHighlight(BALL_RING_ALPHA_STAGE1)
+            host.setIconAction(act)
+            val startDrag = resolveBallRadialDragStart(host.ballRadialInteractionMode)
+            host.showRadialForAction(dragSession = startDrag, action = act)
+            return@Runnable
+        }
+        ballHeavyPressArmed = true
+        host.haptic()
+        host.setRingHighlight(BALL_RING_ALPHA_STAGE1)
+        host.setIconAction(act)
+        host.showHeavyPressHint(act)
+        host.animateHeavyPressArmed(act)
+    }
+
+    private val ballLongPressRunnable: Runnable = Runnable {
+        if (ballMoved || !ballTouchDown || host.isPassThroughActive || ballHeavyPressCancelled) return@Runnable
+        scheduler.removeCallbacks(ballHeavyPressRunnable)
+        ballHeavyPressArmed = false
+        val act = host.ballActionLongPress
+        if (act == PadAction.NONE) return@Runnable
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        scheduler.removeCallbacks(ballSingleTapRunnable)
+        ballLongPressTriggered = true
+        host.hapticLongPress()
+        if (act == PadAction.MOVE_BALL) {
+            enterDragMode(ballFromX, ballFromY)
+        } else if (isBallRadialMenuAction(act)) {
+            host.hideHintPill(animated = false)
+            host.setIconAction(act)
+            host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+            val startDrag = resolveBallRadialDragStart(host.ballRadialInteractionMode)
+            host.showRadialForAction(dragSession = startDrag, action = act)
+        } else {
+            host.setIconAction(act)
+            host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+            host.showLongPressHint(act)
+            host.animateLongPressAction()
+            host.performAction(act, withHaptic = false)
+        }
+    }
+
+    private val ballLongSwipeRepeatRunnable: Runnable = Runnable {
+        if (!ballTouchDown ||
+            host.isPassThroughActive ||
+            isDraggingBall ||
+            ballLongPressTriggered ||
+            ballHeavyPressArmed ||
+            ballHeavyPressCancelled ||
+            ballSwipeTracker.stage != BallSwipeStage.LONG
+        ) {
+            return@Runnable
+        }
+        val dir = ballSwipeTracker.activeDirection ?: return@Runnable
+        val longAct = host.resolveBallLongSwipeAction(dir)
+        if (!host.isBallLongSwipeRepeatEffective(dir, longAct)) return@Runnable
+        ballLongSwipeRepeatFired = true
+        host.hapticEdgeTick()
+        host.performAction(longAct, withHaptic = false)
+        val intervalMs = resolveBallLongSwipeRepeatIntervalMs(host.ballLongSwipeRepeatIntervalMs)
+        scheduler.postDelayed(ballLongSwipeRepeatRunnable, intervalMs)
+    }
+
+    private val ballLongSwipeHoldRunnable: Runnable = Runnable {
+        if (!ballTouchDown ||
+            host.isPassThroughActive ||
+            isDraggingBall ||
+            ballLongPressTriggered ||
+            ballHeavyPressArmed ||
+            ballHeavyPressCancelled
+        ) {
+            return@Runnable
+        }
+        val dir = ballSwipeTracker.activeDirection ?: return@Runnable
+        val longAct = host.resolveBallLongSwipeAction(dir)
+        if (!ballSwipeTracker.upgradeToLongByHold(longAct != PadAction.NONE)) return@Runnable
+        ballLongSwipeScaleBoost = 1.08f
+        host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+        host.setIconAction(longAct)
+        host.hapticLatch()
+        host.showSwipeLongHint(dir, longAct)
+
+        val size = host.currentFrameSizePx()
+        val maxOffset = size * 0.45f
+        computeBallDeformationInto(ballDeformOut, lastBallSwipeDx, lastBallSwipeDy, maxOffset)
+        host.animateLongSwipeHoldPop(ballDeformOut[0] * 1.08f, ballDeformOut[1] * 1.08f)
+        startLongSwipeRepeatIfEnabled(dir, longAct)
+    }
+
+    // ───────────────────────── 内部辅助 ─────────────────────────
+
+    private fun cancelAllTimers() {
+        scheduler.removeCallbacks(ballHeavyPressRunnable)
+        scheduler.removeCallbacks(ballLongPressRunnable)
+        scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+        scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+        scheduler.removeCallbacks(ballSingleTapRunnable)
+    }
+
+    private fun isHoldUpgradeAllowed(dir: SwipeDirection, ballSizePx: Int, density: Float): Boolean {
+        val halfSize = ballSizePx * 0.5f
+        val edgeConstrained = isBallLongSwipeEdgeConstrained(
+            direction = dir,
+            anchorCenterX = host.anchorX + halfSize,
+            anchorCenterY = host.anchorY + halfSize,
+            screenW = host.screenW,
+            screenH = host.screenH,
+            longThresholdPx = ballSwipeTracker.longThresholdFor(dir),
+            marginPx = BALL_LONG_SWIPE_EDGE_MARGIN_DP * density,
+        )
+        return shouldAllowBallLongSwipeHold(host.ballLongSwipeMode, edgeConstrained)
+    }
+
+    private fun enterDragMode(startRawX: Float, startRawY: Float) {
+        host.hideHintPill(animated = true, durationMs = 100L)
+        isDraggingBall = true
+        ballDragHoverSettled = true
+        ballDragVelocityX = 0f
+        ballDragVelocityY = 0f
+        ballDragCurrentRotation = 0f
+        ballDragLastTimeNs = 0L
+        lastDragRawX = startRawX
+        lastDragRawY = startRawY
+        host.resetIconToDefault()
+        host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+        host.animateEnterDragMode()
+    }
+
+    /**
+     * 进入 LONG 阶段后启动持续触发：立即执行第 1 次（调用方已震动 latch），随后经缓冲延迟进入稳定节奏。
+     * 若进入的是不可重复的 LONG 方向，则清除先前方向遗留的已触发标记，保证抬手时正常执行该方向的长滑动作。
+     */
+    private fun startLongSwipeRepeatIfEnabled(dir: SwipeDirection, longAct: PadAction) {
+        scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+        if (host.isBallLongSwipeRepeatEffective(dir, longAct)) {
+            ballLongSwipeRepeatFired = true
+            host.performAction(longAct, withHaptic = false)
+            val intervalMs = resolveBallLongSwipeRepeatIntervalMs(host.ballLongSwipeRepeatIntervalMs)
+            scheduler.postDelayed(ballLongSwipeRepeatRunnable, resolveBallLongSwipeRepeatInitialDelayMs(intervalMs))
+        } else {
+            ballLongSwipeRepeatFired = false
+        }
+    }
+
+    private fun enterDirectionCancelledVisual(eventTimeNs: Long) {
+        val winX = host.currentWindowX()
+        val winY = host.currentWindowY()
+        ballCancelledOffsetX = if (winX != null) (winX - host.anchorX).toFloat() else 0f
+        ballCancelledOffsetY = if (winY != null) (winY - host.anchorY).toFloat() else 0f
+        ballCancelledLastTimeNs = eventTimeNs
+        ballLongSwipeScaleBoost = 1f
+        ballSwipeVisualPulled = false
+        lastBallSwipeDx = 0f
+        lastBallSwipeDy = 0f
+        host.setRingHighlight(BALL_RING_ALPHA_REST)
+        host.resetIconToDefault()
+        host.enterDirectionCancelledVisual()
+    }
+
+    private fun updateCancelledSwipeVisualFollow(dx: Float, dy: Float, eventTimeNs: Long) {
+        val size = host.currentFrameSizePx()
+        computeDampedSwipeOffsetInto(ballOffsetOut, dx, dy, size * 0.32f)
+        val blendAlpha = if (ballCancelledLastTimeNs == 0L) {
+            0.25f
+        } else {
+            val dt = ((eventTimeNs - ballCancelledLastTimeNs) / 1_000_000_000f).coerceIn(0.001f, 0.100f)
+            computeVrrEmaAlpha(dt, 0.045f)
+        }
+        ballCancelledLastTimeNs = eventTimeNs
+        ballCancelledOffsetX += (ballOffsetOut[0] - ballCancelledOffsetX) * blendAlpha
+        ballCancelledOffsetY += (ballOffsetOut[1] - ballCancelledOffsetY) * blendAlpha
+        val cx = clampCoordToScreen((host.anchorX + ballCancelledOffsetX).roundToInt(), size, host.screenW)
+        val cy = clampCoordToScreen((host.anchorY + ballCancelledOffsetY).roundToInt(), size, host.screenH)
+        host.moveWindowBatched(cx, cy)
+    }
+
+    // ───────────────────────── 极简模式触摸状态流转 ─────────────────────────
+
+    private fun handleSimpleTouchDown(pointerId: Int, rawX: Float, rawY: Float) {
+        ballTouchDown = true
+        ballActivePointerId = pointerId
+        host.cancelSnapAnimator()
+        host.resetDeformation(animated = false)
+        ballMoved = false
+        ballFromX = rawX
+        ballFromY = rawY
+        ballDragStartX = host.resolveFallbackAnchorX()
+        ballDragStartY = host.resolveFallbackAnchorY()
+    }
+
+    private fun handleSimpleTouchMove(rawX: Float, rawY: Float) {
+        if (!ballTouchDown) return
+        val slop = resolveBallTapSlopPx(host.scaledTouchSlopPx, host.dpToPx(10).toFloat())
+        val dx = rawX - ballFromX
+        val dy = rawY - ballFromY
+        if (!ballMoved && hypot(dx, dy) >= slop) {
+            ballMoved = true
+        }
+        if (ballMoved) {
+            val size = host.currentFrameSizePx()
+            val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, host.screenW)
+            val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, host.screenH)
+            host.moveWindowBatched(cx, cy)
+        }
+    }
+
+    private fun handleSimplePointerUp(pointerId: Int) {
+        if (ballTouchDown && pointerId == ballActivePointerId) {
+            ballTouchDown = false
+            ballActivePointerId = INVALID_POINTER_ID
+            host.setPressedVisual(false)
+            host.flushPendingLayoutsNow()
+            if (!ballMoved) {
+                host.onClickPerformed()
+                host.haptic()
+                host.performAction(PadAction.MINIMIZE, withHaptic = false)
+            } else {
+                host.keepInBounds()
+            }
+            ballMoved = false
+            host.flushCancelledTapsIfIdle()
+            host.flushPendingBoundsRebuild()
+        }
+    }
+
+    private fun handleSimpleTouchUp() {
+        val wasDown = ballTouchDown
+        ballTouchDown = false
+        ballActivePointerId = INVALID_POINTER_ID
+        host.flushPendingLayoutsNow()
+        if (wasDown) {
+            if (!ballMoved) {
+                host.onClickPerformed()
+                host.haptic()
+                host.performAction(PadAction.MINIMIZE, withHaptic = false)
+            } else {
+                host.keepInBounds()
+            }
+        }
+        ballMoved = false
+        host.flushCancelledTapsIfIdle()
+        host.flushPendingBoundsRebuild()
+    }
+
+    private fun handleSimpleTouchCancel() {
+        ballTouchDown = false
+        ballActivePointerId = INVALID_POINTER_ID
+        ballMoved = false
+        host.flushPendingLayoutsNow()
+        host.keepInBounds()
+        host.flushCancelledTapsIfIdle()
+        host.flushPendingBoundsRebuild()
+    }
+
+    // ───────────────────────── 完整手势模式触摸入口 ─────────────────────────
+
+    fun onTouchDown(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
+        if (host.isPassThroughActive) return false
+        host.syncScreenBoundsIfChanged(rebuildNow = false)
+        if (!host.ballGesturesEnabled) {
+            handleSimpleTouchDown(pointerId, rawX, rawY)
+            return true
+        }
+
+        ballTouchDown = true
+        ballActivePointerId = pointerId
+        scheduler.removeCallbacks(ballHeavyPressRunnable)
+        scheduler.removeCallbacks(ballLongPressRunnable)
+        scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+        scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+        ballLongSwipeRepeatFired = false
+        host.cancelSnapAnimator()
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipeVisualPulled = false
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
+        lastBallSwipeDx = 0f
+        lastBallSwipeDy = 0f
+        host.hideHintPill(animated = false)
+        host.resetDeformation(animated = false)
+        if (!host.isRadialBoundToBall) {
+            host.resetIconToDefault()
+        }
+        val winX = host.currentWindowX()
+        val winY = host.currentWindowY()
+        if (host.anchorX == 0 && host.anchorY == 0 && ((winX ?: 0) != 0 || (winY ?: 0) != 0)) {
+            host.anchorX = host.resolveFallbackAnchorX()
+            host.anchorY = host.resolveFallbackAnchorY()
+        }
+        host.snapWindowToAnchorImmediately()
+
+        val density = host.density
+        val ballSize = host.currentFrameSizePx()
+        val swipeThreshold = maxOf(16f * density, ballSize * 0.4f)
+        val cancelThreshold = resolveBallCancelThreshold(swipeThreshold, 8f * density)
+        val minGapPx = BALL_LONG_SWIPE_MIN_GAP_DP * density
+        val longUpPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.UP) * density,
+            minGapPx,
+        )
+        val retractUpPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpPx)
+        val longDownPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN) * density,
+            minGapPx,
+        )
+        val retractDownPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownPx)
+        val longLeftPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.LEFT) * density,
+            minGapPx,
+        )
+        val retractLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longLeftPx)
+        val longRightPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.RIGHT) * density,
+            minGapPx,
+        )
+        val retractRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longRightPx)
+        val longUpLeftPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.UP_LEFT) * density,
+            minGapPx,
+        )
+        val retractUpLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpLeftPx)
+        val longUpRightPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.UP_RIGHT) * density,
+            minGapPx,
+        )
+        val retractUpRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpRightPx)
+        val longDownLeftPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN_LEFT) * density,
+            minGapPx,
+        )
+        val retractDownLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownLeftPx)
+        val longDownRightPx = resolveBallLongSwipeThresholdPx(
+            swipeThreshold,
+            host.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN_RIGHT) * density,
+            minGapPx,
+        )
+        val retractDownRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownRightPx)
+        ballSwipeTracker.configurePerDirection8(
+            swipeThresholdPx = swipeThreshold,
+            cancelThresholdPx = cancelThreshold,
+            longUpPx = longUpPx,
+            retractUpPx = retractUpPx,
+            longDownPx = longDownPx,
+            retractDownPx = retractDownPx,
+            longLeftPx = longLeftPx,
+            retractLeftPx = retractLeftPx,
+            longRightPx = longRightPx,
+            retractRightPx = retractRightPx,
+            longUpLeftPx = longUpLeftPx,
+            retractUpLeftPx = retractUpLeftPx,
+            longUpRightPx = longUpRightPx,
+            retractUpRightPx = retractUpRightPx,
+            longDownLeftPx = longDownLeftPx,
+            retractDownLeftPx = retractDownLeftPx,
+            longDownRightPx = longDownRightPx,
+            retractDownRightPx = retractDownRightPx,
+        )
+
+        isDraggingBall = false
+        ballDragHoverSettled = true
+        ballLongPressTriggered = false
+        ballMoved = false
+        ballFromX = rawX
+        ballFromY = rawY
+        lastDragRawX = rawX
+        lastDragRawY = rawY
+        ballDragLastTimeNs = 0L
+        ballDragVelocityX = 0f
+        ballDragVelocityY = 0f
+        ballDragCurrentRotation = 0f
+        ballDragStartX = host.anchorX
+        ballDragStartY = host.anchorY
+
+        // 在第二次 ACTION_DOWN 就锁定双击资格并取消第一次单击超时，使用硬件事件时间戳免疫主线程调度抖动
+        val downNow = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
+        val timeoutMs = resolveBallDoubleTapTimeoutMs(host.ballActionSingleTap)
+        ballDoubleTapArmed = isBallSecondTapDownWithinWindow(
+            isWaitingForDoubleTap = isWaitingForBallDoubleTap,
+            lastTapUpMs = lastBallTapTime,
+            secondTapDownMs = downNow,
+            timeoutMs = timeoutMs,
+            graceMs = BALL_DOUBLE_TAP_GRACE_MS,
+        )
+        if (isWaitingForBallDoubleTap) {
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+        }
+        if (shouldScheduleBallHeavyPress(host.ballScheduledHeavyPressMs, ballDoubleTapArmed)) {
+            scheduler.postDelayed(ballHeavyPressRunnable, host.ballScheduledHeavyPressMs)
+        }
+        if (host.ballScheduledLongPressMs > 0L) {
+            scheduler.postDelayed(ballLongPressRunnable, host.ballScheduledLongPressMs)
+        }
+        return true
+    }
+
+    fun onTouchMove(pointerId: Int, rawX: Float, rawY: Float, eventTimeNs: Long): Boolean {
+        if (host.isPassThroughActive) {
+            return ballTouchDown
+        }
+        if (!ballTouchDown) return true
+        if (ballActivePointerId != INVALID_POINTER_ID && pointerId != ballActivePointerId) return true
+        if (!host.ballGesturesEnabled) {
+            handleSimpleTouchMove(rawX, rawY)
+            return true
+        }
+        if (host.isRadialDragSession) {
+            host.updateRadialDragHover(rawX, rawY)
+            return true
+        }
+        val dx = rawX - ballFromX
+        val dy = rawY - ballFromY
+        lastBallSwipeDx = dx
+        lastBallSwipeDy = dy
+        val dist = hypot(dx, dy)
+        val density = host.density
+        val rawSlop = resolveBallTapSlopPx(host.scaledTouchSlopPx, 10f * density)
+        val swipeThreshold = ballSwipeTracker.swipeThresholdPx
+        val slop = resolveBallEffectiveSlopPx(rawSlop, swipeThreshold)
+
+        if (isDraggingBall) {
+            val size = host.currentFrameSizePx()
+            val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, host.screenW)
+            val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, host.screenH)
+            host.moveWindowBatched(cx, cy)
+
+            // 长按移动动效：使用硬件事件时间戳 + 首包播种 + <1.5ms 粘包位移累积 + 时间常数 EMA
+            if (ballDragLastTimeNs == 0L) {
+                ballDragLastTimeNs = eventTimeNs
+                lastDragRawX = rawX
+                lastDragRawY = rawY
+            } else {
+                val rawDtNs = eventTimeNs - ballDragLastTimeNs
+                if (rawDtNs >= 1_500_000L) {
+                    val dt = (rawDtNs / 1_000_000_000f).coerceIn(0.0015f, 0.100f)
+                    val stepDx = rawX - lastDragRawX
+                    val stepDy = rawY - lastDragRawY
+                    lastDragRawX = rawX
+                    lastDragRawY = rawY
+                    ballDragLastTimeNs = eventTimeNs
+
+                    val rawVx = stepDx / dt
+                    val rawVy = stepDy / dt
+                    val velAlpha = computeVrrEmaAlpha(dt, 0.032f)
+                    ballDragVelocityX += (rawVx - ballDragVelocityX) * velAlpha
+                    ballDragVelocityY += (rawVy - ballDragVelocityY) * velAlpha
+
+                    val speed = hypot(ballDragVelocityX, ballDragVelocityY)
+                    if (speed > 30f * density) {
+                        val wasSettled = ballDragHoverSettled
+                        if (wasSettled) {
+                            ballDragHoverSettled = false
+                        }
+                        val dirX = ballDragVelocityX / speed
+                        val dirY = ballDragVelocityY / speed
+                        computeDragMotionStateInto(
+                            out = ballDeformOut,
+                            speedPxPerSec = speed,
+                            dirX = dirX,
+                            dirY = dirY,
+                            baseScale = 1.16f,
+                            refSpeedPxPerSec = 500f * density,
+                            maxExtraStretch = 0.22f,
+                            maxSquash = 0.18f,
+                            maxParallaxPx = 5f * density,
+                        )
+                        val rotAlpha = computeVrrEmaAlpha(dt, 0.028f)
+                        ballDragCurrentRotation = lerpAngleDeg(ballDragCurrentRotation, ballDeformOut[2], rotAlpha)
+                        host.applyDragMotion(
+                            rotation = ballDragCurrentRotation,
+                            scaleX = ballDeformOut[0],
+                            scaleY = ballDeformOut[1],
+                            iconTx = ballDeformOut[3],
+                            iconTy = ballDeformOut[4],
+                            cancelRunningAnimators = wasSettled,
+                        )
+                    } else if (!ballDragHoverSettled) {
+                        ballDragHoverSettled = true
+                        host.animateDragHoverSettle()
+                    }
+                }
+            }
+        } else if (ballLongPressTriggered || ballHeavyPressCancelled) {
+            // 二阶非拖拽动作已触发或一阶长按已滑出取消：保持静默等待抬手
+        } else if (ballSwipeTracker.isCancelledByDirectionChange) {
+            // 变向打断锁存态：柔和低张力跟手直至抬手，不再未松手抢弹回中心
+            updateCancelledSwipeVisualFollow(dx, dy, eventTimeNs)
+        } else if (ballHeavyPressArmed) {
+            if (host.ballActionHeavyPress == PadAction.MOVE_BALL) {
+                if (dist > slop) {
+                    ballHeavyPressArmed = false
+                    ballMoved = true
+                    scheduler.removeCallbacks(ballLongPressRunnable)
+                    enterDragMode(rawX, rawY)
+                    val size = host.currentFrameSizePx()
+                    val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, host.screenW)
+                    val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, host.screenH)
+                    host.moveWindowBatched(cx, cy)
+                }
+            } else if (isBallRadialMenuAction(host.ballActionHeavyPress)) {
+                if (dist > slop) {
+                    scheduler.removeCallbacks(ballLongPressRunnable)
+                    ballHeavyPressArmed = false
+                    ballMoved = true
+                    ballLongPressTriggered = true
+                    host.hideHintPill(animated = false)
+                    val startDrag = resolveBallRadialDragStart(host.ballRadialInteractionMode)
+                    host.showRadialForAction(
+                        dragSession = startDrag,
+                        action = host.ballActionHeavyPress,
+                    )
+                    if (startDrag) {
+                        host.updateRadialDragHover(rawX, rawY)
+                    }
+                }
+            } else {
+                val armedSlop = resolveBallArmedPressCancelSlopPx(slop, 18f * density)
+                if (dist > armedSlop) {
+                    ballHeavyPressArmed = false
+                    ballHeavyPressCancelled = true
+                    ballMoved = true
+                    scheduler.removeCallbacks(ballLongPressRunnable)
+                    host.hapticCancel()
+                    host.showCancelledHint()
+                    host.resetDeformation(animated = true, duration = 140L)
+                }
+            }
+        } else {
+            if (shouldCancelBallLongPress(dist, slop) && !ballMoved) {
+                ballMoved = true
+                scheduler.removeCallbacks(ballHeavyPressRunnable)
+                scheduler.removeCallbacks(ballLongPressRunnable)
+            }
+
+            val size = host.currentFrameSizePx()
+            val lockedDir = ballSwipeTracker.activeDirection
+            val cancelOnReturn = host.ballSwipeCancelOnReturn
+            val cancelOnOtherDir = host.ballSwipeCancelOnOtherDirection
+            val dir = if (lockedDir != null &&
+                (cancelOnOtherDir || (!cancelOnReturn && dist <= ballSwipeTracker.cancelThresholdPx))
+            ) {
+                lockedDir
+            } else {
+                resolveBallSwipeDirection(
+                    dx = dx,
+                    dy = dy,
+                    diagonalEnabled = host.ballDiagonalSwipesEnabled,
+                    trackMode = host.ballSwipeTrackMode,
+                    smartSectorsEnabled = host.ballSwipeSmartSectors,
+                    activeDirectionMask = host.ballActiveDirectionMask,
+                    cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                    currentLockedOrActiveDir = lockedDir,
+                )
+            }
+            val cancelProbeDir = if (cancelOnOtherDir && lockedDir != null) {
+                resolveBallSwipeDirection(
+                    dx = dx,
+                    dy = dy,
+                    diagonalEnabled = host.ballDiagonalSwipesEnabled,
+                    trackMode = BallSwipeTrackMode.MAGNETIC,
+                    smartSectorsEnabled = false,
+                    activeDirectionMask = BALL_ALL_DIR_MASK,
+                    cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                    currentLockedOrActiveDir = lockedDir,
+                )
+            } else {
+                dir
+            }
+            val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, host.ballSwipeTrackMode)
+            val longAct = host.resolveBallLongSwipeAction(dir)
+            val hasLongAct = longAct != PadAction.NONE
+            val allowDistanceLong = shouldAllowBallLongSwipeDistance(host.ballLongSwipeMode)
+            val cancelTurnThreshold = maxOf(swipeThreshold * 1.25f, 30f * density)
+            val transition = ballSwipeTracker.updateMove(
+                distPx = effectiveDist,
+                direction = dir,
+                hasLongAction = hasLongAct,
+                allowDistanceLong = allowDistanceLong,
+                dx = dx,
+                dy = dy,
+                rawDirection = cancelProbeDir,
+                cancelOnDirectionChange = cancelOnOtherDir,
+                cancelTurnThresholdPx = cancelTurnThreshold,
+                cancelOnReturn = cancelOnReturn,
+            )
+            when (transition) {
+                BallSwipeTransition.ENTERED_SHORT,
+                BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT -> {
+                    scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+                    scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+                    ballLongSwipeScaleBoost = 1f
+                    host.setRingHighlight(BALL_RING_ALPHA_REST)
+                    val shortAct = host.resolveBallShortSwipeAction(dir)
+                    if (shortAct != PadAction.NONE) host.setIconAction(shortAct) else host.resetIconToDefault()
+                    if (transition == BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT &&
+                        host.ballSwipeTrackMode == BallSwipeTrackMode.MAGNETIC
+                    ) {
+                        host.hapticEdgeTick()
+                    }
+                    host.showSwipeShortHint(dir, shortAct, longAct)
+                    if (hasLongAct && isHoldUpgradeAllowed(dir, size, density)) {
+                        scheduler.postDelayed(ballLongSwipeHoldRunnable, host.resolveBallLongSwipeHoldMs(dir).toLong())
+                    }
+                }
+                BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+                BallSwipeTransition.DIRECTION_CHANGED_IN_LONG -> {
+                    scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+                    ballLongSwipeScaleBoost = 1.08f
+                    host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+                    host.setIconAction(longAct)
+                    host.hapticLatch()
+                    host.showSwipeLongHint(dir, longAct)
+                    startLongSwipeRepeatIfEnabled(dir, longAct)
+                }
+                BallSwipeTransition.RETRACTED_TO_SHORT -> {
+                    scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+                    scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+                    ballLongSwipeScaleBoost = 1f
+                    host.setRingHighlight(BALL_RING_ALPHA_REST)
+                    val shortAct = host.resolveBallShortSwipeAction(dir)
+                    if (shortAct != PadAction.NONE) host.setIconAction(shortAct) else host.resetIconToDefault()
+                    host.hapticEdgeTick()
+                    host.showSwipeShortHint(dir, shortAct, longAct)
+                    if (hasLongAct && isHoldUpgradeAllowed(dir, size, density)) {
+                        scheduler.postDelayed(ballLongSwipeHoldRunnable, host.resolveBallLongSwipeHoldMs(dir).toLong())
+                    }
+                }
+                BallSwipeTransition.CANCELLED_BY_RETURN -> {
+                    scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+                    scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+                    ballLongSwipeScaleBoost = 1f
+                    host.setRingHighlight(BALL_RING_ALPHA_REST)
+                    host.resetIconToDefault()
+                    host.hapticCancel()
+                    host.showCancelledHint()
+                }
+                BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE -> {
+                    scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+                    scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+                    host.hapticCancel()
+                    host.showCancelledHint()
+                    enterDirectionCancelledVisual(eventTimeNs)
+                }
+                BallSwipeTransition.NONE -> Unit
+            }
+
+            if (ballMoved && !ballSwipeTracker.isCancelledByDirectionChange) {
+                val pullScale = resolveBallSwipePullScale(
+                    distPx = effectiveDist,
+                    slopPx = slop,
+                    swipeThresholdPx = swipeThreshold,
+                    hasArmedSwipe = ballSwipeTracker.hasArmedSwipe,
+                    isCancelledByReturn = ballSwipeTracker.isCancelledByReturn,
+                )
+                if (pullScale > 0f) {
+                    ballSwipeVisualPulled = true
+                    val visualDir = ballSwipeTracker.activeDirection ?: dir
+                    projectBallSwipeVectorInto(ballRailVecOut, dx, dy, visualDir, host.ballSwipeTrackMode)
+                    val railDx = ballRailVecOut[0] * pullScale
+                    val railDy = ballRailVecOut[1] * pullScale
+                    lastBallSwipeDx = railDx
+                    lastBallSwipeDy = railDy
+                    val maxOffset = size * 0.45f
+                    computeDampedSwipeOffsetInto(ballOffsetOut, railDx, railDy, maxOffset)
+                    val cx = clampCoordToScreen((host.anchorX + ballOffsetOut[0]).roundToInt(), size, host.screenW)
+                    val cy = clampCoordToScreen((host.anchorY + ballOffsetOut[1]).roundToInt(), size, host.screenH)
+                    host.moveWindowBatched(cx, cy)
+                    host.updateHintPillPositionIfVisible(cx, cy, size)
+                    host.applySwipeDeformation(railDx, railDy, maxOffset, ballLongSwipeScaleBoost)
+                } else if (ballSwipeVisualPulled) {
+                    ballSwipeVisualPulled = false
+                    lastBallSwipeDx = 0f
+                    lastBallSwipeDy = 0f
+                    host.moveWindowBatched(host.anchorX, host.anchorY)
+                    host.resetDeformation(animated = false)
+                }
+            }
+        }
+        return true
+    }
+
+    fun onPointerUp(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
+        if (host.isPassThroughActive) return false
+        if (!host.ballGesturesEnabled) {
+            handleSimplePointerUp(pointerId)
+            return true
+        }
+        if (ballTouchDown && pointerId == ballActivePointerId) {
+            host.setPressedVisual(false)
+            finishTouchUp(releaseRawX = rawX, releaseRawY = rawY, eventTimeMs = eventTimeMs)
+        }
+        return true
+    }
+
+    fun onTouchUp(rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
+        if (host.isPassThroughActive) {
+            if (shouldSuppressBallTouchWhilePassThrough(
+                    ballTouchDown = ballTouchDown,
+                    isDraggingBall = isDraggingBall,
+                    ballLongPressTriggered = ballLongPressTriggered,
+                    ballHeavyPressArmed = ballHeavyPressArmed,
+                    ballHeavyPressCancelled = ballHeavyPressCancelled,
+                    isWaitingForDoubleTap = isWaitingForBallDoubleTap,
+                    ballDoubleTapArmed = ballDoubleTapArmed,
+                )
+            ) {
+                cancelTouchState()
+                host.flushCancelledTapsIfIdle()
+                host.flushPendingBoundsRebuild()
+                return true
+            }
+            return false
+        }
+        if (!host.ballGesturesEnabled) {
+            handleSimpleTouchUp()
+            return true
+        }
+        finishTouchUp(releaseRawX = rawX, releaseRawY = rawY, eventTimeMs = eventTimeMs)
+        return true
+    }
+
+    fun onTouchCancel(): Boolean {
+        if (host.isPassThroughActive) {
+            if (shouldSuppressBallTouchWhilePassThrough(
+                    ballTouchDown = ballTouchDown,
+                    isDraggingBall = isDraggingBall,
+                    ballLongPressTriggered = ballLongPressTriggered,
+                    ballHeavyPressArmed = ballHeavyPressArmed,
+                    ballHeavyPressCancelled = ballHeavyPressCancelled,
+                    isWaitingForDoubleTap = isWaitingForBallDoubleTap,
+                    ballDoubleTapArmed = ballDoubleTapArmed,
+                )
+            ) {
+                cancelTouchState()
+                host.flushCancelledTapsIfIdle()
+                host.flushPendingBoundsRebuild()
+                return true
+            }
+            return false
+        }
+        if (!host.ballGesturesEnabled) {
+            handleSimpleTouchCancel()
+            return true
+        }
+        cancelTouchState()
+        host.flushCancelledTapsIfIdle()
+        host.flushPendingBoundsRebuild()
+        return true
+    }
+
+    private fun finishTouchUp(releaseRawX: Float, releaseRawY: Float, eventTimeMs: Long) {
+        scheduler.removeCallbacks(ballHeavyPressRunnable)
+        scheduler.removeCallbacks(ballLongPressRunnable)
+        scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
+        scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
+        val repeatFiredBeforeRelease = ballLongSwipeRepeatFired
+        ballLongSwipeRepeatFired = false
+        val wasDown = ballTouchDown
+        ballTouchDown = false
+        ballActivePointerId = INVALID_POINTER_ID
+        host.flushPendingLayoutsNow()
+        host.hideHintPillIfNotCancelled(animated = true, durationMs = 120L)
+        if (!wasDown) {
+            ballHeavyPressArmed = false
+            ballHeavyPressCancelled = false
+            ballDoubleTapArmed = false
+            if (!host.isRadialBoundToBall) {
+                host.resetIconToDefault()
+                host.setRingHighlight(BALL_RING_ALPHA_REST)
+            }
+            host.flushCancelledTapsIfIdle()
+            host.flushPendingBoundsRebuild()
+            return
+        }
+        if (
+            host.finishRadialDragSessionOnRelease(
+                onSessionConsumed = {
+                    ballLongPressTriggered = false
+                    ballHeavyPressArmed = false
+                    ballHeavyPressCancelled = false
+                    isWaitingForBallDoubleTap = false
+                    ballDoubleTapArmed = false
+                    ballLongSwipeScaleBoost = 1f
+                },
+                onResetUnboundBall = {
+                    host.resetDeformation(animated = true, duration = 180L)
+                    host.setRingHighlight(BALL_RING_ALPHA_REST)
+                    host.resetIconToDefault()
+                    host.snapBackToAnchor()
+                },
+            )
+        ) {
+            host.flushCancelledTapsIfIdle()
+            host.flushPendingBoundsRebuild()
+            return
+        }
+        val dx = releaseRawX - ballFromX
+        val dy = releaseRawY - ballFromY
+        val lockedDir = ballSwipeTracker.activeDirection
+        val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, host.ballSwipeTrackMode)
+        val swipeThreshold = ballSwipeTracker.swipeThresholdPx
+
+        if (isDraggingBall) {
+            isDraggingBall = false
+            ballLongPressTriggered = false
+            ballHeavyPressArmed = false
+            ballHeavyPressCancelled = false
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            ballLongSwipeScaleBoost = 1f
+            ballDragLastTimeNs = 0L
+            ballDragHoverSettled = true
+            host.resetIconToDefault()
+            host.setRingHighlight(BALL_RING_ALPHA_REST)
+            host.animateExitDragModeOnRelease()
+            host.keepInBounds()
+        } else if (ballLongPressTriggered) {
+            ballLongPressTriggered = false
+            ballHeavyPressArmed = false
+            ballHeavyPressCancelled = false
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            host.snapBackToAnchor()
+        } else if (ballHeavyPressCancelled) {
+            ballHeavyPressCancelled = false
+            ballHeavyPressArmed = false
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            host.snapBackToAnchor()
+        } else if (ballHeavyPressArmed) {
+            ballHeavyPressArmed = false
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            val act = host.ballActionHeavyPress
+            host.snapBackToAnchor()
+            if (act != PadAction.NONE && act != PadAction.MOVE_BALL) {
+                if (act != PadAction.DRAG_LOCK) host.hapticRelease()
+                host.performAction(act, withHaptic = false)
+            }
+        } else if (ballSwipeTracker.isCancelled) {
+            // 用户拖回中心或滑向其他方向打断手势：不触发滑动动作，也不触发点击，平滑复位
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            ballSwipeTracker.reset()
+            host.snapBackToAnchor()
+        } else if (ballSwipeTracker.stage == BallSwipeStage.LONG) {
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            val dir = lockedDir ?: resolveBallSwipeDirection(
+                dx = dx,
+                dy = dy,
+                diagonalEnabled = host.ballDiagonalSwipesEnabled,
+                trackMode = host.ballSwipeTrackMode,
+                smartSectorsEnabled = host.ballSwipeSmartSectors,
+                activeDirectionMask = host.ballActiveDirectionMask,
+                cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                currentLockedOrActiveDir = null,
+            )
+            val longAct = host.resolveBallLongSwipeAction(dir)
+            ballSwipeTracker.reset()
+            host.snapBackToAnchor()
+            if (shouldSuppressBallReleaseActionAfterRepeat(repeatFiredBeforeRelease)) {
+                // 持续触发会话已执行过动作：抬手不再补发，避免重复
+            } else if (longAct != PadAction.NONE) {
+                if (longAct != PadAction.DRAG_LOCK) host.hapticRelease()
+                host.performAction(longAct, withHaptic = false)
+            }
+        } else if (ballSwipeTracker.hasArmedSwipe || effectiveDist >= swipeThreshold) {
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+
+            if (shouldSuppressBallReleaseActionAfterRepeat(repeatFiredBeforeRelease)) {
+                // 持续触发后抬手时手指微回拉回 SHORT：不得误触短滑或补发长滑
+                ballSwipeTracker.reset()
+                host.snapBackToAnchor()
+                host.flushCancelledTapsIfIdle()
+                host.flushPendingBoundsRebuild()
+                return
+            }
+            val dir = lockedDir ?: resolveBallSwipeDirection(
+                dx = dx,
+                dy = dy,
+                diagonalEnabled = host.ballDiagonalSwipesEnabled,
+                trackMode = host.ballSwipeTrackMode,
+                smartSectorsEnabled = host.ballSwipeSmartSectors,
+                activeDirectionMask = host.ballActiveDirectionMask,
+                cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                currentLockedOrActiveDir = null,
+            )
+            val longAct = host.resolveBallLongSwipeAction(dir)
+            val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
+                mode = host.ballLongSwipeMode,
+                hasLongAction = longAct != PadAction.NONE,
+                distPx = effectiveDist,
+                longThresholdPx = ballSwipeTracker.longThresholdFor(dir),
+            )
+            val act = if (promoteLong) longAct else host.resolveBallShortSwipeAction(dir)
+            ballSwipeTracker.reset()
+            host.snapBackToAnchor()
+            if (act != PadAction.NONE) {
+                if (act != PadAction.DRAG_LOCK) {
+                    if (promoteLong) host.hapticLatch() else host.haptic()
+                }
+                host.performAction(act, withHaptic = false)
+            }
+        } else if (
+            shouldTreatBallReleaseAsDoubleTap(
+                doubleTapArmed = ballDoubleTapArmed,
+                hasArmedSwipe = ballSwipeTracker.hasArmedSwipe,
+                isCancelledByReturn = ballSwipeTracker.isCancelled,
+                distPx = effectiveDist,
+                swipeThresholdPx = swipeThreshold,
+            )
+        ) {
+            // 第二次点击抬起（已锁定双击且未达到滑动阈值）：立即震动并触发双击动作
+            ballDoubleTapArmed = false
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            host.onClickPerformed()
+            host.snapBackToAnchor()
+            val doubleAction = host.ballActionDoubleTap
+            if (doubleAction != PadAction.NONE) {
+                if (doubleAction != PadAction.DRAG_LOCK) host.haptic()
+                host.performAction(doubleAction, withHaptic = false)
+            }
+        } else if (
+            shouldTreatBallReleaseAsSingleTap(
+                hasArmedSwipe = ballSwipeTracker.hasArmedSwipe,
+                isCancelledByReturn = ballSwipeTracker.isCancelled,
+                distPx = effectiveDist,
+                swipeThresholdPx = swipeThreshold,
+            )
+        ) {
+            ballDoubleTapArmed = false
+            host.onClickPerformed()
+            host.snapBackToAnchor()
+            val doubleAction = host.ballActionDoubleTap
+            val singleAction = host.ballActionSingleTap
+            if (doubleAction == PadAction.NONE) {
+                // 未开启双击功能：单击完全零延迟，立即震动并触发动作
+                if (singleAction != PadAction.NONE) {
+                    if (singleAction != PadAction.DRAG_LOCK) host.haptic()
+                    host.performAction(singleAction, withHaptic = false)
+                }
+            } else {
+                // 第一次点击抬起：仅在绑定单击动作时立即震动（消除感知延迟），并按是否绑定单击使用最优双击窗口
+                if (singleAction != PadAction.NONE) {
+                    host.haptic()
+                }
+                val timeoutMs = resolveBallDoubleTapTimeoutMs(singleAction)
+                lastBallTapTime = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
+                isWaitingForBallDoubleTap = true
+                scheduler.removeCallbacks(ballSingleTapRunnable)
+                scheduler.postDelayed(ballSingleTapRunnable, timeoutMs)
+            }
+        } else {
+            // 兜底：平滑复位
+            ballDoubleTapArmed = false
+            scheduler.removeCallbacks(ballSingleTapRunnable)
+            isWaitingForBallDoubleTap = false
+            host.snapBackToAnchor()
+        }
+        host.flushCancelledTapsIfIdle()
+        host.flushPendingBoundsRebuild()
+    }
+
+    // ───────────────────────── 生命周期与协同钩子 ─────────────────────────
+
+    fun cancelTouchState() {
+        cancelAllTimers()
+        ballLongSwipeRepeatFired = false
+        host.flushPendingLayoutsNow()
+        ballTouchDown = false
+        ballActivePointerId = INVALID_POINTER_ID
+        host.setPressedVisual(false)
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
+        ballSwipeTracker.reset()
+        host.hideHintPill(animated = true, durationMs = 120L)
+        host.dismissRadial(immediate = true)
+        host.resetDeformation(animated = true, duration = 180L)
+        if (isDraggingBall) {
+            isDraggingBall = false
+            ballDragLastTimeNs = 0L
+            ballDragHoverSettled = true
+            host.animateExitDragModeOnCancel()
+            host.keepInBounds()
+        } else {
+            host.snapBackToAnchor()
+        }
+        ballLongPressTriggered = false
+        ballMoved = false
+    }
+
+    fun onRadialBoundOpen(dragSession: Boolean) {
+        host.onRadialBoundOpenVisual(dragSession)
+    }
+
+    fun onRadialNonDragSessionOpened() {
+        ballTouchDown = false
+        ballLongPressTriggered = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+    }
+
+    fun onEnterPassThrough() {
+        cancelAllTimers()
+        ballLongSwipeRepeatFired = false
+        host.setPressedVisual(false)
+        if (shouldResetBallStateOnEnterPassThrough(
+                ballTouchDown = ballTouchDown,
+                isWaitingForDoubleTap = isWaitingForBallDoubleTap,
+                ballDoubleTapArmed = ballDoubleTapArmed,
+                ballHeavyPressArmed = ballHeavyPressArmed,
+            )
+        ) {
+            ballTouchDown = false
+            ballActivePointerId = INVALID_POINTER_ID
+            isWaitingForBallDoubleTap = false
+            ballDoubleTapArmed = false
+            ballHeavyPressArmed = false
+            ballHeavyPressCancelled = false
+            ballMoved = false
+            ballSwipeTracker.reset()
+            if (!host.isRadialBoundToBall) {
+                host.resetDeformation(animated = false)
+            }
+        }
+        host.hideHintPill(animated = false)
+    }
+
+    fun onPanelRemoved() {
+        cancelAllTimers()
+        ballLongSwipeRepeatFired = false
+        host.cancelSnapAnimator()
+        ballTouchDown = false
+        ballActivePointerId = INVALID_POINTER_ID
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipeVisualPulled = false
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
+        isDraggingBall = false
+        ballLongPressTriggered = false
+        ballMoved = false
+        ballSwipeTracker.reset()
+    }
+
+    fun onSuspension() {
+        cancelAllTimers()
+        ballLongSwipeRepeatFired = false
+        ballTouchDown = false
+        ballActivePointerId = INVALID_POINTER_ID
+        host.setPressedVisual(false)
+        isDraggingBall = false
+        ballLongPressTriggered = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        ballLongSwipeScaleBoost = 1f
+        ballSwipeVisualPulled = false
+        ballCancelledOffsetX = 0f
+        ballCancelledOffsetY = 0f
+        ballCancelledLastTimeNs = 0L
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        ballMoved = false
+        ballSwipeTracker.reset()
+        host.cancelSnapAnimator()
+        host.resetDeformation(animated = false)
+    }
+}
