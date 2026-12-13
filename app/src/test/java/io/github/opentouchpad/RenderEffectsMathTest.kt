@@ -470,4 +470,59 @@ class RenderEffectsMathTest {
         assertEquals(0xFFD97757.toInt(), resolveTouchRingColor(COLOR_DYNAMIC, isDark = true, fallbackAccent = 0, dynamicAccent = 0))
         assertEquals(0xFFC96442.toInt(), resolveTouchRingColor(COLOR_DYNAMIC, isDark = false, fallbackAccent = 0, dynamicAccent = 0))
     }
+
+    @Test
+    fun computeCapsuleLayerRadiiKeepsCapsConcentricAcrossAspectRatios() {
+        val density = 3f
+        val stroke = 3f
+        val glass = 1f
+
+        val circle = computeCapsuleLayerRadii(120f, 120f, stroke, glass, density)
+        val tall = computeCapsuleLayerRadii(120f, 400f, stroke, glass, density)
+        val wide = computeCapsuleLayerRadii(280f, 120f, stroke, glass, density)
+
+        // Same thickness -> identical full-radius semicircular endcaps regardless of length
+        assertEquals(60f, circle.outerRadius, 0.0001f)
+        assertEquals(circle.outerRadius, tall.outerRadius, 0.0001f)
+        assertEquals(circle.outerRadius, wide.outerRadius, 0.0001f)
+
+        // Concentric stroke and bevel layers: outerRadius - layerRadius == inset everywhere
+        val expectedStroke = stroke * 0.88f
+        val expectedStrokeInset = expectedStroke * 0.5f
+        val expectedBevelInset = expectedStroke + 0.75f * density * 0.5f
+        for (layers in listOf(circle, tall, wide)) {
+            assertTrue(layers.drawStroke)
+            assertTrue(layers.drawBevel)
+            assertEquals(expectedStrokeInset, layers.strokeInset, 0.0001f)
+            assertEquals(layers.outerRadius - expectedStrokeInset, layers.strokeRadius, 0.0001f)
+            assertEquals(expectedBevelInset, layers.bevelInset, 0.0001f)
+            assertEquals(layers.outerRadius - expectedBevelInset, layers.bevelRadius, 0.0001f)
+        }
+    }
+
+    @Test
+    fun computeCapsuleLayerRadiiHandlesMaterialYouAndDegenerateBounds() {
+        val matYou = computeCapsuleLayerRadii(120f, 240f, strokeWidthPx = 3f, glassFactor = 0f, density = 3f)
+        assertEquals(60f, matYou.outerRadius, 0.0001f)
+        assertTrue(matYou.drawStroke)
+        assertEquals(1.5f, matYou.strokeInset, 0.0001f)
+        assertEquals(58.5f, matYou.strokeRadius, 0.0001f)
+        assertFalse(matYou.drawBevel)
+        assertEquals(0f, matYou.bevelRadius, 0.0001f)
+
+        val noStroke = computeCapsuleLayerRadii(120f, 240f, strokeWidthPx = 0f, glassFactor = 1f, density = 3f)
+        assertFalse(noStroke.drawStroke)
+        assertEquals(0f, noStroke.strokeInset, 0.0001f)
+        assertTrue(noStroke.drawBevel)
+
+        val tiny = computeCapsuleLayerRadii(2f, 2f, strokeWidthPx = 3f, glassFactor = 1f, density = 3f)
+        assertFalse(tiny.drawStroke)
+        assertFalse(tiny.drawBevel)
+        assertEquals(1f, tiny.outerRadius, 0.0001f)
+
+        val empty = computeCapsuleLayerRadii(0f, 120f, strokeWidthPx = 3f, glassFactor = 1f, density = 3f)
+        assertEquals(0f, empty.outerRadius, 0.0001f)
+        assertFalse(empty.drawStroke)
+        assertFalse(empty.drawBevel)
+    }
 }

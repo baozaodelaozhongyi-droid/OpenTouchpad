@@ -392,6 +392,63 @@ internal fun calculateCropOffset(
 }
 
 /**
+ * 标准平整胶囊（Stadium / Pill）同心分层几何参数：
+ * 外层填充、外轮廓描边中心线与液态玻璃内高光弧共享完全一致的半圆端帽圆心与平直长边，
+ * 消除端帽缩窄与内凹 S 弯，且在所有纵横比下严格保持凸形与等距平行。
+ */
+internal data class CapsuleLayerRadii(
+    val outerRadius: Float,
+    val strokeInset: Float,
+    val strokeRadius: Float,
+    val drawStroke: Boolean,
+    val bevelInset: Float,
+    val bevelRadius: Float,
+    val drawBevel: Boolean,
+)
+
+internal fun computeCapsuleLayerRadii(
+    width: Float,
+    height: Float,
+    strokeWidthPx: Float,
+    glassFactor: Float,
+    density: Float,
+): CapsuleLayerRadii {
+    if (width <= 0f || height <= 0f) {
+        return CapsuleLayerRadii(
+            outerRadius = 0f,
+            strokeInset = 0f,
+            strokeRadius = 0f,
+            drawStroke = false,
+            bevelInset = 0f,
+            bevelRadius = 0f,
+            drawBevel = false,
+        )
+    }
+    val outerRadius = minOf(width, height) * 0.5f
+    val clampedGlass = glassFactor.coerceIn(0f, 1f)
+    val outerStrokePx = if (strokeWidthPx > 0f) strokeWidthPx * (1f - 0.12f * clampedGlass) else 0f
+    val strokeInset = outerStrokePx * 0.5f
+    val drawStroke = outerStrokePx > 0f && width > outerStrokePx && height > outerStrokePx
+    val strokeRadius = if (drawStroke) (outerRadius - strokeInset).coerceAtLeast(0f) else 0f
+
+    val safeDensity = maxOf(density, 1f)
+    val bevelWidthPx = 0.75f * safeDensity
+    val bevelInset = outerStrokePx + bevelWidthPx * 0.5f
+    val drawBevel = clampedGlass > 0.02f && width > bevelInset * 2.5f && height > bevelInset * 2.5f
+    val bevelRadius = if (drawBevel) (outerRadius - bevelInset).coerceAtLeast(0f) else 0f
+
+    return CapsuleLayerRadii(
+        outerRadius = outerRadius,
+        strokeInset = strokeInset,
+        strokeRadius = strokeRadius,
+        drawStroke = drawStroke,
+        bevelInset = bevelInset,
+        bevelRadius = bevelRadius,
+        drawBevel = drawBevel,
+    )
+}
+
+/**
  * 根据面板不透明度百分比计算 Apple 液态玻璃混合系数（0 = 纯 Material You，1 = 纯液态玻璃）。
  * - 80%–100%（偏实心）：纯 Material You 材质（0f）
  * - 20%–60%（半透明/高透光）：纯 Apple 液态玻璃材质（1f）

@@ -7,128 +7,49 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
-import android.os.Build
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 构建饱满气泡曲线路径：
- * - 当 w == h 时，绘制精确圆；
- * - 两端严格保持 100% 圆润平滑的半球形穹顶（半圆钝头，严禁收缩变尖）；
- * - 长边两侧呈现柔和外凸的连续气泡张力微弧，消除几何胶囊笔直硬边的同时保证视觉饱满圆润。
- */
-internal fun buildBubblePath(
-    path: Path,
-    left: Float,
-    top: Float,
-    right: Float,
-    bottom: Float,
-) {
-    path.reset()
-    val w = right - left
-    val h = bottom - top
-    if (w <= 0f || h <= 0f) return
-
-    val w2 = w / 2f
-    val h2 = h / 2f
-    val cx = left + w2
-    val cy = top + h2
-
-    if (kotlin.math.abs(w - h) < 0.5f) {
-        path.addCircle(cx, cy, w2, Path.Direction.CW)
-        return
-    }
-
-    if (h > w) {
-        // 纵向气泡（两端为圆润半球穹顶，左右侧边微鼓）
-        val rho = h / w
-        val b = bubbleBulgeAmount(rho, w2)
-        val r = w2 - b
-        val yt = top + r
-        val yb = bottom - r
-        val dyTop = cy - yt
-        val dyBot = yb - cy
-
-        path.moveTo(cx - r, yt)
-        // 顶部半圆穹顶（圆润钝头）
-        path.arcTo(cx - r, top, cx + r, top + 2f * r, 180f, 180f, false)
-        // 右侧微凸气泡弧
-        path.cubicTo(cx + r, yt + dyTop * 0.5f, cx + w2, cy - dyTop * 0.5f, cx + w2, cy)
-        path.cubicTo(cx + w2, cy + dyBot * 0.5f, cx + r, yb - dyBot * 0.5f, cx + r, yb)
-        // 底部半圆穹顶（圆润钝头）
-        path.arcTo(cx - r, bottom - 2f * r, cx + r, bottom, 0f, 180f, false)
-        // 左侧微凸气泡弧
-        path.cubicTo(cx - r, yb - dyBot * 0.5f, cx - w2, cy + dyBot * 0.5f, cx - w2, cy)
-        path.cubicTo(cx - w2, cy - dyTop * 0.5f, cx - r, yt + dyTop * 0.5f, cx - r, yt)
-        path.close()
-    } else {
-        // 横向气泡（左右两端为圆润半球穹顶，上下侧边微鼓）
-        val rho = w / h
-        val b = bubbleBulgeAmount(rho, h2)
-        val r = h2 - b
-        val xl = left + r
-        val xr = right - r
-        val dxL = cx - xl
-        val dxR = xr - cx
-
-        path.moveTo(xl, cy + r)
-        // 左侧半圆穹顶（圆润钝头）
-        path.arcTo(left, cy - r, left + 2f * r, cy + r, 90f, 180f, false)
-        // 上边微凸气泡弧
-        path.cubicTo(xl + dxL * 0.5f, cy - r, cx - dxL * 0.5f, cy - h2, cx, cy - h2)
-        path.cubicTo(cx + dxR * 0.5f, cy - h2, xr - dxR * 0.5f, cy - r, xr, cy - r)
-        // 右侧半圆穹顶（圆润钝头）
-        path.arcTo(right - 2f * r, cy - r, right, cy + r, 270f, 180f, false)
-        // 下边微凸气泡弧
-        path.cubicTo(xr - dxR * 0.5f, cy + r, cx + dxR * 0.5f, cy + h2, cx, cy + h2)
-        path.cubicTo(cx - dxL * 0.5f, cy + h2, xl + dxL * 0.5f, cy + r, xl, cy + r)
-        path.close()
-    }
-}
-
-/**
- * 极简气泡遮罩 Drawable（专供 RippleDrawable mask 层使用）：
- * 仅持有 1 个 Path 并共享不可变白色 Paint，相比完整 BubbleDrawable 省去 4 个 Native Paint、
- * 1 个 Native Path 与 6 个渐变数组。
+ * 极简标准胶囊遮罩 Drawable（专供 RippleDrawable mask 层使用）：
+ * 直接通过硬件加速 drawRoundRect 绘制满半径胶囊并共享不可变白色 Paint，零 Native Path 分配。
  */
 internal class BubbleMaskDrawable : Drawable() {
-    private val fillPath = Path()
-    private var pathsDirty = true
+    private val maskRect = RectF()
+    private var maskRadius = 0f
+    private var geometryDirty = true
 
-    private fun rebuildPath(bounds: Rect) {
-        pathsDirty = false
+    private fun rebuildGeometry(bounds: Rect) {
+        geometryDirty = false
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
         if (w <= 0f || h <= 0f) {
-            fillPath.reset()
+            maskRect.setEmpty()
+            maskRadius = 0f
             return
         }
-        buildBubblePath(
-            fillPath,
-            bounds.left.toFloat(),
-            bounds.top.toFloat(),
-            bounds.right.toFloat(),
-            bounds.bottom.toFloat(),
-        )
+        maskRect.set(bounds)
+        maskRadius = minOf(w, h) * 0.5f
     }
 
     override fun onBoundsChange(bounds: Rect) {
         super.onBoundsChange(bounds)
-        rebuildPath(bounds)
+        rebuildGeometry(bounds)
     }
 
     override fun draw(canvas: Canvas) {
         if (bounds.width() <= 0 || bounds.height() <= 0) return
-        if (pathsDirty || fillPath.isEmpty) {
-            rebuildPath(bounds)
+        if (geometryDirty || maskRect.isEmpty) {
+            rebuildGeometry(bounds)
         }
-        canvas.drawPath(fillPath, MASK_PAINT)
+        if (maskRect.isEmpty) return
+        canvas.drawRoundRect(maskRect, maskRadius, maskRadius, MASK_PAINT)
     }
 
     // Mask 永远只需纯白不透明剪裁区域，空操作确保静态 MASK_PAINT 绝对不可变
@@ -140,20 +61,13 @@ internal class BubbleMaskDrawable : Drawable() {
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
     override fun getOutline(outline: Outline) {
-        if ((pathsDirty || fillPath.isEmpty) && bounds.width() > 0 && bounds.height() > 0) {
-            rebuildPath(bounds)
+        val w = bounds.width()
+        val h = bounds.height()
+        if (w <= 0 || h <= 0) {
+            outline.setEmpty()
+            return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            outline.setPath(fillPath)
-        } else {
-            @Suppress("DEPRECATION")
-            if (fillPath.isConvex) {
-                outline.setConvexPath(fillPath)
-            } else {
-                val radius = minOf(bounds.width(), bounds.height()) / 2f
-                outline.setRoundRect(bounds, radius)
-            }
-        }
+        outline.setRoundRect(bounds, minOf(w, h) * 0.5f)
     }
 
     private companion object {
@@ -165,9 +79,10 @@ internal class BubbleMaskDrawable : Drawable() {
 }
 
 /**
- * 饱满气泡型 Drawable（支持双模态材质）：
- * - 纯正圆/连续弧度自适应；
- * - 高不透明度（80%–100%）：呈现干净柔和的 Material You 容器表面（零分配液态玻璃画笔与路径）；
+ * 标准平整胶囊型 Drawable（支持双模态材质）：
+ * - 正圆与拉长胶囊统一采用满半径半圆端帽 + 笔直平行长边，全硬件 drawRoundRect 渲染且轮廓严格凸形；
+ * - 外层填充、外轮廓描边与液态玻璃内高光弧保持同心等距；
+ * - 高不透明度（80%–100%）：呈现干净柔和的 Material You 容器表面（零分配液态玻璃画笔）；
  * - 中低不透明度（20%–60%）：呈现 Apple 液态玻璃（焦散透光基底、内部聚光、张力内高光弧、135° 菲涅尔折光描边）；
  * - 60%–80% 之间平滑演进，并支持 [setInteractiveTilt] 实时按压流光；
  * - 作为遮罩时支持 RippleDrawable 精确剪裁水波纹。
@@ -191,7 +106,7 @@ class BubbleDrawable(
     private var tiltNormY = 0f
     private var shadersDirty = true
     private var matricesDirty = true
-    private var pathsDirty = true
+    private var geometryDirty = true
     private var currentColorFilter: ColorFilter? = null
     internal var cachedRippleColor: Int = 0
 
@@ -204,12 +119,18 @@ class BubbleDrawable(
         style = Paint.Style.FILL
     }
     private var strokePaint: Paint? = null
-    // 液态玻璃专属画笔与路径：仅在 glassFactor > 0.02f 时按需创建，Material You 模式零分配
+    // 液态玻璃专属画笔：仅在 glassFactor > 0.02f 时按需创建，Material You 模式零分配
     private var causticPaint: Paint? = null
     private var bevelPaint: Paint? = null
 
-    private val fillPath = Path()
-    private var bevelPath: Path? = null
+    private val fillRect = RectF()
+    private var fillRadius = 0f
+    private val strokeRect = RectF()
+    private var strokeRadius = 0f
+    private var drawStroke = false
+    private val bevelRect = RectF()
+    private var bevelRadius = 0f
+    private var drawBevel = false
 
     private fun ensureStrokePaint(): Paint =
         strokePaint ?: Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -229,7 +150,7 @@ class BubbleDrawable(
             colorFilter = currentColorFilter
         }.also { bevelPaint = it }
 
-    /** 原地更新颜色、描边、不透明度与深浅主题，复用现有 Drawable/Path 实例，零视图背景重建开销。 */
+    /** 原地更新颜色、描边、不透明度与深浅主题，复用现有 Drawable 实例，零视图背景重建开销。 */
     fun updateStyle(
         baseColor: Int,
         strokeColor: Int,
@@ -252,7 +173,7 @@ class BubbleDrawable(
         ) {
             return
         }
-        val pathGeometryChanged = this.strokeWidthPx != strokeWidthPx ||
+        val geometryChanged = this.strokeWidthPx != strokeWidthPx ||
             this.density != density ||
             abs(this.glassFactor - newGlass) > 0.001f
 
@@ -265,8 +186,8 @@ class BubbleDrawable(
         this.dark = dark
         this.glassTint = glassTint
         this.density = density
-        if (pathGeometryChanged) {
-            pathsDirty = true
+        if (geometryChanged) {
+            geometryDirty = true
         }
         shadersDirty = true
         matricesDirty = true
@@ -291,45 +212,60 @@ class BubbleDrawable(
     private fun effectiveStrokeWidthPx(): Float =
         if (strokeWidthPx > 0f) strokeWidthPx * (1f - 0.12f * glassFactor) else 0f
 
-    private fun rebuildPaths(bounds: Rect) {
-        pathsDirty = false
+    private fun rebuildGeometry(bounds: Rect) {
+        geometryDirty = false
         val w = bounds.width().toFloat()
         val h = bounds.height().toFloat()
         if (w <= 0f || h <= 0f) {
-            fillPath.reset()
-            bevelPath?.reset()
+            fillRect.setEmpty()
+            fillRadius = 0f
+            drawStroke = false
+            drawBevel = false
             return
         }
 
+        fillRect.set(bounds)
         if (isMask) {
-            buildBubblePath(fillPath, bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat())
-            bevelPath = null
-        } else {
-            val outerStrokePx = effectiveStrokeWidthPx()
-            val halfStroke = if (outerStrokePx > 0f) outerStrokePx / 2f else 0f
-            buildBubblePath(
-                fillPath,
-                bounds.left + halfStroke,
-                bounds.top + halfStroke,
-                bounds.right - halfStroke,
-                bounds.bottom - halfStroke,
-            )
+            fillRadius = minOf(w, h) * 0.5f
+            drawStroke = false
+            drawBevel = false
+            return
+        }
 
-            val safeDensity = maxOf(density, 1f)
-            val bevelWidthPx = 0.75f * safeDensity
-            val bevelInset = outerStrokePx + bevelWidthPx * 0.5f
-            if (glassFactor > 0.02f && w > bevelInset * 2.5f && h > bevelInset * 2.5f) {
-                val bp = bevelPath ?: Path().also { bevelPath = it }
-                buildBubblePath(
-                    bp,
-                    bounds.left + bevelInset,
-                    bounds.top + bevelInset,
-                    bounds.right - bevelInset,
-                    bounds.bottom - bevelInset,
-                )
-            } else {
-                bevelPath = null
-            }
+        val layers = computeCapsuleLayerRadii(
+            width = w,
+            height = h,
+            strokeWidthPx = strokeWidthPx,
+            glassFactor = glassFactor,
+            density = density,
+        )
+        fillRadius = layers.outerRadius
+        drawStroke = layers.drawStroke
+        if (layers.drawStroke) {
+            val inset = layers.strokeInset
+            strokeRect.set(
+                bounds.left + inset,
+                bounds.top + inset,
+                bounds.right - inset,
+                bounds.bottom - inset,
+            )
+            strokeRadius = layers.strokeRadius
+        } else {
+            strokeRadius = 0f
+        }
+
+        drawBevel = layers.drawBevel
+        if (layers.drawBevel) {
+            val inset = layers.bevelInset
+            bevelRect.set(
+                bounds.left + inset,
+                bounds.top + inset,
+                bounds.right - inset,
+                bounds.bottom - inset,
+            )
+            bevelRadius = layers.bevelRadius
+        } else {
+            bevelRadius = 0f
         }
     }
 
@@ -364,7 +300,6 @@ class BubbleDrawable(
             cachedBevelShader = null
             causticPaint = null
             bevelPaint = null
-            bevelPath = null
         } else {
             val topRgb = lerpArgb(
                 lerpArgb(baseColor, glassTint, 0.16f * glassFactor),
@@ -444,7 +379,6 @@ class BubbleDrawable(
                 cachedBevelShader = null
                 causticPaint = null
                 bevelPaint = null
-                bevelPath = null
             }
         }
 
@@ -609,7 +543,7 @@ class BubbleDrawable(
 
     override fun onBoundsChange(bounds: Rect) {
         super.onBoundsChange(bounds)
-        rebuildPaths(bounds)
+        rebuildGeometry(bounds)
         if (!isMask) {
             matricesDirty = true
         }
@@ -617,9 +551,10 @@ class BubbleDrawable(
 
     override fun draw(canvas: Canvas) {
         if (bounds.width() <= 0 || bounds.height() <= 0) return
-        if (pathsDirty || fillPath.isEmpty) {
-            rebuildPaths(bounds)
+        if (geometryDirty || fillRect.isEmpty) {
+            rebuildGeometry(bounds)
         }
+        if (fillRect.isEmpty) return
         if (shadersDirty) {
             rebuildShaders()
             matricesDirty = true
@@ -627,17 +562,15 @@ class BubbleDrawable(
         if (matricesDirty) {
             updateShaderMatrices()
         }
-        canvas.drawPath(fillPath, fillPaint)
+        canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
         if (!isMask && glassFactor > 0.02f) {
-            causticPaint?.let { canvas.drawPath(fillPath, it) }
-            val bp = bevelPath
-            val bPaint = bevelPaint
-            if (bp != null && bPaint != null && !bp.isEmpty) {
-                canvas.drawPath(bp, bPaint)
+            causticPaint?.let { canvas.drawRoundRect(fillRect, fillRadius, fillRadius, it) }
+            if (drawBevel) {
+                bevelPaint?.let { canvas.drawRoundRect(bevelRect, bevelRadius, bevelRadius, it) }
             }
         }
-        if (!isMask && !fillPath.isEmpty && effectiveStrokeWidthPx() > 0f) {
-            strokePaint?.let { canvas.drawPath(fillPath, it) }
+        if (!isMask && drawStroke) {
+            strokePaint?.let { canvas.drawRoundRect(strokeRect, strokeRadius, strokeRadius, it) }
         }
     }
 
@@ -663,20 +596,13 @@ class BubbleDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
     override fun getOutline(outline: Outline) {
-        if ((pathsDirty || fillPath.isEmpty) && bounds.width() > 0 && bounds.height() > 0) {
-            rebuildPaths(bounds)
+        val w = bounds.width()
+        val h = bounds.height()
+        if (w <= 0 || h <= 0) {
+            outline.setEmpty()
+            return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            outline.setPath(fillPath)
-        } else {
-            @Suppress("DEPRECATION")
-            if (fillPath.isConvex) {
-                outline.setConvexPath(fillPath)
-            } else {
-                val radius = minOf(bounds.width(), bounds.height()) / 2f
-                outline.setRoundRect(bounds, radius)
-            }
-        }
+        outline.setRoundRect(bounds, minOf(w, h) * 0.5f)
     }
 
     private companion object {

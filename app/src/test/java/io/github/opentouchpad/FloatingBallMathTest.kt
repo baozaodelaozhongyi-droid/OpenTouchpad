@@ -257,21 +257,6 @@ class FloatingBallMathTest {
     }
 
     @Test
-    fun bubbleBulgeAmountGeneratesExpectedValues() {
-        val baseR = 50f
-        // 1.0 (正圆)：外凸量为 0，严格保持纯正圆
-        assertEquals(0f, bubbleBulgeAmount(1.0f, baseR), 0.0001f)
-        assertEquals(0f, bubbleBulgeAmount(0.5f, baseR), 0.0001f)
-
-        // 2.0 (微拉长)：外凸量为 baseR * 0.035f = 1.75f
-        assertEquals(1.75f, bubbleBulgeAmount(2.0f, baseR), 0.0001f)
-
-        // 高度拉伸（饱和上限）：外凸量为 baseR * 0.08f = 4.0f
-        assertEquals(4.0f, bubbleBulgeAmount(4.0f, baseR), 0.0001f)
-        assertEquals(4.0f, bubbleBulgeAmount(10.0f, baseR), 0.0001f)
-    }
-
-    @Test
     fun ballSwipeTrackerConfigureUpdatesThresholdsAndResetsState() {
         val tracker = BallSwipeTracker(swipeThresholdPx = 100f, cancelThresholdPx = 50f)
         assertFalse(tracker.onMove(120f))
