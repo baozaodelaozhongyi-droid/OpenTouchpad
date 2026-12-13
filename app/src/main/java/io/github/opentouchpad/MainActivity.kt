@@ -657,8 +657,15 @@ class MainActivity : Activity() {
         updateResizedSliders(w, prefs.extraHeightDp)
     }
 
+    private fun formatPadSummary(widthDp: Int, padOpacity: Int, buttonOpacity: Int): String =
+        if (padOpacity == buttonOpacity) {
+            "${widthDp}dp · ${padOpacity}%"
+        } else {
+            "${widthDp}dp · ${padOpacity}% / ${buttonOpacity}%"
+        }
+
     private fun updateResizedSliders(widthDp: Int, extraHeightDp: Int) {
-        val padSummary = "${widthDp}dp · ${prefs.opacityPercent}%"
+        val padSummary = formatPadSummary(widthDp, prefs.touchpadOpacityPercent, prefs.opacityPercent)
         allActiveBindings().forEach { b ->
             b.widthSliderController?.setValue(widthDp)
             b.heightSliderController?.setValue(extraHeightDp)
@@ -832,12 +839,16 @@ class MainActivity : Activity() {
                 .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
             val initPanelWidth = (prefs.panelWidthDp.takeIf { it > 0 }
                 ?: (initMaxPanelWidth * prefs.padWidthPercent / 100)).coerceIn(PANEL_MIN_WIDTH_DP, initMaxPanelWidth)
-            val padSummary = "${initPanelWidth}dp · ${prefs.opacityPercent}%"
+            val padSummary = formatPadSummary(initPanelWidth, prefs.touchpadOpacityPercent, prefs.opacityPercent)
             var latestPadWidthDp = initPanelWidth
-            fun updatePadSummary(widthDp: Int? = null, opacityPercent: Int = prefs.opacityPercent) {
+            fun updatePadSummary(
+                widthDp: Int? = null,
+                padOpacity: Int = prefs.touchpadOpacityPercent,
+                buttonOpacity: Int = prefs.opacityPercent,
+            ) {
                 val resolvedWidth = widthDp ?: (prefs.panelWidthDp.takeIf { it > 0 } ?: latestPadWidthDp)
                 latestPadWidthDp = resolvedWidth
-                val text = "${resolvedWidth}dp · ${opacityPercent}%"
+                val text = formatPadSummary(resolvedWidth, padOpacity, buttonOpacity)
                 allActiveBindings().mapNotNull { it.padSummaryChip }.forEach { it.text = text }
             }
             addCollapsible(
@@ -955,19 +966,39 @@ class MainActivity : Activity() {
                 }
                 padRows.add(
                     slider(
-                        getString(R.string.set_opacity),
-                        20,
-                        100,
+                        getString(R.string.set_touchpad_opacity),
+                        TOUCHPAD_OPACITY_MIN_PERCENT,
+                        TOUCHPAD_OPACITY_MAX_PERCENT,
+                        prefs.touchpadOpacityPercent,
+                        unit = "%",
+                        hint = getString(R.string.set_touchpad_opacity_hint),
+                        onPreview = {
+                            prefs.previewTouchpadOpacityPercent(it)
+                            updatePadSummary(padOpacity = it)
+                            TouchpadService.instance?.updatePanelAppearance()
+                        },
+                        onChange = {
+                            prefs.touchpadOpacityPercent = it
+                            updatePadSummary(padOpacity = it)
+                            TouchpadService.instance?.updatePanelAppearance()
+                        },
+                    )
+                )
+                padRows.add(
+                    slider(
+                        getString(R.string.set_button_opacity),
+                        BUTTON_OPACITY_MIN_PERCENT,
+                        BUTTON_OPACITY_MAX_PERCENT,
                         prefs.opacityPercent,
                         unit = "%",
                         onPreview = {
                             prefs.previewOpacityPercent(it)
-                            updatePadSummary(opacityPercent = it)
+                            updatePadSummary(buttonOpacity = it)
                             TouchpadService.instance?.updatePanelAppearance()
                         },
                         onChange = {
                             prefs.opacityPercent = it
-                            updatePadSummary(opacityPercent = it)
+                            updatePadSummary(buttonOpacity = it)
                             TouchpadService.instance?.updatePanelAppearance()
                         },
                     )

@@ -98,7 +98,9 @@
 
     <string name="set_pad_height">Touchpad Extra Height</string>
     <string name="set_pad_width">Total Panel Width</string>
-    <string name="set_opacity">Panel Opacity</string>
+    <string name="set_touchpad_opacity">Touchpad Opacity</string>
+    <string name="set_touchpad_opacity_hint">Supports down to 0% (fully transparent) while keeping touch tracking active</string>
+    <string name="set_button_opacity">Button Opacity</string>
     <string name="set_ball_size">Floating Ball Diameter</string>
     <string name="set_ball_opacity">Floating Ball Opacity</string>
     <string name="set_ball_hold">Stage 2 Long-Press Duration</string>

@@ -21,10 +21,12 @@ import android.view.View
 import kotlin.math.roundToInt
 
 /**
- * 触控板双模态材质表面：
+ * 触控板双模态材质表面（支持 0%–100% 独立不透明度）：
  * - 高不透明度（80%–100%）：呈现干净柔和的 Material You 动态色调表面；
  * - 中低不透明度（20%–60%）：呈现 Apple 液态玻璃（焦散透光基底、内部聚光、表面张力内高光弧、135° 菲涅尔折光描边）；
  * - 60%–80% 之间随透明度滑块平滑过渡；
+ * - 极低不透明度（1%–19%）：沿 20% 处 C0 连续平滑淡出玻璃高光、描边与页码指示器；
+ * - 全透明（0%）：零绘制过绘（跳过全部 Shader 与 Canvas 绘制），同时保持 View.VISIBLE 与触控响应；
  * - 完整保留自定义触控板底图（Center-Crop + 焦点定位）与 3D 按压倾斜实时流光；
  * - 全硬件 drawRoundRect + BitmapShader 渲染（零 clipPath 模板缓冲开销），按脏状态缓存 Shader 与预分配数组。
  */
@@ -228,7 +230,8 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         pendingGlassSurfaceSync = false
         lastGlassSurfaceUpdateMs = SystemClock.uptimeMillis()
         applyFrameRateHint()
-        if (computeLiquidGlassFactor(opacityPercent.coerceIn(20, 100)) > 0.01f) {
+        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        if (computeTouchpadLiquidGlassFactor(clampedOpacity) > 0.01f) {
             surfaceMatricesDirty = true
             invalidate()
         }
@@ -255,7 +258,8 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     }
 
     private fun markGlassSurfaceDirtyThrottled(prevIntensity: Float, newIntensity: Float) {
-        if (computeLiquidGlassFactor(opacityPercent.coerceIn(20, 100)) <= 0.01f) {
+        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        if (computeTouchpadLiquidGlassFactor(clampedOpacity) <= 0.01f) {
             pendingGlassSurfaceSync = false
             return
         }
@@ -351,7 +355,8 @@ class TouchpadSurfaceView(context: Context) : View(context) {
                         tiltNormY = finalY
                         tiltIntensity = finalI
                         tiltShaderDirty = true
-                        if (computeLiquidGlassFactor(opacityPercent.coerceIn(20, 100)) > 0.01f) {
+                        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+                        if (computeTouchpadLiquidGlassFactor(clampedOpacity) > 0.01f) {
                             surfaceMatricesDirty = true
                         }
                         invalidate()
@@ -426,9 +431,9 @@ class TouchpadSurfaceView(context: Context) : View(context) {
 
     private fun rebuildSurfaceShaders(hasCustomBg: Boolean) {
         surfaceShadersDirty = false
-        val clampedOpacity = opacityPercent.coerceIn(20, 100)
-        val glassFactor = computeLiquidGlassFactor(clampedOpacity)
-        val highlightScale = computeGlassHighlightScale(clampedOpacity)
+        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        val glassFactor = computeTouchpadLiquidGlassFactor(clampedOpacity)
+        val highlightScale = computeTouchpadGlassHighlightScale(clampedOpacity)
         val tint = if (glassTintColor != 0) glassTintColor else baseColor
         val fillAlpha = (255 * clampedOpacity / 100).coerceIn(0, 255)
 
@@ -487,7 +492,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         }
 
         // 2. 液态内部轻焦散光斑单位着色器（按最大倾角增益余量预烘焙，运行时仅调 Paint.alpha 与矩阵）
-        if (glassFactor > 0.02f) {
+        if (glassFactor > 0.02f && highlightScale > 0.001f) {
             val causticRgb = lerpArgb(Color.WHITE, tint, if (isDarkTheme) 0.25f else 0.15f)
             val customBgDamp = if (hasCustomBg) 0.45f else 1f
             val causticAlpha = ((if (isDarkTheme) 26f else 44f) * glassFactor * highlightScale * customBgDamp * GLASS_CAUSTIC_MAX_BOOST_MUL)
@@ -510,7 +515,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         }
 
         // 3. 液态表面张力轻内高光弧单位着色器
-        if (glassFactor > 0.02f) {
+        if (glassFactor > 0.02f && highlightScale > 0.001f) {
             val topHighlightAlpha = ((if (isDarkTheme) 42f else 68f) * glassFactor * highlightScale * GLASS_BEVEL_MAX_BOOST_MUL)
                 .roundToInt().coerceIn(0, 255)
             val bottomBounceColor = if (isDarkTheme) {
@@ -544,7 +549,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             val strokeAlpha = (Color.alpha(strokeColor) * clampedOpacity / 100).coerceIn(0, 255)
             strokePaint.color = replaceAlpha(strokeColor, strokeAlpha)
         } else {
-            val rimAlphaBase = computeGlassRimAlpha(clampedOpacity, glassFactor)
+            val rimAlphaBase = computeTouchpadGlassRimAlpha(clampedOpacity, glassFactor)
             val primaryRimAlpha = (rimAlphaBase * GLASS_RIM_MAX_BOOST_MUL).roundToInt().coerceIn(0, 255)
 
             colors4[0] = replaceAlpha(
@@ -583,8 +588,9 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         val r = cornerRadiusPx.coerceIn(0f, minOf(w, h) / 2f)
         cachedCornerRadius = r
 
-        val clampedOpacity = opacityPercent.coerceIn(20, 100)
-        val glassFactor = computeLiquidGlassFactor(clampedOpacity)
+        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        val glassFactor = computeTouchpadLiquidGlassFactor(clampedOpacity)
+        val highlightScale = computeTouchpadGlassHighlightScale(clampedOpacity)
         val effectiveTiltX = (tiltNormX * tiltIntensity).coerceIn(-1f, 1f)
         val effectiveTiltY = (tiltNormY * tiltIntensity).coerceIn(-1f, 1f)
         computeSpecularShiftInto(tempShift, effectiveTiltX, effectiveTiltY)
@@ -617,7 +623,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
 
         // 2. 液态内部轻焦散光斑矩阵与动态透明度
         val cShader = cachedCausticShader
-        if (glassFactor > 0.02f && cShader != null) {
+        if (glassFactor > 0.02f && highlightScale > 0.001f && cShader != null) {
             val cx = w * (0.28f + shiftXRatio)
             val cy = h * (0.24f + shiftYRatio)
             val causticRadius = maxOf(w, h) * 0.68f
@@ -638,7 +644,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         val bevelWidth = 0.75f * density
         val bevelInset = strokeWidth + bevelWidth * 0.5f
         val bShader = cachedBevelShader
-        if (glassFactor > 0.02f && bShader != null && w > bevelInset * 2.5f && h > bevelInset * 2.5f &&
+        if (glassFactor > 0.02f && highlightScale > 0.001f && bShader != null && w > bevelInset * 2.5f && h > bevelInset * 2.5f &&
             writeLinearGradientMatrix(
                 shaderMatrixValues,
                 w * (0.35f + shiftXRatio * 0.4f),
@@ -681,6 +687,11 @@ class TouchpadSurfaceView(context: Context) : View(context) {
 
     private fun rebuildTiltShader(w: Float, h: Float) {
         tiltShaderDirty = false
+        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        if (clampedOpacity <= 0) {
+            drawTilt = false
+            return
+        }
         val tiltLen = kotlin.math.hypot(tiltNormX, tiltNormY)
         if (tiltIntensity <= 0.01f || tiltLen <= 0.01f) {
             drawTilt = false
@@ -691,10 +702,9 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             return
         }
 
-        val clampedOpacity = opacityPercent.coerceIn(20, 100)
         var shader = cachedTiltShader
         if (shader == null || cachedTiltShaderOpacity != clampedOpacity) {
-            val glassFactor = computeLiquidGlassFactor(clampedOpacity)
+            val glassFactor = computeTouchpadLiquidGlassFactor(clampedOpacity)
             val highAlpha = ((15f + 9f * glassFactor) * clampedOpacity / 100f)
                 .roundToInt().coerceIn(0, 24)
             val shadowAlpha = ((20f - 5f * glassFactor) * clampedOpacity / 100f)
@@ -724,6 +734,8 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        if (clampedOpacity <= 0) return
 
         val density = resources.displayMetrics.density
         if (density != cachedDensity) {
@@ -739,7 +751,6 @@ class TouchpadSurfaceView(context: Context) : View(context) {
             tiltShaderDirty = true
         }
 
-        val clampedOpacity = opacityPercent.coerceIn(20, 100)
         val fillAlpha = (255 * clampedOpacity / 100).coerceIn(0, 255)
         val hasCustomBg = updateCustomBgShader(w, h, fillAlpha)
         if (hasCustomBg != lastHasCustomBg) {
@@ -790,6 +801,8 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     }
 
     private fun drawPageIndicator(canvas: Canvas, w: Float, h: Float, density: Float) {
+        val baseAlpha = computeTouchpadPageIndicatorAlpha(opacityPercent)
+        if (baseAlpha <= 0) return
         val dotD = 3.2f * density
         val pillW = 9f * density
         val spacing = 4.5f * density
@@ -797,7 +810,6 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         if (h < 30f * density || w < totalW + 16f * density) return
         val cy = h - 5.5f * density
         var x = (w - totalW) / 2f
-        val baseAlpha = (opacityPercent.coerceIn(20, 100) * 255 / 100).coerceIn(90, 255)
         for (i in 0 until pageCount) {
             val active = i == activePage
             pageIndicatorPaint.color = pageIndicatorColor

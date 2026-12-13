@@ -98,7 +98,9 @@
 
     <string name="set_pad_height">触控板额外高度</string>
     <string name="set_pad_width">面板总宽度</string>
-    <string name="set_opacity">面板不透明度</string>
+    <string name="set_touchpad_opacity">触控板不透明度</string>
+    <string name="set_touchpad_opacity_hint">支持低至 0% 全透明，触控区域仍可正常滑动操控光标</string>
+    <string name="set_button_opacity">按键不透明度</string>
     <string name="set_ball_size">悬浮球直径尺寸</string>
     <string name="set_ball_opacity">悬浮球不透明度</string>
     <string name="set_ball_hold">二阶长按识别时长</string>

@@ -525,4 +525,116 @@ class RenderEffectsMathTest {
         assertFalse(empty.drawStroke)
         assertFalse(empty.drawBevel)
     }
+
+    @Test
+    fun touchpadOpacityFadeAndLiquidGlassFactorSupportZeroToHundredWithContinuityAtTwenty() {
+        assertEquals(0, TOUCHPAD_OPACITY_MIN_PERCENT)
+        assertEquals(100, TOUCHPAD_OPACITY_MAX_PERCENT)
+        assertEquals(20, BUTTON_OPACITY_MIN_PERCENT)
+        assertEquals(100, BUTTON_OPACITY_MAX_PERCENT)
+
+        // 0% and negative values clamp cleanly to 0f
+        assertEquals(0f, computeTouchpadOpacityFade(-10), 0.0001f)
+        assertEquals(0f, computeTouchpadOpacityFade(0), 0.0001f)
+        assertEquals(0f, computeTouchpadLiquidGlassFactor(-10), 0.0001f)
+        assertEquals(0f, computeTouchpadLiquidGlassFactor(0), 0.0001f)
+
+        // 1..19% strictly monotonic linear fade toward 1f at 20%
+        var prevFade = 0f
+        for (p in 1..19) {
+            val fade = computeTouchpadOpacityFade(p)
+            assertEquals(p / 20f, fade, 0.0001f)
+            assertTrue("Expected strictly increasing fade at $p%", fade > prevFade)
+            assertEquals(1f, computeTouchpadLiquidGlassFactor(p), 0.0001f)
+            prevFade = fade
+        }
+
+        // 20% continuity and 20..100% exact parity with computeLiquidGlassFactor
+        assertEquals(1f, computeTouchpadOpacityFade(20), 0.0001f)
+        assertEquals(1f, computeTouchpadOpacityFade(100), 0.0001f)
+        assertEquals(1f, computeTouchpadOpacityFade(150), 0.0001f)
+        for (p in 20..100) {
+            assertEquals(1f, computeTouchpadOpacityFade(p), 0.0001f)
+            assertEquals(
+                "Parity mismatch for glass factor at $p%",
+                computeLiquidGlassFactor(p),
+                computeTouchpadLiquidGlassFactor(p),
+                0.0001f,
+            )
+        }
+        assertEquals(computeLiquidGlassFactor(100), computeTouchpadLiquidGlassFactor(150), 0.0001f)
+    }
+
+    @Test
+    fun touchpadGlassRimAlphaAndHighlightScaleFadeSmoothlyBelowTwentyAndMatchAbove() {
+        // At 0% and below, rim alpha and highlight scale both reach 0
+        assertEquals(0, computeTouchpadGlassRimAlpha(0, 1f))
+        assertEquals(0, computeTouchpadGlassRimAlpha(-25, 1f))
+        assertEquals(0f, computeTouchpadGlassHighlightScale(0), 0.0001f)
+        assertEquals(0f, computeTouchpadGlassHighlightScale(-25), 0.0001f)
+
+        // 1..19% monotonically rise and stay strictly below the 20% baseline
+        val rimAt20 = computeGlassRimAlpha(20, 1f)
+        val highlightAt20 = computeGlassHighlightScale(20)
+        var prevRim = 0
+        var prevHighlight = 0f
+        for (p in 1..19) {
+            val gf = computeTouchpadLiquidGlassFactor(p)
+            val rim = computeTouchpadGlassRimAlpha(p, gf)
+            val hl = computeTouchpadGlassHighlightScale(p)
+            assertTrue("Expected monotonic rim alpha at $p% ($rim >= $prevRim)", rim >= prevRim)
+            assertTrue("Expected rim alpha at $p% in 1..$rimAt20, got $rim", rim in 1 until rimAt20)
+            assertTrue("Expected strictly increasing highlight scale at $p%", hl > prevHighlight)
+            assertTrue("Expected highlight scale at $p% < $highlightAt20, got $hl", hl < highlightAt20)
+            prevRim = rim
+            prevHighlight = hl
+        }
+
+        // Exact C0 continuity at 20% and parity across 20..100% + out-of-range high clamping
+        assertEquals(rimAt20, computeTouchpadGlassRimAlpha(20, computeTouchpadLiquidGlassFactor(20)))
+        assertEquals(highlightAt20, computeTouchpadGlassHighlightScale(20), 0.0001f)
+        for (p in 20..100) {
+            val gf = computeTouchpadLiquidGlassFactor(p)
+            assertEquals(
+                "Rim alpha parity mismatch at $p%",
+                computeGlassRimAlpha(p, gf),
+                computeTouchpadGlassRimAlpha(p, gf),
+            )
+            assertEquals(
+                "Highlight scale parity mismatch at $p%",
+                computeGlassHighlightScale(p),
+                computeTouchpadGlassHighlightScale(p),
+                0.0001f,
+            )
+        }
+        assertEquals(
+            computeGlassRimAlpha(100, 0f),
+            computeTouchpadGlassRimAlpha(150, computeTouchpadLiquidGlassFactor(150)),
+        )
+        assertEquals(computeGlassHighlightScale(100), computeTouchpadGlassHighlightScale(150), 0.0001f)
+    }
+
+    @Test
+    fun touchpadPageIndicatorAlphaFadesToZeroAndPreservesTwentyToHundredBehavior() {
+        assertEquals(0, computeTouchpadPageIndicatorAlpha(-10))
+        assertEquals(0, computeTouchpadPageIndicatorAlpha(0))
+
+        // 1..19% smoothly ramp from 1..90 without dropping to 0
+        var prev = 0
+        for (p in 1..19) {
+            val a = computeTouchpadPageIndicatorAlpha(p)
+            assertTrue("Expected page indicator alpha at $p% in 1..90, got $a", a in 1..90)
+            assertTrue("Expected monotonic page indicator alpha at $p% ($a >= $prev)", a >= prev)
+            prev = a
+        }
+
+        // Seamless C0 continuity at 20% (90) and parity across 20..100%
+        assertEquals(90, computeTouchpadPageIndicatorAlpha(20))
+        for (p in 20..100) {
+            val expected = (p * 255 / 100).coerceIn(90, 255)
+            assertEquals("Page indicator alpha mismatch at $p%", expected, computeTouchpadPageIndicatorAlpha(p))
+        }
+        assertEquals(255, computeTouchpadPageIndicatorAlpha(100))
+        assertEquals(255, computeTouchpadPageIndicatorAlpha(140))
+    }
 }

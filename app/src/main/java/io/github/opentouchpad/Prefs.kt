@@ -120,7 +120,10 @@ class Prefs(ctx: Context) {
     fun previewExtraHeightDp(v: Int) = setLivePreviewInt("extraHeightDp", v)
     fun previewTouchpadBgFocusXPercent(v: Int) = setLivePreviewInt("touchpadBgFocusXPercent", v.coerceIn(0, 100))
     fun previewTouchpadBgFocusYPercent(v: Int) = setLivePreviewInt("touchpadBgFocusYPercent", v.coerceIn(0, 100))
-    fun previewOpacityPercent(v: Int) = setLivePreviewInt("opacity", v)
+    fun previewOpacityPercent(v: Int) =
+        setLivePreviewInt("opacity", v.coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT))
+    fun previewTouchpadOpacityPercent(v: Int) =
+        setLivePreviewInt("touchpadOpacity", v.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT))
     fun previewButtonSpacingDp(v: Int) = setLivePreviewInt("buttonSpacing", v)
     fun previewFloatingBallSizeDp(v: Int) = setLivePreviewInt("floatingBallSize", v)
     fun previewFloatingBallOpacityPercent(v: Int) = setLivePreviewInt("floatingBallOpacity", v)
@@ -223,9 +226,26 @@ class Prefs(ctx: Context) {
         get() = getLiveInt("extraHeightDp", 0)
         set(v) = putLiveInt("extraHeightDp", v)
 
+    /** 按键不透明度（20%–100%），默认 75%。首次调整前若尚未独立保存触控板不透明度，先保留旧值避免联动变化。 */
     var opacityPercent: Int
-        get() = getLiveInt("opacity", 75)
-        set(v) = putLiveInt("opacity", v)
+        get() = getLiveInt("opacity", 75).coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT)
+        set(v) {
+            clearLivePreviewInt("opacity")
+            val clamped = v.coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT)
+            val editor = sp.edit()
+            if (!sp.contains("touchpadOpacity")) {
+                val prevTouchpadOpacity = sp.getInt("opacity", 75)
+                    .coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+                editor.putInt("touchpadOpacity", prevTouchpadOpacity)
+            }
+            editor.putInt("opacity", clamped).apply()
+        }
+
+    /** 触控板不透明度（0%–100%），升级用户未单独设置时沿用旧版 "opacity" 值。 */
+    var touchpadOpacityPercent: Int
+        get() = getLiveInt("touchpadOpacity", sp.getInt("opacity", 75))
+            .coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+        set(v) = putLiveInt("touchpadOpacity", v.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT))
 
     var floatingBallSizeDp: Int
         get() = getLiveInt("floatingBallSize", 64)

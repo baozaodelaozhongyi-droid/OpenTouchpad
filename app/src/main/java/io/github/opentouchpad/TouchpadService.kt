@@ -1745,7 +1745,7 @@ class TouchpadService : AccessibilityService() {
                 baseColor = padPalette.padBg
                 strokeColor = padPalette.padStroke
                 glassTintColor = padPalette.padTint
-                opacityPercent = prefs.opacityPercent
+                opacityPercent = prefs.touchpadOpacityPercent
                 bgFocusXPercent = prefs.touchpadBgFocusXPercent
                 bgFocusYPercent = prefs.touchpadBgFocusYPercent
                 customBackgroundBitmap = touchpadBg.ensureLoadedForRect(layout.pad.w, layout.pad.h)

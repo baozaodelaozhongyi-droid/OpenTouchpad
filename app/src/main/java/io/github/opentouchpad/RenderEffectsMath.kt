@@ -448,6 +448,11 @@ internal fun computeCapsuleLayerRadii(
     )
 }
 
+internal const val TOUCHPAD_OPACITY_MIN_PERCENT = 0
+internal const val TOUCHPAD_OPACITY_MAX_PERCENT = 100
+internal const val BUTTON_OPACITY_MIN_PERCENT = 20
+internal const val BUTTON_OPACITY_MAX_PERCENT = 100
+
 /**
  * 根据面板不透明度百分比计算 Apple 液态玻璃混合系数（0 = 纯 Material You，1 = 纯液态玻璃）。
  * - 80%–100%（偏实心）：纯 Material You 材质（0f）
@@ -482,6 +487,51 @@ internal fun computeGlassRimAlpha(opacityPercent: Int, glassFactor: Float): Int 
 internal fun computeGlassHighlightScale(opacityPercent: Int): Float {
     val clamped = opacityPercent.coerceIn(20, 100)
     return 0.45f + ((clamped - 20) / 80f) * 0.55f
+}
+
+/**
+ * 触控板低不透明度淡出系数（0..20% 线性平滑淡出至 0，20%..100% 恒为 1，保证 20% 处 C0 连续）。
+ */
+internal fun computeTouchpadOpacityFade(opacityPercent: Int): Float {
+    if (opacityPercent <= TOUCHPAD_OPACITY_MIN_PERCENT) return 0f
+    if (opacityPercent >= 20) return 1f
+    return opacityPercent / 20f
+}
+
+/**
+ * 触控板液态玻璃混合系数（支持 0%–100%）：
+ * 0% 返回 0f（全透明关闭玻璃绘制），1%–100% 与 [computeLiquidGlassFactor] 在 20% 处平滑衔接。
+ */
+internal fun computeTouchpadLiquidGlassFactor(opacityPercent: Int): Float {
+    if (opacityPercent <= TOUCHPAD_OPACITY_MIN_PERCENT) return 0f
+    return computeLiquidGlassFactor(opacityPercent.coerceIn(20, TOUCHPAD_OPACITY_MAX_PERCENT))
+}
+
+/**
+ * 触控板液态玻璃外轮廓描边 Alpha（0..255）：20%–100% 与 [computeGlassRimAlpha] 一致，0%–19% 随淡出系数收敛至 0。
+ */
+internal fun computeTouchpadGlassRimAlpha(opacityPercent: Int, glassFactor: Float): Int {
+    val base = computeGlassRimAlpha(opacityPercent.coerceIn(20, TOUCHPAD_OPACITY_MAX_PERCENT), glassFactor)
+    return (base * computeTouchpadOpacityFade(opacityPercent)).roundToInt().coerceIn(0, 255)
+}
+
+/**
+ * 触控板液态玻璃内部高光缩放系数：20%–100% 与 [computeGlassHighlightScale] 一致，0%–19% 平滑淡出至 0。
+ */
+internal fun computeTouchpadGlassHighlightScale(opacityPercent: Int): Float {
+    val base = computeGlassHighlightScale(opacityPercent.coerceIn(20, TOUCHPAD_OPACITY_MAX_PERCENT))
+    return base * computeTouchpadOpacityFade(opacityPercent)
+}
+
+/**
+ * 触控板底部多页指示器主 Alpha（0..255）：
+ * 0% 返回 0（完全隐形），1%–19% 线性过渡至 90，20%–100% 沿用 (clamped * 255 / 100).coerceIn(90, 255)。
+ */
+internal fun computeTouchpadPageIndicatorAlpha(opacityPercent: Int): Int {
+    val clamped = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
+    if (clamped <= 0) return 0
+    if (clamped < 20) return (90f * (clamped / 20f)).roundToInt().coerceIn(1, 90)
+    return (clamped * 255 / 100).coerceIn(90, 255)
 }
 
 /** 按压 3D 倾斜时的液态玻璃高光流动偏移与亮度增益。 */
