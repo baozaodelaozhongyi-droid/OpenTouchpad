@@ -144,6 +144,7 @@ class TouchpadService : AccessibilityService() {
         canReleaseNow = { !isFullPanelVisible() && !panelTransition.hasRunningOutgoing },
         onClearViewBitmap = { (padArea as? TouchpadSurfaceView)?.customBackgroundBitmap = null },
         onUpsample = { maybeUpsampleTouchpadBg() },
+        isFullPanelVisible = { isFullPanelVisible() },
     )
 
     private val layoutBatcher: OverlayLayoutBatcher = OverlayLayoutBatcher(
@@ -866,7 +867,7 @@ class TouchpadService : AccessibilityService() {
             isFullPanelVisible = isFullPanelVisible(),
             padW = padControlRect.w,
             padH = padControlRect.h,
-            padView = padArea as? TouchpadSurfaceView,
+            padViewProvider = { padArea as? TouchpadSurfaceView },
         )
     }
 
@@ -876,9 +877,9 @@ class TouchpadService : AccessibilityService() {
             hasRunningOutgoing = panelTransition.hasRunningOutgoing,
             padW = padControlRect.w,
             padH = padControlRect.h,
-            padView = padArea as? TouchpadSurfaceView,
-            focusXPercent = prefs.touchpadBgFocusXPercent,
-            focusYPercent = prefs.touchpadBgFocusYPercent,
+            padViewProvider = { padArea as? TouchpadSurfaceView },
+            focusXPercent = { prefs.touchpadBgFocusXPercent },
+            focusYPercent = { prefs.touchpadBgFocusYPercent },
         )
     }
 
@@ -1831,7 +1832,12 @@ class TouchpadService : AccessibilityService() {
                 opacityPercent = prefs.touchpadOpacityPercent
                 bgFocusXPercent = prefs.touchpadBgFocusXPercent
                 bgFocusYPercent = prefs.touchpadBgFocusYPercent
-                customBackgroundBitmap = touchpadBg.ensureLoadedForRect(layout.pad.w, layout.pad.h)
+                customBackgroundBitmap = touchpadBg.ensureLoadedForRect(layout.pad.w, layout.pad.h) { bmp ->
+                    (padArea as? TouchpadSurfaceView)?.let { surface ->
+                        surface.customBackgroundBitmap = bmp
+                        surface.invalidate()
+                    }
+                }
             }
         }
 

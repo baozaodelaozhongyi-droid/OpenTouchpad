@@ -20,12 +20,55 @@ import java.io.FileOutputStream
  * - 自动进行安全下采样（Downsampling），防止大图导致 OOM；
  * - 采用高效率 WebP（质量 90）持久化存储在应用私有文件目录，同时无缝兼容读取旧版 PNG 文件。
  */
+/**
+ * Pure-JVM per-slot epoch guard ensuring an in-flight background save cannot write stale pixels
+ * back to disk after a clear or a newer image selection has occurred.
+ */
+internal class BackgroundSlotEpoch {
+    private var currentEpoch: Long = 0L
+
+    @Synchronized
+    fun beginSave(): Long = ++currentEpoch
+
+    @Synchronized
+    fun current(): Long = currentEpoch
+
+    @Synchronized
+    fun <T> commitIfCurrent(expectedEpoch: Long, action: () -> T): T? {
+        if (currentEpoch != expectedEpoch) return null
+        return action()
+    }
+
+    @Synchronized
+    fun <T> runClear(action: () -> T): T {
+        currentEpoch++
+        return action()
+    }
+}
+
 object CustomBackgroundManager {
     private const val TAG = "CustomBgManager"
     private const val TOUCHPAD_BG_WEBP = "touchpad_custom_bg.webp"
     private const val SETTINGS_BG_WEBP = "settings_custom_bg.webp"
     private const val TOUCHPAD_BG_LEGACY_PNG = "touchpad_custom_bg.png"
     private const val SETTINGS_BG_LEGACY_PNG = "settings_custom_bg.png"
+
+    private val touchpadBgEpoch = BackgroundSlotEpoch()
+    private val settingsBgEpoch = BackgroundSlotEpoch()
+
+    fun beginTouchpadBgSave(): Long = touchpadBgEpoch.beginSave()
+
+    fun beginSettingsBgSave(): Long = settingsBgEpoch.beginSave()
+
+    fun currentTouchpadBgEpoch(): Long = touchpadBgEpoch.current()
+
+    fun currentSettingsBgEpoch(): Long = settingsBgEpoch.current()
+
+    private fun slotEpochFor(targetFile: File): BackgroundSlotEpoch? = when (targetFile.name) {
+        TOUCHPAD_BG_WEBP, TOUCHPAD_BG_LEGACY_PNG -> touchpadBgEpoch
+        SETTINGS_BG_WEBP, SETTINGS_BG_LEGACY_PNG -> settingsBgEpoch
+        else -> null
+    }
 
     private fun resolveExistingOrDefault(dir: File, primary: String, legacy: String): File {
         val webp = File(dir, primary)
@@ -53,22 +96,30 @@ object CustomBackgroundManager {
     fun hasSettingsBg(context: Context): Boolean =
         getSettingsBgFile(context).let { it.exists() && it.length() > 0 }
 
-    fun clearTouchpadBg(context: Context): Boolean {
+    fun clearTouchpadBg(context: Context): Boolean = touchpadBgEpoch.runClear {
         val a = clearBackground(File(context.filesDir, TOUCHPAD_BG_WEBP))
         val b = clearBackground(File(context.filesDir, TOUCHPAD_BG_LEGACY_PNG))
-        return a && b
+        a && b
     }
 
-    fun clearSettingsBg(context: Context): Boolean {
+    fun clearSettingsBg(context: Context): Boolean = settingsBgEpoch.runClear {
         val a = clearBackground(File(context.filesDir, SETTINGS_BG_WEBP))
         val b = clearBackground(File(context.filesDir, SETTINGS_BG_LEGACY_PNG))
-        return a && b
+        a && b
     }
 
     /**
      * 将从系统图片选择器获取的 Uri 解析、安全下采样后以高效 WebP 保存到目标私有文件。
      */
-    fun saveBackgroundFromUri(context: Context, uri: Uri, targetFile: File, maxDim: Int = 1920): Boolean {
+    fun saveBackgroundFromUri(
+        context: Context,
+        uri: Uri,
+        targetFile: File,
+        maxDim: Int = 1920,
+        expectedEpoch: Long? = null,
+    ): Boolean {
+        val slotEpoch = slotEpochFor(targetFile)
+        val effectiveEpoch = expectedEpoch ?: slotEpoch?.beginSave()
         var decodedBitmap: Bitmap? = null
         try {
             val cr = context.contentResolver
@@ -171,17 +222,24 @@ object CustomBackgroundManager {
                     return false
                 }
 
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
+                val commitAction: () -> Boolean = {
+                    if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    // 写入新版 WebP 成功后，顺带清理同名旧版 PNG，避免旧文件残留
+                    if (targetFile.name == TOUCHPAD_BG_WEBP) {
+                        clearBackground(File(parentDir, TOUCHPAD_BG_LEGACY_PNG))
+                    } else if (targetFile.name == SETTINGS_BG_WEBP) {
+                        clearBackground(File(parentDir, SETTINGS_BG_LEGACY_PNG))
+                    }
+                    true
                 }
-                // 写入新版 WebP 成功后，顺带清理同名旧版 PNG，避免旧文件残留
-                if (targetFile.name == TOUCHPAD_BG_WEBP) {
-                    clearBackground(File(parentDir, TOUCHPAD_BG_LEGACY_PNG))
-                } else if (targetFile.name == SETTINGS_BG_WEBP) {
-                    clearBackground(File(parentDir, SETTINGS_BG_LEGACY_PNG))
+                return if (slotEpoch != null && effectiveEpoch != null) {
+                    slotEpoch.commitIfCurrent(effectiveEpoch, commitAction) ?: false
+                } else {
+                    commitAction()
                 }
-                return true
             } finally {
                 if (tmpFile.exists()) {
                     tmpFile.delete()

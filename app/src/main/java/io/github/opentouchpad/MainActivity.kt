@@ -61,6 +61,8 @@ class MainActivity : Activity() {
     private var settingsBgImageView: ImageView? = null
     private var settingsBgScrimView: View? = null
     private var settingsBgBitmap: Bitmap? = null
+    private var settingsBgLoadGen: Long = 0L
+    private var isSettingsBgHidden: Boolean = false
     private var backInvokedCallback: OnBackInvokedCallback? = null
     private var bgIoExecutor: ThreadPoolExecutor? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -114,6 +116,7 @@ class MainActivity : Activity() {
         override fun launchPickSettingsBg() = launchImagePicker(REQUEST_CODE_PICK_SETTINGS_BG)
 
         override fun clearSettingsBg() {
+            settingsBgLoadGen++
             CustomBackgroundManager.clearSettingsBg(this@MainActivity)
             cachedHasCustomSettingsBg = false
             themeRevealController.releaseRevealBackground()
@@ -151,6 +154,7 @@ class MainActivity : Activity() {
             AccessibilityKeepAlive.resetCircuitBreaker()
             KeepAliveService.sync(this@MainActivity)
             invalidateThemeCache()
+            settingsBgLoadGen++
             CustomBackgroundManager.clearTouchpadBg(this@MainActivity)
             CustomBackgroundManager.clearSettingsBg(this@MainActivity)
             cachedHasCustomSettingsBg = false
@@ -314,6 +318,8 @@ class MainActivity : Activity() {
         if (::themeRevealController.isInitialized) themeRevealController.onDestroy()
         if (::rootContainer.isInitialized) rootContainer.setOnApplyWindowInsetsListener(null)
         // 使用优雅 shutdown() 让正在落盘的后台写图任务安全完成并自动回收线程，不中断 IO
+        settingsBgLoadGen++
+        isSettingsBgHidden = true
         bgIoExecutor?.shutdown()
         bgIoExecutor = null
         settingsBgImageView?.setImageDrawable(null)
@@ -336,6 +342,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isActivityStarted = true
+        isSettingsBgHidden = false
         if (hasCustomSettingsBg && (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true)) {
             applySettingsBackground()
         }
@@ -359,6 +366,8 @@ class MainActivity : Activity() {
         // 设置页退到后台保活（moveTaskToBack）且完全不可见时，释放全屏壁纸 Bitmap（10–36 MB）与主题缓存，
         // 切回前台时 onStart() 自动无感恢复，保留多任务卡片预览与后台加锁能力。
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && !isActivityStarted) {
+            isSettingsBgHidden = true
+            settingsBgLoadGen++
             if (::themeRevealController.isInitialized) themeRevealController.onTrimMemoryHidden()
             settingsBgImageView?.setImageDrawable(null)
             settingsBgImageView?.visibility = View.GONE
@@ -408,11 +417,19 @@ class MainActivity : Activity() {
         val appContext = applicationContext
         when (requestCode) {
             REQUEST_CODE_PICK_TOUCHPAD_BG -> {
+                val saveEpoch = CustomBackgroundManager.beginTouchpadBgSave()
                 getBgIoExecutor().execute {
                     val success = CustomBackgroundManager.saveBackgroundFromUri(
-                        appContext, uri, CustomBackgroundManager.getTouchpadBgSaveFile(appContext), maxDim = 1200,
+                        appContext,
+                        uri,
+                        CustomBackgroundManager.getTouchpadBgSaveFile(appContext),
+                        maxDim = 1200,
+                        expectedEpoch = saveEpoch,
                     )
                     mainHandler.post {
+                        if (saveEpoch != CustomBackgroundManager.currentTouchpadBgEpoch()) {
+                            return@post
+                        }
                         if (success) TouchpadService.instance?.reloadTouchpadBackground()
                         if (!isFinishing && !isDestroyed) {
                             toast(getString(if (success) R.string.bg_image_applied else R.string.bg_image_failed))
@@ -424,11 +441,19 @@ class MainActivity : Activity() {
             REQUEST_CODE_PICK_SETTINGS_BG -> {
                 val dm = resources.displayMetrics
                 val maxDim = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1080)
+                val saveEpoch = CustomBackgroundManager.beginSettingsBgSave()
                 getBgIoExecutor().execute {
                     val success = CustomBackgroundManager.saveBackgroundFromUri(
-                        appContext, uri, CustomBackgroundManager.getSettingsBgSaveFile(appContext), maxDim = maxDim,
+                        appContext,
+                        uri,
+                        CustomBackgroundManager.getSettingsBgSaveFile(appContext),
+                        maxDim = maxDim,
+                        expectedEpoch = saveEpoch,
                     )
                     mainHandler.post {
+                        if (saveEpoch != CustomBackgroundManager.currentSettingsBgEpoch()) {
+                            return@post
+                        }
                         if (!isFinishing && !isDestroyed) {
                             if (success) {
                                 toast(getString(R.string.bg_image_applied))
@@ -694,26 +719,60 @@ class MainActivity : Activity() {
     }
 
     private fun applySettingsBackground() {
-        val bgFile = CustomBackgroundManager.getSettingsBgFile(this)
-        if (bgFile.exists() && bgFile.length() > 0) {
-            if (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true) {
-                val dm = resources.displayMetrics
-                val maxDim = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1080)
-                settingsBgBitmap = CustomBackgroundManager.loadBackgroundBitmap(bgFile, maxDim)
+        val existing = settingsBgBitmap
+        if (existing != null && !existing.isRecycled) {
+            settingsBgImageView?.setImageBitmap(existing)
+            settingsBgImageView?.visibility = View.VISIBLE
+            val scrimColor = computeSettingsBgScrimColor(getThemeFor(baseThemeDark).pageColor, prefs.settingsBgScrimPercent)
+            settingsBgScrimView?.setBackgroundColor(scrimColor)
+            settingsBgScrimView?.visibility = View.VISIBLE
+            return
+        }
+        if (!hasCustomSettingsBg) {
+            settingsBgImageView?.setImageDrawable(null)
+            settingsBgImageView?.visibility = View.GONE
+            settingsBgScrimView?.visibility = View.GONE
+            return
+        }
+        val dm = resources.displayMetrics
+        val maxDim = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1080)
+        val gen = ++settingsBgLoadGen
+        val expectedEpoch = CustomBackgroundManager.currentSettingsBgEpoch()
+        val appContext = applicationContext
+        getBgIoExecutor().execute {
+            val bgFile = CustomBackgroundManager.getSettingsBgFile(appContext)
+            val decoded = if (bgFile.exists() && bgFile.length() > 0L) {
+                CustomBackgroundManager.loadBackgroundBitmap(bgFile, maxDim)
+            } else {
+                null
             }
-            val bmp = settingsBgBitmap
-            if (bmp != null) {
-                settingsBgImageView?.setImageBitmap(bmp)
-                settingsBgImageView?.visibility = View.VISIBLE
-                val scrimColor = computeSettingsBgScrimColor(getThemeFor(baseThemeDark).pageColor, prefs.settingsBgScrimPercent)
-                settingsBgScrimView?.setBackgroundColor(scrimColor)
-                settingsBgScrimView?.visibility = View.VISIBLE
-                return
+            mainHandler.post {
+                if (isFinishing ||
+                    isDestroyed ||
+                    isSettingsBgHidden ||
+                    gen != settingsBgLoadGen ||
+                    expectedEpoch != CustomBackgroundManager.currentSettingsBgEpoch()
+                ) {
+                    decoded?.recycle()
+                    return@post
+                }
+                if (decoded != null) {
+                    settingsBgBitmap?.let { old -> if (old !== decoded && !old.isRecycled) old.recycle() }
+                    settingsBgBitmap = decoded
+                    cachedHasCustomSettingsBg = true
+                    settingsBgImageView?.setImageBitmap(decoded)
+                    settingsBgImageView?.visibility = View.VISIBLE
+                    val scrimColor = computeSettingsBgScrimColor(getThemeFor(baseThemeDark).pageColor, prefs.settingsBgScrimPercent)
+                    settingsBgScrimView?.setBackgroundColor(scrimColor)
+                    settingsBgScrimView?.visibility = View.VISIBLE
+                } else {
+                    cachedHasCustomSettingsBg = false
+                    settingsBgImageView?.setImageDrawable(null)
+                    settingsBgImageView?.visibility = View.GONE
+                    settingsBgScrimView?.visibility = View.GONE
+                }
             }
         }
-        settingsBgImageView?.setImageDrawable(null)
-        settingsBgImageView?.visibility = View.GONE
-        settingsBgScrimView?.visibility = View.GONE
     }
 
     private fun launchImagePicker(requestCode: Int) {
