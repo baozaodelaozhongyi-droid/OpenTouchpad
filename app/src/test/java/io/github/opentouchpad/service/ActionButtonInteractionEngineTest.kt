@@ -53,7 +53,7 @@ class ActionButtonInteractionEngineTest {
         }
     }
 
-    private class FakeButtonHost : ActionButtonInteractionHost {
+    private class FakeButtonHost(override val presses: ActiveButtonPresses = ActiveButtonPresses()) : ActionButtonInteractionHost {
         override var isPassThroughActive: Boolean = false
         override var isLongPressCustomizeEnabled: Boolean = true
         override var longPressCustomizeHoldMs: Long = 500L
@@ -62,28 +62,13 @@ class ActionButtonInteractionEngineTest {
         lateinit var engine: ActionButtonInteractionEngine
         var onClickListenerAttached: Boolean = true
 
-        var downCount: Int = 0
-        var activeCancelCallback: (() -> Unit)? = null
+        val downCount: Int get() = presses.size
         var pressedVisual: Boolean = false
         var releaseVisualCount: Int = 0
         var performClickCount: Int = 0
         var longPressCount: Int = 0
         var executeActionCount: Int = 0
         var afterTouchEndedCount: Int = 0
-
-        override fun onDownCountChanged(delta: Int) {
-            downCount = (downCount + delta).coerceAtLeast(0)
-        }
-
-        override fun onRegisterCancelCallback(cancel: () -> Unit) {
-            activeCancelCallback = cancel
-        }
-
-        override fun onClearCancelCallback(cancel: () -> Unit) {
-            if (activeCancelCallback === cancel) {
-                activeCancelCallback = null
-            }
-        }
 
         override fun onPressedVisualChanged(pressed: Boolean) {
             pressedVisual = pressed
@@ -208,7 +193,7 @@ class ActionButtonInteractionEngineTest {
         val staleLongPress = h.scheduler.postedRunnables.last()
         h.host.isPassThroughActive = true
         assertTrue(h.engine.onPassThroughTouchEvent(isUpOrCancel = false, isMove = true, isPressed = true))
-        h.host.activeCancelCallback?.invoke()
+        h.host.presses.cancelAll()
         assertEquals(0, h.host.downCount)
         assertFalse(h.engine.isDown)
         // Late pass-through UP and late long-press runnable both blocked
@@ -244,5 +229,33 @@ class ActionButtonInteractionEngineTest {
         h2.host.isButtonActive = false
         assertFalse(h2.engine.onClick())
         assertEquals(0, h2.host.executeActionCount)
+    }
+
+    @Test
+    fun interruptCancelsBothButtonTimersWithoutDroppingThePageDeadline() {
+        val scheduler = FakeScheduler()
+        val presses = ActiveButtonPresses()
+        val hosts = List(2) { FakeButtonHost(presses) }
+        var returns = 0
+        scheduler.postDelayed(Runnable { returns++ }, 1500L)
+        hosts.forEachIndexed { index, host ->
+            host.engine = ActionButtonInteractionEngine(host, scheduler, 12f)
+            assertTrue(host.engine.onTouchDown(index, 120f, 120f, 100, 100, 60, 60))
+        }
+        assertEquals(2, presses.size)
+        scheduler.advanceBy(200)
+        presses.cancelAll()
+        presses.cancelAll()
+        assertEquals(0, presses.size)
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(1300)
+        assertEquals(1, returns)
+        for (host in hosts) {
+            assertEquals(1, host.releaseVisualCount)
+            host.engine.onTouchUp(120f, 120f)
+            assertFalse(host.pressedVisual)
+            assertEquals(0, host.longPressCount)
+            assertEquals(0, host.executeActionCount)
+        }
     }
 }

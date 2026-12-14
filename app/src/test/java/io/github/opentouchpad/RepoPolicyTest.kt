@@ -613,7 +613,7 @@ class RepoPolicyTest {
     }
 
     @Test
-    fun settingsModulesDoNotReferenceMainActivityConcreteClass() {
+    fun settingsModulesDoNotReferenceConcreteActivityOrTouchpadService() {
         val root = repoRoot()
         val settingsDir = File(root, "app/src/main/java/io/github/opentouchpad/settings")
         assertTrue("Expected settings modules directory at ${settingsDir.path}", settingsDir.isDirectory)
@@ -623,7 +623,7 @@ class RepoPolicyTest {
             .toList()
         assertTrue("Expected Kotlin files under ${settingsDir.path}", ktFiles.isNotEmpty())
 
-        val forbidden = Regex("""\bMainActivity\b""")
+        val forbidden = Regex("""\b(MainActivity|TouchpadService)\b""")
         val violations = mutableListOf<String>()
         for (file in ktFiles) {
             val stripped = stripKotlinComments(file.readText())
@@ -632,7 +632,7 @@ class RepoPolicyTest {
             }
         }
         assertTrue(
-            "Settings modules must follow strict layered DAG and never reference concrete MainActivity; violations: $violations",
+            "Settings modules must follow strict layered DAG and never reference concrete MainActivity or TouchpadService; violations: $violations",
             violations.isEmpty(),
         )
     }
@@ -839,5 +839,14 @@ class RepoPolicyTest {
             "release.yml must preserve versionName and CHANGELOG checks",
             releaseYml.contains("versionName") && releaseYml.contains("CHANGELOG/CHANGELOG-\${TAG}.md"),
         )
+    }
+
+    @Test
+    fun interruptMustKeepPanelTimersAndCancelAllButtonPresses() {
+        val src = File(repoRoot(), "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val body = extractMethodBody(stripKotlinComments(src), "override fun onInterrupt()")
+        assertFalse(body.contains("removeCallbacksAndMessages(null)"))
+        assertFalse(body.contains("cancelPageAutoReturn()"))
+        assertTrue(body.contains("activePresses.cancelAll()"))
     }
 }

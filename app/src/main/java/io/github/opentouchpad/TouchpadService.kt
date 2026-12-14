@@ -34,6 +34,7 @@ import android.widget.ImageView
 import android.widget.Toast
 import io.github.opentouchpad.service.ActionButtonInteractionEngine
 import io.github.opentouchpad.service.ActionButtonInteractionHost
+import io.github.opentouchpad.service.ActiveButtonPresses
 import io.github.opentouchpad.service.BallHintPillController
 import io.github.opentouchpad.service.BallHintPillHost
 import io.github.opentouchpad.service.FloatingBallAttachResult
@@ -83,7 +84,7 @@ import kotlin.math.roundToInt
  * 在 accessibility_service_config.xml 里声明 isAccessibilityTool="true"，
  * Android 16 的 accessibilityDataSensitive 才不会拦掉注入的手势。
  */
-class TouchpadService : AccessibilityService() {
+class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     companion object {
         /** 输入法窗口变更突发事件合并防抖时长，消除动画逐帧 CHANGE_BOUNDS 引发的重复 getWindows() IPC。 */
@@ -98,9 +99,6 @@ class TouchpadService : AccessibilityService() {
         @Volatile
         var instance: TouchpadService? = null
             private set
-
-        @Volatile
-        var onPanelResized: ((widthDp: Int, extraHeightDp: Int) -> Unit)? = null
     }
 
     private lateinit var wm: WindowManager
@@ -712,7 +710,7 @@ class TouchpadService : AccessibilityService() {
             override fun maybeUpsampleTouchpadBg() = this@TouchpadService.maybeUpsampleTouchpadBg()
             override fun keepPanelInBounds() = this@TouchpadService.keepPanelInBounds()
             override fun notifyPanelResized(widthDp: Int, extraHeightDp: Int) {
-                onPanelResized?.invoke(widthDp, extraHeightDp)
+                if (instance === this@TouchpadService) panelSizeEvents.publish(widthDp, extraHeightDp)
             }
             override fun markPanelLayoutDirty() = layoutBatcher.markPanelDirty()
             override fun hasPendingPanelLayout(): Boolean = layoutBatcher.hasPendingPanel()
@@ -773,7 +771,7 @@ class TouchpadService : AccessibilityService() {
         },
     )
 
-    // 独立于服务主 Handler，避免 onInterrupt() 清空 main 消息队列时丢失待刷新的偏好任务或卡死 flushScheduled
+    // Preference refreshes have their own lifetime and are flushed on interrupt.
     private val prefRefreshHandler = Handler(Looper.getMainLooper())
 
     private val prefRefreshCoalescer: PrefRefreshCoalescer = PrefRefreshCoalescer(
@@ -805,8 +803,7 @@ class TouchpadService : AccessibilityService() {
     private var landscapeAutoHidden = false
     private var lastPanelDark = false
     private var lastPanelDensity = 0f
-    private var actionButtonDownCount = 0
-    private var activeButtonCancelCallback: (() -> Unit)? = null
+    private val activePresses = ActiveButtonPresses()
     private var pendingBoundsRebuild = false
     private var pendingKeyboardMinimizeSync = false
     private var lastObservedImeVisible = false
@@ -840,7 +837,7 @@ class TouchpadService : AccessibilityService() {
         isDraggingBall = floatingBall.isDragging,
         ballTouchDown = floatingBall.isTouchDown,
         isWaitingForBallDoubleTap = floatingBall.isWaitingForDoubleTap,
-        actionButtonDownCount = actionButtonDownCount,
+        actionButtonDownCount = activePresses.size,
         isDispatchingGesture = gestureDispatch.isBusy,
         isPassThroughActive = gestureDispatch.isPassThroughActive,
     )
@@ -1082,10 +1079,11 @@ class TouchpadService : AccessibilityService() {
         awaitImeBaselineOnNextSync = false
         gestureDispatch.resetState(clearQueue = true)
         main.removeCallbacksAndMessages(null)
-        instance = null
-        KeepAliveService.onAccessibilityDisconnected(this)
-        TouchpadTileService.requestTileUpdate(this)
-        onPanelResized = null
+        if (instance === this) {
+            instance = null
+            KeepAliveService.onAccessibilityDisconnected(this)
+            TouchpadTileService.requestTileUpdate(this)
+        }
         gestureDispatch.cancelDrag()
         touchRingOverlay.destroy()
         ballHintPill.destroy()
@@ -1139,9 +1137,7 @@ class TouchpadService : AccessibilityService() {
         pendingKeyboardMinimizeSync = false
         awaitImeBaselineOnNextSync = false
         cancelPendingLayouts()
-        activeButtonCancelCallback?.invoke()
-        activeButtonCancelCallback = null
-        actionButtonDownCount = 0
+        activePresses.cancelAll()
         panelDragDeform.onScreenOff()
         padArea?.let { PressFeedback.cancel(it) }
         actionViews.forEach { PressFeedback.cancel(it) }
@@ -1242,27 +1238,20 @@ class TouchpadService : AccessibilityService() {
 
     override fun onInterrupt() {
         windowRecovery.cancelAll()
-        cancelPageAutoReturn()
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
-        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
-        pendingKeyboardMinimizeSync = false
-        lastObservedImeVisible = false
-        awaitImeBaselineOnNextSync = false
-        activeButtonCancelCallback?.invoke()
-        activeButtonCancelCallback = null
-        actionButtonDownCount = 0
+        // IME visibility and scheduled page return belong to the panel, not this input.
+        activePresses.cancelAll()
         floatingBall.onInterrupt()
         panelDragDeform.onInterrupt()
         touchpadGesture.onInterrupt()
         radialMenu.destroy()
         ballHintPill.remove(immediate = false)
         prefRefreshCoalescer.flushNow()
-        main.removeCallbacksAndMessages(null)
         gestureDispatch.resetState(clearQueue = true)
         gestureDispatch.cancelDrag()
         if (!powerThermal.isScreenOff) {
@@ -1286,7 +1275,7 @@ class TouchpadService : AccessibilityService() {
      * 「是不是键盘收起的」存在 Prefs 里：服务被系统重启后也能正确还原；
      * 自动收起期间关掉这个开关，也立即还原，不会一直卡在收起状态。
      */
-    fun syncKeyboardMinimize(animate: Boolean = true) {
+    override fun syncKeyboardMinimize(animate: Boolean) {
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         if (!this::prefs.isInitialized || powerThermal.isScreenOff) return
         if (!prefs.minimizeOnKeyboard) {
@@ -1418,7 +1407,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     /** 设置界面改完之后调用：重建所有视图。 */
-    fun reload() {
+    override fun reload() {
         if (!this::prefs.isInitialized) return
         prefRefreshCoalescer.clearPending()
         invalidateCachedServiceTheme()
@@ -1445,7 +1434,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     /** 实时平滑更新触控板尺寸与边距（拖拽缩放键或滑动条时调用，绝不重建窗口，零闪烁）。 */
-    fun updatePanelGeometry() {
+    override fun updatePanelGeometry() {
         if (!this::prefs.isInitialized) return
         val root = panel as? FrameLayout ?: return
         if (root === floatingBall.ballView) return
@@ -1477,7 +1466,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     /** 实时平滑更新触控板颜色、透明度与按键样式（零闪烁、复用 Drawable 零重建）。 */
-    fun updatePanelAppearance() {
+    override fun updatePanelAppearance() {
         if (!this::prefs.isInitialized) return
         val root = panel as? FrameLayout ?: return
         if (root === floatingBall.ballView) return
@@ -1494,12 +1483,12 @@ class TouchpadService : AccessibilityService() {
     }
 
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
-    fun updateBallAppearance() {
+    override fun updateBallAppearance() {
         floatingBall.updateAppearance()
     }
 
     /** 实时平滑更新光标大小、透明度与颜色（零闪烁）。 */
-    fun updateCursorAppearance() {
+    override fun updateCursorAppearance() {
         if (!this::prefs.isInitialized) return
         val cv = cursorView ?: return
         val cp = cursorParams ?: return
@@ -1531,7 +1520,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     /** 实时平滑更新点击特效颜色与开关（零闪烁），关闭时彻底移除悬浮窗释放显存，不在设置切换时触发屏幕预览。 */
-    fun updateTouchRingAppearance() {
+    override fun updateTouchRingAppearance() {
         if (!this::prefs.isInitialized) return
         refreshHotPrefs()
         val enabled = hotPrefs.touchRingEnabled
@@ -1542,7 +1531,7 @@ class TouchpadService : AccessibilityService() {
         touchRingOverlay.updateAccent(resolveTouchRingColor())
     }
 
-    fun toggleMinimize() {
+    override fun toggleMinimize() {
         val currentlyMinimized = when {
             isFullPanelVisible() -> false
             floatingBall.ballView != null -> true
@@ -1812,9 +1801,7 @@ class TouchpadService : AccessibilityService() {
         }
         layoutBatcher.clearPanelDirty()
         touchpadBg.cancelPendingUpsample()
-        activeButtonCancelCallback?.invoke()
-        activeButtonCancelCallback = null
-        actionButtonDownCount = 0
+        activePresses.cancelAll()
         padArea?.let {
             PressFeedback.cancel(it)
             it.animate().cancel()
@@ -2283,19 +2270,7 @@ class TouchpadService : AccessibilityService() {
                 override val isButtonActive: Boolean
                     get() = isActiveActionButton(button)
 
-                override fun onDownCountChanged(delta: Int) {
-                    actionButtonDownCount = (actionButtonDownCount + delta).coerceAtLeast(0)
-                }
-
-                override fun onRegisterCancelCallback(cancel: () -> Unit) {
-                    activeButtonCancelCallback = cancel
-                }
-
-                override fun onClearCancelCallback(cancel: () -> Unit) {
-                    if (activeButtonCancelCallback === cancel) {
-                        activeButtonCancelCallback = null
-                    }
-                }
+                override val presses = activePresses
 
                 override fun onPressedVisualChanged(pressed: Boolean) {
                     button.isPressed = pressed
@@ -2489,7 +2464,7 @@ class TouchpadService : AccessibilityService() {
         if (deferIfTouching && actionPickerSession.shouldDeferScheduledPageReturn()) {
             return
         }
-        if (deferIfTouching && (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel || actionButtonDownCount > 0 || touchpadGesture.isFingerDown)) {
+        if (deferIfTouching && (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel || activePresses.size > 0 || touchpadGesture.isFingerDown)) {
             schedulePageAutoReturn()
             return
         }
@@ -2959,14 +2934,14 @@ class TouchpadService : AccessibilityService() {
 
     private fun isUserTouchingOverlay(): Boolean =
         touchpadGesture.isFingerDown ||
-            actionButtonDownCount > 0 ||
+            activePresses.size > 0 ||
             floatingBall.isTouchDown ||
             panelDragDeform.isMovingPanel ||
             panelDragDeform.isResizingPanel
 
     private fun handleEnterPassThrough() {
         // 切入穿透态瞬间主动取消当前活跃的按钮/触控板/悬浮球长按计时，防止被穿透吞掉抬手事件后延迟误弹 ActionPicker 或误触发长按
-        activeButtonCancelCallback?.invoke()
+        activePresses.cancelAll()
         touchpadGesture.onPassThroughEntered()
         floatingBall.onEnterPassThrough()
         if (!radialMenu.isPassThroughActive) {
@@ -3052,7 +3027,7 @@ class TouchpadService : AccessibilityService() {
     // ───────────────────────── 悬浮球环形菜单视觉协同 ─────────────────────────
 
     /** 实时原地更新已展开环形快捷工具栏的颜色、不透明度与阴影（零闪烁、不重建窗口）。 */
-    fun updateRadialMenuAppearance() {
+    override fun updateRadialMenuAppearance() {
         radialMenu.updateAppearance()
     }
 

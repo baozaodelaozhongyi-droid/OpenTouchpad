@@ -629,17 +629,17 @@ class TouchpadMathTest {
     }
 
     @Test
-    fun onPanelResizedCallbackDispatchesDimensions() {
-        var receivedW = 0
-        var receivedH = 0
-        TouchpadService.onPanelResized = { w, h ->
-            receivedW = w
-            receivedH = h
-        }
-        TouchpadService.onPanelResized?.invoke(320, 45)
-        assertEquals(320, receivedW)
-        assertEquals(45, receivedH)
-        TouchpadService.onPanelResized = null
+    fun panelSizeSubscriptionSurvivesPublisherReplacementAndOldScreenStop() {
+        val events = PanelSizeEvents()
+        val sizes = mutableListOf<Pair<Int, Int>>()
+        val stopOld = events.subscribe { w, h -> sizes += w to h }
+        events.publish(320, 45)
+        val stopNew = events.subscribe { w, h -> sizes += w to h }
+        stopOld()
+        events.publish(260, 10)
+        stopNew()
+        events.publish(350, 20)
+        assertEquals(listOf(320 to 45, 260 to 10), sizes)
     }
 
     @Test

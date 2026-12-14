@@ -3,15 +3,27 @@ package io.github.opentouchpad.service
 import io.github.opentouchpad.isButtonReleaseWithinHitTarget
 import kotlin.math.hypot
 
+/** A different child view can own each pointer. Cancellation unregisters the press synchronously. */
+internal class ActiveButtonPresses {
+    private val active = mutableSetOf<ActionButtonInteractionEngine>()
+    val size: Int get() = active.size
+
+    fun register(button: ActionButtonInteractionEngine) { active.add(button) }
+    fun unregister(button: ActionButtonInteractionEngine) { active.remove(button) }
+
+    fun cancelAll() {
+        if (active.isEmpty()) return
+        active.toList().forEach { it.resetState(releaseVisual = true) }
+    }
+}
+
 internal interface ActionButtonInteractionHost {
     val isPassThroughActive: Boolean
     val isLongPressCustomizeEnabled: Boolean
     val longPressCustomizeHoldMs: Long
     val isButtonActive: Boolean
 
-    fun onDownCountChanged(delta: Int)
-    fun onRegisterCancelCallback(cancel: () -> Unit)
-    fun onClearCancelCallback(cancel: () -> Unit)
+    val presses: ActiveButtonPresses
     fun onPressedVisualChanged(pressed: Boolean)
     fun onApplyPressReleaseVisual()
     fun onPerformClick()
@@ -56,8 +68,6 @@ internal class ActionButtonInteractionEngine(
     private var longPressGen: Int = 0
     private var pendingLongPressRunnable: Runnable? = null
 
-    private val cancelSelf: () -> Unit = { resetState(releaseVisual = true) }
-
     private fun cancelLongPressTimer() {
         longPressGen++
         pendingLongPressRunnable?.let { scheduler.removeCallbacks(it) }
@@ -74,8 +84,7 @@ internal class ActionButtonInteractionEngine(
             longPressFired = true
             isDown = false
             activePointerId = INVALID_POINTER_ID
-            host.onDownCountChanged(-1)
-            host.onClearCancelCallback(cancelSelf)
+            host.presses.unregister(this)
             host.onPressedVisualChanged(false)
             host.onApplyPressReleaseVisual()
             host.onLongPressTriggered()
@@ -86,12 +95,9 @@ internal class ActionButtonInteractionEngine(
 
     fun resetState(releaseVisual: Boolean) {
         cancelLongPressTimer()
-        if (isDown) {
-            isDown = false
-            host.onDownCountChanged(-1)
-        }
+        isDown = false
         activePointerId = INVALID_POINTER_ID
-        host.onClearCancelCallback(cancelSelf)
+        host.presses.unregister(this)
         longPressFired = false
         host.onPressedVisualChanged(false)
         if (releaseVisual) {
@@ -139,11 +145,8 @@ internal class ActionButtonInteractionEngine(
         activePointerId = pointerId
         downRawX = rawX
         downRawY = rawY
-        if (!isDown) {
-            isDown = true
-            host.onDownCountChanged(+1)
-        }
-        host.onRegisterCancelCallback(cancelSelf)
+        isDown = true
+        host.presses.register(this)
         longPressFired = false
         host.onPressedVisualChanged(true)
         if (host.isLongPressCustomizeEnabled) {
@@ -177,12 +180,9 @@ internal class ActionButtonInteractionEngine(
         cancelLongPressTimer()
         val wasDown = isDown
         val wasLongPressed = longPressFired
-        if (isDown) {
-            isDown = false
-            host.onDownCountChanged(-1)
-        }
+        isDown = false
         activePointerId = INVALID_POINTER_ID
-        host.onClearCancelCallback(cancelSelf)
+        host.presses.unregister(this)
         longPressFired = false
         host.onPressedVisualChanged(false)
         host.onApplyPressReleaseVisual()

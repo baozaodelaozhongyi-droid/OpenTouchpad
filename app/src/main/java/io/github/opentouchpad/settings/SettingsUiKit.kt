@@ -1,5 +1,6 @@
 package io.github.opentouchpad.settings
 
+import io.github.opentouchpad.TouchpadSettingsTarget
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -123,12 +124,14 @@ internal class SettingsUiScope(
     val sansMedium: Typeface,
     val getDynamicAccent: (Boolean) -> Int,
     val showTrackedDialog: (AlertDialog) -> Unit,
-    val reloadService: () -> Unit,
+    val touchpad: () -> TouchpadSettingsTarget?,
     val recreateKeepingScroll: () -> Unit,
     val toast: (String) -> Unit,
     val registerSliderFlusher: (() -> Unit) -> Unit,
     val unregisterSliderFlusher: (() -> Unit) -> Unit,
 ) {
+    fun reloadService() { touchpad()?.reload() }
+
     val cardBgColor: Int = if (hasCustomSettingsBg) {
         Color.argb(230, Color.red(theme.surfaceColor), Color.green(theme.surfaceColor), Color.blue(theme.surfaceColor))
     } else {

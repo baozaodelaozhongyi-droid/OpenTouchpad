@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private var appliedNavBarDark: Boolean? = null
     private var lastInsets = SafeAreaInsets(0, 0, 0, 0)
     private var isActivityStarted = false
+    private var unsubscribePanelSize: (() -> Unit)? = null
     private var pendingScrollY = -1
     private var settingsBgImageView: ImageView? = null
     private var settingsBgScrimView: View? = null
@@ -357,7 +358,7 @@ class MainActivity : Activity() {
         if (hasCustomSettingsBg && (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true)) {
             applySettingsBackground()
         }
-        TouchpadService.onPanelResized = { w, h -> runOnUiThread { updateResizedSliders(w, h) } }
+        unsubscribePanelSize = panelSizeEvents.subscribe(::updateResizedSliders)
     }
 
     override fun onPause() {
@@ -369,7 +370,8 @@ class MainActivity : Activity() {
         flushPendingSliders()
         isActivityStarted = false
         super.onStop()
-        TouchpadService.onPanelResized = null
+        unsubscribePanelSize?.invoke()
+        unsubscribePanelSize = null
     }
 
     override fun onTrimMemory(level: Int) {
@@ -599,7 +601,7 @@ class MainActivity : Activity() {
             sansMedium = SANS_MEDIUM,
             getDynamicAccent = ::getDynamicAccent,
             showTrackedDialog = ::showTrackedDialog,
-            reloadService = ::reload,
+            touchpad = { TouchpadService.instance },
             recreateKeepingScroll = ::recreateKeepingScroll,
             toast = ::toast,
             registerSliderFlusher = { activeSliderFlushers.add(it) },

@@ -36,7 +36,6 @@ import io.github.opentouchpad.FLOATING_BALL_MIN_DP
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.R
 import io.github.opentouchpad.SwipeDirection
-import io.github.opentouchpad.TouchpadService
 import io.github.opentouchpad.defaultBallLongSwipeRepeatEnabled
 import io.github.opentouchpad.isBallLongSwipeRepeatEffective
 import io.github.opentouchpad.isBallLongSwipeRepeatableAction
@@ -73,11 +72,11 @@ internal fun buildFloatingBallCard(
                 unit = "dp",
                 onPreview = {
                     prefs.previewFloatingBallSizeDp(it)
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
                 onChange = {
                     prefs.floatingBallSizeDp = it
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
             ),
             colorRow(
@@ -86,7 +85,7 @@ internal fun buildFloatingBallCard(
                 palette = BALL_COLORS,
                 get = { prefs.floatingBallColor },
                 set = { prefs.floatingBallColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updateBallAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateBallAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ),
@@ -99,11 +98,11 @@ internal fun buildFloatingBallCard(
                 unit = "%",
                 onPreview = {
                     prefs.previewFloatingBallOpacityPercent(it)
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
                 onChange = {
                     prefs.floatingBallOpacityPercent = it
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
             ),
             switchRow(
@@ -725,7 +724,7 @@ internal fun buildBallGesturesCard(
                     palette = TOUCHPAD_COLORS,
                     get = { prefs.ballRadialColor },
                     set = { prefs.ballRadialColor = it },
-                    onServiceUpdate = { TouchpadService.instance?.updateRadialMenuAppearance() },
+                    onServiceUpdate = { scope.touchpad()?.updateRadialMenuAppearance() },
                     allowCustomHex = true,
                     recreateOnChange = false,
                 ),
@@ -738,11 +737,11 @@ internal fun buildBallGesturesCard(
                     unit = "%",
                     onPreview = {
                         prefs.previewBallRadialOpacityPercent(it)
-                        TouchpadService.instance?.updateRadialMenuAppearance()
+                        scope.touchpad()?.updateRadialMenuAppearance()
                     },
                     onChange = {
                         prefs.ballRadialOpacityPercent = it
-                        TouchpadService.instance?.updateRadialMenuAppearance()
+                        scope.touchpad()?.updateRadialMenuAppearance()
                     },
                 ),
                 switchRow(
@@ -854,12 +853,12 @@ internal fun buildCursorCard(
                 onPreview = {
                     prefs.previewCursorSizeDp(it)
                     updateCursorSummary(sizeDp = it)
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
                 onChange = {
                     prefs.cursorSizeDp = it
                     updateCursorSummary(sizeDp = it)
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
             ),
             slider(
@@ -871,11 +870,11 @@ internal fun buildCursorCard(
                 unit = "%",
                 onPreview = {
                     prefs.previewCursorOpacityPercent(it)
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
                 onChange = {
                     prefs.cursorOpacityPercent = it
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
             ),
             colorRow(
@@ -884,7 +883,7 @@ internal fun buildCursorCard(
                 palette = CURSOR_COLORS,
                 get = { prefs.cursorColor },
                 set = { prefs.cursorColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updateCursorAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateCursorAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ),
@@ -895,7 +894,7 @@ internal fun buildCursorCard(
                 hint = scope.getString(R.string.switch_touch_ring_hint),
                 onChange = { enabled ->
                     prefs.touchRingEnabled = enabled
-                    TouchpadService.instance?.updateTouchRingAppearance()
+                    scope.touchpad()?.updateTouchRingAppearance()
                     ringColorRow?.let { setCardRowVisibility(it, enabled) }
                 },
             ),
@@ -905,7 +904,7 @@ internal fun buildCursorCard(
                 palette = RING_COLORS,
                 get = { prefs.touchRingColor },
                 set = { prefs.touchRingColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updateTouchRingAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateTouchRingAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ).also { ringColorRow = it }.apply {
