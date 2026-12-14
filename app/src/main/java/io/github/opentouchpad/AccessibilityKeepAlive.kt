@@ -147,6 +147,17 @@ object AccessibilityKeepAlive {
         else -> AccessibilityRunState.DISABLED
     }
 
+    /**
+     * Android 12+ blocks notification trampolines (BroadcastReceiver -> startActivity).
+     * When the accessibility service is not running and WRITE_SECURE_SETTINGS is not granted,
+     * the Reconnect notification action must launch Accessibility Settings directly via
+     * PendingIntent.getActivity instead of bouncing through TouchpadActionReceiver.
+     */
+    fun shouldUseDirectSettingsActivityForReconnect(
+        isServiceRunning: Boolean,
+        hasWriteSecureSettings: Boolean,
+    ): Boolean = !isServiceRunning && !hasWriteSecureSettings
+
     fun adbGrantCommand(packageName: String): String =
         "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
 

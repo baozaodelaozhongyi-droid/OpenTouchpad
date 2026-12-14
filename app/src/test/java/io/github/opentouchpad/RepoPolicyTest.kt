@@ -639,4 +639,94 @@ class RepoPolicyTest {
             violations.isEmpty(),
         )
     }
+
+    @Test
+    fun kotlinSourcesContainNoHardcodedCjkStrings() {
+        val root = repoRoot()
+        val srcDir = File(root, "app/src/main/java")
+        assertTrue("Expected Kotlin sources directory at ${srcDir.path}", srcDir.isDirectory)
+        val ktFiles = srcDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .toList()
+        assertTrue("Expected Kotlin source files under ${srcDir.path}", ktFiles.isNotEmpty())
+
+        val cjkRegex = Regex("""[\u4E00-\u9FFF]""")
+        val violations = mutableListOf<String>()
+        for (file in ktFiles) {
+            val stripped = stripKotlinComments(file.readText())
+            stripped.lineSequence().forEachIndexed { idx, line ->
+                if (cjkRegex.containsMatchIn(line)) {
+                    violations += "${file.relativeTo(root).path}:${idx + 1}: ${line.trim()}"
+                }
+            }
+        }
+        assertTrue(
+            "All user-facing strings must be localized in strings.xml; hardcoded CJK found outside comments:\n${violations.joinToString("\n")}",
+            violations.isEmpty(),
+        )
+    }
+
+    @Test
+    fun platformHygieneEnforcesBackupRulesPredictiveBackAndReproducibleBuilds() {
+        val root = repoRoot()
+        val gradleStripped = stripKotlinComments(File(root, "app/build.gradle.kts").readText())
+        assertTrue(
+            "app/build.gradle.kts must declare dependenciesInfo block for F-Droid reproducible builds",
+            Regex("""dependenciesInfo\s*\{[^}]*includeInApk\s*=\s*false[^}]*includeInBundle\s*=\s*false""", RegexOption.DOT_MATCHES_ALL)
+                .containsMatchIn(gradleStripped),
+        )
+
+        val manifest = parseXml(File(root, "app/src/main/AndroidManifest.xml"))
+        val appEl = childElements(manifest, "application").single()
+        assertEquals("@xml/backup_rules", androidAttr(appEl, "fullBackupContent"))
+        assertEquals("@xml/data_extraction_rules", androidAttr(appEl, "dataExtractionRules"))
+        assertEquals("true", androidAttr(appEl, "enableOnBackInvokedCallback"))
+
+        val expectedExcludedWallpapers = setOf(
+            "touchpad_custom_bg.webp",
+            "touchpad_custom_bg.png",
+            "settings_custom_bg.webp",
+            "settings_custom_bg.png",
+        )
+
+        val backupRules = parseXml(File(root, "app/src/main/res/xml/backup_rules.xml"))
+        assertEquals("full-backup-content", backupRules.tagName)
+        val backupIncludes = childElements(backupRules, "include")
+            .map { it.getAttribute("domain") to it.getAttribute("path") }
+            .toSet()
+        assertTrue(
+            "backup_rules.xml must include sharedpref opentouchpad.xml",
+            ("sharedpref" to "opentouchpad.xml") in backupIncludes,
+        )
+        val backupExcludes = childElements(backupRules, "exclude")
+            .filter { it.getAttribute("domain") == "file" }
+            .map { it.getAttribute("path") }
+            .toSet()
+        assertTrue(
+            "backup_rules.xml must exclude all custom wallpaper files; missing: ${expectedExcludedWallpapers - backupExcludes}",
+            backupExcludes.containsAll(expectedExcludedWallpapers),
+        )
+
+        val extractionRules = parseXml(File(root, "app/src/main/res/xml/data_extraction_rules.xml"))
+        assertEquals("data-extraction-rules", extractionRules.tagName)
+        for (sectionTag in listOf("cloud-backup", "device-transfer")) {
+            val section = childElements(extractionRules, sectionTag).single()
+            val includes = childElements(section, "include")
+                .map { it.getAttribute("domain") to it.getAttribute("path") }
+                .toSet()
+            assertTrue(
+                "data_extraction_rules.xml <$sectionTag> must include sharedpref opentouchpad.xml",
+                ("sharedpref" to "opentouchpad.xml") in includes,
+            )
+            val excludes = childElements(section, "exclude")
+                .filter { it.getAttribute("domain") == "file" }
+                .map { it.getAttribute("path") }
+                .toSet()
+            assertTrue(
+                "data_extraction_rules.xml <$sectionTag> must exclude all custom wallpaper files; missing: ${expectedExcludedWallpapers - excludes}",
+                excludes.containsAll(expectedExcludedWallpapers),
+            )
+        }
+    }
 }

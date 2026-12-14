@@ -172,4 +172,32 @@ class AccessibilityKeepAliveTest {
             AccessibilityKeepAlive.adbGrantCommand(pkg),
         )
     }
+
+    @Test
+    fun shouldUseDirectSettingsActivityForReconnectAvoidsTrampolineWhenUnprivilegedAndStopped() {
+        assertTrue(
+            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
+                isServiceRunning = false,
+                hasWriteSecureSettings = false,
+            ),
+        )
+        assertFalse(
+            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
+                isServiceRunning = false,
+                hasWriteSecureSettings = true,
+            ),
+        )
+        assertFalse(
+            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
+                isServiceRunning = true,
+                hasWriteSecureSettings = false,
+            ),
+        )
+        assertFalse(
+            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
+                isServiceRunning = true,
+                hasWriteSecureSettings = true,
+            ),
+        )
+    }
 }

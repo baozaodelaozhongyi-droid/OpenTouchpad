@@ -469,4 +469,12 @@
     <string name="tile_state_minimized">Minimized</string>
     <string name="tile_state_disconnected">Disconnected</string>
     <string name="tile_state_disabled">Disabled</string>
+    <string name="reset_all_confirm_title">Reset All Settings?</string>
+    <string name="reset_all_confirm_message">This will restore all touchpad, button layout, floating ball, cursor, theme, and keep-alive settings to defaults and clear custom wallpapers. This action cannot be undone.</string>
+    <string name="reset_all_confirm_action">Reset All</string>
+    <string name="reset_ball_gestures_confirm_title">Reset Floating Ball Gestures?</string>
+    <string name="reset_ball_gestures_confirm_message">This will restore all floating ball tap, press, swipe, long-swipe, and radial menu actions to their default settings.</string>
+    <string name="reset_ball_gestures_confirm_action">Reset</string>
+    <string name="a11y_expanded">Expanded</string>
+    <string name="a11y_collapsed">Collapsed</string>
 </resources>

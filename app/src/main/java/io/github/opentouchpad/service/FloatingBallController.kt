@@ -36,28 +36,12 @@ import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.clampCoordToScreen
 import io.github.opentouchpad.clampFloatingBallPosition
 import io.github.opentouchpad.computeBallDeformationInto
+import io.github.opentouchpad.darkenColor
+import io.github.opentouchpad.lightenColor
 import io.github.opentouchpad.resolveBallRestingAlpha
 import io.github.opentouchpad.resolveDynamicAccentColor
 import io.github.opentouchpad.resolveFloatingBallColor
 import kotlin.math.roundToInt
-
-/** 把颜色往白色方向提亮一点，用于悬浮球内圈渐变顶部（纯位运算，JVM 单元测试可直接验证）。 */
-internal fun lightenColor(color: Int, amount: Float): Int {
-    val a = (color ushr 24) and 0xFF
-    val r = ((color ushr 16) and 0xFF).let { c -> (c + (255 - c) * amount).roundToInt().coerceIn(0, 255) }
-    val g = ((color ushr 8) and 0xFF).let { c -> (c + (255 - c) * amount).roundToInt().coerceIn(0, 255) }
-    val b = (color and 0xFF).let { c -> (c + (255 - c) * amount).roundToInt().coerceIn(0, 255) }
-    return (a shl 24) or (r shl 16) or (g shl 8) or b
-}
-
-/** 把颜色往黑色方向压暗一点，用于悬浮球内圈渐变底部（纯位运算，JVM 单元测试可直接验证）。 */
-internal fun darkenColor(color: Int, amount: Float): Int {
-    val a = (color ushr 24) and 0xFF
-    val r = ((color ushr 16) and 0xFF).let { c -> (c * (1f - amount)).roundToInt().coerceIn(0, 255) }
-    val g = ((color ushr 8) and 0xFF).let { c -> (c * (1f - amount)).roundToInt().coerceIn(0, 255) }
-    val b = (color and 0xFF).let { c -> (c * (1f - amount)).roundToInt().coerceIn(0, 255) }
-    return (a shl 24) or (r shl 16) or (g shl 8) or b
-}
 
 internal interface FloatingBallHost {
     // Window/panel & metrics

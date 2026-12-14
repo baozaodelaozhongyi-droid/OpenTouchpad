@@ -2,6 +2,8 @@ package io.github.opentouchpad.service
 
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.darkenColor
+import io.github.opentouchpad.lightenColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

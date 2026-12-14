@@ -469,4 +469,12 @@
     <string name="tile_state_minimized">已收起</string>
     <string name="tile_state_disconnected">已断开</string>
     <string name="tile_state_disabled">未开启</string>
+    <string name="reset_all_confirm_title">恢复应用全部默认设置？</string>
+    <string name="reset_all_confirm_message">此操作将重置触控板、按键布局、悬浮球、光标、主题与保活等全部设置，并清除自定义壁纸，且无法撤销。</string>
+    <string name="reset_all_confirm_action">全部重置</string>
+    <string name="reset_ball_gestures_confirm_title">重置悬浮球手势？</string>
+    <string name="reset_ball_gestures_confirm_message">此操作会将悬浮球的点击、按压、滑动、长滑及环形菜单动作全部恢复为默认值。</string>
+    <string name="reset_ball_gestures_confirm_action">重置</string>
+    <string name="a11y_expanded">已展开</string>
+    <string name="a11y_collapsed">已折叠</string>
 </resources>
