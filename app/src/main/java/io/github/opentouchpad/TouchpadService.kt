@@ -32,8 +32,11 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
+import io.github.opentouchpad.service.ActionButtonInteractionEngine
+import io.github.opentouchpad.service.ActionButtonInteractionHost
 import io.github.opentouchpad.service.BallHintPillController
 import io.github.opentouchpad.service.BallHintPillHost
+import io.github.opentouchpad.service.FloatingBallAttachResult
 import io.github.opentouchpad.service.FloatingBallController
 import io.github.opentouchpad.service.FloatingBallHost
 import io.github.opentouchpad.service.GestureClock
@@ -42,6 +45,9 @@ import io.github.opentouchpad.service.GestureDispatchHost
 import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
 import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.OverlayLayoutBatcher
+import io.github.opentouchpad.service.OverlayRecoveryEnvironment
+import io.github.opentouchpad.service.OverlayRecoveryTarget
+import io.github.opentouchpad.service.OverlayWindowRecoveryEngine
 import io.github.opentouchpad.service.PrefRefreshCoalescer
 import io.github.opentouchpad.service.PanelDragDeformController
 import io.github.opentouchpad.service.PanelDragDeformHost
@@ -178,17 +184,58 @@ class TouchpadService : AccessibilityService() {
         },
     )
 
+    private val windowRecovery: OverlayWindowRecoveryEngine = OverlayWindowRecoveryEngine(
+        scheduler = HandlerGestureDispatchScheduler(main),
+        readEnvironment = { readOverlayRecoveryEnvironment() },
+        onRecoverPanel = { buildPanel(animate = false, dismissDialog = false, fromRecovery = true) },
+        onRecoverCursor = {
+            val ok = buildCursor(fromRecovery = true)
+            if (ok) {
+                updateCursor(immediate = true)
+            }
+            ok
+        },
+        onHideOrphanCursor = { hideCursor() },
+    )
+
+    private fun readOverlayRecoveryEnvironment(): OverlayRecoveryEnvironment {
+        val prefsReady = this::prefs.isInitialized
+        val wmReady = ::wm.isInitialized
+        val destroyedNow = cleanedUp || !prefsReady || !wmReady
+        val minimizedNow = prefsReady && prefs.minimized
+        val hideBallNow = prefsReady && prefs.hideFloatingBall
+        val fullVisible = isFullPanelVisible()
+        val hasPanel = if (minimizedNow) {
+            floatingBall.ballView != null && panel === floatingBall.ballView && panelParams != null
+        } else {
+            fullVisible && panelParams != null
+        }
+        return OverlayRecoveryEnvironment(
+            destroyed = destroyedNow,
+            screenOff = powerThermal.isScreenOff,
+            landscapeAutoHidden = landscapeAutoHidden || isAutoHiddenInLandscape(),
+            minimized = minimizedNow,
+            hideFloatingBall = hideBallNow,
+            interacting = shouldDeferRebuildNow(),
+            hasPanelWindow = hasPanel,
+            isFullPanelVisible = fullVisible,
+            hasCursorWindow = cursorView != null && cursorParams != null,
+        )
+    }
+
     private fun updateCursorWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): Boolean {
         if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
             return true
         }
         if (!v.isAttachedToWindow) {
             if (runCatching { wm.addView(v, p) }.isSuccess) {
+                windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
                 return true
             }
             if (cursorView === v) {
                 cursorView = null
                 cursorParams = null
+                windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
             }
             return true
         }
@@ -201,11 +248,14 @@ class TouchpadService : AccessibilityService() {
         }
         if (!v.isAttachedToWindow) {
             if (runCatching { wm.addView(v, p) }.isSuccess) {
+                windowRecovery.onSucceeded(OverlayRecoveryTarget.PANEL)
                 return WindowFlushOutcome.APPLIED
             }
             if (panel === v) {
-                pendingBoundsRebuild = true
-                flushPendingBoundsRebuild()
+                removePanel(immediate = true, dismissDialog = false)
+                hideCursor()
+                windowRecovery.cancel(OverlayRecoveryTarget.CURSOR)
+                windowRecovery.onFailure(OverlayRecoveryTarget.PANEL)
             }
             return WindowFlushOutcome.NO_OP
         }
@@ -418,6 +468,14 @@ class TouchpadService : AccessibilityService() {
                 panel = null
                 this@TouchpadService.panelParams = null
             }
+            override fun onBallWindowDetachedFailure() {
+                if (panel === floatingBall.ballView) {
+                    removePanel(immediate = true, dismissDialog = false)
+                } else {
+                    floatingBall.onPanelRemoved()
+                }
+                windowRecovery.onFailure(OverlayRecoveryTarget.PANEL)
+            }
         },
     )
 
@@ -483,7 +541,7 @@ class TouchpadService : AccessibilityService() {
             override fun onNonDragSessionOpened() = floatingBall.onRadialNonDragSessionOpened()
 
             override fun onBeforeShow() {
-                dismissActiveDialog()
+                dismissActiveDialog(allowResumeAutoReturn = true)
                 ballHintPill.hide(animated = false)
             }
 
@@ -814,13 +872,16 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun flushPendingBoundsRebuild() {
-        if ((!pendingBoundsRebuild && !pendingKeyboardMinimizeSync) || shouldDeferRebuildNow()) return
+        if (shouldDeferRebuildNow()) return
+        windowRecovery.onInteractionIdle()
+        if (!pendingBoundsRebuild && !pendingKeyboardMinimizeSync) return
         main.removeCallbacks(flushBoundsRebuildRunnable)
         // 异步投递至下一轮消息循环：确保当前 ACTION_UP 完成 finishInputEvent 且已入队的穿透手势先完成，不中途毁窗
         main.post(flushBoundsRebuildRunnable)
     }
 
     private var activeDialog: AlertDialog? = null
+    private val actionPickerSession = ButtonSlotEditSession()
     private val imeBoundsRect = Rect()
     private val panelLocationOnScreen = IntArray(2)
 
@@ -863,7 +924,11 @@ class TouchpadService : AccessibilityService() {
     private var activePage = 0
     private var lastAppliedPageConfig: CustomLayoutConfig? = null
     private var lastControlLayout: ControlLayout? = null
-    private val pageReturnRunnable: Runnable = Runnable { returnToFirstButtonPage(deferIfTouching = true) }
+    private var pageReturnScheduled = false
+    private val pageReturnRunnable: Runnable = Runnable {
+        pageReturnScheduled = false
+        returnToFirstButtonPage(deferIfTouching = true)
+    }
 
     private fun refreshHotPrefs() {
         if (!this::prefs.isInitialized) return
@@ -963,9 +1028,10 @@ class TouchpadService : AccessibilityService() {
         refreshScreenMetrics()
         cursorX = clampGestureCoord(screenW / 2f, screenW)
         cursorY = clampGestureCoord(screenH / 2f, screenH)
-        buildCursor()
-        updateCursor(immediate = true)
         buildPanel()
+        if (isFullPanelVisible() && cursorView != null) {
+            updateCursor(immediate = true)
+        }
         // 服务被重启时可能正处于「键盘自动收起」状态：键盘已经不在了就立刻还原
         if (!powerThermal.isScreenOff) {
             syncKeyboardMinimize(animate = false)
@@ -990,6 +1056,8 @@ class TouchpadService : AccessibilityService() {
     private fun cleanupService() {
         if (cleanedUp) return
         cleanedUp = true
+        windowRecovery.destroy()
+        cancelPageAutoReturn()
         powerThermal.destroy()
         torchController.destroy()
         if (this::prefs.isInitialized) {
@@ -997,7 +1065,8 @@ class TouchpadService : AccessibilityService() {
         }
         prefRefreshCoalescer.clearPending()
         prefRefreshHandler.removeCallbacksAndMessages(null)
-        dismissActiveDialog()
+        dismissActiveDialog(allowResumeAutoReturn = false)
+        actionPickerSession.reset()
         radialMenu.destroy()
         rotationGuard.destroy()
         cancelPendingLayouts()
@@ -1026,12 +1095,7 @@ class TouchpadService : AccessibilityService() {
         floatingBall.destroy()
         touchpadGesture.resetPointerTrackers()
         touchpadGesture.resetEdgeHaptics()
-        (cursorView as? CursorArrowView)?.resetDynamics()
-        cursorView?.let { v ->
-            runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
-        }
-        cursorView = null
-        cursorParams = null
+        removeCursorWindow(immediate = true)
         touchpadBg.destroy()
         cachedRippleCsl = null
         invalidateCachedServiceTheme()
@@ -1042,6 +1106,7 @@ class TouchpadService : AccessibilityService() {
         syncTorchCallbackSubscription()
         syncScreenBoundsIfChanged(rebuildNow = true)
         flushPendingBoundsRebuild()
+        windowRecovery.recoverMissingOnResume()
         if (this::prefs.isInitialized && shouldSubscribeAccessibilityWindowEvents(
                 screenOff = false,
                 minimizeOnKeyboard = prefs.minimizeOnKeyboard,
@@ -1056,6 +1121,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun onScreenTurnedOff() {
+        windowRecovery.cancelAll()
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
@@ -1097,7 +1163,7 @@ class TouchpadService : AccessibilityService() {
         if (cursorView?.visibility != View.VISIBLE) {
             (cursorView as? CursorArrowView)?.releaseCachedBitmap()
         }
-        dismissActiveDialog()
+        dismissActiveDialog(allowResumeAutoReturn = false)
         radialMenu.destroy()
         ballHintPill.remove(immediate = false)
     }
@@ -1122,9 +1188,14 @@ class TouchpadService : AccessibilityService() {
         onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
-    private fun dismissActiveDialog() {
-        activeDialog?.let { runCatching { if (it.isShowing) it.dismiss() } }
+    private fun dismissActiveDialog(allowResumeAutoReturn: Boolean = false) {
+        val dialog = activeDialog
         activeDialog = null
+        val shouldResume = actionPickerSession.end(allowResumeAutoReturn = allowResumeAutoReturn)
+        dialog?.let { runCatching { if (it.isShowing) it.dismiss() } }
+        if (shouldResume) {
+            resumeAutoReturnAfterPicker()
+        }
     }
 
     private fun isAutoHiddenInLandscape(landscape: Boolean = isLandscape()): Boolean =
@@ -1170,6 +1241,8 @@ class TouchpadService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        windowRecovery.cancelAll()
+        cancelPageAutoReturn()
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -1192,7 +1265,10 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacksAndMessages(null)
         gestureDispatch.resetState(clearQueue = true)
         gestureDispatch.cancelDrag()
-        if (!powerThermal.isScreenOff) flushPendingBoundsRebuild()
+        if (!powerThermal.isScreenOff) {
+            flushPendingBoundsRebuild()
+            windowRecovery.recoverMissingOnResume()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1286,12 +1362,21 @@ class TouchpadService : AccessibilityService() {
         val wasHidden = landscapeAutoHidden
         landscapeAutoHidden = isAutoHiddenInLandscape(landscape)
         if (landscapeAutoHidden) {
+            windowRecovery.cancelAll()
             touchpadGesture.onLandscapeAutoHide()
             touchRingOverlay.remove()
             hideCursor()
         } else if (wasHidden && isFullPanelVisible() && !prefs.minimized) {
             // 快速转回竖屏时旧面板可能还在等待 UP/CANCEL，不能等下次尺寸变化才恢复光标。
-            cursorView?.visibility = View.VISIBLE
+            if (cursorView != null && cursorParams != null) {
+                cursorView?.visibility = View.VISIBLE
+            } else if (!shouldDeferRebuildNow()) {
+                if (buildCursor()) {
+                    updateCursor(immediate = true)
+                }
+            } else {
+                windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
+            }
         }
     }
 
@@ -1342,9 +1427,11 @@ class TouchpadService : AccessibilityService() {
         syncTorchCallbackSubscription()
         touchRingOverlay.remove()
         gestureDispatch.resetState(clearQueue = true)
-        buildCursor()
+        removeCursorWindow(immediate = false)
         buildPanel()
-        updateCursor(immediate = true)
+        if (isFullPanelVisible() && cursorView != null) {
+            updateCursor(immediate = true)
+        }
         updateKeepAliveNotification()
     }
 
@@ -1537,23 +1624,40 @@ class TouchpadService : AccessibilityService() {
         return prefs.themeMode.resolvesToDark(sysDark)
     }
 
-    private fun buildCursor() {
-        cursorView?.let { runCatching { wm.removeView(it) } }
+    private fun removeCursorWindow(immediate: Boolean = false) {
         layoutBatcher.clearCursorDirty()
+        (cursorView as? CursorArrowView)?.resetDynamics()
+        cursorView?.let { v ->
+            if (::wm.isInitialized) {
+                if (immediate) {
+                    runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
+                } else {
+                    runCatching { wm.removeView(v) }
+                }
+            }
+        }
+        cursorView = null
+        cursorParams = null
+    }
+
+    private fun buildCursor(fromRecovery: Boolean = false): Boolean {
+        if (cleanedUp || !::wm.isInitialized || !::prefs.isInitialized) return false
+        if (!fromRecovery) {
+            windowRecovery.onBeginAttempt(OverlayRecoveryTarget.CURSOR, fromRecovery = false)
+        }
+        removeCursorWindow(immediate = false)
         val size = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
+        val visibleNow = shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape()) && isFullPanelVisible()
         val v = CursorArrowView(this).apply {
             pointerColor = prefs.cursorColor
             alpha = prefs.cursorOpacityPercent.coerceIn(10, 100) / 100f
             dynamicsEnabled = hotPrefs.pressFeedback
             conservePower = powerThermal.isConservePower
             setDragArmed(gestureDispatch.dragging, triggerPop = false)
-            visibility = if (shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape())) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+            visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
-        cursorParams = WindowManager.LayoutParams(
+        val sizePx = size.toFloat()
+        val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -1564,15 +1668,25 @@ class TouchpadService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            x = cursorViewOriginCoord(cursorX, sizePx)
+            y = cursorViewOriginCoord(cursorY, sizePx)
             windowAnimations = 0
             applyCutoutMode(this)
         }
-        if (runCatching { wm.addView(v, cursorParams) }.isFailure) {
+        if (runCatching { wm.addView(v, lp) }.isFailure) {
             cursorView = null
             cursorParams = null
-            return
+            if (!fromRecovery) {
+                windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
+            }
+            return false
         }
         cursorView = v
+        cursorParams = lp
+        if (!fromRecovery) {
+            windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
+        }
+        return true
     }
 
     private fun hideCursor() {
@@ -1585,7 +1699,12 @@ class TouchpadService : AccessibilityService() {
         animate: Boolean = false,
         dismissDialog: Boolean = true,
         landscape: Boolean = isLandscape(),
-    ) {
+        fromRecovery: Boolean = false,
+    ): Boolean {
+        if (cleanedUp || !::wm.isInitialized || !::prefs.isInitialized) return false
+        if (!fromRecovery) {
+            windowRecovery.onBeginAttempt(OverlayRecoveryTarget.PANEL, fromRecovery = false)
+        }
         pendingBoundsRebuild = false
         main.removeCallbacks(flushBoundsRebuildRunnable)
         lastPanelScreenW = screenW
@@ -1608,23 +1727,64 @@ class TouchpadService : AccessibilityService() {
         // 横屏自动隐藏整块触控板与光标，避免无触控板可驱动时残留冻结光标；若用户主动锁定屏幕方向则豁免自动隐藏
         syncLandscapeVisibility(landscape)
         if (landscapeAutoHidden) {
+            windowRecovery.cancelAll()
             outgoing?.let { panelTransition.finishOutgoing(it) }
             panelTransition.enteringWithTransition = false
             touchpadBg.scheduleRelease()
             syncAccessibilityEventSubscription()
-            return
+            return true
         }
         if (prefs.minimized) {
             // 最小化悬浮球态不需要光标：切为 GONE 释放窗口 Surface 并安全丢弃预渲染位图引用
             touchpadGesture.resetPointerTrackers()
             hideCursor()
-            floatingBall.attachMiniDot(enteringWithTransition = panelTransition.enteringWithTransition)
+            windowRecovery.cancel(OverlayRecoveryTarget.CURSOR)
+            val attachResult = floatingBall.attachMiniDot(enteringWithTransition = panelTransition.enteringWithTransition)
             touchpadBg.scheduleRelease()
             touchRingOverlay.removeIfIdle()
+            when (attachResult) {
+                FloatingBallAttachResult.FAILED -> {
+                    syncAccessibilityEventSubscription()
+                    outgoing?.let { panelTransition.finishOutgoing(it) }
+                    panelTransition.enteringWithTransition = false
+                    if (!fromRecovery) {
+                        windowRecovery.onFailure(OverlayRecoveryTarget.PANEL)
+                    }
+                    return false
+                }
+                FloatingBallAttachResult.HIDDEN_BY_PREF -> {
+                    windowRecovery.cancel(OverlayRecoveryTarget.PANEL)
+                }
+                FloatingBallAttachResult.ATTACHED -> {
+                    if (!fromRecovery) {
+                        windowRecovery.onSucceeded(OverlayRecoveryTarget.PANEL)
+                    }
+                }
+            }
         } else {
             touchpadBg.cancelPendingRelease()
-            cursorView?.visibility = View.VISIBLE
-            addFullPanel()
+            val panelAttached = addFullPanel()
+            if (!panelAttached) {
+                hideCursor()
+                windowRecovery.cancel(OverlayRecoveryTarget.CURSOR)
+                syncAccessibilityEventSubscription()
+                outgoing?.let { panelTransition.finishOutgoing(it) }
+                panelTransition.enteringWithTransition = false
+                if (!fromRecovery) {
+                    windowRecovery.onFailure(OverlayRecoveryTarget.PANEL)
+                }
+                return false
+            }
+            if (!fromRecovery) {
+                windowRecovery.onSucceeded(OverlayRecoveryTarget.PANEL)
+            }
+            if (cursorView != null && cursorParams != null) {
+                cursorView?.visibility = View.VISIBLE
+            } else if (!windowRecovery.isPending(OverlayRecoveryTarget.CURSOR)) {
+                if (buildCursor(fromRecovery = false)) {
+                    updateCursor(immediate = true)
+                }
+            }
         }
         syncAccessibilityEventSubscription()
         panelTransition.enteringWithTransition = false
@@ -1638,6 +1798,7 @@ class TouchpadService : AccessibilityService() {
         } else if (animateEntrance) {
             panelTransition.playEntrance()
         }
+        return true
     }
 
     private fun removePanel(immediate: Boolean = false, dismissDialog: Boolean = true) {
@@ -1646,7 +1807,7 @@ class TouchpadService : AccessibilityService() {
         panelDragDeform.onPanelRemoved()
         ballHintPill.remove(immediate = immediate)
         if (dismissDialog) {
-            dismissActiveDialog()
+            dismissActiveDialog(allowResumeAutoReturn = false)
             radialMenu.dismiss(immediate = immediate)
         }
         layoutBatcher.clearPanelDirty()
@@ -1658,7 +1819,7 @@ class TouchpadService : AccessibilityService() {
             PressFeedback.cancel(it)
             it.animate().cancel()
         }
-        actionViews.forEach { PressFeedback.cancel(it) }
+        actionViews.forEach { retireActionButtonViewState(it) }
         touchpadGesture.onPanelRemoved()
         // 拖拽锁定状态（以及跟随光标的圆环）跨面板重建保留，不在这里结束
         panel?.let { v ->
@@ -1710,7 +1871,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun addFullPanel() {
+    private fun addFullPanel(): Boolean {
         val dark = isDarkTheme()
         val p = palette(dark)
         val widthRange = controlWidthRange(screenW, resources.displayMetrics.density)
@@ -1777,15 +1938,16 @@ class TouchpadService : AccessibilityService() {
             override fun onViewDetachedFromWindow(v: View) = Unit
         })
         if (runCatching { wm.addView(root, lp) }.isFailure) {
+            actionViews.forEach { retireActionButtonViewState(it) }
             padArea = null
             actionViews.clear()
             actionSlots.clear()
-            return
+            return false
         }
         panel = root
         panelParams = lp
         root.post {
-            if (panel === root) {
+            if (!cleanedUp && panel === root) {
                 val land = isLandscape()
                 val panelW = root.width.takeIf { it > 0 } ?: lp.width
                 val panelH = root.height.takeIf { it > 0 } ?: lp.height
@@ -1803,6 +1965,7 @@ class TouchpadService : AccessibilityService() {
                 flushPanelTouchableRegionNow(force = true)
             }
         }
+        return true
     }
 
     private fun spacingPx(): Int = dp(prefs.buttonSpacingDp.coerceIn(0, BUTTON_SPACING_MAX_DP))
@@ -2076,6 +2239,29 @@ class TouchpadService : AccessibilityService() {
         attachActionButtonBehavior(this, slot, action)
     }
 
+    private fun isActiveActionButton(button: View): Boolean =
+        !cleanedUp &&
+            button.isAttachedToWindow &&
+            button.isEnabled &&
+            button.isClickable &&
+            isFullPanelVisible() &&
+            button.parent === panel &&
+            actionViews.any { it === button }
+
+    private fun retireActionButtonViewState(view: View) {
+        val retire = view.getTag(R.id.tag_action_button_retire) as? Runnable
+        view.setTag(R.id.tag_action_button_retire, null)
+        retire?.run()
+        PressFeedback.cancel(view)
+        view.setOnTouchListener(null)
+        view.setOnClickListener(null)
+        view.isPressed = false
+        view.isClickable = false
+        view.isEnabled = false
+        view.contentDescription = null
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachActionButtonBehavior(
         button: View,
@@ -2083,111 +2269,91 @@ class TouchpadService : AccessibilityService() {
         action: PadAction,
     ) {
         val slop = maxOf(cachedScaledTouchSlopPx, dp(8).toFloat())
-        var downRawX = 0f
-        var downRawY = 0f
-        var btnScreenLeft = 0
-        var btnScreenTop = 0
-        var btnWidth = 0
-        var btnHeight = 0
-        var longPressFired = false
-        var isDown = false
-        var activePointerId = INVALID_POINTER_ID
+        val engine = ActionButtonInteractionEngine(
+            host = object : ActionButtonInteractionHost {
+                override val isPassThroughActive: Boolean
+                    get() = gestureDispatch.isPassThroughActive
 
-        var cancelSelf: (() -> Unit)? = null
+                override val isLongPressCustomizeEnabled: Boolean
+                    get() = this@TouchpadService::prefs.isInitialized && prefs.longPressButtonToCustomize
 
-        val longPressRunnable = Runnable {
-            if (!isDown || gestureDispatch.isPassThroughActive || !button.isAttachedToWindow) return@Runnable
-            longPressFired = true
-            isDown = false
-            activePointerId = INVALID_POINTER_ID
-            actionButtonDownCount = (actionButtonDownCount - 1).coerceAtLeast(0)
-            if (activeButtonCancelCallback === cancelSelf) {
-                activeButtonCancelCallback = null
-            }
-            button.isPressed = false
-            if (hotPrefs.pressFeedback) {
-                PressFeedback.applyButtonRelease(button)
-            }
-            haptic(button)
-            showActionPicker(slot, action)
-        }
+                override val longPressCustomizeHoldMs: Long
+                    get() = if (this@TouchpadService::prefs.isInitialized) prefs.buttonCustomizeHoldMs.toLong() else 0L
 
-        val resetState: (Boolean) -> Unit = { releaseVisual ->
-            button.removeCallbacks(longPressRunnable)
-            if (isDown) {
-                isDown = false
-                actionButtonDownCount = (actionButtonDownCount - 1).coerceAtLeast(0)
-            }
-            activePointerId = INVALID_POINTER_ID
-            if (activeButtonCancelCallback === cancelSelf) {
-                activeButtonCancelCallback = null
-            }
-            longPressFired = false
-            button.isPressed = false
-            if (releaseVisual && hotPrefs.pressFeedback) {
-                PressFeedback.applyButtonRelease(button)
-            }
-        }
-        cancelSelf = { resetState(true) }
+                override val isButtonActive: Boolean
+                    get() = isActiveActionButton(button)
 
-        fun finishButtonUp(v: View, rawX: Float, rawY: Float) {
-            v.removeCallbacks(longPressRunnable)
-            val wasDown = isDown
-            val wasLongPressed = longPressFired
-            if (isDown) {
-                isDown = false
-                actionButtonDownCount = (actionButtonDownCount - 1).coerceAtLeast(0)
-            }
-            activePointerId = INVALID_POINTER_ID
-            if (activeButtonCancelCallback === cancelSelf) {
-                activeButtonCancelCallback = null
-            }
-            longPressFired = false
-            v.isPressed = false
-            if (hotPrefs.pressFeedback) {
-                PressFeedback.applyButtonRelease(v)
-            }
-            if (!wasLongPressed && wasDown) {
-                // 抬手同样采用未形变屏幕矩形 + 容差（或原地微动 <= slop），杜绝按在按键边缘或展开动画期被误判为出界而无响应
-                val inside = isButtonReleaseWithinHitTarget(
-                    rawX, rawY,
-                    downRawX, downRawY,
-                    btnScreenLeft, btnScreenTop, btnWidth, btnHeight,
-                    slop,
-                )
-                if (inside) {
-                    v.performClick()
+                override fun onDownCountChanged(delta: Int) {
+                    actionButtonDownCount = (actionButtonDownCount + delta).coerceAtLeast(0)
+                }
+
+                override fun onRegisterCancelCallback(cancel: () -> Unit) {
+                    activeButtonCancelCallback = cancel
+                }
+
+                override fun onClearCancelCallback(cancel: () -> Unit) {
+                    if (activeButtonCancelCallback === cancel) {
+                        activeButtonCancelCallback = null
+                    }
+                }
+
+                override fun onPressedVisualChanged(pressed: Boolean) {
+                    button.isPressed = pressed
+                }
+
+                override fun onApplyPressReleaseVisual() {
+                    if (hotPrefs.pressFeedback) {
+                        PressFeedback.applyButtonRelease(button)
+                    }
+                }
+
+                override fun onPerformClick() {
+                    button.performClick()
+                }
+
+                override fun onLongPressTriggered() {
+                    haptic(button)
+                    showActionPicker(slot, action)
+                }
+
+                override fun onExecuteClickAction() {
                     performAction(action)
                     onPanelButtonActionPerformed(action)
                 }
-            }
-            gestureDispatch.flushCancelledTapsIfIdle()
-            flushPendingBoundsRebuild()
+
+                override fun onAfterTouchEnded() {
+                    gestureDispatch.flushCancelledTapsIfIdle()
+                    flushPendingBoundsRebuild()
+                }
+            },
+            scheduler = HandlerGestureDispatchScheduler(main),
+            slopPx = slop,
+        )
+
+        button.setTag(R.id.tag_action_button_retire, Runnable { engine.retire() })
+
+        button.setOnClickListener {
+            engine.onClick()
         }
 
         button.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
-                resetState(false)
+                engine.onDetached()
             }
         })
 
         button.setOnTouchListener { v, event ->
-            if (gestureDispatch.isPassThroughActive) {
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (isDown || v.isPressed) {
-                            resetState(true)
-                            gestureDispatch.flushCancelledTapsIfIdle()
-                            flushPendingBoundsRebuild()
-                            return@setOnTouchListener true
-                        }
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (isDown) return@setOnTouchListener true
-                    }
-                }
+            if (engine.retired || !isActiveActionButton(v)) {
+                engine.resetState(releaseVisual = false)
                 return@setOnTouchListener false
+            }
+            if (gestureDispatch.isPassThroughActive) {
+                return@setOnTouchListener engine.onPassThroughTouchEvent(
+                    isUpOrCancel = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL,
+                    isMove = event.actionMasked == MotionEvent.ACTION_MOVE,
+                    isPressed = v.isPressed,
+                )
             }
 
             when (event.actionMasked) {
@@ -2195,54 +2361,32 @@ class TouchpadService : AccessibilityService() {
                     panelDragDeform.cancelPanelGlide(persistPosition = true)
                     syncScreenBoundsIfChanged(rebuildNow = false)
                     refreshPanelScreenLocation()
-                    btnScreenLeft = panelLocationOnScreen[0] + v.left
-                    btnScreenTop = panelLocationOnScreen[1] + v.top
-                    btnWidth = v.width
-                    btnHeight = v.height
-                    activePointerId = event.getPointerId(0)
-                    downRawX = event.rawX
-                    downRawY = event.rawY
-                    if (!isDown) {
-                        isDown = true
-                        actionButtonDownCount++
-                    }
-                    activeButtonCancelCallback = cancelSelf
-                    longPressFired = false
-                    v.isPressed = true
+                    val accepted = engine.onTouchDown(
+                        pointerId = event.getPointerId(0),
+                        rawX = event.rawX,
+                        rawY = event.rawY,
+                        screenLeft = panelLocationOnScreen[0] + v.left,
+                        screenTop = panelLocationOnScreen[1] + v.top,
+                        width = v.width,
+                        height = v.height,
+                    )
+                    if (!accepted) return@setOnTouchListener false
                     v.drawableHotspotChanged(event.x, event.y)
                     if (hotPrefs.pressFeedback) {
                         PressFeedback.applyButtonDown(v, event)
-                    }
-                    if (prefs.longPressButtonToCustomize) {
-                        val holdMs = prefs.buttonCustomizeHoldMs.toLong()
-                        v.removeCallbacks(longPressRunnable)
-                        v.postDelayed(longPressRunnable, holdMs)
                     }
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (!isDown || activePointerId == INVALID_POINTER_ID) return@setOnTouchListener true
-                    val ptrIdx = event.findPointerIndex(activePointerId)
+                    if (!engine.isDown || engine.activePointerId == INVALID_POINTER_ID) return@setOnTouchListener true
+                    val ptrIdx = event.findPointerIndex(engine.activePointerId)
                     if (ptrIdx < 0) return@setOnTouchListener true
-                    val rawX = eventRawX(event, ptrIdx)
-                    val rawY = eventRawY(event, ptrIdx)
-                    val dx = rawX - downRawX
-                    val dy = rawY - downRawY
-                    // 使用未形变屏幕矩形 + 容差（或原地微动 <= slop），免疫 PressFeedback 下沉、3D 倾斜及展开缩放动画期间的坐标偏移
-                    val inside = isButtonReleaseWithinHitTarget(
-                        rawX, rawY,
-                        downRawX, downRawY,
-                        btnScreenLeft, btnScreenTop, btnWidth, btnHeight,
-                        slop,
+                    val inside = engine.onTouchMove(
+                        rawX = eventRawX(event, ptrIdx),
+                        rawY = eventRawY(event, ptrIdx),
                     )
-                    if (!inside || kotlin.math.hypot(dx, dy) > slop * 2f) {
-                        v.removeCallbacks(longPressRunnable)
-                        if (!inside) {
-                            v.isPressed = false
-                        }
-                    } else {
-                        v.isPressed = true
+                    if (inside) {
                         v.drawableHotspotChanged(event.getX(ptrIdx), event.getY(ptrIdx))
                     }
                     if (hotPrefs.pressFeedback) {
@@ -2252,37 +2396,33 @@ class TouchpadService : AccessibilityService() {
                 }
 
                 MotionEvent.ACTION_POINTER_UP -> {
-                    if (!isDown || activePointerId == INVALID_POINTER_ID) return@setOnTouchListener true
+                    if (!engine.isDown || engine.activePointerId == INVALID_POINTER_ID) return@setOnTouchListener true
                     val actionIndex = event.actionIndex
-                    if (event.getPointerId(actionIndex) != activePointerId) return@setOnTouchListener true
-                    finishButtonUp(v, eventRawX(event, actionIndex), eventRawY(event, actionIndex))
+                    if (event.getPointerId(actionIndex) != engine.activePointerId) return@setOnTouchListener true
+                    engine.onTouchUp(eventRawX(event, actionIndex), eventRawY(event, actionIndex))
                     true
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    if (!isDown && !longPressFired) {
-                        activePointerId = INVALID_POINTER_ID
-                        gestureDispatch.flushCancelledTapsIfIdle()
-                        flushPendingBoundsRebuild()
+                    if (!engine.isDown && !engine.longPressFired) {
+                        engine.onUnhandledUpWhenIdle()
                         return@setOnTouchListener true
                     }
-                    val ptrIdx = if (activePointerId != INVALID_POINTER_ID) {
-                        event.findPointerIndex(activePointerId).coerceAtLeast(0)
+                    val ptrIdx = if (engine.activePointerId != INVALID_POINTER_ID) {
+                        event.findPointerIndex(engine.activePointerId).coerceAtLeast(0)
                     } else {
                         0
                     }
-                    finishButtonUp(v, eventRawX(event, ptrIdx), eventRawY(event, ptrIdx))
+                    engine.onTouchUp(eventRawX(event, ptrIdx), eventRawY(event, ptrIdx))
                     true
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    resetState(true)
-                    gestureDispatch.flushCancelledTapsIfIdle()
-                    flushPendingBoundsRebuild()
+                    engine.onTouchCancel()
                     true
                 }
 
-                else -> isDown
+                else -> engine.isDown
             }
         }
     }
@@ -2295,19 +2435,62 @@ class TouchpadService : AccessibilityService() {
         return pages[activePage.coerceIn(0, pages.lastIndex)]
     }
 
-    private fun resetButtonPageState() {
-        activePage = 0
+    private fun cancelPageAutoReturn() {
+        pageReturnScheduled = false
         main.removeCallbacks(pageReturnRunnable)
     }
 
-    private fun returnToFirstButtonPage(deferIfTouching: Boolean = false) {
+    private fun schedulePageAutoReturn() {
+        if (cleanedUp || powerThermal.isScreenOff || !this::prefs.isInitialized) {
+            cancelPageAutoReturn()
+            return
+        }
+        if (!isFullPanelVisible() || activePage <= 0 || prefs.buttonPageCount <= 1) {
+            cancelPageAutoReturn()
+            return
+        }
+        pageReturnScheduled = true
         main.removeCallbacks(pageReturnRunnable)
+        main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
+    }
+
+    private fun resumeAutoReturnAfterPicker() {
+        if (cleanedUp || powerThermal.isScreenOff || !this::prefs.isInitialized) return
+        if (!isFullPanelVisible() || activePage <= 0) return
+        if (prefs.buttonPageCount <= 1 || gestureDispatch.dragging) return
+        if (prefs.buttonPageAutoReturn || PadAction.NEXT_PAGE !in currentPageButtons()) {
+            schedulePageAutoReturn()
+        }
+    }
+
+    private fun capturePageLayoutSnapshot(page: Int): ButtonPageLayoutSnapshot? {
+        if (!this::prefs.isInitialized) return null
+        val pageCount = prefs.buttonPageCount
+        if (page !in 0 until pageCount) return null
+        val customEnabled = prefs.customLayoutEnabled
+        return ButtonPageLayoutSnapshot(
+            customLayoutEnabled = customEnabled,
+            presetButtonCount = prefs.buttonCount,
+            customLayout = if (customEnabled) prefs.activeCustomLayoutForPage(page) else null,
+        )
+    }
+
+    private fun resetButtonPageState() {
+        activePage = 0
+        cancelPageAutoReturn()
+    }
+
+    private fun returnToFirstButtonPage(deferIfTouching: Boolean = false) {
+        cancelPageAutoReturn()
         if (activePage == 0 || !isFullPanelVisible()) {
             activePage = 0
             return
         }
+        if (deferIfTouching && actionPickerSession.shouldDeferScheduledPageReturn()) {
+            return
+        }
         if (deferIfTouching && (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel || actionButtonDownCount > 0 || touchpadGesture.isFingerDown)) {
-            main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
+            schedulePageAutoReturn()
             return
         }
         activePage = 0
@@ -2315,7 +2498,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun switchToNextButtonPage() {
-        main.removeCallbacks(pageReturnRunnable)
+        cancelPageAutoReturn()
         val root = panel as? FrameLayout ?: return
         if (!isFullPanelVisible()) return
         val pageCount = prefs.buttonPageCount
@@ -2332,7 +2515,7 @@ class TouchpadService : AccessibilityService() {
         val pageCount = prefs.buttonPageCount
         if (pageCount <= 1) return
         val target = page.coerceIn(0, pageCount - 1)
-        main.removeCallbacks(pageReturnRunnable)
+        cancelPageAutoReturn()
         if (activePage == target) return
         activePage = target
         refreshPageButtons(root, animate = animate)
@@ -2357,13 +2540,14 @@ class TouchpadService : AccessibilityService() {
             pageHasNextKey = PadAction.NEXT_PAGE in currentPageButtons(),
             dragLockActive = gestureDispatch.dragging,
         )
+        if (actionPickerSession.interceptAutoReturn(policy)) {
+            cancelPageAutoReturn()
+            return
+        }
         when (policy) {
             PageReturnPolicy.NONE -> Unit
             PageReturnPolicy.IMMEDIATE -> returnToFirstButtonPage()
-            PageReturnPolicy.DEBOUNCED -> {
-                main.removeCallbacks(pageReturnRunnable)
-                main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
-            }
+            PageReturnPolicy.DEBOUNCED -> schedulePageAutoReturn()
         }
     }
 
@@ -2435,13 +2619,7 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun retireButtonView(root: FrameLayout, view: View, animate: Boolean) {
-        PressFeedback.cancel(view)
-        view.setOnTouchListener(null)
-        view.isPressed = false
-        view.isClickable = false
-        view.isEnabled = false
-        view.contentDescription = null
-        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        retireActionButtonViewState(view)
         if (!animate) {
             if (view.parent === root) root.removeView(view)
             return
@@ -2487,7 +2665,32 @@ class TouchpadService : AccessibilityService() {
     // ───────────────────────── 按钮长按换动作 ─────────────────────────
 
     private fun showActionPicker(slot: Int, current: PadAction) {
-        dismissActiveDialog()
+        if (cleanedUp || !this::prefs.isInitialized) return
+        val hadPendingReturn = pageReturnScheduled || actionPickerSession.hasDeferredAutoReturn
+        dismissActiveDialog(allowResumeAutoReturn = false)
+        cancelPageAutoReturn()
+
+        val pages = prefs.buttonPages()
+        val targetPage = activePage.coerceIn(0, pages.lastIndex)
+        val layoutSnapshot = capturePageLayoutSnapshot(targetPage)
+        if (layoutSnapshot == null ||
+            slot !in pages[targetPage].indices ||
+            pages[targetPage][slot] != current
+        ) {
+            toast(getString(R.string.action_picker_target_stale))
+            if (hadPendingReturn) {
+                resumeAutoReturnAfterPicker()
+            }
+            return
+        }
+
+        val target = ButtonSlotEditTarget(
+            page = targetPage,
+            layout = layoutSnapshot,
+            slot = slot,
+            originalAction = current,
+        )
+        val sessionId = actionPickerSession.begin(target = target, hadPendingAutoReturn = hadPendingReturn)
         val dark = isDarkTheme()
         val accent = getAccentColor(dark)
         val dialog = ActionPicker.build(
@@ -2498,19 +2701,47 @@ class TouchpadService : AccessibilityService() {
             accentColor = accent,
             allowOverlayAbove = true,
         ) { picked ->
-            val pageCount = prefs.buttonPageCount
-            val page = activePage.coerceIn(0, pageCount - 1)
-            val updated = replacePageSlot(prefs.buttonPages(), page, slot, picked, prefs.panelPositionLocked)
-            if (updated == null) {
-                toast(getString(if (pageCount > 1) R.string.need_move_key_pages else R.string.need_move_key))
-                return@build
+            val currentPages = prefs.buttonPages()
+            val result = actionPickerSession.validateAndCommit(
+                sessionId = sessionId,
+                picked = picked,
+                currentPages = currentPages,
+                currentLayoutForTargetPage = capturePageLayoutSnapshot(target.page),
+                positionLocked = prefs.panelPositionLocked,
+            )
+            when (result.status) {
+                ButtonSlotCommitStatus.INACTIVE_SESSION -> return@build
+                ButtonSlotCommitStatus.STALE_TARGET -> {
+                    toast(getString(R.string.action_picker_target_stale))
+                    return@build
+                }
+                ButtonSlotCommitStatus.MOVE_KEY_GUARD_VIOLATED -> {
+                    toast(getString(if (currentPages.size > 1) R.string.need_move_key_pages else R.string.need_move_key))
+                    return@build
+                }
+                ButtonSlotCommitStatus.APPLIED -> {
+                    val updatedPages = result.updatedPages ?: return@build
+                    val commitPage = result.targetPage
+                    prefs.setButtonPage(commitPage, updatedPages[commitPage])
+                    if (gestureDispatch.dragging && !canFinishDragLock(updatedPages, hotPrefs.padDragLockGestureEnabled)) {
+                        gestureDispatch.cancelDrag()
+                    }
+                    // 各页共享同一外框几何：仅当当前显示页仍为捕获的目标页时原地刷新，绝不以当前页覆盖别页
+                    if (activePage == commitPage) {
+                        (panel as? FrameLayout)?.takeIf { isFullPanelVisible() }?.let { refreshPageButtons(it, animate = true) }
+                    } else {
+                        syncTorchCallbackSubscription()
+                    }
+                }
             }
-            prefs.setButtonPage(page, updated[page])
-            // 各页共享同一外框几何：原地刷新当前页按键，不销毁重建面板窗口
-            (panel as? FrameLayout)?.takeIf { isFullPanelVisible() }?.let { refreshPageButtons(it, animate = true) }
         }
         dialog.setOnDismissListener {
-            if (activeDialog === dialog) activeDialog = null
+            if (activeDialog === dialog) {
+                activeDialog = null
+            }
+            if (actionPickerSession.end(sessionId = sessionId, allowResumeAutoReturn = true)) {
+                resumeAutoReturnAfterPicker()
+            }
         }
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
         activeDialog = dialog
@@ -2519,7 +2750,12 @@ class TouchpadService : AccessibilityService() {
             dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
             raiseOverlaysAboveDialog()
         } else {
-            activeDialog = null
+            if (activeDialog === dialog) {
+                activeDialog = null
+            }
+            if (actionPickerSession.end(sessionId = sessionId, allowResumeAutoReturn = true)) {
+                resumeAutoReturnAfterPicker()
+            }
         }
     }
 
@@ -2539,14 +2775,18 @@ class TouchpadService : AccessibilityService() {
                 runCatching { wm.removeViewImmediate(p) }.onFailure { runCatching { wm.removeView(p) } }
             }
             if (runCatching { wm.addView(p, lp) }.isSuccess) {
+                windowRecovery.onSucceeded(OverlayRecoveryTarget.PANEL)
                 p.post {
-                    if (panel === p) {
+                    if (!cleanedUp && panel === p) {
                         flushPanelTouchableRegionNow(force = true)
                     }
                 }
             } else {
-                pendingBoundsRebuild = true
-                flushPendingBoundsRebuild()
+                removePanel(immediate = true, dismissDialog = false)
+                hideCursor()
+                windowRecovery.cancel(OverlayRecoveryTarget.CURSOR)
+                windowRecovery.onFailure(OverlayRecoveryTarget.PANEL)
+                return
             }
         }
         raiseCursorAboveOverlays()
@@ -2563,7 +2803,12 @@ class TouchpadService : AccessibilityService() {
             if (runCatching { wm.addView(cv, cp) }.isFailure) {
                 cursorView = null
                 cursorParams = null
+                windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
+            } else {
+                windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
             }
+        } else if (cv == null && isFullPanelVisible() && shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape())) {
+            windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
         }
         touchRingOverlay.markNeedsRaise()
     }

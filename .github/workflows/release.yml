@@ -18,7 +18,20 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate manual release tag input
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if ! printf '%s' "$INPUT_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Manual release tag '$INPUT_TAG' must be an existing semver tag (e.g. v0.6.34)"
+            exit 1
+          fi
+
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 1
 
       - uses: actions/setup-java@v5
         with:
@@ -31,7 +44,30 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Release tag is empty"
+            exit 1
+          fi
+          if ! git show-ref --verify --quiet "refs/tags/${TAG}"; then
+            git fetch --no-tags --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}" || {
+              echo "::error::Release tag '${TAG}' does not exist in origin"
+              exit 1
+            }
+          fi
+          TAG_COMMIT=$(git rev-parse --verify "refs/tags/${TAG}^{commit}") || {
+            echo "::error::Failed to resolve commit for tag '${TAG}'"
+            exit 1
+          }
+          HEAD_COMMIT=$(git rev-parse --verify HEAD)
+          if [ "$HEAD_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Checked out HEAD ($HEAD_COMMIT) does not match tag '${TAG}' commit ($TAG_COMMIT)"
+            exit 1
+          fi
           VERSION_NAME=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
           VERSION_CODE=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
           if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -le 0 ]; then
@@ -47,7 +83,7 @@ jobs:
             echo "::error::Missing or empty release changelog at $NOTES_FILE"
             exit 1
           fi
-          echo "Verified release $TAG (versionCode=$VERSION_CODE, notes=$NOTES_FILE)"
+          echo "Verified release $TAG at commit $HEAD_COMMIT (versionCode=$VERSION_CODE, notes=$NOTES_FILE)"
 
       # 正式发布必须使用仓库 secret 中的固定密钥签名，确保后续版本可覆盖安装。
       - name: Write signing keystore
@@ -75,7 +111,11 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
             echo "::error::Signed release APK not found at $APK_SRC"

@@ -23,12 +23,15 @@ class RadialMenuStateEngineTest {
 
         private var nextSeq = 0L
         private val tasks = mutableListOf<ScheduledTask>()
+        val postedRunnables = mutableListOf<Runnable>()
 
         override fun post(r: Runnable) {
+            postedRunnables += r
             tasks += ScheduledTask(clock.nowMs, nextSeq++, r)
         }
 
         override fun postDelayed(r: Runnable, delayMs: Long) {
+            postedRunnables += r
             tasks += ScheduledTask(clock.nowMs + delayMs.coerceAtLeast(0L), nextSeq++, r)
         }
 
@@ -63,6 +66,8 @@ class RadialMenuStateEngineTest {
         var animatorsEnabled: Boolean = true
         var autoAttachOnRequestShow: Boolean = true
         var boundToBallOnShow: Boolean = true
+        var setOverlayTouchableResult: (Boolean) -> Boolean = { true }
+        var onPerformActionHook: ((PadAction) -> Unit)? = null
         var showActions: List<PadAction> = listOf(
             PadAction.HOME,
             PadAction.VOLUME_UP,
@@ -107,9 +112,13 @@ class RadialMenuStateEngineTest {
             }
         }
 
-        override fun setOverlayTouchable(touchable: Boolean) {
-            touchableState = touchable
-            events += "setOverlayTouchable($touchable)"
+        override fun setOverlayTouchable(touchable: Boolean): Boolean {
+            val ok = setOverlayTouchableResult(touchable)
+            events += "setOverlayTouchable($touchable)=$ok"
+            if (ok) {
+                touchableState = touchable
+            }
+            return ok
         }
 
         override fun setHoverVisual(index: Int, hovered: Boolean) {
@@ -172,6 +181,7 @@ class RadialMenuStateEngineTest {
         override fun performAction(action: PadAction, withHaptic: Boolean) {
             performedActions += action
             events += "action($action)"
+            onPerformActionHook?.invoke(action)
         }
 
         override fun haptic(actionIndex: Int) { hapticCount++ }
@@ -462,5 +472,113 @@ class RadialMenuStateEngineTest {
         // Advancing time fires zero callbacks
         h.scheduler.advanceBy(2_000L)
         assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun pageTurnPassThroughAbortsOnEnterFailureAndDismissesReliablyOnRestoreFailure() {
+        // 1. Entering pass-through fails -> MUST NOT dispatch page turn or leave passThroughActive
+        val h1 = Harness()
+        h1.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h1.host.setOverlayTouchableResult = { touchable -> touchable } // false fails, true succeeds
+        h1.engine.executeAction(PadAction.PAGE_DOWN, fromDragRelease = false, actionIndex = 2)
+        assertTrue("Menu remains open and touchable when entering pass-through fails", h1.engine.isOpen)
+        assertFalse(h1.engine.passThroughActive)
+        assertNull(h1.engine.pendingPageTurnAction)
+        assertEquals(0, h1.scheduler.pendingCount())
+        assertEquals(0, h1.host.bounceCount)
+        h1.scheduler.advanceBy(1_000L)
+        assertTrue("Page turn must NEVER be dispatched if entering pass-through failed", h1.host.performedActions.isEmpty())
+
+        // 2. Entering pass-through succeeds, page turn dispatches, restoring touchability fails -> reliably dismisses menu
+        val h2 = Harness()
+        h2.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h2.host.setOverlayTouchableResult = { touchable -> !touchable } // false succeeds, true fails
+        h2.engine.executeAction(PadAction.PAGE_UP, fromDragRelease = false, actionIndex = 2)
+        assertTrue(h2.engine.passThroughActive)
+        h2.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+        assertEquals(listOf(PadAction.PAGE_UP), h2.host.performedActions)
+        assertTrue(h2.engine.isOpen)
+
+        h2.scheduler.advanceBy(RadialMenuStateEngine.PAGE_TURN_RESTORE_DELAY_MS)
+        assertFalse("Restore failure must reliably close menu so it cannot stay stuck non-touchable", h2.engine.isOpen)
+        assertFalse(h2.engine.passThroughActive)
+        assertEquals(1, h2.host.dismissImmediateCount)
+        assertEquals(0, h2.scheduler.pendingCount())
+
+        // 3. Animated dismiss falls back to immediate dismiss if setOverlayTouchable(false) fails,
+        // while preserving normal dismiss animation when setOverlayTouchable(false) succeeds.
+        val h3 = Harness()
+        h3.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h3.host.setOverlayTouchableResult = { false }
+        h3.engine.dismiss(immediate = false)
+        assertFalse(h3.engine.isOpen)
+        assertFalse(h3.engine.isDismissing)
+        assertEquals(1, h3.host.dismissImmediateCount)
+        assertTrue(h3.host.dismissAnimationsStarted.isEmpty())
+
+        h3.host.setOverlayTouchableResult = { true }
+        h3.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h3.engine.dismiss(immediate = false)
+        assertTrue(h3.engine.isDismissing)
+        assertEquals(1, h3.host.dismissAnimationsStarted.size)
+        val gen = h3.host.dismissAnimationsStarted.single().first
+        assertTrue(h3.engine.onDismissAnimationFinished(expectedGeneration = gen, cancelled = false))
+        assertFalse(h3.engine.isOpen)
+        assertEquals(1, h3.host.clearOverlayAfterAnimCount)
+    }
+
+    @Test
+    fun stalePageTurnScreenshotAndDismissCallbacksAreSafelyIgnored() {
+        val h = Harness()
+        h.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+
+        // Capture page-turn dispatch runnable from session 1, then reopen into session 2
+        h.engine.executeAction(PadAction.PAGE_DOWN, fromDragRelease = false, actionIndex = 2)
+        val staleDispatch = h.scheduler.postedRunnables.last()
+        h.engine.dismiss(immediate = true)
+        h.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+
+        // Late dispatch runnable from session 1 MUST NOT fire in session 2
+        staleDispatch.run()
+        assertTrue(h.host.performedActions.isEmpty())
+        assertEquals(0, h.scheduler.pendingCount())
+
+        // Capture restore runnable, close & reopen, then invoke late restore runnable -> ignored
+        h.engine.executeAction(PadAction.PAGE_DOWN, fromDragRelease = false, actionIndex = 2)
+        h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+        assertEquals(listOf(PadAction.PAGE_DOWN), h.host.performedActions)
+        val staleRestore = h.scheduler.postedRunnables.last()
+        h.engine.dismiss(immediate = true)
+        h.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h.host.setOverlayTouchableResult = { false } // would dismiss if stale restore ran!
+        staleRestore.run()
+        assertTrue("Stale restore callback must not dismiss newly reopened session", h.engine.isOpen)
+
+        // Re-entrant dismiss inside performAction must NOT schedule a restore timer afterwards
+        h.host.setOverlayTouchableResult = { true }
+        h.host.onPerformActionHook = { h.engine.dismiss(immediate = true) }
+        h.engine.executeAction(PadAction.PAGE_UP, fromDragRelease = false, actionIndex = 2)
+        h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+        assertFalse(h.engine.isOpen)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.host.onPerformActionHook = null
+
+        // Late screenshot runnable after cancelPendingScreenshot is ignored
+        h.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h.engine.executeAction(PadAction.SCREENSHOT, fromDragRelease = false, actionIndex = 3)
+        val staleScreenshot = h.scheduler.postedRunnables.last()
+        h.engine.cancelPendingScreenshot()
+        val countBefore = h.host.performedActions.size
+        staleScreenshot.run()
+        assertEquals(countBefore, h.host.performedActions.size)
+
+        // Late executeAction / onOutsideTouch while dismissing is ignored
+        h.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)
+        h.clock.nowMs += RadialMenuStateEngine.OUTSIDE_TOUCH_GUARD_MS
+        h.engine.dismiss(immediate = false)
+        assertTrue(h.engine.isDismissing)
+        assertFalse(h.engine.onOutsideTouch())
+        h.engine.executeAction(PadAction.HOME, fromDragRelease = false, actionIndex = 0)
+        assertEquals(countBefore, h.host.performedActions.size)
     }
 }

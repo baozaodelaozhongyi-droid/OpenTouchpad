@@ -658,6 +658,8 @@ class RepoPolicyTest {
             "app/src/main/java/io/github/opentouchpad/service/FloatingBallGestureEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/RadialMenuStateEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/TouchpadGestureEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/OverlayWindowRecoveryEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/ActionButtonInteractionEngine.kt",
         )
         val androidImportRegex = Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE)
         val violations = mutableListOf<String>()
@@ -786,5 +788,56 @@ class RepoPolicyTest {
         assertTrue("release.yml must run koverVerify", releaseYml.contains("koverVerify"))
         assertTrue("release.yml must run lintDebug", releaseYml.contains("lintDebug"))
         assertTrue("release.yml must generate .sha256 release checksum", releaseYml.contains(".sha256") && releaseYml.contains("sha256sum"))
+    }
+
+    @Test
+    fun actionButtonsUseStandardOnClickListenerAndTouchUpOnlyPerformsClick() {
+        val root = repoRoot()
+        val serviceSrc = File(root, "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val attachBody = extractMethodBody(serviceSrc, "private fun attachActionButtonBehavior(")
+        assertTrue(
+            "Normal action buttons must register standard button.setOnClickListener",
+            attachBody.contains("button.setOnClickListener"),
+        )
+        assertTrue(
+            "Touch up path must invoke button.performClick()",
+            attachBody.contains("button.performClick()"),
+        )
+        val retireBody = extractMethodBody(serviceSrc, "private fun retireActionButtonViewState(")
+        assertTrue(
+            "Retiring buttons must detach OnTouchListener and OnClickListener",
+            retireBody.contains("view.setOnTouchListener(null)") && retireBody.contains("view.setOnClickListener(null)"),
+        )
+
+        val engineSrc = File(root, "app/src/main/java/io/github/opentouchpad/service/ActionButtonInteractionEngine.kt").readText()
+        val touchUpBody = extractMethodBody(engineSrc, "fun onTouchUp(")
+        assertTrue("onTouchUp must delegate to host.onPerformClick()", touchUpBody.contains("host.onPerformClick()"))
+        assertFalse(
+            "onTouchUp must never execute business action directly (must go through standard OnClickListener)",
+            touchUpBody.contains("onExecuteClickAction"),
+        )
+    }
+
+    @Test
+    fun releaseWorkflowChecksOutExistingInputTagAndVerifiesHeadCommit() {
+        val releaseYml = File(repoRoot(), ".github/workflows/release.yml").readText()
+        assertTrue("release.yml must keep push tags trigger", releaseYml.contains("tags:") && releaseYml.contains("- 'v*'"))
+        assertTrue("release.yml must keep workflow_dispatch tag input", releaseYml.contains("workflow_dispatch:") && releaseYml.contains("tag:"))
+        assertTrue(
+            "release.yml checkout must target refs/tags/<inputs.tag> on workflow_dispatch and github.ref on tag push",
+            releaseYml.contains("github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref"),
+        )
+        assertTrue(
+            "release.yml must verify tag existence and dereference tag to commit",
+            releaseYml.contains("refs/tags/\${TAG}") && releaseYml.contains("refs/tags/\${TAG}^{commit}"),
+        )
+        assertTrue(
+            "release.yml must verify checked out HEAD matches tag commit",
+            releaseYml.contains("git rev-parse --verify HEAD") && releaseYml.contains("\"\$HEAD_COMMIT\" != \"\$TAG_COMMIT\""),
+        )
+        assertTrue(
+            "release.yml must preserve versionName and CHANGELOG checks",
+            releaseYml.contains("versionName") && releaseYml.contains("CHANGELOG/CHANGELOG-\${TAG}.md"),
+        )
     }
 }

@@ -348,6 +348,7 @@
     <string name="slot_left_indexed">Left %d</string>
     <string name="slot_right_indexed">Right %d</string>
     <string name="need_move_key_pages">Keep at least one "Move Touchpad" handle reachable from Page 1, or turn on "Lock Panel Position" to remove all move handles.</string>
+    <string name="action_picker_target_stale">Button layout changed; action edit was cancelled</string>
     <string name="panel_position_locked_toast">Panel position is locked (unlock in Settings to move)</string>
     <string name="switch_panel_position_lock">Lock Panel Position</string>
     <string name="switch_panel_position_lock_hint">Prevents accidental dragging out of your comfortable zone and lets you remove all "Move Touchpad" handles to free up button slots.</string>

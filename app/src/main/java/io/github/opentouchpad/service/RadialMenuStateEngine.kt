@@ -88,7 +88,7 @@ internal interface RadialMenuStateHost {
 
     fun areAnimatorsEnabled(): Boolean
     fun requestShow(dragSession: Boolean, kind: RadialMenuKind)
-    fun setOverlayTouchable(touchable: Boolean)
+    fun setOverlayTouchable(touchable: Boolean): Boolean
     fun setHoverVisual(index: Int, hovered: Boolean)
     fun showOrUpdateTitlePill(action: PadAction, alreadyAttached: Boolean): Boolean
     fun hideTitlePill(immediate: Boolean, expectedGeneration: Int, wasAttached: Boolean)
@@ -115,7 +115,7 @@ internal interface RadialMenuStateHost {
  * 纯 JVM 可测的环形菜单生命周期、代数防竞态、悬停/拖选、翻页穿透与延迟截屏状态机：
  * 1. 统一持有 `isOpen` / `activeKind` / `boundToBall` / `dragSession` / `hoveredIndex` / `isDismissing` /
  *    `generation` / `titlePillGeneration` / `passThroughActive` / `pendingPageTurnAction` / `openedAtMs`；
- * 2. 3 个定时 Runnable（延迟截屏、翻页穿透派发、翻页可触控恢复）统一通过 [GestureDispatchScheduler] 管理；
+ * 2. 3 个定时任务（延迟截屏、翻页穿透派发、翻页可触控恢复）统一通过 [GestureDispatchScheduler] 与单调令牌管理；
  * 3. 零 `android.*` 依赖，所有窗口与视图动画经窄契约 [RadialMenuStateHost] 回调。
  */
 internal class RadialMenuStateEngine(
@@ -174,21 +174,21 @@ internal class RadialMenuStateEngine(
     val isQuickToolsOpen: Boolean
         get() = isOpen && !isDismissing && activeKind == RadialMenuKind.QUICK_TOOLS
 
-    private val radialScreenshotRunnable: Runnable = Runnable {
-        host.performAction(PadAction.SCREENSHOT, withHaptic = false)
-    }
+    private var screenshotToken: Int = 0
+    private var pendingScreenshotRunnable: Runnable? = null
 
-    private val radialPageTurnRestoreRunnable: Runnable = Runnable {
+    private var pageTurnToken: Int = 0
+    private var pendingPageTurnDispatchRunnable: Runnable? = null
+    private var pendingPageTurnRestoreRunnable: Runnable? = null
+
+    private fun cancelPageTurnPassThrough() {
+        pageTurnToken++
+        pendingPageTurnDispatchRunnable?.let { scheduler.removeCallbacks(it) }
+        pendingPageTurnDispatchRunnable = null
+        pendingPageTurnRestoreRunnable?.let { scheduler.removeCallbacks(it) }
+        pendingPageTurnRestoreRunnable = null
         passThroughActive = false
-        host.setOverlayTouchable(true)
-    }
-
-    private val radialPageTurnDispatchRunnable: Runnable = Runnable {
-        val act = pendingPageTurnAction ?: return@Runnable
         pendingPageTurnAction = null
-        host.performAction(act, withHaptic = false)
-        scheduler.removeCallbacks(radialPageTurnRestoreRunnable)
-        scheduler.postDelayed(radialPageTurnRestoreRunnable, PAGE_TURN_RESTORE_DELAY_MS)
     }
 
     fun kindForAction(action: PadAction): RadialMenuKind = radialKindForAction(action)
@@ -214,7 +214,9 @@ internal class RadialMenuStateEngine(
     }
 
     fun cancelPendingScreenshot() {
-        scheduler.removeCallbacks(radialScreenshotRunnable)
+        screenshotToken++
+        pendingScreenshotRunnable?.let { scheduler.removeCallbacks(it) }
+        pendingScreenshotRunnable = null
     }
 
     fun destroy() {
@@ -234,6 +236,7 @@ internal class RadialMenuStateEngine(
         dragSession: Boolean,
         actions: List<PadAction>,
     ) {
+        cancelPageTurnPassThrough()
         generation++
         isOpen = true
         activeKind = kind
@@ -246,8 +249,6 @@ internal class RadialMenuStateEngine(
         dragEnteredItem = false
         hoveredIndex = -1
         isDismissing = false
-        passThroughActive = false
-        pendingPageTurnAction = null
         host.syncTorchCallbackSubscription()
         if (!dragSession) {
             host.onNonDragSessionOpened()
@@ -262,10 +263,7 @@ internal class RadialMenuStateEngine(
         activeKind = null
         boundToBall = false
         openedAtMs = 0L
-        passThroughActive = false
-        pendingPageTurnAction = null
-        scheduler.removeCallbacks(radialPageTurnDispatchRunnable)
-        scheduler.removeCallbacks(radialPageTurnRestoreRunnable)
+        cancelPageTurnPassThrough()
         actions = emptyList()
         titlePillAttached = false
         titlePillGeneration++
@@ -291,10 +289,7 @@ internal class RadialMenuStateEngine(
         dragSession = false
         dragEnteredItem = false
         hoveredIndex = -1
-        passThroughActive = false
-        pendingPageTurnAction = null
-        scheduler.removeCallbacks(radialPageTurnDispatchRunnable)
-        scheduler.removeCallbacks(radialPageTurnRestoreRunnable)
+        cancelPageTurnPassThrough()
 
         if (!isOpen) {
             removeTitlePill(immediate = true)
@@ -316,11 +311,17 @@ internal class RadialMenuStateEngine(
         }
 
         if (isDismissing) return
+        if (!host.setOverlayTouchable(false)) {
+            generation++
+            removeTitlePill(immediate = true)
+            clearSessionState()
+            host.onDismissImmediate(wasBoundToBall = wasBoundToBall)
+            return
+        }
         isDismissing = true
         host.syncTorchCallbackSubscription()
         boundToBall = false
         val gen = ++generation
-        host.setOverlayTouchable(false)
         removeTitlePill(immediate = false)
         if (wasBoundToBall) {
             host.onBallBoundRestore(animated = true)
@@ -333,14 +334,16 @@ internal class RadialMenuStateEngine(
     }
 
     fun onDismissAnimationFinished(expectedGeneration: Int, cancelled: Boolean): Boolean {
-        if (cancelled || !isOpen || generation != expectedGeneration) return false
+        if (cancelled || !isOpen || !isDismissing || generation != expectedGeneration) return false
         clearSessionState()
         host.onClearOverlayAfterAnimatedDismiss()
         return true
     }
 
     fun onOutsideTouch(): Boolean {
-        if (!dragSession &&
+        if (isOpen &&
+            !isDismissing &&
+            !dragSession &&
             !passThroughActive &&
             clock.uptimeMillis() - openedAtMs >= OUTSIDE_TOUCH_GUARD_MS
         ) {
@@ -351,7 +354,7 @@ internal class RadialMenuStateEngine(
     }
 
     fun updateDragHoverIndex(newIdx: Int) {
-        if (!isOpen) return
+        if (!isOpen || isDismissing) return
         if (newIdx != hoveredIndex) {
             val prevIdx = hoveredIndex
             hoveredIndex = newIdx
@@ -443,6 +446,7 @@ internal class RadialMenuStateEngine(
     }
 
     fun onHubDragRelease(wasDragged: Boolean) {
+        if (!isOpen || isDismissing) return
         if (wasDragged) {
             val idx = hoveredIndex
             if (idx in actions.indices) {
@@ -479,6 +483,7 @@ internal class RadialMenuStateEngine(
         fromDragRelease: Boolean,
         actionIndex: Int = -1,
     ) {
+        if (!isOpen || isDismissing) return
         when (
             resolveRadialActionExecutionPlan(
                 action = action,
@@ -494,19 +499,66 @@ internal class RadialMenuStateEngine(
             RadialActionExecutionPlan.DISMISS_IMMEDIATE_AND_DELAY_SCREENSHOT -> {
                 if (fromDragRelease) host.hapticLatch(actionIndex) else host.haptic(actionIndex)
                 dismiss(immediate = true)
-                scheduler.removeCallbacks(radialScreenshotRunnable)
-                scheduler.postDelayed(radialScreenshotRunnable, SCREENSHOT_DISMISS_DELAY_MS)
+                cancelPendingScreenshot()
+                val expectedToken = screenshotToken
+                val screenshotTask = Runnable {
+                    if (screenshotToken != expectedToken) return@Runnable
+                    pendingScreenshotRunnable = null
+                    host.performAction(PadAction.SCREENSHOT, withHaptic = false)
+                }
+                pendingScreenshotRunnable = screenshotTask
+                scheduler.postDelayed(screenshotTask, SCREENSHOT_DISMISS_DELAY_MS)
             }
             RadialActionExecutionPlan.KEEP_OPEN_PAGE_TURN_PASS_THROUGH -> {
+                val wasPassThrough = passThroughActive
+                cancelPageTurnPassThrough()
+                if (!host.setOverlayTouchable(false)) {
+                    if (wasPassThrough) {
+                        dismiss(immediate = true)
+                    }
+                    return
+                }
                 host.haptic(actionIndex)
                 host.animateRepeatablePressBounce(actionIndex)
                 passThroughActive = true
                 pendingPageTurnAction = action
-                host.setOverlayTouchable(false)
-                scheduler.removeCallbacks(radialPageTurnDispatchRunnable)
-                scheduler.removeCallbacks(radialPageTurnRestoreRunnable)
+                val expectedGen = generation
+                val expectedToken = pageTurnToken
+                val dispatchTask = Runnable {
+                    if (!isOpen || isDismissing || !passThroughActive ||
+                        generation != expectedGen || pageTurnToken != expectedToken
+                    ) {
+                        return@Runnable
+                    }
+                    pendingPageTurnDispatchRunnable = null
+                    val act = pendingPageTurnAction ?: return@Runnable
+                    pendingPageTurnAction = null
+                    host.performAction(act, withHaptic = false)
+                    if (!isOpen || isDismissing || !passThroughActive ||
+                        generation != expectedGen || pageTurnToken != expectedToken
+                    ) {
+                        return@Runnable
+                    }
+                    pendingPageTurnRestoreRunnable?.let { scheduler.removeCallbacks(it) }
+                    val restoreTask = Runnable {
+                        if (!isOpen || isDismissing || !passThroughActive ||
+                            generation != expectedGen || pageTurnToken != expectedToken
+                        ) {
+                            return@Runnable
+                        }
+                        pendingPageTurnRestoreRunnable = null
+                        if (host.setOverlayTouchable(true)) {
+                            passThroughActive = false
+                        } else {
+                            dismiss(immediate = true)
+                        }
+                    }
+                    pendingPageTurnRestoreRunnable = restoreTask
+                    scheduler.postDelayed(restoreTask, PAGE_TURN_RESTORE_DELAY_MS)
+                }
+                pendingPageTurnDispatchRunnable = dispatchTask
                 scheduler.postDelayed(
-                    radialPageTurnDispatchRunnable,
+                    dispatchTask,
                     GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS,
                 )
             }

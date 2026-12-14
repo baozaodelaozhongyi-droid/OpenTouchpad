@@ -104,6 +104,13 @@ internal interface FloatingBallHost {
     // Panel registration
     fun onBallAttached(ballView: View, lp: WindowManager.LayoutParams)
     fun onBallHidden()
+    fun onBallWindowDetachedFailure() {}
+}
+
+internal enum class FloatingBallAttachResult {
+    ATTACHED,
+    HIDDEN_BY_PREF,
+    FAILED,
 }
 
 /**
@@ -614,7 +621,9 @@ internal class FloatingBallController(
         val wm = host.windowManager ?: return
         if (runCatching { wm.updateViewLayout(dot, lp) }.isFailure) {
             if (!dot.isAttachedToWindow) {
-                runCatching { wm.addView(dot, lp) }
+                if (runCatching { wm.addView(dot, lp) }.isFailure) {
+                    host.onBallWindowDetachedFailure()
+                }
             } else {
                 host.markPanelLayoutDirty()
                 host.scheduleLayoutFlush()
@@ -668,12 +677,12 @@ internal class FloatingBallController(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun attachMiniDot(enteringWithTransition: Boolean) {
+    fun attachMiniDot(enteringWithTransition: Boolean): FloatingBallAttachResult {
         if (host.hideFloatingBall) {
             host.onBallHidden()
-            return
+            return FloatingBallAttachResult.HIDDEN_BY_PREF
         }
-        val wm = host.windowManager ?: return
+        val wm = host.windowManager ?: return FloatingBallAttachResult.FAILED
         val size = host.dpToPx(host.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP))
         val ballColor = currentFloatingBallColor(host.isDarkTheme())
         val light = Color.luminance(ballColor) > 0.55f
@@ -776,7 +785,7 @@ internal class FloatingBallController(
             ballDiscDrawable = null
             ballLayerDrawable = null
             ballRippleDrawable = null
-            return
+            return FloatingBallAttachResult.FAILED
         }
         ballView = dot
         ballHubContainer = hubContainer
@@ -786,6 +795,7 @@ internal class FloatingBallController(
         ballAnchorY = lp.y
         host.onBallAttached(dot, lp)
         keepInBounds()
+        return FloatingBallAttachResult.ATTACHED
     }
 
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */

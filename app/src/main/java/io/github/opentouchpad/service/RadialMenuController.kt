@@ -170,9 +170,8 @@ internal class RadialMenuController(
             show(dragSession = dragSession, kind = kind)
         }
 
-        override fun setOverlayTouchable(touchable: Boolean) {
+        override fun setOverlayTouchable(touchable: Boolean): Boolean =
             setRadialMenuOverlayTouchable(touchable)
-        }
 
         override fun setHoverVisual(index: Int, hovered: Boolean) {
             setRadialHoverVisual(index, hovered)
@@ -395,18 +394,20 @@ internal class RadialMenuController(
         }
     }
 
-    private fun setRadialMenuOverlayTouchable(touchable: Boolean) {
-        val wm = host.windowManager ?: return
-        val overlay = radialMenuOverlay ?: return
-        val lp = radialMenuOverlayParams ?: return
+    private fun setRadialMenuOverlayTouchable(touchable: Boolean): Boolean {
+        val wm = host.windowManager ?: return false
+        val overlay = radialMenuOverlay ?: return false
+        val lp = radialMenuOverlayParams ?: return false
         val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val prevFlags = lp.flags
         val next = if (touchable) prevFlags and flag.inv() else prevFlags or flag
-        if (next == prevFlags) return
+        if (next == prevFlags) return true
         lp.flags = next
         if (runCatching { wm.updateViewLayout(overlay, lp) }.isFailure) {
             lp.flags = prevFlags
+            return false
         }
+        return true
     }
 
     fun dismiss(immediate: Boolean = false, selectedIndex: Int = -1) {
@@ -878,14 +879,16 @@ internal class RadialMenuController(
             clipToPadding = false
             isClickable = true
             isFocusable = false
-            setOnTouchListener { _, ev ->
+            setOnTouchListener { v, ev ->
+                if (radialMenuOverlay !== v) return@setOnTouchListener false
                 if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                     stateEngine.onOutsideTouch()
                     return@setOnTouchListener true
                 }
                 false
             }
-            setOnClickListener {
+            setOnClickListener { v ->
+                if (radialMenuOverlay !== v) return@setOnClickListener
                 dismiss(immediate = false)
             }
         }
@@ -932,6 +935,7 @@ internal class RadialMenuController(
                 elevation = 0f
             }
             setOnTouchListener { v, e ->
+                if (radialMenuOverlay !== overlayHost) return@setOnTouchListener false
                 if (hotPrefs.ballRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
                     if (hasBoundBall) {
                         when (e.actionMasked) {
@@ -992,6 +996,7 @@ internal class RadialMenuController(
                 }
             }
             setOnClickListener {
+                if (radialMenuOverlay !== overlayHost) return@setOnClickListener
                 if (hotPrefs.ballRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
                     host.haptic(it)
                     dismiss(immediate = false)
@@ -1055,6 +1060,7 @@ internal class RadialMenuController(
                 contentDescription = context.getString(action.labelRes)
                 addView(iv, FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER))
                 setOnClickListener {
+                    if (radialMenuOverlay !== overlayHost) return@setOnClickListener
                     stateEngine.executeAction(
                         action = action,
                         fromDragRelease = false,
