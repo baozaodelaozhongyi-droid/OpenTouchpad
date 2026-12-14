@@ -188,8 +188,9 @@ internal class ServiceActionDispatcher(
             host.showToast(context.getString(R.string.no_input_field))
             return
         }
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        val target = if (focused != null && focused.isEditable) {
+        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val focusedEditable = focused != null && runCatching { focused.isEditable }.getOrDefault(false)
+        val target = if (focusedEditable) {
             focused
         } else {
             recycleNodeLegacy(focused)
@@ -212,35 +213,15 @@ internal class ServiceActionDispatcher(
         root: AccessibilityNodeInfo,
         maxNodes: Int,
         maxDepth: Int,
-    ): AccessibilityNodeInfo? {
-        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        queue.addLast(root to 0)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < maxNodes) {
-            val (node, depth) = queue.removeFirst()
-            visited++
-            if (node.isEditable && node.isVisibleToUser) {
-                while (queue.isNotEmpty()) {
-                    val rem = queue.removeFirst().first
-                    if (rem !== root) recycleNodeLegacy(rem)
-                }
-                return node
-            }
-            if (depth < maxDepth) {
-                val count = node.childCount
-                for (i in 0 until count) {
-                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-                    queue.addLast(child to (depth + 1))
-                }
-            }
-            if (node !== root) recycleNodeLegacy(node)
-        }
-        while (queue.isNotEmpty()) {
-            val rem = queue.removeFirst().first
-            if (rem !== root) recycleNodeLegacy(rem)
-        }
-        return null
-    }
+    ): AccessibilityNodeInfo? = findEditableNodeBounded(
+        root = root,
+        maxNodes = maxNodes,
+        maxDepth = maxDepth,
+        isEditableVisible = { it.isEditable && it.isVisibleToUser },
+        childCount = { it.childCount },
+        getChild = { node, idx -> node.getChild(idx) },
+        recycle = { recycleNodeLegacy(it) },
+    )
 
     fun recycleNodeLegacy(node: AccessibilityNodeInfo?) {
         if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -258,4 +239,51 @@ internal class ServiceActionDispatcher(
         }
         runCatching { context.startActivity(intent) }
     }
+}
+
+/**
+ * Pure-JVM BFS search for a visible editable accessibility node with a strict total node reading
+ * budget ([maxNodes] bounds both visited nodes and total getChild() IPC attempts) and depth cap.
+ */
+internal fun <N : Any> findEditableNodeBounded(
+    root: N,
+    maxNodes: Int,
+    maxDepth: Int,
+    isEditableVisible: (N) -> Boolean,
+    childCount: (N) -> Int,
+    getChild: (N, Int) -> N?,
+    recycle: (N) -> Unit,
+): N? {
+    if (maxNodes <= 0) return null
+    val queue = ArrayDeque<Pair<N, Int>>()
+    queue.addLast(root to 0)
+    var readCount = 1
+    var visited = 0
+    while (queue.isNotEmpty() && visited < maxNodes) {
+        val (node, depth) = queue.removeFirst()
+        visited++
+        val editable = runCatching { isEditableVisible(node) }.getOrDefault(false)
+        if (editable) {
+            while (queue.isNotEmpty()) {
+                val rem = queue.removeFirst().first
+                if (rem !== root) recycle(rem)
+            }
+            return node
+        }
+        if (depth < maxDepth && readCount < maxNodes) {
+            val count = runCatching { childCount(node) }.getOrDefault(0).coerceAtLeast(0)
+            for (i in 0 until count) {
+                if (readCount >= maxNodes) break
+                readCount++
+                val child = runCatching { getChild(node, i) }.getOrNull() ?: continue
+                queue.addLast(child to (depth + 1))
+            }
+        }
+        if (node !== root) recycle(node)
+    }
+    while (queue.isNotEmpty()) {
+        val rem = queue.removeFirst().first
+        if (rem !== root) recycle(rem)
+    }
+    return null
 }

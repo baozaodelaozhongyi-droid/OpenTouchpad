@@ -42,6 +42,7 @@ import io.github.opentouchpad.service.GestureDispatchHost
 import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
 import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.OverlayLayoutBatcher
+import io.github.opentouchpad.service.PrefRefreshCoalescer
 import io.github.opentouchpad.service.PanelDragDeformController
 import io.github.opentouchpad.service.PanelDragDeformHost
 import io.github.opentouchpad.service.PanelTransitionController
@@ -673,38 +674,22 @@ class TouchpadService : AccessibilityService() {
         },
     )
 
+    private val prefRefreshCoalescer: PrefRefreshCoalescer = PrefRefreshCoalescer(
+        scheduler = HandlerGestureDispatchScheduler(main),
+        onRefreshHotAll = { if (this::prefs.isInitialized) hotPrefs.refreshAll(prefs) },
+        onRefreshPointer = { if (this::prefs.isInitialized) hotPrefs.refreshPointer(prefs) },
+        onRefreshPadFeedback = { if (this::prefs.isInitialized) hotPrefs.refreshPadFeedback(prefs) },
+        onRefreshFloatingBallSize = { if (this::prefs.isInitialized) hotPrefs.refreshFloatingBallSize(prefs) },
+        onRefreshBallRadial = { if (this::prefs.isInitialized) hotPrefs.refreshBallRadial(prefs) },
+        onRefreshBallGesture = { if (this::prefs.isInitialized) hotPrefs.refreshBallGesture(prefs) },
+        onInvalidateThemeCache = { invalidateCachedServiceTheme() },
+        onSyncA11yEvents = { syncAccessibilityEventSubscription() },
+        onSyncTorchCallback = { syncTorchCallbackSubscription() },
+    )
+
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
-        hotPrefs.refreshForKey(prefs, key)
-        if (key == null ||
-            key == "dynamicColor" ||
-            key == "uiAccentColor" ||
-            key == "themeMode"
-        ) {
-            invalidateCachedServiceTheme()
-        }
-        if (key == null ||
-            key == "minimizeOnKeyboard" ||
-            key == "minimizedByKeyboard" ||
-            key == "minimized" ||
-            key == "autoHideLandscape"
-        ) {
-            syncAccessibilityEventSubscription()
-        }
-        if (key == null ||
-            key == "buttonCount" ||
-            key.startsWith("customLayout") ||
-            key == "buttonPageCount" ||
-            key == "panelPositionLocked" ||
-            key.startsWith("buttons") ||
-            key == "ballGesturesEnabled" ||
-            key == "ballDiagonalSwipesEnabled" ||
-            key.startsWith("ballAction") ||
-            key == "ballRadialSlotCount" ||
-            key.startsWith("ballRadialSlot")
-        ) {
-            syncTorchCallbackSubscription()
-        }
+        prefRefreshCoalescer.onKeyChanged(key)
     }
 
     private val debouncedKeyboardMinimizeRunnable = Runnable {
@@ -966,6 +951,7 @@ class TouchpadService : AccessibilityService() {
         if (this::prefs.isInitialized) {
             runCatching { prefs.unregisterChangeListener(prefChangeListener) }
         }
+        prefRefreshCoalescer.clearPending()
         dismissActiveDialog()
         radialMenu.destroy()
         rotationGuard.destroy()
@@ -1303,6 +1289,7 @@ class TouchpadService : AccessibilityService() {
     /** 设置界面改完之后调用：重建所有视图。 */
     fun reload() {
         if (!this::prefs.isInitialized) return
+        prefRefreshCoalescer.clearPending()
         invalidateCachedServiceTheme()
         refreshHotPrefs()
         syncAccessibilityEventSubscription()
