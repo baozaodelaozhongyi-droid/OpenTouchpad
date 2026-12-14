@@ -62,13 +62,13 @@ jobs:
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
           echo "keystore written: $(stat -c%s "$RUNNER_TEMP/ks/release.jks") bytes"
 
-      - name: Run unit tests, policy checks & build signed release APK
+      - name: Run unit tests, coverage & lint gates, and build signed release APK
         env:
           RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/ks/release.jks
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon test assembleRelease
+        run: ./gradlew --no-daemon test koverVerify lintDebug assembleRelease
 
       - name: Prepare release asset
         id: prep
@@ -83,14 +83,19 @@ jobs:
             exit 1
           fi
           APK_OUT="$RUNNER_TEMP/OpenTouchpad-${TAG}.apk"
+          SHA_OUT="$RUNNER_TEMP/OpenTouchpad-${TAG}.apk.sha256"
           cp "$APK_SRC" "$APK_OUT"
+          (cd "$RUNNER_TEMP" && sha256sum "OpenTouchpad-${TAG}.apk" > "OpenTouchpad-${TAG}.apk.sha256")
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA_OUT" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: OpenTouchpad-${{ steps.prep.outputs.tag }}
-          path: ${{ steps.prep.outputs.apk }}
+          path: |
+            ${{ steps.prep.outputs.apk }}
+            ${{ steps.prep.outputs.sha256 }}
           if-no-files-found: error
 
       - name: Create or update GitHub Release
@@ -98,20 +103,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.prep.outputs.tag }}
           APK_OUT: ${{ steps.prep.outputs.apk }}
+          SHA_OUT: ${{ steps.prep.outputs.sha256 }}
         run: |
           NOTES_FILE="CHANGELOG/CHANGELOG-${TAG}.md"
           if [ ! -f "$NOTES_FILE" ] && [ -f "CHANGELOG-${TAG}.md" ]; then
             NOTES_FILE="CHANGELOG-${TAG}.md"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_OUT" --clobber
+            gh release upload "$TAG" "$APK_OUT" "$SHA_OUT" --clobber
             if [ -f "$NOTES_FILE" ]; then
               gh release edit "$TAG" --title "OpenTouchpad ${TAG}" --notes-file "$NOTES_FILE"
             fi
           else
             if [ -f "$NOTES_FILE" ]; then
-              gh release create "$TAG" "$APK_OUT" --title "OpenTouchpad ${TAG}" --notes-file "$NOTES_FILE"
+              gh release create "$TAG" "$APK_OUT" "$SHA_OUT" --title "OpenTouchpad ${TAG}" --notes-file "$NOTES_FILE"
             else
-              gh release create "$TAG" "$APK_OUT" --title "OpenTouchpad ${TAG}" --generate-notes
+              gh release create "$TAG" "$APK_OUT" "$SHA_OUT" --title "OpenTouchpad ${TAG}" --generate-notes
             fi
           fi

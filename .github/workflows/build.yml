@@ -34,13 +34,13 @@ jobs:
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
           echo "keystore written: $(stat -c%s "$RUNNER_TEMP/ks/release.jks") bytes"
 
-      - name: Run unit tests, policy checks & build release APK
+      - name: Run unit tests, coverage & lint gates, and build release APK
         env:
           RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/ks/release.jks
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon test assembleRelease
+        run: ./gradlew --no-daemon test koverVerify lintDebug assembleRelease
 
       - uses: actions/upload-artifact@v4
         with:
