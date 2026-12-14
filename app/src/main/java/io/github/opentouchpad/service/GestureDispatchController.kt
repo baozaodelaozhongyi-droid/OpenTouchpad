@@ -146,6 +146,53 @@ internal class GestureDispatchController(
         },
     )
 
+    private var touchableRetryTarget: Boolean? = null
+    private var touchableRetryAttempts: Int = 0
+    private val touchableRetryRunnable: Runnable = Runnable {
+        val target = touchableRetryTarget ?: return@Runnable
+        touchableRetryTarget = null
+        applyOverlayTouchableFlag(target, fromRetry = true)
+    }
+
+    private fun cancelTouchableRetry() {
+        touchableRetryTarget = null
+        touchableRetryAttempts = 0
+        handler.removeCallbacks(touchableRetryRunnable)
+    }
+
+    private fun applyOverlayTouchableFlag(touchable: Boolean, fromRetry: Boolean) {
+        if (!fromRetry) {
+            cancelTouchableRetry()
+        }
+        val v = host.panel ?: return
+        val lp = host.panelParams ?: return
+        val wm = host.windowManager ?: return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        val prevFlags = lp.flags
+        val next = if (touchable) prevFlags and flag.inv() else prevFlags or flag
+        if (next == prevFlags) return
+        lp.flags = next
+        val updated = runCatching {
+            wm.updateViewLayout(v, lp)
+            true
+        }.getOrDefault(false)
+        if (updated) {
+            touchableRetryAttempts = 0
+            host.clearPanelLayoutDirty()
+        } else {
+            // Roll back flags so subsequent calls never skip updates based on stale LayoutParams.
+            lp.flags = prevFlags
+            if (v.isAttachedToWindow && touchableRetryAttempts < OverlayLayoutBatcher.MAX_RETRY_FRAMES) {
+                touchableRetryAttempts++
+                touchableRetryTarget = touchable
+                handler.removeCallbacks(touchableRetryRunnable)
+                handler.post(touchableRetryRunnable)
+            } else {
+                touchableRetryAttempts = 0
+            }
+        }
+    }
+
     private val queueHost = object : GestureQueueHost {
         override val isCleanedUp: Boolean
             get() = host.isCleanedUp
@@ -182,15 +229,7 @@ internal class GestureDispatchController(
         override fun onEnterPassThrough() = host.onEnterPassThrough()
 
         override fun setOverlayTouchable(touchable: Boolean) {
-            val v = host.panel ?: return
-            val lp = host.panelParams ?: return
-            val wm = host.windowManager ?: return
-            val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            val next = if (touchable) lp.flags and flag.inv() else lp.flags or flag
-            if (next == lp.flags) return
-            lp.flags = next
-            host.clearPanelLayoutDirty()
-            runCatching { wm.updateViewLayout(v, lp) }
+            applyOverlayTouchableFlag(touchable, fromRetry = false)
         }
 
         override fun flushPendingBoundsRebuild() = host.flushPendingBoundsRebuild()
@@ -241,6 +280,7 @@ internal class GestureDispatchController(
         get() = engine.passThroughSynced
 
     fun resetState(clearQueue: Boolean) {
+        cancelTouchableRetry()
         if (clearQueue && !dragging) {
             dragLockTimeout.pause()
         }
@@ -249,11 +289,20 @@ internal class GestureDispatchController(
 
     fun setOverlayTouchable(touchable: Boolean) = engine.setOverlayTouchable(touchable)
 
-    fun onPanelDetachedForTransition() = engine.onPanelDetachedForTransition()
+    fun onPanelDetachedForTransition() {
+        cancelTouchableRetry()
+        engine.onPanelDetachedForTransition()
+    }
 
-    fun onPanelRemoved() = engine.onPanelRemoved()
+    fun onPanelRemoved() {
+        cancelTouchableRetry()
+        engine.onPanelRemoved()
+    }
 
-    fun onPanelReattached() = engine.onPanelReattached()
+    fun onPanelReattached() {
+        cancelTouchableRetry()
+        engine.onPanelReattached()
+    }
 
     fun collectPinholePointsInto(pinhole: PinholeRegionController, startIndex: Int): Int {
         var count = startIndex

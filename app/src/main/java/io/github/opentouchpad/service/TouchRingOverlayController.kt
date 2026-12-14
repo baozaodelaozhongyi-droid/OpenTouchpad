@@ -60,7 +60,13 @@ internal class TouchRingOverlayController(
                 if (touchRingNeedsRaise) {
                     touchRingNeedsRaise = false
                     runCatching { wm.removeViewImmediate(v) }
-                    runCatching { wm.addView(v, lp) }
+                    if (runCatching { wm.addView(v, lp) }.isFailure) {
+                        v.onIdleListener = null
+                        v.clear()
+                        touchRing = null
+                        touchRingParams = null
+                        return null
+                    }
                 }
                 return v
             }
@@ -104,6 +110,20 @@ internal class TouchRingOverlayController(
         return v
     }
 
+    private fun updateRingLayoutOrRecover(wm: WindowManager, v: TouchRingView, lp: WindowManager.LayoutParams): Boolean {
+        if (runCatching { wm.updateViewLayout(v, lp) }.isSuccess) {
+            return true
+        }
+        if (!v.isAttachedToWindow) {
+            if (runCatching { wm.addView(v, lp) }.isSuccess) {
+                return true
+            }
+            remove()
+            return true
+        }
+        return false
+    }
+
     fun move(x: Float, y: Float, immediate: Boolean = false) {
         handler.removeCallbacks(removeIdleTouchRingRunnable)
         val v = ensureTouchRing() ?: return
@@ -118,7 +138,10 @@ internal class TouchRingOverlayController(
         v.offsetParticles((oldX - nx).toFloat(), (oldY - ny).toFloat())
         if (immediate) {
             onClearLayoutDirty()
-            windowManagerProvider()?.let { wm -> runCatching { wm.updateViewLayout(v, lp) } }
+            val wm = windowManagerProvider()
+            if (wm != null && !updateRingLayoutOrRecover(wm, v, lp)) {
+                onMarkLayoutDirty()
+            }
         } else {
             onMarkLayoutDirty()
         }
@@ -162,11 +185,11 @@ internal class TouchRingOverlayController(
         touchRing?.conservePower = conserve
     }
 
-    fun flushLayoutUpdate() {
-        val wm = windowManagerProvider() ?: return
-        val p = touchRingParams ?: return
-        val v = touchRing ?: return
-        runCatching { wm.updateViewLayout(v, p) }
+    fun flushLayoutUpdate(): Boolean {
+        val wm = windowManagerProvider() ?: return true
+        val p = touchRingParams ?: return true
+        val v = touchRing ?: return true
+        return updateRingLayoutOrRecover(wm, v, p)
     }
 
     fun removeIfIdle() {

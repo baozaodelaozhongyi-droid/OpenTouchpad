@@ -61,6 +61,7 @@ import io.github.opentouchpad.service.TouchRingOverlayController
 import io.github.opentouchpad.service.TouchpadBgMemoryController
 import io.github.opentouchpad.service.TouchpadGestureEngine
 import io.github.opentouchpad.service.TouchpadGestureHost
+import io.github.opentouchpad.service.WindowFlushOutcome
 import io.github.opentouchpad.service.eventRawX
 import io.github.opentouchpad.service.eventRawY
 import io.github.opentouchpad.service.motionEventTimeNs
@@ -152,7 +153,9 @@ class TouchpadService : AccessibilityService() {
             val p = cursorParams
             val v = cursorView
             if (p != null && v != null) {
-                runCatching { wm.updateViewLayout(v, p) }
+                updateCursorWindowLayoutOrRecover(v, p)
+            } else {
+                true
             }
         },
         onFlushRing = { touchRingOverlay.flushLayoutUpdate() },
@@ -160,10 +163,9 @@ class TouchpadService : AccessibilityService() {
             val p = panelParams
             val v = panel
             if (p != null && v != null) {
-                runCatching { wm.updateViewLayout(v, p) }
-                true
+                updatePanelWindowLayoutOrRecover(v, p)
             } else {
-                false
+                WindowFlushOutcome.NO_OP
             }
         },
         onFlushHintPill = { ballHintPill.flushLayoutUpdate() },
@@ -176,6 +178,40 @@ class TouchpadService : AccessibilityService() {
             flushPanelTouchableRegionNow(force = panelMovedOrResized)
         },
     )
+
+    private fun updateCursorWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): Boolean {
+        if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
+            return true
+        }
+        if (!v.isAttachedToWindow) {
+            if (runCatching { wm.addView(v, p) }.isSuccess) {
+                return true
+            }
+            if (cursorView === v) {
+                cursorView = null
+                cursorParams = null
+            }
+            return true
+        }
+        return false
+    }
+
+    private fun updatePanelWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): WindowFlushOutcome {
+        if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
+            return WindowFlushOutcome.APPLIED
+        }
+        if (!v.isAttachedToWindow) {
+            if (runCatching { wm.addView(v, p) }.isSuccess) {
+                return WindowFlushOutcome.APPLIED
+            }
+            if (panel === v) {
+                pendingBoundsRebuild = true
+                flushPendingBoundsRebuild()
+            }
+            return WindowFlushOutcome.NO_OP
+        }
+        return WindowFlushOutcome.RETRY
+    }
 
     private val pinholeRegion: PinholeRegionController = PinholeRegionController(
         handler = main,
@@ -1522,7 +1558,11 @@ class TouchpadService : AccessibilityService() {
             windowAnimations = 0
             applyCutoutMode(this)
         }
-        runCatching { wm.addView(v, cursorParams) }
+        if (runCatching { wm.addView(v, cursorParams) }.isFailure) {
+            cursorView = null
+            cursorParams = null
+            return
+        }
         cursorView = v
     }
 
@@ -1744,7 +1784,10 @@ class TouchpadService : AccessibilityService() {
                     val position = clampPanelPosition((screenW - panelW) / 2, screenH - panelH - dp(12), panelW, panelH, screenW, screenH)
                     lp.x = position.x
                     lp.y = position.y
-                    runCatching { wm.updateViewLayout(root, lp) }
+                    if (updatePanelWindowLayoutOrRecover(root, lp) == WindowFlushOutcome.RETRY) {
+                        layoutBatcher.markPanelDirty()
+                        scheduleLayoutFlush()
+                    }
                 } else {
                     keepPanelInBounds()
                 }
@@ -2492,6 +2535,9 @@ class TouchpadService : AccessibilityService() {
                         flushPanelTouchableRegionNow(force = true)
                     }
                 }
+            } else {
+                pendingBoundsRebuild = true
+                flushPendingBoundsRebuild()
             }
         }
         raiseCursorAboveOverlays()
@@ -2505,7 +2551,10 @@ class TouchpadService : AccessibilityService() {
             if (cv.isAttachedToWindow) {
                 runCatching { wm.removeViewImmediate(cv) }.onFailure { runCatching { wm.removeView(cv) } }
             }
-            runCatching { wm.addView(cv, cp) }
+            if (runCatching { wm.addView(cv, cp) }.isFailure) {
+                cursorView = null
+                cursorParams = null
+            }
         }
         touchRingOverlay.markNeedsRaise()
     }
@@ -2643,7 +2692,12 @@ class TouchpadService : AccessibilityService() {
         lp.x = position.x
         lp.y = position.y
         prefs.setPadPosition(isLandscape(), position.x, position.y, screenW, screenH, panelW, panelH)
-        panel?.let { runCatching { wm.updateViewLayout(it, lp) } }
+        panel?.let { pView ->
+            if (updatePanelWindowLayoutOrRecover(pView, lp) == WindowFlushOutcome.RETRY) {
+                layoutBatcher.markPanelDirty()
+                scheduleLayoutFlush()
+            }
+        }
         flushPanelTouchableRegionNow(force = true)
     }
 
@@ -2788,7 +2842,12 @@ class TouchpadService : AccessibilityService() {
         if (immediate) {
             layoutBatcher.clearCursorDirty()
             layoutBatcher.clearTouchableRegionDirty()
-            cursorView?.let { runCatching { wm.updateViewLayout(it, p) } }
+            cursorView?.let { v ->
+                if (!updateCursorWindowLayoutOrRecover(v, p)) {
+                    layoutBatcher.markCursorDirty()
+                    scheduleLayoutFlush()
+                }
+            }
             flushPanelTouchableRegionNow(force = true)
         } else {
             layoutBatcher.markCursorDirty()

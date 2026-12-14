@@ -400,10 +400,13 @@ internal class RadialMenuController(
         val overlay = radialMenuOverlay ?: return
         val lp = radialMenuOverlayParams ?: return
         val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val next = if (touchable) lp.flags and flag.inv() else lp.flags or flag
-        if (next == lp.flags) return
+        val prevFlags = lp.flags
+        val next = if (touchable) prevFlags and flag.inv() else prevFlags or flag
+        if (next == prevFlags) return
         lp.flags = next
-        runCatching { wm.updateViewLayout(overlay, lp) }
+        if (runCatching { wm.updateViewLayout(overlay, lp) }.isFailure) {
+            lp.flags = prevFlags
+        }
     }
 
     fun dismiss(immediate: Boolean = false, selectedIndex: Int = -1) {
@@ -543,7 +546,9 @@ internal class RadialMenuController(
         if (!alreadyAttached) {
             pill.animate().cancel()
             if (pill.isAttachedToWindow) {
-                runCatching { wm.updateViewLayout(pill, pillLp) }
+                if (runCatching { wm.updateViewLayout(pill, pillLp) }.isFailure && !pill.isAttachedToWindow) {
+                    if (runCatching { wm.addView(pill, pillLp) }.isFailure) return false
+                }
                 if (ValueAnimator.areAnimatorsEnabled()) {
                     pill.animate()
                         .alpha(1f)
@@ -584,7 +589,15 @@ internal class RadialMenuController(
                 return attached
             }
         } else {
-            runCatching { wm.updateViewLayout(pill, pillLp) }
+            if (runCatching { wm.updateViewLayout(pill, pillLp) }.isFailure) {
+                if (!pill.isAttachedToWindow) {
+                    return runCatching {
+                        wm.addView(pill, pillLp)
+                        true
+                    }.getOrDefault(false)
+                }
+                return false
+            }
             return true
         }
     }

@@ -214,20 +214,40 @@ internal class BallHintPillController(
             lp.y = pos.y
             if (immediate) {
                 host.onClearLayoutDirty()
-                host.windowManager?.let { wm -> runCatching { wm.updateViewLayout(pill, lp) } }
+                val wm = host.windowManager
+                if (wm != null && !updatePillLayoutOrRecover(wm, pill, lp)) {
+                    host.onMarkLayoutDirty()
+                }
             } else {
                 host.onMarkLayoutDirty()
             }
         }
     }
 
-    fun flushLayoutUpdate() {
-        val wm = host.windowManager ?: return
-        val p = pillParams
-        val v = pillView
-        if (p != null && v != null && visible) {
-            runCatching { wm.updateViewLayout(v, p) }
+    private fun updatePillLayoutOrRecover(
+        wm: WindowManager,
+        pill: LinearLayout,
+        lp: WindowManager.LayoutParams,
+    ): Boolean {
+        if (runCatching { wm.updateViewLayout(pill, lp) }.isSuccess) {
+            return true
         }
+        if (!pill.isAttachedToWindow) {
+            if (runCatching { wm.addView(pill, lp) }.isSuccess) {
+                return true
+            }
+            remove(immediate = true)
+            return true
+        }
+        return false
+    }
+
+    fun flushLayoutUpdate(): Boolean {
+        val wm = host.windowManager ?: return true
+        val p = pillParams ?: return true
+        val v = pillView ?: return true
+        if (!visible) return true
+        return updatePillLayoutOrRecover(wm, v, p)
     }
 
     fun show(

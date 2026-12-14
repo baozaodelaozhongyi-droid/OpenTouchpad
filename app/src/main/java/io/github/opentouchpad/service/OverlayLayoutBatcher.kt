@@ -29,20 +29,31 @@ internal class ChoreographerFrameScheduler : OverlayFrameScheduler {
     }
 }
 
+internal enum class WindowFlushOutcome {
+    APPLIED,
+    NO_OP,
+    RETRY,
+}
+
 /**
  * VSync 合并提交 WindowManager.updateViewLayout 与悬浮球拉扯位移，
- * 消除 240Hz/360Hz 触控下的冗余 Binder IPC 风暴，热路径零堆分配。
+ * 消除 240Hz/360Hz 触控下的冗余 Binder IPC 风暴，热路径零堆分配；
+ * 当窗口更新发生瞬态失败时在有限帧数内自动重排恢复，避免状态丢同步或无限空转。
  */
 internal class OverlayLayoutBatcher(
-    private val onFlushCursor: () -> Unit,
-    private val onFlushRing: () -> Unit,
-    private val onFlushPanel: () -> Boolean,
-    private val onFlushHintPill: () -> Unit,
+    private val onFlushCursor: () -> Boolean,
+    private val onFlushRing: () -> Boolean,
+    private val onFlushPanel: () -> WindowFlushOutcome,
+    private val onFlushHintPill: () -> Boolean,
     private val onFlushBallHubPull: (tx: Float, ty: Float) -> Unit,
     private val shouldFlushTouchableRegion: (hasPendingRegion: Boolean, panelMovedOrResized: Boolean) -> Boolean,
     private val onFlushTouchableRegion: (panelMovedOrResized: Boolean) -> Unit,
     private val frameScheduler: OverlayFrameScheduler = ChoreographerFrameScheduler(),
 ) {
+    companion object {
+        const val MAX_RETRY_FRAMES = 3
+    }
+
     private var pendingCursorLayout = false
     private var pendingRingLayout = false
     private var pendingPanelLayout = false
@@ -53,6 +64,11 @@ internal class OverlayLayoutBatcher(
     private var pendingBallHubPullY = 0f
     private var layoutFlushScheduled = false
 
+    private var cursorRetryCount = 0
+    private var ringRetryCount = 0
+    private var panelRetryCount = 0
+    private var hintPillRetryCount = 0
+
     private val frameRunnable = Runnable {
         layoutFlushScheduled = false
         flushNow()
@@ -60,26 +76,32 @@ internal class OverlayLayoutBatcher(
 
     fun markCursorDirty() {
         pendingCursorLayout = true
+        cursorRetryCount = 0
     }
 
     fun clearCursorDirty() {
         pendingCursorLayout = false
+        cursorRetryCount = 0
     }
 
     fun markRingDirty() {
         pendingRingLayout = true
+        ringRetryCount = 0
     }
 
     fun clearRingDirty() {
         pendingRingLayout = false
+        ringRetryCount = 0
     }
 
     fun markPanelDirty() {
         pendingPanelLayout = true
+        panelRetryCount = 0
     }
 
     fun clearPanelDirty() {
         pendingPanelLayout = false
+        panelRetryCount = 0
     }
 
     fun hasPendingPanel(): Boolean = pendingPanelLayout
@@ -87,15 +109,18 @@ internal class OverlayLayoutBatcher(
     fun consumePanelDirty(): Boolean {
         val hadPending = pendingPanelLayout
         pendingPanelLayout = false
+        panelRetryCount = 0
         return hadPending
     }
 
     fun markHintPillDirty() {
         pendingHintPillLayout = true
+        hintPillRetryCount = 0
     }
 
     fun clearHintPillDirty() {
         pendingHintPillLayout = false
+        hintPillRetryCount = 0
     }
 
     fun markTouchableRegionDirty() {
@@ -135,21 +160,63 @@ internal class OverlayLayoutBatcher(
             frameScheduler.removeFrame(frameRunnable)
         }
         var panelMovedOrResized = false
+        var needsRetry = false
         if (pendingCursorLayout) {
             pendingCursorLayout = false
-            onFlushCursor()
+            if (onFlushCursor()) {
+                cursorRetryCount = 0
+            } else if (cursorRetryCount < MAX_RETRY_FRAMES) {
+                cursorRetryCount++
+                pendingCursorLayout = true
+                needsRetry = true
+            } else {
+                cursorRetryCount = 0
+            }
         }
         if (pendingRingLayout) {
             pendingRingLayout = false
-            onFlushRing()
+            if (onFlushRing()) {
+                ringRetryCount = 0
+            } else if (ringRetryCount < MAX_RETRY_FRAMES) {
+                ringRetryCount++
+                pendingRingLayout = true
+                needsRetry = true
+            } else {
+                ringRetryCount = 0
+            }
         }
         if (pendingPanelLayout) {
             pendingPanelLayout = false
-            panelMovedOrResized = onFlushPanel()
+            when (onFlushPanel()) {
+                WindowFlushOutcome.APPLIED -> {
+                    panelRetryCount = 0
+                    panelMovedOrResized = true
+                }
+                WindowFlushOutcome.NO_OP -> {
+                    panelRetryCount = 0
+                }
+                WindowFlushOutcome.RETRY -> {
+                    if (panelRetryCount < MAX_RETRY_FRAMES) {
+                        panelRetryCount++
+                        pendingPanelLayout = true
+                        needsRetry = true
+                    } else {
+                        panelRetryCount = 0
+                    }
+                }
+            }
         }
         if (pendingHintPillLayout) {
             pendingHintPillLayout = false
-            onFlushHintPill()
+            if (onFlushHintPill()) {
+                hintPillRetryCount = 0
+            } else if (hintPillRetryCount < MAX_RETRY_FRAMES) {
+                hintPillRetryCount++
+                pendingHintPillLayout = true
+                needsRetry = true
+            } else {
+                hintPillRetryCount = 0
+            }
         }
         if (pendingBallHubPull) {
             pendingBallHubPull = false
@@ -157,6 +224,9 @@ internal class OverlayLayoutBatcher(
         }
         if (shouldFlushTouchableRegion(pendingTouchableRegionUpdate, panelMovedOrResized)) {
             onFlushTouchableRegion(panelMovedOrResized)
+        }
+        if (needsRetry) {
+            scheduleFlush()
         }
     }
 
@@ -173,5 +243,9 @@ internal class OverlayLayoutBatcher(
         pendingBallHubPull = false
         pendingBallHubPullX = 0f
         pendingBallHubPullY = 0f
+        cursorRetryCount = 0
+        ringRetryCount = 0
+        panelRetryCount = 0
+        hintPillRetryCount = 0
     }
 }

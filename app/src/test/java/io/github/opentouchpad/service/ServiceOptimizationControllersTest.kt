@@ -275,13 +275,22 @@ class ServiceOptimizationControllersTest {
 
         lateinit var batcher: OverlayLayoutBatcher
         batcher = OverlayLayoutBatcher(
-            onFlushCursor = { cursorFlushes++ },
-            onFlushRing = { ringFlushes++ },
-            onFlushPanel = {
-                panelFlushes++
+            onFlushCursor = {
+                cursorFlushes++
                 true
             },
-            onFlushHintPill = { hintFlushes++ },
+            onFlushRing = {
+                ringFlushes++
+                true
+            },
+            onFlushPanel = {
+                panelFlushes++
+                WindowFlushOutcome.APPLIED
+            },
+            onFlushHintPill = {
+                hintFlushes++
+                true
+            },
             onFlushBallHubPull = { tx, ty ->
                 pullFlushes++
                 lastPullX = tx
@@ -339,13 +348,13 @@ class ServiceOptimizationControllersTest {
 
         lateinit var batcher: OverlayLayoutBatcher
         batcher = OverlayLayoutBatcher(
-            onFlushCursor = {},
-            onFlushRing = {},
+            onFlushCursor = { true },
+            onFlushRing = { true },
             onFlushPanel = {
                 panelFlushes++
-                true
+                WindowFlushOutcome.APPLIED
             },
-            onFlushHintPill = {},
+            onFlushHintPill = { true },
             onFlushBallHubPull = { _, _ -> },
             shouldFlushTouchableRegion = { hasPending, panelMoved ->
                 allowRegionFlush && (hasPending || panelMoved)
@@ -390,6 +399,83 @@ class ServiceOptimizationControllersTest {
         assertFalse(batcher.hasPendingPanel())
         assertFalse(batcher.hasPendingTouchableRegion())
         assertEquals(2, scheduler.removeCount)
+    }
+
+    @Test
+    fun overlayLayoutBatcherRetriesTransientWindowUpdateFailuresAndCapsPersistentFailures() {
+        val scheduler = FakeFrameScheduler()
+        var cursorAttempts = 0
+        var panelAttempts = 0
+        var ringAttempts = 0
+        var hintAttempts = 0
+        var regionFlushes = 0
+
+        lateinit var batcher: OverlayLayoutBatcher
+        batcher = OverlayLayoutBatcher(
+            onFlushCursor = {
+                cursorAttempts++
+                cursorAttempts >= 2 // transient failure on attempt 1, succeeds on attempt 2
+            },
+            onFlushRing = {
+                ringAttempts++
+                false // persistent failure -> must stop after MAX_RETRY_FRAMES retries
+            },
+            onFlushPanel = {
+                panelAttempts++
+                if (panelAttempts < 3) WindowFlushOutcome.RETRY else WindowFlushOutcome.APPLIED
+            },
+            onFlushHintPill = {
+                hintAttempts++
+                hintAttempts >= 2
+            },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { hasPending, panelMoved -> hasPending || panelMoved },
+            onFlushTouchableRegion = {
+                regionFlushes++
+                batcher.clearTouchableRegionDirty()
+            },
+            frameScheduler = scheduler,
+        )
+
+        batcher.markCursorDirty()
+        batcher.markRingDirty()
+        batcher.markPanelDirty()
+        batcher.markHintPillDirty()
+        batcher.scheduleFlush()
+
+        // Frame 1: all 4 fail -> panelMovedOrResized must be false (no premature region flush), retry scheduled
+        scheduler.fireNextFrame()
+        assertEquals(1, cursorAttempts)
+        assertEquals(1, panelAttempts)
+        assertEquals(1, ringAttempts)
+        assertEquals(1, hintAttempts)
+        assertEquals(0, regionFlushes)
+        assertTrue(batcher.isFlushScheduled())
+        assertTrue(batcher.hasPendingPanel())
+
+        // Frame 2: cursor & hint recover; panel still retries; ring still fails
+        scheduler.fireNextFrame()
+        assertEquals(2, cursorAttempts)
+        assertEquals(2, hintAttempts)
+        assertEquals(2, panelAttempts)
+        assertEquals(2, ringAttempts)
+        assertEquals(0, regionFlushes)
+        assertTrue(batcher.isFlushScheduled())
+
+        // Frame 3: panel recovers -> triggers touchable region flush; ring fails retry 3
+        scheduler.fireNextFrame()
+        assertEquals(2, cursorAttempts)
+        assertEquals(2, hintAttempts)
+        assertEquals(3, panelAttempts)
+        assertEquals(3, ringAttempts)
+        assertEquals(1, regionFlushes)
+        assertFalse(batcher.hasPendingPanel())
+        assertTrue(batcher.isFlushScheduled()) // ring still has its final retry attempt
+
+        // Frame 4: ring exhausts MAX_RETRY_FRAMES -> stops scheduling (no infinite Choreographer spin!)
+        scheduler.fireNextFrame()
+        assertEquals(OverlayLayoutBatcher.MAX_RETRY_FRAMES + 1, ringAttempts)
+        assertFalse(batcher.isFlushScheduled())
     }
 
     @Test
