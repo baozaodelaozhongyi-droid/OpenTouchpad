@@ -653,6 +653,7 @@ class RepoPolicyTest {
     fun pureStateEnginesHaveZeroAndroidImports() {
         val root = repoRoot()
         val pureEngineFiles = listOf(
+            "app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt",
             "app/src/main/java/io/github/opentouchpad/service/GestureQueueEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/FloatingBallGestureEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/RadialMenuStateEngine.kt",
@@ -762,5 +763,28 @@ class RepoPolicyTest {
                 excludes.containsAll(expectedExcludedWallpapers),
             )
         }
+    }
+
+    @Test
+    fun ciQualityGatesEnforceCoverageLintAndReleaseChecksums() {
+        val root = repoRoot()
+        val gradleStripped = stripKotlinComments(File(root, "app/build.gradle.kts").readText())
+        assertTrue(
+            "app/build.gradle.kts must configure Kover verification with minBound",
+            Regex("""minBound\s*\(\s*\d+\s*\)""").containsMatchIn(gradleStripped),
+        )
+        assertTrue(
+            "app/build.gradle.kts must configure Android Lint with abortOnError = true",
+            Regex("""abortOnError\s*=\s*true""").containsMatchIn(gradleStripped),
+        )
+
+        val buildYml = File(root, ".github/workflows/build.yml").readText()
+        assertTrue("build.yml must run koverVerify", buildYml.contains("koverVerify"))
+        assertTrue("build.yml must run lintDebug", buildYml.contains("lintDebug"))
+
+        val releaseYml = File(root, ".github/workflows/release.yml").readText()
+        assertTrue("release.yml must run koverVerify", releaseYml.contains("koverVerify"))
+        assertTrue("release.yml must run lintDebug", releaseYml.contains("lintDebug"))
+        assertTrue("release.yml must generate .sha256 release checksum", releaseYml.contains(".sha256") && releaseYml.contains("sha256sum"))
     }
 }

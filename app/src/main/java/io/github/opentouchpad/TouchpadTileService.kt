@@ -1,5 +1,6 @@
 package io.github.opentouchpad
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -48,6 +49,8 @@ class TouchpadTileService : TileService() {
         openAccessibilitySettings()
     }
 
+    // API 34+ uses the PendingIntent overload; the Intent overload is retained strictly for API 26-33.
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openAccessibilitySettings() {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

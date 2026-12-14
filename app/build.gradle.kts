@@ -72,6 +72,12 @@ android {
         includeInBundle = false
     }
 
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        warningsAsErrors = false
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -88,6 +94,7 @@ kover {
             includes {
                 classes(
                     "io.github.opentouchpad.*Math*",
+                    "io.github.opentouchpad.ConfigBackup*",
                     "io.github.opentouchpad.CustomButtonLayout*",
                     "io.github.opentouchpad.ButtonSlots*",
                     "io.github.opentouchpad.ButtonPages*",
@@ -106,6 +113,11 @@ kover {
                     "io.github.opentouchpad.service.PinholeRegionController*",
                     "io.github.opentouchpad.service.PinholeRegionState*",
                 )
+            }
+        }
+        verify {
+            rule {
+                minBound(82)
             }
         }
     }

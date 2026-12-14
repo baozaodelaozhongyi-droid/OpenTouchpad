@@ -2,9 +2,25 @@ name: GMD Smoke Tests
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'app/src/main/java/io/github/opentouchpad/MainActivity.kt'
+      - 'app/src/main/java/io/github/opentouchpad/Prefs.kt'
+      - 'app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt'
+      - 'app/src/main/java/io/github/opentouchpad/settings/**'
+      - 'app/src/main/java/io/github/opentouchpad/ActionPicker.kt'
+      - 'app/src/main/java/io/github/opentouchpad/ThemePalette.kt'
+      - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/main/res/values*/themes.xml'
+      - 'app/src/androidTest/**'
+      - 'app/build.gradle.kts'
+      - '.github/workflows/smoke-gmd.yml'
   pull_request:
     paths:
       - 'app/src/main/java/io/github/opentouchpad/MainActivity.kt'
+      - 'app/src/main/java/io/github/opentouchpad/Prefs.kt'
+      - 'app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt'
       - 'app/src/main/java/io/github/opentouchpad/settings/**'
       - 'app/src/main/java/io/github/opentouchpad/ActionPicker.kt'
       - 'app/src/main/java/io/github/opentouchpad/ThemePalette.kt'
