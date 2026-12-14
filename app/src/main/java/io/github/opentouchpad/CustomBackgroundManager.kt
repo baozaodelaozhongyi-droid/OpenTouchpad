@@ -8,23 +8,22 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * 自定义背景图片管理：支持触控板面板与主设置界面选取本地图片作为背景。
- * - 纯本地离线处理，零网络请求，零危险权限；
- * - 优先采用 Android 9+ (API 28+) ImageDecoder，原生支持 HEIC/HEIF/WebP/PNG/JPEG 及自动 EXIF 矫正；
- * - 兼容低版本与单次流读取降级方案（含系统原生 ExifInterface 旋转矫正），杜绝 ContentProvider 二次开流异常；
- * - 自动进行安全下采样（Downsampling），防止大图导致 OOM；
- * - 采用高效率 WebP（质量 90）持久化存储在应用私有文件目录，同时无缝兼容读取旧版 PNG 文件。
- */
-/**
  * Pure-JVM per-slot epoch guard ensuring an in-flight background save cannot write stale pixels
  * back to disk after a clear or a newer image selection has occurred.
  */
-internal class BackgroundSlotEpoch {
+internal class BackgroundSlotEpoch(private val postChange: () -> Unit = {}) {
+    // Readers keep using the last successful file while a newer selection is in flight.
+    @Volatile
+    var committed: Long = 0L
+        private set
+
     private var currentEpoch: Long = 0L
 
     @Synchronized
@@ -34,18 +33,26 @@ internal class BackgroundSlotEpoch {
     fun current(): Long = currentEpoch
 
     @Synchronized
-    fun <T> commitIfCurrent(expectedEpoch: Long, action: () -> T): T? {
+    fun commitIfCurrent(expectedEpoch: Long, action: () -> Boolean): Boolean? {
         if (currentEpoch != expectedEpoch) return null
-        return action()
+        if (!action()) return false
+        committed = currentEpoch
+        postChange()
+        return true
     }
 
     @Synchronized
-    fun <T> runClear(action: () -> T): T {
-        currentEpoch++
-        return action()
-    }
+    fun runClear(action: () -> Boolean): Boolean = commitIfCurrent(++currentEpoch, action) == true
 }
 
+/**
+ * 自定义背景图片管理：支持触控板面板与主设置界面选取本地图片作为背景。
+ * - 纯本地离线处理，零网络请求，零危险权限；
+ * - 优先采用 Android 9+ (API 28+) ImageDecoder，原生支持 HEIC/HEIF/WebP/PNG/JPEG 及自动 EXIF 矫正；
+ * - 兼容低版本与单次流读取降级方案（含系统原生 ExifInterface 旋转矫正），杜绝 ContentProvider 二次开流异常；
+ * - 自动进行安全下采样（Downsampling），防止大图导致 OOM；
+ * - 采用高效率 WebP（质量 90）持久化存储在应用私有文件目录，同时无缝兼容读取旧版 PNG 文件。
+ */
 object CustomBackgroundManager {
     private const val TAG = "CustomBgManager"
     private const val TOUCHPAD_BG_WEBP = "touchpad_custom_bg.webp"
@@ -54,7 +61,20 @@ object CustomBackgroundManager {
     private const val SETTINGS_BG_LEGACY_PNG = "settings_custom_bg.png"
 
     private val touchpadBgEpoch = BackgroundSlotEpoch()
-    private val settingsBgEpoch = BackgroundSlotEpoch()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val settingsListeners = mutableSetOf<() -> Unit>()
+    private val settingsBgEpoch = BackgroundSlotEpoch {
+        // Resolve listeners at delivery time. Never capture the activity that started the save.
+        mainHandler.post { settingsListeners.toList().forEach { it() } }
+    }
+
+    internal val settingsRevision: Long get() = settingsBgEpoch.committed
+
+    /** Main thread only. A returning screen also checks settingsRevision in onStart. */
+    internal fun observeSettingsBackground(listener: () -> Unit): () -> Unit {
+        settingsListeners.add(listener)
+        return { settingsListeners.remove(listener) }
+    }
 
     fun beginTouchpadBgSave(): Long = touchpadBgEpoch.beginSave()
 

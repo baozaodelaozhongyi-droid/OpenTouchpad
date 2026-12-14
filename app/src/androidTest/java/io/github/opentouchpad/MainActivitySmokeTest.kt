@@ -1,6 +1,10 @@
 package io.github.opentouchpad
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.ImageView
+import java.io.File
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.SharedPreferences
@@ -94,6 +98,43 @@ class MainActivitySmokeTest {
             v.performClick()
         }
         waitForIdle()
+    }
+
+    @Test
+    fun backgroundSavedAfterRecreationRefreshesVisibleScreen() = verifyLateSave(stopped = false)
+
+    @Test
+    fun backgroundSavedWhileStoppedRefreshesOnReturn() = verifyLateSave(stopped = true)
+
+    private fun verifyLateSave(stopped: Boolean) {
+        val manager = CustomBackgroundManager
+        val source = File.createTempFile("settings", ".png", targetContext.cacheDir)
+        try {
+            manager.clearSettingsBg(targetContext)
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val token = manager.beginSettingsBgSave()
+                scenario.recreate()
+                scenario.onActivity { assertNull(it.requireTag<ImageView>("settings_background").drawable) }
+                if (stopped) scenario.moveToState(Lifecycle.State.CREATED)
+                assertTrue(manager.saveBackgroundFromUri(
+                    targetContext, Uri.fromFile(source), manager.getSettingsBgSaveFile(targetContext),
+                    expectedEpoch = token,
+                ))
+                waitForIdle()
+                if (stopped) scenario.moveToState(Lifecycle.State.RESUMED)
+                assertTrue(waitForCondition(scenario) {
+                    val view = it.requireTag<ImageView>("settings_background")
+                    view.visibility == View.VISIBLE && view.drawable != null
+                })
+            }
+        } finally {
+            manager.clearSettingsBg(targetContext)
+            source.delete()
+        }
     }
 
     @Test
@@ -427,6 +468,12 @@ class MainActivitySmokeTest {
         assertEquals("movepanel,click,home,back", exportedSnapshot["buttons_4"])
         assertNull(exportedSnapshot["buttons"])
         val json = ConfigBackupCodec.encode(exportedSnapshot, appVersion = "0.6.34")
+        val encodeSnapshot = prefs.preparePortableExport("0.6.34")
+        targetContext.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE)
+            .edit().putFloat("sensitivity", 1.5f).commit()
+        assertEquals(json, encodeSnapshot())
+        targetContext.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE)
+            .edit().putFloat("sensitivity", 2.75f).commit()
         val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
         assertEquals(ConfigImportConfirmation.NONE, decoded.confirmationKind)
         assertEquals("movepanel,click,home,back", decoded.settings["buttons_4"])

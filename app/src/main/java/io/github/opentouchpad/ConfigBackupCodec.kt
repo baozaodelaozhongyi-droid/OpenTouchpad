@@ -240,7 +240,7 @@ object ConfigBackupCodec {
         addAll(CUSTOM_BUTTON_KEYS)
     }
 
-    fun encode(settings: Map<String, Any>, appVersion: String): String {
+    fun encode(settings: Map<String, Any?>, appVersion: String): String {
         val sanitized = sanitizeEntries(settings)
         val sortedKeys = sanitized.keys.sorted()
         val sb = StringBuilder(2048)

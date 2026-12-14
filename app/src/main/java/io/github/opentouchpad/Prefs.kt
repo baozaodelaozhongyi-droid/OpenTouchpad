@@ -1449,6 +1449,12 @@ class Prefs(ctx: Context) {
         sp.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    /** Freeze values at the user's request. The worker sanitizes and encodes this snapshot once. */
+    internal fun preparePortableExport(appVersion: String): () -> String {
+        val snapshot = sp.all
+        return { ConfigBackupCodec.encode(snapshot, appVersion) }
+    }
+
     fun exportPortableSnapshot(): Map<String, Any> {
         val raw = sp.all
         return ConfigBackupCodec.sanitizeEntries(raw)

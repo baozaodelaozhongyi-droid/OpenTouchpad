@@ -168,6 +168,24 @@ class GestureQueueEngineTest {
     )
 
     @Test
+    fun pointSinkReceivesActiveThenQueuedStartsUpToCapacity() {
+        val h = newHarness()
+        for (x in 1..3) {
+            h.engine.dispatch("g$x", floatArrayOf(0f, 0f), floatArrayOf(x.toFloat(), 0f))
+        }
+        val received = mutableListOf<Float>()
+        val sink = object : GesturePointSink {
+            override fun isPointScratchFull(pointCount: Int) = pointCount >= 3
+            override fun appendPoints(startIndex: Int, points: FloatArray): Int {
+                received.add(points.first())
+                return startIndex + 1
+            }
+        }
+        assertEquals(3, h.engine.appendQueuedStartPointsInto(sink, 1))
+        assertEquals(listOf(1f, 2f), received)
+    }
+
+    @Test
     fun directDispatchOutsidePanelCompletesCleanlyAndDrainsNextWithoutPassThrough() {
         val h = newHarness()
         val completed = mutableListOf<String>()

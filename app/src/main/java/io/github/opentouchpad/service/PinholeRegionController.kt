@@ -264,7 +264,7 @@ internal class PinholeRegionController(
      * 返回矩形个数；返回 0 表示整块面板矩形都可触摸（预设布局、无空槽位时的默认行为）。
      */
     private val collectContentRects: (IntArray) -> Int = { 0 },
-) {
+) : GesturePointSink {
     private val panelTouchableRegion = Region()
     private val state = PinholeRegionState(
         scheduler = HandlerGestureDispatchScheduler(handler),
@@ -285,11 +285,11 @@ internal class PinholeRegionController(
 
     fun reset() = state.reset()
 
-    fun isPointScratchFull(pointCount: Int): Boolean = state.isPointScratchFull(pointCount)
+    override fun isPointScratchFull(pointCount: Int): Boolean = state.isPointScratchFull(pointCount)
 
     fun appendPoint(index: Int, x: Float, y: Float): Int = state.appendPoint(index, x, y)
 
-    fun appendPoints(startIndex: Int, points: FloatArray): Int = state.appendPoints(startIndex, points)
+    override fun appendPoints(startIndex: Int, points: FloatArray): Int = state.appendPoints(startIndex, points)
 
     fun flushNow(
         force: Boolean = false,

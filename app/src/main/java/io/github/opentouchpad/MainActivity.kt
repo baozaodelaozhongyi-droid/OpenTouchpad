@@ -78,6 +78,8 @@ class MainActivity : Activity() {
     private var cachedThemeAccent = 0
     private var cachedDynamicAccentLight: Int? = null
     private var cachedDynamicAccentDark: Int? = null
+    private var settingsRevision = CustomBackgroundManager.settingsRevision
+    private var unsubscribeSettingsBg: (() -> Unit)? = null
     private var cachedHasCustomSettingsBg: Boolean? = null
 
     /** 供 instrumented smoke tests 检查与关闭当前托管弹窗。 */
@@ -127,6 +129,7 @@ class MainActivity : Activity() {
                 toast(getString(R.string.bg_image_clear_failed))
                 return
             }
+            settingsRevision = CustomBackgroundManager.settingsRevision
             cachedHasCustomSettingsBg = false
             themeRevealController.releaseRevealBackground()
             settingsBgImageView?.setImageDrawable(null)
@@ -170,6 +173,7 @@ class MainActivity : Activity() {
             settingsBgLoadGen++
             CustomBackgroundManager.clearTouchpadBg(this@MainActivity)
             CustomBackgroundManager.clearSettingsBg(this@MainActivity)
+            settingsRevision = CustomBackgroundManager.settingsRevision
             cachedHasCustomSettingsBg = false
             TouchpadService.instance?.reloadTouchpadBackground()
             themeRevealController.releaseRevealBackground()
@@ -274,6 +278,7 @@ class MainActivity : Activity() {
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(getThemeFor(baseThemeDark).pageColor)
             val bgIv = ImageView(this@MainActivity).apply {
+                tag = "settings_background"
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 visibility = View.GONE
             }
@@ -351,11 +356,24 @@ class MainActivity : Activity() {
         keepAliveController.onRequestPermissionsResult(requestCode, grantResults)
     }
 
+    private fun refreshSettingsBackground() {
+        if (!isActivityStarted || isFinishing || isDestroyed) return
+        val revision = CustomBackgroundManager.settingsRevision
+        if (settingsRevision == revision) return
+        settingsRevision = revision
+        settingsBgLoadGen++
+        // Card styling and scrim controls also depend on background presence.
+        recreateKeepingScroll()
+    }
+
     override fun onStart() {
         super.onStart()
         isActivityStarted = true
         isSettingsBgHidden = false
-        if (hasCustomSettingsBg && (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true)) {
+        unsubscribeSettingsBg = CustomBackgroundManager.observeSettingsBackground(::refreshSettingsBackground)
+        if (settingsRevision != CustomBackgroundManager.settingsRevision) {
+            mainHandler.post { refreshSettingsBackground() }
+        } else if (hasCustomSettingsBg && (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true)) {
             applySettingsBackground()
         }
         unsubscribePanelSize = panelSizeEvents.subscribe(::updateResizedSliders)
@@ -369,6 +387,8 @@ class MainActivity : Activity() {
     override fun onStop() {
         flushPendingSliders()
         isActivityStarted = false
+        unsubscribeSettingsBg?.invoke()
+        unsubscribeSettingsBg = null
         super.onStop()
         unsubscribePanelSize?.invoke()
         unsubscribePanelSize = null
@@ -468,23 +488,16 @@ class MainActivity : Activity() {
                             return@post
                         }
                         if (!isFinishing && !isDestroyed) {
-                            if (success) {
-                                toast(getString(R.string.bg_image_applied))
-                                // 不在此处提前 recycle 或解码新图：recreate() 会同步先走旧实例 onDestroy() 释放旧图，
-                                // 再走新实例 onCreate() 仅解码一次新图，消除双全屏 Bitmap 峰值与 1 帧纯色闪屏。
-                                cachedHasCustomSettingsBg = true
-                                recreateKeepingScroll()
-                            } else {
-                                toast(getString(R.string.bg_image_failed))
-                            }
+                            toast(getString(if (success) R.string.bg_image_applied else R.string.bg_image_failed))
                         }
                     }
                 }
             }
             REQUEST_CODE_EXPORT_CONFIG -> {
-                val json = ConfigBackupCodec.encode(prefs.exportPortableSnapshot(), appVersion())
+                val encodeSnapshot = prefs.preparePortableExport(appVersion())
                 getBgIoExecutor().execute {
                     val success = runCatching {
+                        val json = encodeSnapshot()
                         val stream = appContext.contentResolver.openOutputStream(uri, "wt")
                             ?: appContext.contentResolver.openOutputStream(uri)
                             ?: error("Unable to open output stream")
@@ -750,7 +763,7 @@ class MainActivity : Activity() {
         val dm = resources.displayMetrics
         val maxDim = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1080)
         val gen = ++settingsBgLoadGen
-        val expectedEpoch = CustomBackgroundManager.currentSettingsBgEpoch()
+        val expectedRevision = CustomBackgroundManager.settingsRevision
         val appContext = applicationContext
         getBgIoExecutor().execute {
             val bgFile = CustomBackgroundManager.getSettingsBgFile(appContext)
@@ -764,7 +777,7 @@ class MainActivity : Activity() {
                     isDestroyed ||
                     isSettingsBgHidden ||
                     gen != settingsBgLoadGen ||
-                    expectedEpoch != CustomBackgroundManager.currentSettingsBgEpoch()
+                    expectedRevision != CustomBackgroundManager.settingsRevision
                 ) {
                     decoded?.recycle()
                     return@post

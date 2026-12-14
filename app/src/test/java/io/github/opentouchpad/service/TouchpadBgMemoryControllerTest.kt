@@ -397,13 +397,31 @@ class TouchpadBgMemoryControllerTest {
     }
 
     @Test
+    fun onlySuccessfulChangesAdvanceReadableRevision() {
+        var events = 0
+        val slot = io.github.opentouchpad.BackgroundSlotEpoch { events++ }
+        val saved = slot.beginSave()
+        assertEquals(true, slot.commitIfCurrent(saved) { true })
+        val failed = slot.beginSave()
+        assertEquals(saved, slot.committed)
+        assertEquals(false, slot.commitIfCurrent(failed) { false })
+        assertFalse(slot.runClear { false })
+        assertNull(slot.commitIfCurrent(failed) { true })
+        assertEquals(saved, slot.committed)
+        assertEquals(1, events)
+        assertTrue(slot.runClear { true })
+        assertEquals(slot.current(), slot.committed)
+        assertEquals(2, events)
+    }
+
+    @Test
     fun backgroundSlotEpochRejectsStaleCommitAfterClearOrNewerSave() {
         val epoch = io.github.opentouchpad.BackgroundSlotEpoch()
         val save1 = epoch.beginSave()
         var diskValue: String? = null
 
         // Clear happens while save1 is still decoding/compressing
-        epoch.runClear { diskValue = null }
+        epoch.runClear { diskValue = null; true }
 
         val committed1 = epoch.commitIfCurrent(save1) {
             diskValue = "stale-image-1"

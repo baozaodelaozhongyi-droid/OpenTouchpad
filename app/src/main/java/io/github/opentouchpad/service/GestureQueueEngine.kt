@@ -5,6 +5,11 @@ import io.github.opentouchpad.resolveGestureWatchdogTimeoutMs
 import io.github.opentouchpad.resolvePinholeSettleDelayMs
 import io.github.opentouchpad.shouldSkipPassThroughDelay
 
+internal interface GesturePointSink {
+    fun isPointScratchFull(pointCount: Int): Boolean
+    fun appendPoints(startIndex: Int, points: FloatArray): Int
+}
+
 internal interface GestureDispatchScheduler {
     fun post(r: Runnable)
     fun postDelayed(r: Runnable, delayMs: Long)
@@ -120,14 +125,14 @@ internal class GestureQueueEngine<G>(
         activeGestureWatchdogRunnable = null
     }
 
-    fun appendQueuedStartPointsInto(pinhole: PinholeRegionController, startIndex: Int): Int {
+    fun appendQueuedStartPointsInto(sink: GesturePointSink, startIndex: Int): Int {
         var count = startIndex
         activeGestureItem?.let { active ->
-            count = pinhole.appendPoints(count, active.startPoints)
+            count = sink.appendPoints(count, active.startPoints)
         }
         for (queued in gestureQueue) {
-            if (pinhole.isPointScratchFull(count)) break
-            count = pinhole.appendPoints(count, queued.startPoints)
+            if (sink.isPointScratchFull(count)) break
+            count = sink.appendPoints(count, queued.startPoints)
         }
         return count
     }
