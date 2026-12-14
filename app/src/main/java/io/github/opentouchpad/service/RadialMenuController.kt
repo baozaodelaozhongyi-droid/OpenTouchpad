@@ -34,6 +34,8 @@ import io.github.opentouchpad.BALL_RADIAL_SLOT_DEFAULT_COUNT
 import io.github.opentouchpad.BALL_ROTATION_RADIAL_ACTIONS
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
+import io.github.opentouchpad.labelRes
 import io.github.opentouchpad.R
 import io.github.opentouchpad.RadialMenuLayout
 import io.github.opentouchpad.RadialMenuWindowBounds

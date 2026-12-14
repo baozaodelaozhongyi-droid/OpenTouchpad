@@ -212,11 +212,11 @@ internal class GestureDispatchController(
     private val touchRingOverlay: TouchRingOverlayController,
     private val pinholeRegion: PinholeRegionController,
     private val host: GestureDispatchHost,
-) {
+) : TouchpadDrag {
     // 拖拽锁定：第一次按记下起点，之后正常移动光标，第二次按一次性注入「按住→拖到终点→松开」。
     // 不在两次按键之间保持注入的手指按下：真实手指一碰屏幕，系统就会取消正在注入的手势，
     // 结果只剩一次点击（旧版本的问题）。
-    var dragging: Boolean = false
+    override var dragging: Boolean = false
         private set
 
     private val dragTrail = mutableListOf<TrailPoint>()
@@ -594,16 +594,16 @@ internal class GestureDispatchController(
         )
     }
 
-    fun appendDragTrailPoint(x: Float, y: Float) {
+    override fun appendDragTrailPoint(x: Float, y: Float) {
         if (!dragging) return
         appendTrailPoint(dragTrail, x, y, host.dpToPx(4).toFloat())
     }
 
-    fun pauseDragTimeout() = dragLockTimeout.pause()
+    override fun pauseDragTimeout() = dragLockTimeout.pause()
 
-    fun refreshDragTimeout() = dragLockTimeout.refresh()
+    override fun refreshDragTimeout() = dragLockTimeout.refresh()
 
-    fun startDrag(armTimeout: Boolean = true) {
+    override fun startDrag(armTimeout: Boolean) {
         dragging = true
         dragTrail.clear()
         dragTrail += TrailPoint(host.cursorX, host.cursorY)
@@ -622,7 +622,7 @@ internal class GestureDispatchController(
     }
 
     /** 结束拖拽状态（不注入任何手势），圆环在当前位置收缩。 */
-    fun cancelDrag() {
+    override fun cancelDrag() {
         dragLockTimeout.pause()
         dragging = false
         dragTrail.clear()
@@ -636,7 +636,7 @@ internal class GestureDispatchController(
      * 第二次按下拖拽锁定：在起点按住 [GestureDispatchHost.dragLockHoldMs]（带微移终点确保 AOSP MotionEventInjector 持续派发按压事件），
      * 再沿记录的轨迹拖到目标点并短暂停留落位后松开；若设定的长按时长为 0 ms，则直接平滑滑动拖拽。
      */
-    fun endDrag() {
+    override fun endDrag() {
         appendTrailPoint(dragTrail, host.cursorX, host.cursorY, 0.5f)
         val trail = dragTrail.toList()
         cancelDrag()

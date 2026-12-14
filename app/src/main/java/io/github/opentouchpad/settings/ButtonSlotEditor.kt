@@ -32,6 +32,8 @@ import io.github.opentouchpad.CustomEdge
 import io.github.opentouchpad.CustomLayoutConfig
 import io.github.opentouchpad.CustomLayoutTemplate
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
+import io.github.opentouchpad.labelRes
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.PressFeedback
 import io.github.opentouchpad.R

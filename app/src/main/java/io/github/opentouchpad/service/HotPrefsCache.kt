@@ -74,35 +74,35 @@ internal class HotPrefsCache(
     private val onPressFeedbackChanged: (Boolean) -> Unit = {},
     private val onBallGestureHintDisabled: () -> Unit = {},
     private val onPadDragLockPrefsChanged: () -> Unit = {},
-) : BallGestureBindings {
-    var sensitivity: Float = 1.4f
+) : BallGestureBindings, TouchpadGesturePrefs {
+    override var sensitivity: Float = 1.4f
         private set
-    var pointerAccelEnabled: Boolean = false
+    override var pointerAccelEnabled: Boolean = false
         private set
-    var pointerAccelMinMul: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
+    override var pointerAccelMinMul: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
         private set
-    var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
+    override var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
         private set
-    var pointerAccelThresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+    override var pointerAccelThresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
         private set
 
-    var pressFeedback: Boolean = true
+    override var pressFeedback: Boolean = true
         private set
-    var touchRingEnabled: Boolean = true
+    override var touchRingEnabled: Boolean = true
         private set
-    var padEdgeDeadZoneDp: Int = PAD_EDGE_DEAD_ZONE_DEFAULT_DP
+    override var padEdgeDeadZoneDp: Int = PAD_EDGE_DEAD_ZONE_DEFAULT_DP
         private set
-    var longPressMs: Int = 600
+    override var longPressMs: Int = 600
         private set
-    var padDragLockGestureEnabled: Boolean = true
+    override var padDragLockGestureEnabled: Boolean = true
         private set
-    var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+    override var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
         private set
     var dragLockTimeoutMs: Int = DRAG_LOCK_TIMEOUT_DEFAULT_MS
         private set
-    var haptics: Boolean = true
+    override var haptics: Boolean = true
         private set
-    var edgeHaptics: Boolean = true
+    override var edgeHaptics: Boolean = true
         private set
 
     var floatingBallSizeDp: Int = 64

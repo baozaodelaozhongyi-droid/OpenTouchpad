@@ -38,6 +38,8 @@ import android.widget.TextView
 import io.github.opentouchpad.ActionPicker
 import io.github.opentouchpad.COLOR_DYNAMIC
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
+import io.github.opentouchpad.labelRes
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.R
 import io.github.opentouchpad.SettingsTheme

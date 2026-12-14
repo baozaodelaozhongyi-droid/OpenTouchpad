@@ -653,6 +653,8 @@ class RepoPolicyTest {
     fun pureStateEnginesHaveZeroAndroidImports() {
         val root = repoRoot()
         val pureEngineFiles = listOf(
+            "app/src/main/java/io/github/opentouchpad/PadAction.kt",
+            "app/src/main/java/io/github/opentouchpad/ButtonSlots.kt",
             "app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt",
             "app/src/main/java/io/github/opentouchpad/service/GestureQueueEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/FloatingBallGestureEngine.kt",
@@ -662,17 +664,18 @@ class RepoPolicyTest {
             "app/src/main/java/io/github/opentouchpad/service/ActionButtonInteractionEngine.kt",
         )
         val androidImportRegex = Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE)
+        val resourceRegex = Regex("""\bR\.|\.(labelRes|iconRes)\b""")
         val violations = mutableListOf<String>()
         for (relPath in pureEngineFiles) {
             val file = File(root, relPath)
             assertTrue("Expected pure state engine file at $relPath", file.isFile)
             val stripped = stripKotlinComments(file.readText())
-            if (androidImportRegex.containsMatchIn(stripped)) {
+            if (androidImportRegex.containsMatchIn(stripped) || resourceRegex.containsMatchIn(stripped)) {
                 violations += relPath
             }
         }
         assertTrue(
-            "Pure JVM state engines must contain zero 'import android.' declarations; violations: $violations",
+            "Pure engines and action definitions must avoid Android imports and resources; violations: $violations",
             violations.isEmpty(),
         )
     }

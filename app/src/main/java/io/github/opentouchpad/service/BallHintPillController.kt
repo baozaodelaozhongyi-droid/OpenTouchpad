@@ -18,6 +18,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
+import io.github.opentouchpad.labelRes
 import io.github.opentouchpad.R
 import io.github.opentouchpad.SettingsTheme
 import io.github.opentouchpad.SwipeDirection

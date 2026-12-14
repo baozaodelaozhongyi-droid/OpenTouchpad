@@ -9,6 +9,10 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.SharedPreferences
 import android.view.WindowManager
+import android.view.MotionEvent
+import io.github.opentouchpad.service.eventRawX
+import io.github.opentouchpad.service.eventRawY
+import io.github.opentouchpad.service.motionEventTimeNs
 import io.github.opentouchpad.service.trySetOverlayTouchable
 import android.os.SystemClock
 import android.view.View
@@ -98,6 +102,43 @@ class MainActivitySmokeTest {
             v.performClick()
         }
         waitForIdle()
+    }
+
+    @Test
+    fun pointerCoordinatesStayInScreenSpaceAfterViewOffset() {
+        val ids = arrayOf(4, 7)
+        val pointers = Array(2) { i -> MotionEvent.PointerProperties().apply { id = ids[i] } }
+        val coords = Array(2) { i ->
+            MotionEvent.PointerCoords().apply {
+                x = 100f + 35f * i
+                y = 200f - 20f * i
+            }
+        }
+        val event = MotionEvent.obtain(
+            100L, 125L, MotionEvent.ACTION_MOVE, 2, pointers, coords,
+            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        try {
+            event.offsetLocation(-60f, -80f)
+            val index = event.findPointerIndex(7)
+            assertEquals(75f, event.getX(index), 0.001f)
+            assertEquals(135f, eventRawX(event, index), 0.001f)
+            assertEquals(180f, eventRawY(event, index), 0.001f)
+            assertEquals(100f, eventRawX(event, 0), 0.001f)
+            assertEquals(200f, eventRawY(event, 0), 0.001f)
+            assertEquals(125_000_000L, motionEventTimeNs(event))
+        } finally {
+            event.recycle()
+        }
+    }
+
+    @Test
+    fun everyActionResolvesItsLabelIconAndRadialLabel() {
+        for (action in PadAction.entries) {
+            assertTrue(action.id, targetContext.getString(action.labelRes).isNotBlank())
+            assertTrue(action.id, targetContext.getString(radialItemLabelRes(action)).isNotBlank())
+            assertNotNull(action.id, targetContext.getDrawable(action.iconRes))
+        }
     }
 
     @Test

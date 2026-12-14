@@ -27,6 +27,7 @@ import io.github.opentouchpad.COLOR_DYNAMIC
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
 import io.github.opentouchpad.PanelPosition
 import io.github.opentouchpad.R
 import io.github.opentouchpad.clampCoordToScreen
@@ -526,31 +527,6 @@ internal class FloatingBallController(
             hub.translationY = ty
         }
     }
-
-    private fun motionEventTimeNs(e: MotionEvent): Long =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            e.eventTimeNanos
-        } else {
-            e.eventTime * 1_000_000L
-        }
-
-    private fun eventRawX(e: MotionEvent, pointerIndex: Int): Float =
-        if (pointerIndex <= 0) {
-            e.rawX
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            e.getRawX(pointerIndex)
-        } else {
-            e.rawX + (e.getX(pointerIndex) - e.getX(0))
-        }
-
-    private fun eventRawY(e: MotionEvent, pointerIndex: Int): Float =
-        if (pointerIndex <= 0) {
-            e.rawY
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            e.getRawY(pointerIndex)
-        } else {
-            e.rawY + (e.getY(pointerIndex) - e.getY(0))
-        }
 
     private fun updateBallWindowLayoutNow(lp: WindowManager.LayoutParams) {
         if (!host.isPanelThisBall) return
