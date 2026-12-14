@@ -408,6 +408,85 @@ class MainActivitySmokeTest {
         }
     }
 
+    @Test
+    fun configImportSafeguardsAndLegacyButtonsRoundTripWorkOnDevicePrefs() {
+        val sp = targetContext.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE)
+        sp.edit()
+            .clear()
+            .putInt("buttonCount", 4)
+            .putString("buttons", "movepanel,home,back,recents")
+            .putFloat("sensitivity", 2.75f)
+            .commit()
+
+        val prefs = Prefs(targetContext)
+        // 1. Legacy 'buttons' exports as 'buttons_4' and round-trips cleanly
+        val exportedSnapshot = prefs.exportPortableSnapshot()
+        assertEquals("movepanel,home,back,recents", exportedSnapshot["buttons_4"])
+        assertNull(exportedSnapshot["buttons"])
+        val json = ConfigBackupCodec.encode(exportedSnapshot, appVersion = "0.6.34")
+        val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, decoded.confirmationKind)
+        assertEquals("movepanel,home,back,recents", decoded.settings["buttons_4"])
+
+        // 2. All-invalid entries and unconfirmed empty snapshot must NOT clear existing prefs
+        assertFalse(prefs.applyPortableSnapshot(mapOf("themeMode" to "invalid", "unknown" to 1)))
+        assertFalse(prefs.applyPortableSnapshot(emptyMap(), allowEmptySnapshot = false))
+        assertEquals(2.75f, prefs.sensitivity, 0.001f)
+        assertEquals(4, prefs.buttonCount)
+
+        // 3. Partial & empty imports in MainActivity require confirmation; cancelling preserves prefs
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            val partial = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.1,"bogus":true}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, partial.confirmationKind)
+
+            scenario.onActivity { activity ->
+                activity.handleConfigImportResult(partial)
+            }
+            assertTrue(
+                "Partial import must show confirmation dialog",
+                waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
+            )
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)?.performClick()
+            }
+            assertTrue(
+                "Partial import confirmation dialog should dismiss on cancel",
+                waitForCondition(scenario) { it.activeDialogForTest == null },
+            )
+            assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
+
+            val empty = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.EMPTY_SNAPSHOT, empty.confirmationKind)
+
+            scenario.onActivity { activity ->
+                activity.handleConfigImportResult(empty)
+            }
+            assertTrue(
+                "Empty snapshot import must show confirmation dialog",
+                waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
+            )
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)?.performClick()
+            }
+            assertTrue(
+                "Empty import confirmation dialog should dismiss on cancel",
+                waitForCondition(scenario) { it.activeDialogForTest == null },
+            )
+            assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
+        }
+
+        // 4. Applying decoded round-trip snapshot clears legacy 'buttons' and preserves buttons_4
+        assertTrue(prefs.applyPortableSnapshot(decoded.settings))
+        assertFalse(sp.contains("buttons"))
+        assertEquals("movepanel,home,back,recents", sp.getString("buttons_4", null))
+        assertEquals(listOf(PadAction.MOVE_PANEL, PadAction.HOME, PadAction.BACK, PadAction.RECENTS), prefs.buttonsFor(4))
+    }
+
     private companion object {
         val DEFAULT_EXPANDED_CARD_IDS = listOf("appearance", "pad", "buttons")
         val DEFAULT_COLLAPSED_CARD_IDS = listOf("ball", "ball_gestures", "cursor", "keep_alive", "about")

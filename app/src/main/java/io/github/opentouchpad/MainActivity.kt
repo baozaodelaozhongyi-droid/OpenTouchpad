@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -470,24 +471,79 @@ class MainActivity : Activity() {
                     }
                     mainHandler.post {
                         if (!isFinishing && !isDestroyed) {
-                            when (result) {
-                                is ConfigImportResult.Success -> {
-                                    prefs.applyPortableSnapshot(result.settings)
-                                    invalidateThemeCache()
-                                    applyExcludeFromRecents(prefs.excludeFromRecents)
-                                    reload()
-                                    toast(getString(R.string.config_import_success))
-                                    recreateKeepingScroll()
-                                }
-                                is ConfigImportResult.Error -> {
-                                    toast(getString(R.string.config_import_failed))
-                                }
-                            }
+                            handleConfigImportResult(result)
                         }
                     }
                 }
             }
         }
+    }
+
+    internal fun handleConfigImportResult(result: ConfigImportResult) {
+        when (result) {
+            is ConfigImportResult.Error -> {
+                toast(getString(R.string.config_import_failed))
+            }
+            is ConfigImportResult.Success -> {
+                when (result.confirmationKind) {
+                    ConfigImportConfirmation.NONE -> {
+                        applyImportedConfig(result.settings, allowEmptySnapshot = false)
+                    }
+                    ConfigImportConfirmation.PARTIAL_IGNORED -> {
+                        showConfigImportConfirmDialog(
+                            message = getString(
+                                R.string.config_import_partial_message,
+                                result.settings.size,
+                                result.ignoredKeyCount,
+                            ),
+                            settings = result.settings,
+                            allowEmptySnapshot = false,
+                        )
+                    }
+                    ConfigImportConfirmation.EMPTY_SNAPSHOT -> {
+                        showConfigImportConfirmDialog(
+                            message = getString(R.string.config_import_empty_message),
+                            settings = result.settings,
+                            allowEmptySnapshot = true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showConfigImportConfirmDialog(
+        message: String,
+        settings: Map<String, Any>,
+        allowEmptySnapshot: Boolean,
+    ) {
+        val dialogTheme = if (baseThemeDark) R.style.WarmDialog_Dark else R.style.WarmDialog
+        val theme = getThemeFor(baseThemeDark)
+        val dialog = AlertDialog.Builder(this, dialogTheme)
+            .setTitle(getString(R.string.config_import_confirm_title))
+            .setMessage(message)
+            .setPositiveButton(getString(R.string.config_import_confirm_action)) { _, _ ->
+                applyImportedConfig(settings, allowEmptySnapshot = allowEmptySnapshot)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setTextColor(theme.accentColor)
+            dialog.getButton(DialogInterface.BUTTON_NEGATIVE)?.setTextColor(theme.secondaryTextColor)
+        }
+        showTrackedDialog(dialog)
+    }
+
+    private fun applyImportedConfig(settings: Map<String, Any>, allowEmptySnapshot: Boolean) {
+        if (!prefs.applyPortableSnapshot(settings, allowEmptySnapshot = allowEmptySnapshot)) {
+            toast(getString(R.string.config_import_failed))
+            return
+        }
+        invalidateThemeCache()
+        applyExcludeFromRecents(prefs.excludeFromRecents)
+        reload()
+        toast(getString(R.string.config_import_success))
+        recreateKeepingScroll()
     }
 
     private fun buildUi(isDark: Boolean): Pair<ScrollView, UiBindings> {

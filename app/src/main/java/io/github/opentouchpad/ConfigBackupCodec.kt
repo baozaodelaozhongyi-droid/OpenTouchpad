@@ -7,13 +7,30 @@ import kotlin.math.truncate
  * Zero Android imports and zero third-party dependencies so it executes
  * deterministically on pure JVM JUnit tests and in release builds.
  */
+enum class ConfigImportConfirmation {
+    NONE,
+    PARTIAL_IGNORED,
+    EMPTY_SNAPSHOT,
+}
+
 sealed class ConfigImportResult {
     data class Success(
         val schemaVersion: Int,
         val appVersion: String?,
         val settings: Map<String, Any>,
         val ignoredKeyCount: Int = 0,
-    ) : ConfigImportResult()
+        val rawEntryCount: Int = settings.size + ignoredKeyCount,
+    ) : ConfigImportResult() {
+        val isEmptySnapshot: Boolean
+            get() = settings.isEmpty() && rawEntryCount == 0
+
+        val confirmationKind: ConfigImportConfirmation
+            get() = when {
+                isEmptySnapshot -> ConfigImportConfirmation.EMPTY_SNAPSHOT
+                ignoredKeyCount > 0 -> ConfigImportConfirmation.PARTIAL_IGNORED
+                else -> ConfigImportConfirmation.NONE
+            }
+    }
 
     data class Error(val reason: String) : ConfigImportResult()
 }
@@ -22,6 +39,7 @@ object ConfigBackupCodec {
     const val FORMAT_ID = "opentouchpad-config"
     const val CURRENT_SCHEMA_VERSION = 1
     const val MAX_IMPORT_BYTES = 512 * 1024
+    internal const val LEGACY_BUTTONS_KEY = "buttons"
     private const val MAX_JSON_DEPTH = 32
 
     private const val SENSITIVITY_MIN = 0.5f
@@ -279,9 +297,18 @@ object ConfigBackupCodec {
             ?: return ConfigImportResult.Error("Missing or invalid settings object")
 
         val sanitized = LinkedHashMap<String, Any>()
+        var rawEntryCount = 0
         var ignoredCount = 0
+        var hasLegacyButtons = false
+        var legacyButtonsRaw: Any? = null
         for ((k, v) in rawSettings) {
             val key = k as? String ?: continue
+            rawEntryCount++
+            if (key == LEGACY_BUTTONS_KEY) {
+                hasLegacyButtons = true
+                legacyButtonsRaw = v
+                continue
+            }
             if (key !in PORTABLE_KEYS) {
                 ignoredCount++
                 continue
@@ -293,11 +320,27 @@ object ConfigBackupCodec {
                 ignoredCount++
             }
         }
+        if (hasLegacyButtons) {
+            val targetCount = resolveLegacyButtonsTargetCount(sanitized, rawSettings)
+            val targetKey = "buttons_$targetCount"
+            val legacyClean = (legacyButtonsRaw as? String)?.let {
+                sanitizeButtonActionList(it, maxSlots = targetCount)
+            }
+            if (targetKey !in sanitized && legacyClean != null) {
+                sanitized[targetKey] = legacyClean
+            } else {
+                ignoredCount++
+            }
+        }
+        if (rawEntryCount > 0 && sanitized.isEmpty()) {
+            return ConfigImportResult.Error("No valid portable settings found in configuration")
+        }
         return ConfigImportResult.Success(
             schemaVersion = schemaVersion,
             appVersion = appVersion,
             settings = sanitized,
             ignoredKeyCount = ignoredCount,
+            rawEntryCount = rawEntryCount,
         )
     }
 
@@ -310,7 +353,34 @@ object ConfigBackupCodec {
                 out[key] = clean
             }
         }
+        if (LEGACY_BUTTONS_KEY in raw) {
+            val targetCount = resolveLegacyButtonsTargetCount(out, raw)
+            val targetKey = "buttons_$targetCount"
+            if (targetKey !in out) {
+                val legacyClean = (raw[LEGACY_BUTTONS_KEY] as? String)?.let {
+                    sanitizeButtonActionList(it, maxSlots = targetCount)
+                }
+                if (legacyClean != null) {
+                    out[targetKey] = legacyClean
+                }
+            }
+        }
         return out
+    }
+
+    private fun resolveLegacyButtonsTargetCount(
+        sanitized: Map<String, Any>,
+        raw: Map<*, *>,
+    ): Int {
+        val fromSanitized = sanitized["buttonCount"] as? Int
+        if (fromSanitized != null && fromSanitized in VALID_BUTTON_COUNTS) {
+            return fromSanitized
+        }
+        val fromRaw = raw["buttonCount"]?.let { asExactInt(it) }
+        if (fromRaw != null && fromRaw in VALID_BUTTON_COUNTS) {
+            return fromRaw
+        }
+        return ButtonLayoutMode.SIXTEEN.count
     }
 
     private fun sanitizeValue(key: String, raw: Any?): Any? {

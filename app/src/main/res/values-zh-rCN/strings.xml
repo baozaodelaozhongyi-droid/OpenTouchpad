@@ -142,6 +142,10 @@
     <string name="config_export_failed">导出配置失败</string>
     <string name="config_import_success">配置已导入</string>
     <string name="config_import_failed">配置文件无效或无法读取</string>
+    <string name="config_import_confirm_title">确认导入配置</string>
+    <string name="config_import_confirm_action">继续导入</string>
+    <string name="config_import_partial_message">该配置文件包含 %1$d 项有效设置，另有 %2$d 项无效或不支持的条目将被忽略。继续导入将覆盖当前的可迁移设置。</string>
+    <string name="config_import_empty_message">该配置快照不包含任何自定义设置。继续导入会将当前可迁移设置恢复为默认值。</string>
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
     <string name="btn_github">开源代码仓库 (GitHub)</string>
