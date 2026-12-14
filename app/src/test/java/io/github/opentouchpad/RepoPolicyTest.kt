@@ -338,20 +338,53 @@ class RepoPolicyTest {
 
     @Test
     fun touchpadServiceResetsAllPointerTrackersInEveryLifecycleHook() {
-        val src = File(repoRoot(), "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val engineSrc = File(
+            repoRoot(),
+            "app/src/main/java/io/github/opentouchpad/service/TouchpadGestureEngine.kt",
+        ).readText()
+        val serviceSrc = File(
+            repoRoot(),
+            "app/src/main/java/io/github/opentouchpad/TouchpadService.kt",
+        ).readText()
+
         val trackerFieldRegex = Regex(
             """private\s+val\s+(\w+)\s*=\s*(?:MutablePointer\w+|SwipeVelocityTracker)\s*\(""",
         )
-        val trackerFields = trackerFieldRegex.findAll(src).map { it.groupValues[1] }.toList()
-        assertTrue("Expected pointer/swipe tracker fields in TouchpadService.kt", trackerFields.size >= 2)
+        val engineTrackerFields = trackerFieldRegex.findAll(engineSrc).map { it.groupValues[1] }.toList()
+        assertTrue(
+            "Expected pointer/swipe tracker fields in TouchpadGestureEngine.kt",
+            engineTrackerFields.size >= 2,
+        )
+        val serviceTrackerFields = trackerFieldRegex.findAll(serviceSrc).map { it.groupValues[1] }.toList()
+        assertTrue(
+            "Pointer/swipe tracker fields must live in TouchpadGestureEngine.kt, not TouchpadService.kt; found: $serviceTrackerFields",
+            serviceTrackerFields.isEmpty(),
+        )
 
-        val resetBody = extractMethodBody(src, "private fun resetPointerTouchTrackers()")
-        for (field in trackerFields) {
+        val engineResetBody = extractMethodBody(engineSrc, "fun resetPointerTrackers()")
+        for (field in engineTrackerFields) {
             assertTrue(
-                "Tracker field '$field' must be reset inside resetPointerTouchTrackers()",
-                resetBody.contains("$field.reset()"),
+                "Tracker field '$field' must be reset inside TouchpadGestureEngine.resetPointerTrackers()",
+                engineResetBody.contains("$field.reset()"),
             )
         }
+
+        val engineLifecycleResetMethods = listOf(
+            "onScreenOff",
+            "onInterrupt",
+            "onPanelRemoved",
+            "cancelTouchState",
+        )
+        for (method in engineLifecycleResetMethods) {
+            val body = extractMethodBody(engineSrc, "fun $method()")
+            assertTrue(
+                "TouchpadGestureEngine.$method() must call resetPointerTrackers()",
+                body.contains("resetPointerTrackers()"),
+            )
+        }
+
+        val allowedResetCalls = listOf("touchpadGesture.resetPointerTrackers()") +
+            engineLifecycleResetMethods.map { "touchpadGesture.$it()" }
 
         val requiredHooks = listOf(
             "private fun cleanupService()",
@@ -361,10 +394,10 @@ class RepoPolicyTest {
             "private fun cancelPadTouchState()",
         )
         for (hook in requiredHooks) {
-            val body = extractMethodBody(src, hook)
+            val body = extractMethodBody(serviceSrc, hook)
             assertTrue(
-                "Lifecycle hook '$hook' must call resetPointerTouchTrackers()",
-                body.contains("resetPointerTouchTrackers()"),
+                "Lifecycle hook '$hook' must call touchpadGesture.resetPointerTrackers() or a verified lifecycle reset method ($allowedResetCalls)",
+                allowedResetCalls.any { body.contains(it) },
             )
         }
     }
@@ -623,6 +656,7 @@ class RepoPolicyTest {
             "app/src/main/java/io/github/opentouchpad/service/GestureQueueEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/FloatingBallGestureEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/RadialMenuStateEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/TouchpadGestureEngine.kt",
         )
         val androidImportRegex = Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE)
         val violations = mutableListOf<String>()

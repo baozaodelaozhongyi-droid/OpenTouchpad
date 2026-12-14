@@ -98,6 +98,7 @@ kover {
                     "io.github.opentouchpad.service.GestureQueueEngine*",
                     "io.github.opentouchpad.service.FloatingBallGestureEngine*",
                     "io.github.opentouchpad.service.RadialMenuStateEngine*",
+                    "io.github.opentouchpad.service.TouchpadGestureEngine*",
                     "io.github.opentouchpad.service.HotPrefsCache*",
                     "io.github.opentouchpad.service.OverlayLayoutBatcher*",
                     "io.github.opentouchpad.service.TouchpadBgMemoryController*",
