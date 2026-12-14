@@ -383,7 +383,7 @@ internal fun buildBallGesturesCard(
                         },
                     )
                 },
-                itemHeightDp = 38,
+                itemHeightDp = 48,
                 textSizeSp = 14f,
                 singleLine = false,
                 onSelected = { prefs.ballSwipeTrackMode = it },
@@ -419,7 +419,7 @@ internal fun buildBallGesturesCard(
                         },
                     )
                 },
-                itemHeightDp = 38,
+                itemHeightDp = 48,
                 textSizeSp = 14f,
                 singleLine = false,
                 onSelected = { mode ->
@@ -656,7 +656,7 @@ internal fun buildBallGesturesCard(
                 },
                 getSelected = { prefs.ballRadialSlotCount.coerceIn(BALL_RADIAL_SLOT_MIN, BALL_RADIAL_SLOT_MAX) },
                 describeSelection = { count -> scope.getString(R.string.ball_radial_slot_mode_desc, count) },
-                itemHeightDp = 36,
+                itemHeightDp = 48,
                 textSizeSp = 13.5f,
                 singleLine = true,
                 onSelected = { count ->
@@ -695,7 +695,7 @@ internal fun buildBallGesturesCard(
                         },
                     )
                 },
-                itemHeightDp = 38,
+                itemHeightDp = 48,
                 textSizeSp = 13.5f,
                 singleLine = true,
                 onSelected = { prefs.ballRadialInteractionMode = it },
@@ -773,10 +773,21 @@ internal fun buildBallGesturesCard(
                     onChange = { prefs.ballLongSwipeRepeatIntervalMs = it },
                 ).also { longSwipeRepeatIntervalRow = it },
             ) + rowsRadial + listOf(
-                actionRow(scope, scope.getString(R.string.btn_reset_ball_gestures)) {
-                    prefs.resetBallActions()
-                    scope.reloadService()
-                    rebuildBallGestureDetails()
+                actionRow(
+                    scope = scope,
+                    title = scope.getString(R.string.btn_reset_ball_gestures),
+                    viewTag = "btn_reset_ball_gestures",
+                ) {
+                    showDestructiveConfirmDialog(
+                        scope = scope,
+                        title = scope.getString(R.string.reset_ball_gestures_confirm_title),
+                        message = scope.getString(R.string.reset_ball_gestures_confirm_message),
+                        confirmLabel = scope.getString(R.string.reset_ball_gestures_confirm_action),
+                    ) {
+                        prefs.resetBallActions()
+                        scope.reloadService()
+                        rebuildBallGestureDetails()
+                    }
                 },
             )
             populateCardContent(scope, detailBox, rowsHead + rowsDirections + rowsTail, scope.theme.borderColor)

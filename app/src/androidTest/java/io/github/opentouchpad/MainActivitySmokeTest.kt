@@ -357,6 +357,47 @@ class MainActivitySmokeTest {
         }
     }
 
+    @Test
+    fun resetAllConfirmationDialogPreservesPrefsWhenCancelled() {
+        Prefs(targetContext).sensitivity = 2.4f
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            clickTag(scenario, "card_header_about")
+            val inflated = waitForCondition(scenario) { activity ->
+                val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_about")
+                content != null && content.visibility == View.VISIBLE && content.childCount > 0
+            }
+            assertTrue("about card should expand and inflate", inflated)
+
+            clickTag(scenario, "btn_reset_all")
+            val dialogShown = waitForCondition(scenario) { activity ->
+                activity.activeDialogForTest?.isShowing == true
+            }
+            assertTrue("Tapping btn_reset_all should show confirmation dialog", dialogShown)
+
+            scenario.onActivity { activity ->
+                val cancelBtn = activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)
+                if (cancelBtn != null) {
+                    cancelBtn.performClick()
+                } else {
+                    activity.activeDialogForTest?.dismiss()
+                }
+            }
+            assertTrue(
+                "Reset confirmation dialog should dismiss cleanly when cancelled",
+                waitForCondition(scenario) { activity -> activity.activeDialogForTest == null },
+            )
+            assertEquals(
+                "Cancelling reset confirmation dialog must preserve modified preference",
+                2.4f,
+                Prefs(targetContext).sensitivity,
+                0.001f,
+            )
+        }
+    }
+
     private companion object {
         val DEFAULT_EXPANDED_CARD_IDS = listOf("appearance", "pad", "buttons")
         val DEFAULT_COLLAPSED_CARD_IDS = listOf("ball", "ball_gestures", "cursor", "keep_alive", "about")

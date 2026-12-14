@@ -21,7 +21,10 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -530,7 +533,7 @@ internal fun collapsibleCard(
         setPadding(scope.dp(18), scope.dp(12), scope.dp(16), scope.dp(12))
         background = scope.ripple(null, theme.rippleColor, 24)
         isClickable = true
-        contentDescription = "$title, ${if (isExpanded) "已展开" else "已折叠"}"
+        contentDescription = "$title, ${scope.getString(if (isExpanded) R.string.a11y_expanded else R.string.a11y_collapsed)}"
     }
 
     // 头部主题色前置矢量图标（Material 3 / Flowmix 核心特征）
@@ -596,6 +599,7 @@ internal fun collapsibleCard(
         typeface = scope.sansMedium
         setTextColor(theme.tertiaryTextColor)
         rotation = if (isExpanded) 0f else -90f
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     header.addView(chevron)
 
@@ -650,7 +654,7 @@ internal fun collapsibleCard(
             } else {
                 SettingsUiKit.expandedCardIds.remove(cardId)
             }
-            header.contentDescription = "$title, ${if (expand) "已展开" else "已折叠"}"
+            header.contentDescription = "$title, ${scope.getString(if (expand) R.string.a11y_expanded else R.string.a11y_collapsed)}"
 
             val targetRotation = if (expand) 0f else -90f
             if (!animate) {
@@ -887,40 +891,63 @@ internal fun customBackgroundRow(
         gravity = Gravity.CENTER_VERTICAL
     }
 
+    fun wrapPillButton(pill: TextView, onTap: () -> Unit): FrameLayout = FrameLayout(ctx).apply {
+        minimumWidth = scope.dp(48)
+        minimumHeight = scope.dp(48)
+        isClickable = true
+        isFocusable = true
+        contentDescription = pill.text
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
+        pill.isDuplicateParentStateEnabled = true
+        pill.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(
+            pill,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ),
+        )
+        setOnClickListener {
+            scope.haptic(it)
+            onTap()
+        }
+    }
+
     if (hasCustomBg) {
-        val clearBtn = TextView(ctx).apply {
+        val clearPill = TextView(ctx).apply {
             text = scope.getString(R.string.btn_clear_image)
             textSize = 13f
             typeface = scope.sansMedium
             setTextColor(theme.dangerColor)
             setPadding(scope.dp(10), scope.dp(6), scope.dp(10), scope.dp(6))
             background = scope.ripple(scope.roundedSurface(theme.trackColor, 999), theme.rippleColor, 999)
-            isClickable = true
-            setOnClickListener {
-                scope.haptic(it)
-                onClear()
-            }
         }
+        val clearBtn = wrapPillButton(clearPill, onClear)
         btnContainer.addView(clearBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { marginEnd = scope.dp(8) })
+            scope.dp(48),
+        ).apply { marginEnd = scope.dp(6) })
     }
 
-    val pickBtn = TextView(ctx).apply {
+    val pickPill = TextView(ctx).apply {
         text = scope.getString(R.string.btn_pick_image)
         textSize = 13f
         typeface = scope.sansMedium
         setTextColor(theme.onAccentColor)
         setPadding(scope.dp(12), scope.dp(6), scope.dp(12), scope.dp(6))
         background = scope.ripple(scope.roundedSurface(theme.accentColor, 999), 0x33FAF9F5, 999)
-        isClickable = true
-        setOnClickListener {
-            scope.haptic(it)
-            onPick()
-        }
     }
-    btnContainer.addView(pickBtn)
+    val pickBtn = wrapPillButton(pickPill, onPick)
+    btnContainer.addView(pickBtn, LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+        scope.dp(48),
+    ))
 
     row.addView(btnContainer, LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -957,6 +984,7 @@ internal fun actionRow(
             text = "›"
             textSize = 22f
             setTextColor(theme.tertiaryTextColor)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
     }
 }
@@ -1063,12 +1091,17 @@ internal fun slider(
     head.addView(titleText(scope, title), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
     val valueView = scope.pill("")
     head.addView(valueView)
+    var seekBarRef: SeekBar? = null
     fun render(v: Int) {
-        valueView.text = when {
+        val formatted = when {
             v <= 0 && offLabel != null -> offLabel
             format != null -> format(v)
             unit.isEmpty() -> "$v"
             else -> "$v $unit"
+        }
+        valueView.text = formatted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            seekBarRef?.stateDescription = formatted
         }
     }
     render(value)
@@ -1103,6 +1136,9 @@ internal fun slider(
         )
         setPadding(safeHorizontalPad, 0, safeHorizontalPad, 0)
         contentDescription = title
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            stateDescription = valueView.text
+        }
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (seekBar?.tag === SYNCING) return
@@ -1137,6 +1173,7 @@ internal fun slider(
             }
         })
     }
+    seekBarRef = sb
     val controller = SliderController { newValue ->
         hasPendingCommit = false
         scope.unregisterSliderFlusher(flushCommit)
@@ -1147,7 +1184,7 @@ internal fun slider(
         render(clamped)
     }
     bind?.invoke(controller)
-    box.addView(sb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, scope.dp(44)))
+    box.addView(sb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, scope.dp(48)))
     return box
 }
 
@@ -1166,7 +1203,9 @@ internal fun switchRow(
         isChecked = checked
         thumbTintList = colors.switchThumb
         trackTintList = colors.switchTrack
-        contentDescription = title
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         setOnCheckedChangeListener { v, value -> if (v.tag !== SYNCING) onChange(value) }
     }
     val texts = LinearLayout(ctx).apply {
@@ -1183,6 +1222,21 @@ internal fun switchRow(
         setPadding(scope.dp(16), scope.dp(10), scope.dp(12), scope.dp(10))
         background = scope.ripple(null, scope.theme.rippleColor, 0)
         isClickable = true
+        isFocusable = true
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Switch::class.java.name
+                info.isCheckable = true
+                info.isChecked = sw.isChecked
+            }
+
+            override fun onInitializeAccessibilityEvent(host: View, event: AccessibilityEvent) {
+                super.onInitializeAccessibilityEvent(host, event)
+                event.className = Switch::class.java.name
+                event.isChecked = sw.isChecked
+            }
+        }
         setOnClickListener { sw.toggle() }
         addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = scope.dp(12) })
         addView(sw)
@@ -1205,13 +1259,14 @@ internal fun <T> segmentedOptionRow(
     options: List<SegmentedOption<T>>,
     getSelected: () -> T,
     describeSelection: (T) -> String,
-    itemHeightDp: Int = 38,
+    itemHeightDp: Int = 48,
     textSizeSp: Float = 14f,
     singleLine: Boolean = false,
     onSelected: (T) -> Unit,
 ): View {
     val ctx = scope.context
     val theme = scope.theme
+    val effectiveItemHeightPx = scope.dp(itemHeightDp.coerceAtLeast(48))
     val col = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, scope.dp(12), 0, scope.dp(8))
@@ -1235,6 +1290,7 @@ internal fun <T> segmentedOptionRow(
     fun renderSelection(selectedValue: T) {
         optionViews.forEach { (value, tv) ->
             val selected = selectedValue == value
+            tv.isSelected = selected
             tv.typeface = if (selected) scope.sansMedium else Typeface.DEFAULT
             tv.setTextColor(if (selected) theme.textColor else theme.secondaryTextColor)
             tv.background = if (selected) {
@@ -1256,6 +1312,7 @@ internal fun <T> segmentedOptionRow(
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            minimumHeight = scope.dp(48)
             gravity = Gravity.CENTER
             isClickable = true
             contentDescription = opt.contentDescription
@@ -1268,7 +1325,7 @@ internal fun <T> segmentedOptionRow(
             }
         }
         optionViews.add(opt.value to tv)
-        track.addView(tv, LinearLayout.LayoutParams(0, scope.dp(itemHeightDp), 1f).apply {
+        track.addView(tv, LinearLayout.LayoutParams(0, effectiveItemHeightPx, 1f).apply {
             setMargins(scope.dp(2), 0, scope.dp(2), 0)
         })
     }
@@ -1526,6 +1583,29 @@ internal fun showInfoDialog(scope: SettingsUiScope, title: String, body: String)
         .create()
     dialog.setOnShowListener {
         dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setTextColor(dialogAccent)
+    }
+    scope.showTrackedDialog(dialog)
+}
+
+internal fun showDestructiveConfirmDialog(
+    scope: SettingsUiScope,
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+) {
+    val dialogTheme = if (scope.isDark) R.style.WarmDialog_Dark else R.style.WarmDialog
+    val dangerColor = scope.theme.dangerColor
+    val cancelColor = scope.theme.secondaryTextColor
+    val dialog = AlertDialog.Builder(scope.context, dialogTheme)
+        .setTitle(title)
+        .setMessage(message)
+        .setPositiveButton(confirmLabel) { _, _ -> onConfirm() }
+        .setNegativeButton(android.R.string.cancel, null)
+        .create()
+    dialog.setOnShowListener {
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setTextColor(dangerColor)
+        dialog.getButton(DialogInterface.BUTTON_NEGATIVE)?.setTextColor(cancelColor)
     }
     scope.showTrackedDialog(dialog)
 }

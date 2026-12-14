@@ -199,10 +199,23 @@ class KeepAliveService : Service() {
                         R.string.notification_keepalive_disconnected_desc
                     },
                 )
-                val reconnectIntent = Intent(context, TouchpadActionReceiver::class.java).apply {
-                    action = TouchpadActionReceiver.ACTION_RECONNECT_ACCESSIBILITY
+                val reconnectPi = if (AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
+                        isServiceRunning = false,
+                        hasWriteSecureSettings = AccessibilityKeepAlive.hasWriteSecureSettings(context),
+                    )
+                ) {
+                    PendingIntent.getActivity(
+                        context,
+                        2,
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        piFlags,
+                    )
+                } else {
+                    val reconnectIntent = Intent(context, TouchpadActionReceiver::class.java).apply {
+                        action = TouchpadActionReceiver.ACTION_RECONNECT_ACCESSIBILITY
+                    }
+                    PendingIntent.getBroadcast(context, 2, reconnectIntent, piFlags)
                 }
-                val reconnectPi = PendingIntent.getBroadcast(context, 2, reconnectIntent, piFlags)
                 primaryAction = Notification.Action.Builder(
                     null,
                     context.getString(R.string.notification_action_reconnect),

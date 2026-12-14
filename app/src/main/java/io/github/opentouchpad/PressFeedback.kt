@@ -296,10 +296,14 @@ object PressFeedback {
         maxTiltY: Float = 7.5f,
         pressScale: Float = 0.93f,
         sinkDp: Float = 1.8f,
+        pointerIndex: Int = 0,
     ) {
         val w = v.width.toFloat().coerceAtLeast(1f)
         val h = v.height.toFloat().coerceAtLeast(1f)
-        val inside = event.x in -w * 0.25f..w * 1.25f && event.y in -h * 0.25f..h * 1.25f
+        val idx = pointerIndex.coerceIn(0, (event.pointerCount - 1).coerceAtLeast(0))
+        val px = event.getX(idx)
+        val py = event.getY(idx)
+        val inside = px in -w * 0.25f..w * 1.25f && py in -h * 0.25f..h * 1.25f
         val controller = getOrCreateController(v)
         controller.configure(
             isPad = false,
@@ -309,8 +313,8 @@ object PressFeedback {
             sinkDp = sinkDp,
         )
         if (inside) {
-            val clampedNormX = ((event.x - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)
-            val clampedNormY = ((event.y - h / 2f) / (h / 2f)).coerceIn(-1f, 1f)
+            val clampedNormX = ((px - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)
+            val clampedNormY = ((py - h / 2f) / (h / 2f)).coerceIn(-1f, 1f)
             if (!controller.buttonLastInside) {
                 controller.buttonLastInside = true
                 controller.spring.applyDownImpulse()

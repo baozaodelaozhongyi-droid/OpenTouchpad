@@ -668,7 +668,7 @@ class MainActivity : Activity() {
         val statusTheme = getThemeFor(statusDark)
         val navTheme = if (navDark == statusDark) statusTheme else getThemeFor(navDark)
         val lightStatus = !statusDark && !hasCustomSettingsBg
-        val lightNav = !navDark
+        val lightNav = !navDark && !hasCustomSettingsBg
 
         val decorView = currentWindow.decorView
         currentWindow.statusBarColor = statusTheme.pageColor

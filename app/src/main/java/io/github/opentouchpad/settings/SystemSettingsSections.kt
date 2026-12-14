@@ -134,8 +134,20 @@ internal fun buildAboutCard(
             actionRow(scope, scope.getString(R.string.btn_github)) {
                 host.openExternalUrl(Intent(Intent.ACTION_VIEW, Uri.parse(scope.getString(R.string.project_url))))
             },
-            actionRow(scope, scope.getString(R.string.btn_reset_all), destructive = true) {
-                host.resetAllSettings()
+            actionRow(
+                scope = scope,
+                title = scope.getString(R.string.btn_reset_all),
+                destructive = true,
+                viewTag = "btn_reset_all",
+            ) {
+                showDestructiveConfirmDialog(
+                    scope = scope,
+                    title = scope.getString(R.string.reset_all_confirm_title),
+                    message = scope.getString(R.string.reset_all_confirm_message),
+                    confirmLabel = scope.getString(R.string.reset_all_confirm_action),
+                ) {
+                    host.resetAllSettings()
+                }
             },
         )
     }

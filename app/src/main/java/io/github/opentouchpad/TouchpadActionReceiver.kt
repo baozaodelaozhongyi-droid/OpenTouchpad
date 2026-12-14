@@ -76,6 +76,7 @@ class TouchpadActionReceiver : BroadcastReceiver() {
             }
             KeepAliveService.sync(appCtx)
         } else {
+            KeepAliveService.sync(appCtx)
             runCatching {
                 appCtx.startActivity(
                     Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {

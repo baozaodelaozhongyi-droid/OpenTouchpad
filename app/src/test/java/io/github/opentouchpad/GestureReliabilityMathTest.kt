@@ -1436,4 +1436,12 @@ class GestureReliabilityMathTest {
             ),
         )
     }
+
+    @Test
+    fun shouldShowCursorOverlayHidesWhenMinimizedOrAutoHiddenInLandscape() {
+        assertTrue(shouldShowCursorOverlay(minimized = false, autoHiddenInLandscape = false))
+        assertFalse(shouldShowCursorOverlay(minimized = true, autoHiddenInLandscape = false))
+        assertFalse(shouldShowCursorOverlay(minimized = false, autoHiddenInLandscape = true))
+        assertFalse(shouldShowCursorOverlay(minimized = true, autoHiddenInLandscape = true))
+    }
 }

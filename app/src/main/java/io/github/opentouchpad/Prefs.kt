@@ -1336,7 +1336,13 @@ class Prefs(ctx: Context) {
         cachedPages = null
         cachedCustomLayoutRaws.fill(null)
         cachedCustomLayouts.fill(null)
-        sp.edit().clear().apply()
+        sp.edit()
+            .clear()
+            .putBoolean("darkCursorV053", true)
+            .putBoolean("warmColorsV051", true)
+            .putBoolean("uniformGridV044", true)
+            .putBoolean("compactLayoutV043", true)
+            .apply()
     }
 
     companion object {

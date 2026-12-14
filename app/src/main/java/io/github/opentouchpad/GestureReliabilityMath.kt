@@ -1155,3 +1155,11 @@ internal fun resolveKeyboardMinimizeDecision(
     )
 }
 
+/**
+ * 判断光标悬浮窗是否应当可见：
+ * 仅在未最小化且未处于横屏自动隐藏态时显示，防止横屏自动隐藏残留冻结光标及冷启/重载首帧闪现。
+ */
+internal fun shouldShowCursorOverlay(
+    minimized: Boolean,
+    autoHiddenInLandscape: Boolean,
+): Boolean = !minimized && !autoHiddenInLandscape
