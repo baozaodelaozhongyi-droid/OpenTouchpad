@@ -117,7 +117,15 @@ class MainActivity : Activity() {
 
         override fun clearSettingsBg() {
             settingsBgLoadGen++
-            CustomBackgroundManager.clearSettingsBg(this@MainActivity)
+            val cleared = CustomBackgroundManager.clearSettingsBg(this@MainActivity)
+            if (!cleared) {
+                cachedHasCustomSettingsBg = CustomBackgroundManager.hasSettingsBg(this@MainActivity)
+                if (cachedHasCustomSettingsBg == true) {
+                    applySettingsBackground()
+                }
+                toast(getString(R.string.bg_image_clear_failed))
+                return
+            }
             cachedHasCustomSettingsBg = false
             themeRevealController.releaseRevealBackground()
             settingsBgImageView?.setImageDrawable(null)
@@ -133,8 +141,12 @@ class MainActivity : Activity() {
         override fun launchPickTouchpadBg() = launchImagePicker(REQUEST_CODE_PICK_TOUCHPAD_BG)
 
         override fun clearTouchpadBg() {
-            CustomBackgroundManager.clearTouchpadBg(this@MainActivity)
+            val cleared = CustomBackgroundManager.clearTouchpadBg(this@MainActivity)
             TouchpadService.instance?.reloadTouchpadBackground()
+            if (!cleared) {
+                toast(getString(R.string.bg_image_clear_failed))
+                return
+            }
             toast(getString(R.string.bg_image_cleared))
             recreateKeepingScroll()
         }
@@ -271,7 +283,6 @@ class MainActivity : Activity() {
             settingsBgScrimView = scrimView
             addView(scrimView, FrameLayout.LayoutParams(matchParent))
             addView(host, FrameLayout.LayoutParams(matchParent))
-            applySettingsBackground()
 
             // Android 15 起强制全面屏：内容会画到状态栏/刘海区下面，这里按系统栏与挖孔安全区四边补内边距。
             setOnApplyWindowInsetsListener { _, insets ->

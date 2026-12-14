@@ -140,7 +140,6 @@ class TouchpadService : AccessibilityService() {
 
     private val touchpadBg: TouchpadBgMemoryController = TouchpadBgMemoryController(
         context = this,
-        handler = main,
         dpToPx = { dp(it) },
         canReleaseNow = { !isFullPanelVisible() && !panelTransition.hasRunningOutgoing },
         onClearViewBitmap = { (padArea as? TouchpadSurfaceView)?.customBackgroundBitmap = null },
@@ -711,8 +710,11 @@ class TouchpadService : AccessibilityService() {
         },
     )
 
+    // 独立于服务主 Handler，避免 onInterrupt() 清空 main 消息队列时丢失待刷新的偏好任务或卡死 flushScheduled
+    private val prefRefreshHandler = Handler(Looper.getMainLooper())
+
     private val prefRefreshCoalescer: PrefRefreshCoalescer = PrefRefreshCoalescer(
-        scheduler = HandlerGestureDispatchScheduler(main),
+        scheduler = HandlerGestureDispatchScheduler(prefRefreshHandler),
         onRefreshHotAll = { if (this::prefs.isInitialized) hotPrefs.refreshAll(prefs) },
         onRefreshPointer = { if (this::prefs.isInitialized) hotPrefs.refreshPointer(prefs) },
         onRefreshPadFeedback = { if (this::prefs.isInitialized) hotPrefs.refreshPadFeedback(prefs) },
@@ -989,6 +991,7 @@ class TouchpadService : AccessibilityService() {
             runCatching { prefs.unregisterChangeListener(prefChangeListener) }
         }
         prefRefreshCoalescer.clearPending()
+        prefRefreshHandler.removeCallbacksAndMessages(null)
         dismissActiveDialog()
         radialMenu.destroy()
         rotationGuard.destroy()
@@ -1181,6 +1184,7 @@ class TouchpadService : AccessibilityService() {
         gestureDispatch.resetState(clearQueue = true)
         radialMenu.destroy()
         ballHintPill.remove(immediate = false)
+        prefRefreshCoalescer.flushNow()
         main.removeCallbacksAndMessages(null)
         gestureDispatch.cancelDrag()
         if (!powerThermal.isScreenOff) flushPendingBoundsRebuild()

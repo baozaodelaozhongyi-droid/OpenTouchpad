@@ -415,6 +415,7 @@
     <string name="bg_image_applied">Custom background applied</string>
     <string name="bg_image_cleared">Custom background removed</string>
     <string name="bg_image_failed">Failed to load image, please try again</string>
+    <string name="bg_image_clear_failed">Failed to remove custom background, please try again</string>
     <string name="set_touchpad_bg_focus_y">Background Vertical Focus</string>
     <string name="set_touchpad_bg_focus_y_hint" formatted="false">0% Top (shows face/head) · 50% Center · 100% Bottom</string>
     <string name="set_touchpad_bg_focus_x">Background Horizontal Focus</string>

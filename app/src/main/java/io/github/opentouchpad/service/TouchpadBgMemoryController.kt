@@ -3,6 +3,7 @@ package io.github.opentouchpad.service
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
+import android.os.Looper
 import io.github.opentouchpad.CustomBackgroundManager
 import io.github.opentouchpad.TouchpadSurfaceView
 import io.github.opentouchpad.shouldUpsampleTouchpadBg
@@ -285,7 +286,6 @@ internal class TouchpadBgMemoryState<B : Any>(
  */
 internal class TouchpadBgMemoryController(
     private val context: Context,
-    private val handler: Handler,
     private val dpToPx: (Int) -> Int,
     private val canReleaseNow: () -> Boolean,
     private val onClearViewBitmap: () -> Unit,
@@ -300,6 +300,8 @@ internal class TouchpadBgMemoryController(
         internal const val MAX_LONG_EDGE_PX = 1200
     }
 
+    // 独立于 TouchpadService.main 的主线程 Handler，避免 onInterrupt() 清空服务主 Handler 时丢失异步解码回调或泄漏位图
+    private val bgMainHandler = Handler(Looper.getMainLooper())
     private var decodeExecutor: ThreadPoolExecutor? = null
 
     private fun getDecodeExecutor(): ThreadPoolExecutor =
@@ -308,7 +310,7 @@ internal class TouchpadBgMemoryController(
         }.also { decodeExecutor = it }
 
     private val state = TouchpadBgMemoryState<Bitmap>(
-        scheduler = HandlerGestureDispatchScheduler(handler),
+        scheduler = HandlerGestureDispatchScheduler(bgMainHandler),
         dpToPx = dpToPx,
         canReleaseNow = canReleaseNow,
         onClearViewBitmap = onClearViewBitmap,
@@ -404,6 +406,7 @@ internal class TouchpadBgMemoryController(
 
     fun destroy() {
         state.destroy()
+        bgMainHandler.removeCallbacksAndMessages(null)
         decodeExecutor?.shutdown()
         decodeExecutor = null
     }

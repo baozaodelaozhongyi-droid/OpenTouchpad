@@ -290,6 +290,9 @@ class KeepAliveService : Service() {
     @Volatile
     private var isForegroundPromoted: Boolean = false
 
+    @Volatile
+    private var isServiceDestroyed: Boolean = false
+
     private val watchdogRegistrar = KeepAliveWatchdogRegistrar<ContentObserver, BroadcastReceiver>(
         createObserver = {
             object : ContentObserver(mainHandler) {
@@ -382,8 +385,9 @@ class KeepAliveService : Service() {
                 AccessibilityKeepAlive.hasWriteSecureSettings(this) &&
                 intent?.action != ACTION_A11Y_CONNECTED
             ) {
-                AccessibilityKeepAlive.healNow(this, bypassCircuitBreaker = false) {
-                    TouchpadTileService.requestTileUpdate(this)
+                val appCtx = applicationContext
+                AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
+                    TouchpadTileService.requestTileUpdate(appCtx)
                 }
             }
             mainHandler.removeCallbacksAndMessages(null)
@@ -451,6 +455,7 @@ class KeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         mainHandler.removeCallbacksAndMessages(null)
         unregisterWatchdog()
         isForegroundPromoted = false
@@ -461,6 +466,7 @@ class KeepAliveService : Service() {
     }
 
     private fun promoteOrNotify(): Boolean {
+        if (isServiceDestroyed || instance !== this) return false
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return isForegroundPromoted
         ensureNotificationChannel(this, nm)
         val notification = buildKeepAliveNotification(this, prefs)
@@ -495,6 +501,7 @@ class KeepAliveService : Service() {
     }
 
     private fun triggerWatchdogCheck() {
+        if (isServiceDestroyed || instance !== this) return
         if (!prefs.forceKeepAccessibility) {
             AccessibilityKeepAlive.pauseGuardHeal()
             unregisterWatchdog()
@@ -513,12 +520,34 @@ class KeepAliveService : Service() {
             AccessibilityKeepAlive.recordHealthy()
             return
         }
-        AccessibilityKeepAlive.healNow(this, bypassCircuitBreaker = false) {
-            promoteOrNotify()
-            TouchpadTileService.requestTileUpdate(this)
+        val appCtx = applicationContext
+        AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
+            if (shouldRefreshKeepAliveNotificationAfterHeal(
+                    isCurrentInstance = instance === this,
+                    isServiceDestroyed = isServiceDestroyed,
+                    isForegroundPromoted = isForegroundPromoted,
+                    forceKeepAccessibility = prefs.forceKeepAccessibility,
+                )
+            ) {
+                promoteOrNotify()
+            }
+            TouchpadTileService.requestTileUpdate(appCtx)
         }
     }
 }
+
+/**
+ * Pure-JVM guard deciding whether a delayed AccessibilityKeepAlive.healNow() completion callback
+ * may refresh the keep-alive notification.
+ * Requires the service instance to still be active, non-destroyed, already foreground-promoted
+ * (so it never re-promotes via startForeground), and still actively guarding accessibility.
+ */
+internal fun shouldRefreshKeepAliveNotificationAfterHeal(
+    isCurrentInstance: Boolean,
+    isServiceDestroyed: Boolean,
+    isForegroundPromoted: Boolean,
+    forceKeepAccessibility: Boolean,
+): Boolean = isCurrentInstance && !isServiceDestroyed && isForegroundPromoted && forceKeepAccessibility
 
 /**
  * Pure-JVM foreground promotion helper:

@@ -414,19 +414,19 @@ class MainActivitySmokeTest {
         sp.edit()
             .clear()
             .putInt("buttonCount", 4)
-            .putString("buttons", "movepanel,home,back,recents")
+            .putString("buttons", "movepanel,click,home,back")
             .putFloat("sensitivity", 2.75f)
             .commit()
 
         val prefs = Prefs(targetContext)
         // 1. Legacy 'buttons' exports as 'buttons_4' and round-trips cleanly
         val exportedSnapshot = prefs.exportPortableSnapshot()
-        assertEquals("movepanel,home,back,recents", exportedSnapshot["buttons_4"])
+        assertEquals("movepanel,click,home,back", exportedSnapshot["buttons_4"])
         assertNull(exportedSnapshot["buttons"])
         val json = ConfigBackupCodec.encode(exportedSnapshot, appVersion = "0.6.34")
         val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
         assertEquals(ConfigImportConfirmation.NONE, decoded.confirmationKind)
-        assertEquals("movepanel,home,back,recents", decoded.settings["buttons_4"])
+        assertEquals("movepanel,click,home,back", decoded.settings["buttons_4"])
 
         // 2. All-invalid entries and unconfirmed empty snapshot must NOT clear existing prefs
         assertFalse(prefs.applyPortableSnapshot(mapOf("themeMode" to "invalid", "unknown" to 1)))
@@ -480,11 +480,15 @@ class MainActivitySmokeTest {
             assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
         }
 
-        // 4. Applying decoded round-trip snapshot clears legacy 'buttons' and preserves buttons_4
+        // 4. Applying decoded round-trip snapshot clears legacy 'buttons' and preserves non-default buttons_4
         assertTrue(prefs.applyPortableSnapshot(decoded.settings))
         assertFalse(sp.contains("buttons"))
-        assertEquals("movepanel,home,back,recents", sp.getString("buttons_4", null))
-        assertEquals(listOf(PadAction.MOVE_PANEL, PadAction.HOME, PadAction.BACK, PadAction.RECENTS), prefs.buttonsFor(4))
+        assertEquals("movepanel,click,home,back", sp.getString("buttons_4", null))
+        val reloadedPrefs = Prefs(targetContext)
+        assertEquals(
+            listOf(PadAction.MOVE_PANEL, PadAction.CLICK, PadAction.HOME, PadAction.BACK),
+            reloadedPrefs.buttonsFor(4),
+        )
     }
 
     private companion object {

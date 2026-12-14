@@ -116,4 +116,53 @@ class KeepAliveServiceLogicTest {
         assertEquals(listOf("obs-1", "obs-3"), unregisteredObservers)
         assertEquals(listOf("rcv-1"), unregisteredReceivers)
     }
+
+    @Test
+    fun delayedHealNotificationRefreshGuardBlocksDestroyedStaleUnpromotedAndDisabledStates() {
+        // Only active, non-destroyed, already foreground-promoted service with guard enabled may refresh
+        assertTrue(
+            shouldRefreshKeepAliveNotificationAfterHeal(
+                isCurrentInstance = true,
+                isServiceDestroyed = false,
+                isForegroundPromoted = true,
+                forceKeepAccessibility = true,
+            ),
+        )
+        // Destroyed service must never call promoteOrNotify
+        assertFalse(
+            shouldRefreshKeepAliveNotificationAfterHeal(
+                isCurrentInstance = true,
+                isServiceDestroyed = true,
+                isForegroundPromoted = true,
+                forceKeepAccessibility = true,
+            ),
+        )
+        // Stale service instance (instance !== this) must never call promoteOrNotify
+        assertFalse(
+            shouldRefreshKeepAliveNotificationAfterHeal(
+                isCurrentInstance = false,
+                isServiceDestroyed = false,
+                isForegroundPromoted = true,
+                forceKeepAccessibility = true,
+            ),
+        )
+        // Unpromoted service must never re-promote from delayed heal callback
+        assertFalse(
+            shouldRefreshKeepAliveNotificationAfterHeal(
+                isCurrentInstance = true,
+                isServiceDestroyed = false,
+                isForegroundPromoted = false,
+                forceKeepAccessibility = true,
+            ),
+        )
+        // Disabled guard must never refresh or re-promote from delayed heal callback
+        assertFalse(
+            shouldRefreshKeepAliveNotificationAfterHeal(
+                isCurrentInstance = true,
+                isServiceDestroyed = false,
+                isForegroundPromoted = true,
+                forceKeepAccessibility = false,
+            ),
+        )
+    }
 }

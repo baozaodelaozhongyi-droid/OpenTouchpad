@@ -567,6 +567,55 @@ class ServiceOptimizationControllersTest {
         assertEquals(1, pointer)
     }
 
+    @Test
+    fun prefRefreshCoalescerFlushesPendingOnInterruptAndContinuesRefreshingAfterInterrupt() {
+        val dedicatedScheduler = FakeDispatchScheduler()
+        val serviceMainScheduler = FakeDispatchScheduler()
+        var pointerRefreshes = 0
+        var themeRefreshes = 0
+
+        val coalescer = PrefRefreshCoalescer(
+            scheduler = dedicatedScheduler,
+            onRefreshHotAll = {},
+            onRefreshPointer = { pointerRefreshes++ },
+            onRefreshPadFeedback = {},
+            onRefreshFloatingBallSize = {},
+            onRefreshBallRadial = {},
+            onRefreshBallGesture = {},
+            onInvalidateThemeCache = { themeRefreshes++ },
+            onSyncA11yEvents = {},
+            onSyncTorchCallback = {},
+        )
+
+        // Queue preference updates before TouchpadService.onInterrupt()
+        coalescer.onKeyChanged("sensitivity")
+        coalescer.onKeyChanged("themeMode")
+        assertTrue(coalescer.hasPending)
+        assertEquals(1, dedicatedScheduler.pendingCount())
+
+        // Simulate onInterrupt(): flush pending preferences synchronously, then clear unrelated service main queue
+        val unrelatedMainTask = Runnable {}
+        serviceMainScheduler.postDelayed(unrelatedMainTask, 100L)
+        coalescer.flushNow()
+        serviceMainScheduler.removeCallbacks(unrelatedMainTask)
+
+        assertFalse("Pending preferences must be flushed on interrupt", coalescer.hasPending)
+        assertEquals(0, dedicatedScheduler.pendingCount())
+        assertEquals(1, pointerRefreshes)
+        assertEquals(1, themeRefreshes)
+
+        // Subsequent preference changes after interrupt MUST still schedule and flush cleanly
+        coalescer.onKeyChanged("sensitivity")
+        coalescer.onKeyChanged("uiAccentColor")
+        assertTrue(coalescer.hasPending)
+        assertEquals(1, dedicatedScheduler.pendingCount())
+
+        dedicatedScheduler.advanceBy(0L)
+        assertFalse(coalescer.hasPending)
+        assertEquals(2, pointerRefreshes)
+        assertEquals(2, themeRefreshes)
+    }
+
     private class FakeA11yNode(
         val id: String,
         val editableVisible: Boolean = false,

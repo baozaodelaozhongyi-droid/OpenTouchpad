@@ -419,4 +419,39 @@ class TouchpadBgMemoryControllerTest {
         assertEquals(true, epoch.commitIfCurrent(save3) { diskValue = "image-3"; true })
         assertEquals("image-3", diskValue)
     }
+
+    @Test
+    fun asyncDecodeOnDedicatedSchedulerSurvivesUnrelatedInterruptClear() {
+        val h = Harness(asyncBg = true)
+        val unrelatedMainScheduler = FakeScheduler()
+        h.state.refreshPresence()
+
+        var applied: FakeBitmap? = null
+        h.state.loadForRect(480, 320) { applied = it }
+        assertEquals(1, h.pendingBgTasks.size)
+
+        // Background decode finishes and posts completion onto the dedicated bg scheduler
+        val bgTask = h.pendingBgTasks.removeFirst()
+        bgTask.run()
+        assertEquals(1, h.scheduler.pendingCount())
+
+        // Simulate TouchpadService.onInterrupt() clearing its own main scheduler (must NOT drop bg completion)
+        val unrelatedTask = Runnable {}
+        unrelatedMainScheduler.postDelayed(unrelatedTask, 50L)
+        unrelatedMainScheduler.removeCallbacks(unrelatedTask)
+        assertEquals(0, unrelatedMainScheduler.pendingCount())
+
+        // Dedicated bg scheduler still delivers the decoded bitmap without leaking or wedging inFlightGen
+        assertEquals(1, h.scheduler.pendingCount())
+        h.scheduler.advanceBy(0L)
+        assertNotNull(applied)
+        assertSame(applied, h.state.bitmap)
+        assertFalse(applied!!.recycled)
+
+        // Subsequent decode requests continue to work cleanly
+        h.state.loadForRect(800, 600) { applied = it }
+        h.drainNextBgTask()
+        assertEquals(800, h.state.bitmap!!.w)
+        assertSame(h.state.bitmap, applied)
+    }
 }
