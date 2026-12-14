@@ -100,6 +100,9 @@ class MainActivity : Activity() {
         override val buttonSlotEditorHost: ButtonSlotEditorHost get() = this@MainActivity.buttonSlotEditorHost
         override fun allActiveBindings(): List<UiBindings> = this@MainActivity.allActiveBindings()
         override fun fullScreenWidthPx(): Int = this@MainActivity.fullScreenWidthPx()
+        override fun fullScreenHeightPx(): Int =
+            if (Build.VERSION.SDK_INT >= 30) windowManager.maximumWindowMetrics.bounds.height()
+            else resources.displayMetrics.heightPixels
         override fun invalidateThemeCache() = this@MainActivity.invalidateThemeCache()
 
         override fun scheduleDelayedRecreate() {

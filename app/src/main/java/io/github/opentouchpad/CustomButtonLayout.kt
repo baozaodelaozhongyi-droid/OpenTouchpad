@@ -887,7 +887,7 @@ internal fun computeCustomControlLayout(
     val m = resolveControlGridMetrics(width, density, spacingPx)
     val b = m.button
     val gap = m.gap
-    val gridW = 6 * b + 5 * gap
+    val gridW = m.gridWidth
     val x0 = ((width - gridW) / 2).coerceAtLeast(0)
     val effectiveH = maxOf(height, customGridHeightFor(m, cfg))
     return layoutCustomRects(cfg, b, gap, x0, x0 + gridW, m.edge, effectiveH - m.edge, slotActions)

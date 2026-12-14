@@ -1777,7 +1777,7 @@ class TouchpadService : AccessibilityService() {
         } else {
             controlGridHeight(widthPx, density, gapPx, prefs.buttonCount)
         }
-        return (grid + dp(extraDp.coerceIn(0, CONTROL_EXTRA_HEIGHT_MAX_DP))).coerceAtMost(maxOf(grid, screenH))
+        return (grid + dp(extraDp.coerceIn(0, panelExtraHeightLimitDp(screenW, screenH, density)))).coerceAtMost(maxOf(grid, screenH))
     }
 
     private fun applyRectParams(view: View, r: ControlRect) {

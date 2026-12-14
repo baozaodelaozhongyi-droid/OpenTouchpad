@@ -10,7 +10,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import io.github.opentouchpad.BubbleDrawable
-import io.github.opentouchpad.CONTROL_EXTRA_HEIGHT_MAX_DP
+import io.github.opentouchpad.panelExtraHeightLimitDp
 import io.github.opentouchpad.DeformablePanelLayout
 import io.github.opentouchpad.MutablePanelSpringState
 import io.github.opentouchpad.PANEL_GLIDE_HIT_BOTTOM
@@ -658,10 +658,13 @@ internal class PanelDragDeformController(
                 resizingFromX = e.rawX
                 resizingFromY = e.rawY
                 resizingPanelWidth = host.panel?.width ?: host.dpToPx(host.panelWidthDp.coerceAtLeast(PANEL_MIN_WIDTH_DP))
-                resizingPanelHeight = host.extraHeightDp
+                // 旋转后保存的额外高度可能超出屏幕，从当前可见高度开始拖动。
+                val gridHeight = host.panelHeightFor(resizingPanelWidth, 0)
+                val visibleExtra = ((host.screenH - gridHeight) / host.density).roundToInt().coerceAtLeast(0)
+                resizingPanelHeight = host.extraHeightDp.coerceAtMost(visibleExtra)
                 resizingCurrentWidthDp = host.panelWidthDp
                 resizingCurrentWidthPercent = host.padWidthPercent
-                resizingCurrentExtraHeightDp = resizingPanelHeight
+                resizingCurrentExtraHeightDp = host.extraHeightDp
                 resizingLastAppliedWidth = host.panelParams?.width ?: resizingPanelWidth
                 resizingLastAppliedHeight = host.panelParams?.height ?: -1
             }
@@ -681,7 +684,7 @@ internal class PanelDragDeformController(
                 // 横向拖动改宽度（按钮跟着缩放），纵向拖动只改触控板的额外高度
                 val extraDp = (resizingPanelHeight +
                     ((rawY - resizingFromY) / density).roundToInt())
-                    .coerceIn(0, CONTROL_EXTRA_HEIGHT_MAX_DP)
+                    .coerceIn(0, panelExtraHeightLimitDp(host.screenW, host.screenH, density))
                 val height = host.panelHeightFor(width, extraDp)
                 if (width == resizingLastAppliedWidth && height == resizingLastAppliedHeight) {
                     return true
@@ -695,6 +698,8 @@ internal class PanelDragDeformController(
                 host.panel?.let { panelView ->
                     val root = panelView as? FrameLayout ?: return@let
                     val window = host.panelParams ?: return@let
+                    window.x = clampCoordToScreen(window.x, width, host.screenW)
+                    window.y = clampCoordToScreen(window.y, height, host.screenH)
                     window.width = width
                     window.height = height
                     root.layoutParams = window

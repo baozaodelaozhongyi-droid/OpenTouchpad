@@ -14,7 +14,7 @@ internal const val CURSOR_SUPERSAMPLE_FACTOR = 2
 internal const val CURSOR_MAX_BITMAP_DIM_PX = 1024
 internal const val BUTTON_SPACING_MAX_DP = 24
 internal const val DEFAULT_PANEL_WIDTH_DP = 168
-internal const val CONTROL_EXTRA_HEIGHT_MAX_DP = 400
+internal const val CONTROL_EXTRA_HEIGHT_MAX_DP = CONTROL_MAX_SIZE_DP
 internal const val DEFAULT_BUTTON_SPACING_DP = 3
 internal const val CURSOR_HOLD_MIN_MS = 300
 internal const val CURSOR_HOLD_MAX_MS = 3000
@@ -279,6 +279,14 @@ internal fun clampFloatingBallPosition(
     return PanelPosition(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
 }
 
+/** 平板按当前方向放宽额外高度，手机保留原滑杆范围。 */
+internal fun panelExtraHeightLimitDp(screenW: Int, screenH: Int, density: Float): Int =
+    if (minOf(screenW, screenH) >= 600 * density) {
+        pixelsToDp(screenH, density).coerceAtMost(CONTROL_EXTRA_HEIGHT_MAX_DP)
+    } else {
+        400
+    }
+
 internal fun controlWidthRange(screenWidth: Int, density: Float): IntRange {
     val minPx = (CONTROL_MIN_SIZE_DP * density).roundToInt()
     val maxPx = minOf((CONTROL_MAX_SIZE_DP * density).roundToInt(), screenWidth)
@@ -313,6 +321,7 @@ internal data class ControlGridMetrics(
     val edge: Int,
     val button: Int,
     val gap: Int,
+    val gridWidth: Int,
 )
 
 /**
@@ -329,7 +338,9 @@ internal fun resolveControlGridMetrics(width: Int, density: Float, spacingPx: In
     val maxGap = ((availableW - 6 * minB) / 5).coerceAtLeast(0)
     val gap = requestedGap.coerceAtMost(maxGap)
     val button = ((availableW - 5 * gap) / 6).coerceIn(minB, maxB)
-    return ControlGridMetrics(edge = edge, button = button, gap = gap)
+    // 按键厚度封顶后，剩余宽度用于触控区，窄面板仍按六列整数网格居中。
+    val gridWidth = if (button == maxB) availableW else 6 * button + 5 * gap
+    return ControlGridMetrics(edge = edge, button = button, gap = gap, gridWidth = gridWidth)
 }
 
 /** 6 列等比例基础单元：按键厚度/基准直径由面板宽度和间距决定。 */
@@ -381,43 +392,9 @@ internal fun computeControlLayout(
     val gap = metrics.gap
     val b = metrics.button
 
-    if (buttonCount == 18) {
-        val step = b + gap
-        val gridW = 6 * b + 5 * gap
-        val x0 = ((width - gridW) / 2).coerceAtLeast(0)
-        val colX = List(6) { x0 + it * step }
-        val topY = edge
-        val minPadH = controlMinPadHeight(b, gap, 18)
-        val minBottomY = topY + b + gap + minPadH + gap
-        val bottomY = (height - edge - b).coerceAtLeast(minBottomY)
-        val padTop = topY + step
-        val padH = bottomY - gap - padTop
-        val pad = ControlRect(colX[1], padTop, 4 * b + 3 * gap, padH)
-
-        val sideRects = (0..2).map { i ->
-            val (off, size) = edgeItemOffsetAndSize(i, padH, 3, gap)
-            (padTop + off) to size
-        }
-        val leftX = colX[0]
-        val rightX = colX[5]
-        fun at(x: Int, y: Int) = ControlRect(x, y, b, b)
-        fun sideAt(x: Int, index: Int) = ControlRect(x, sideRects[index].first, b, sideRects[index].second)
-
-        val slots = (1..4).map { at(colX[it], topY) } +
-            (1..4).map { at(colX[it], bottomY) } +
-            listOf(sideAt(leftX, 1), sideAt(leftX, 2)) +
-            listOf(sideAt(rightX, 0), sideAt(rightX, 1)) +
-            listOf(at(leftX, topY), at(rightX, topY), at(leftX, bottomY), at(rightX, bottomY)) +
-            listOf(sideAt(leftX, 0), sideAt(rightX, 2))
-        return ControlLayout(button = b, pad = pad, slots = slots, buttonCount = 18)
-    }
-
-    val span = 4 * b + 3 * gap
-    val gridW = 6 * b + 5 * gap
-    val x0 = ((width - gridW) / 2).coerceAtLeast(0)
-
-    val leftX = x0
-    val padX = x0 + b + gap
+    val leftX = ((width - metrics.gridWidth) / 2).coerceAtLeast(0)
+    val padX = leftX + b + gap
+    val span = metrics.gridWidth - 2 * (b + gap)
     val rightX = padX + span + gap
 
     val minPadH = controlMinPadHeight(b, gap, buttonCount)
@@ -428,7 +405,8 @@ internal fun computeControlLayout(
     val padH = bottomY - gap - padTop
     val pad = ControlRect(padX, padTop, span, padH)
 
-    val edgeCount = (buttonCount / 4).coerceIn(1, 4)
+    val edgeCount = if (buttonCount == 18) 4 else (buttonCount / 4).coerceIn(1, 4)
+    val sideCount = if (buttonCount == 18) 3 else edgeCount
 
     val topSlots = (0 until edgeCount).map { i ->
         val (off, size) = edgeItemOffsetAndSize(i, span, edgeCount, gap)
@@ -440,17 +418,27 @@ internal fun computeControlLayout(
         ControlRect(padX + off, bottomY, size, b)
     }
 
-    val leftSlots = (0 until edgeCount).map { i ->
-        val (off, size) = edgeItemOffsetAndSize(i, padH, edgeCount, gap)
+    val leftSlots = (0 until sideCount).map { i ->
+        val (off, size) = edgeItemOffsetAndSize(i, padH, sideCount, gap)
         ControlRect(leftX, padTop + off, b, size)
     }
 
-    val rightSlots = (0 until edgeCount).map { i ->
-        val (off, size) = edgeItemOffsetAndSize(i, padH, edgeCount, gap)
+    val rightSlots = (0 until sideCount).map { i ->
+        val (off, size) = edgeItemOffsetAndSize(i, padH, sideCount, gap)
         ControlRect(rightX, padTop + off, b, size)
     }
 
-    val slots = topSlots + bottomSlots + leftSlots + rightSlots
+    val slots = if (buttonCount == 18) {
+        // 保持经典布局的槽位编号，最后两键仍是移动和缩放。
+        fun corner(x: Int, y: Int) = ControlRect(x, y, b, b)
+        topSlots + bottomSlots + listOf(
+            leftSlots[1], leftSlots[2], rightSlots[0], rightSlots[1],
+            corner(leftX, topY), corner(rightX, topY), corner(leftX, bottomY), corner(rightX, bottomY),
+            leftSlots[0], rightSlots[2],
+        )
+    } else {
+        topSlots + bottomSlots + leftSlots + rightSlots
+    }
     return ControlLayout(button = b, pad = pad, slots = slots, buttonCount = buttonCount)
 }
 
