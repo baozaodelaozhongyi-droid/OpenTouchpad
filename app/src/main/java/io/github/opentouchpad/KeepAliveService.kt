@@ -67,7 +67,7 @@ class KeepAliveService : Service() {
             }
             val started = startServiceAction(appCtx, ACTION_WATCHDOG_CHECK)
             if (!started && prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
-                AccessibilityKeepAlive.healNow(appCtx, staticMainHandler, bypassCircuitBreaker = false) {
+                AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
                     TouchpadTileService.requestTileUpdate(appCtx)
                 }
             }
@@ -95,7 +95,7 @@ class KeepAliveService : Service() {
                 if (!started && prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
                     staticMainHandler.postDelayed({
                         if (Prefs(appCtx).forceKeepAccessibility && TouchpadService.instance == null) {
-                            AccessibilityKeepAlive.healNow(appCtx, staticMainHandler, bypassCircuitBreaker = false) {
+                            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
                                 TouchpadTileService.requestTileUpdate(appCtx)
                             }
                         }
@@ -482,11 +482,13 @@ class KeepAliveService : Service() {
 
     private fun triggerWatchdogCheck() {
         if (!prefs.forceKeepAccessibility) {
+            AccessibilityKeepAlive.pauseGuardHeal()
             unregisterWatchdog()
             return
         }
         if (!AccessibilityKeepAlive.hasWriteSecureSettings(this)) {
             prefs.forceKeepAccessibility = false
+            AccessibilityKeepAlive.pauseGuardHeal()
             unregisterWatchdog()
             sync(this)
             return
@@ -497,7 +499,7 @@ class KeepAliveService : Service() {
             AccessibilityKeepAlive.recordHealthy()
             return
         }
-        AccessibilityKeepAlive.healNow(this, mainHandler, bypassCircuitBreaker = false) {
+        AccessibilityKeepAlive.healNow(this, bypassCircuitBreaker = false) {
             promoteOrNotify()
             TouchpadTileService.requestTileUpdate(this)
         }

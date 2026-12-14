@@ -38,7 +38,7 @@ class TouchpadTileService : TileService() {
         val appCtx = applicationContext
         if (AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
             Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
-            AccessibilityKeepAlive.healNow(appCtx, mainHandler, bypassCircuitBreaker = true) {
+            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
                 mainHandler.postDelayed({ refreshTile() }, 400L)
             }
             KeepAliveService.sync(appCtx)

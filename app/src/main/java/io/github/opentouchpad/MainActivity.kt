@@ -147,6 +147,7 @@ class MainActivity : Activity() {
 
         override fun resetAllSettings() {
             prefs.resetAll()
+            AccessibilityKeepAlive.pauseGuardHeal(cancelManual = true)
             AccessibilityKeepAlive.resetCircuitBreaker()
             KeepAliveService.sync(this@MainActivity)
             invalidateThemeCache()

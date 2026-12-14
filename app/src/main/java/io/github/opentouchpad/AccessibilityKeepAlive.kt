@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import java.util.concurrent.TimeUnit
@@ -12,6 +13,26 @@ enum class AccessibilityRunState {
     DISABLED,
     ZOMBIE,
     RUNNING,
+}
+
+sealed class SecureSettingsReadResult {
+    data class Success(val value: String?) : SecureSettingsReadResult()
+    data class Failure(val error: Throwable) : SecureSettingsReadResult()
+}
+
+internal interface KeepAliveTaskScheduler {
+    fun postDelayed(r: Runnable, delayMs: Long)
+    fun removeCallbacks(r: Runnable)
+}
+
+internal interface KeepAliveSettingsStore {
+    fun hasWriteSecureSettings(): Boolean
+    fun isServiceRunning(): Boolean
+    fun isGuardEnabled(): Boolean
+    fun readEnabledServices(): SecureSettingsReadResult
+    fun putEnabledServices(value: String): Boolean
+    fun putAccessibilityEnabled(enabled: Int): Boolean
+    fun onCircuitBreakerTripped()
 }
 
 /**
@@ -66,25 +87,225 @@ class SelfHealCircuitBreaker(
 }
 
 /**
+ * Pure-JVM coordinator that owns every delayed task for accessibility self-healing.
+ * Keeps task scheduling isolated from caller lifecycles (such as KeepAliveService.onDestroy),
+ * enforces strict Settings.Secure read/write error checks, and handles pause/interleaved heals.
+ */
+internal class AccessibilityKeepAliveCoordinator(
+    private val scheduler: KeepAliveTaskScheduler,
+    private val clock: () -> Long,
+    val circuitBreaker: SelfHealCircuitBreaker = SelfHealCircuitBreaker(),
+    private val zombieRebindDelayMs: Long = AccessibilityKeepAlive.ZOMBIE_REBIND_DELAY_MS,
+    private val selfUpdateGuardMs: Long = AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS,
+) {
+    @Volatile
+    var isSelfUpdating: Boolean = false
+        private set
+
+    private var activeGen: Long = 0L
+    private var clearGuardGen: Long = 0L
+    private var pendingZombieReenableRunnable: Runnable? = null
+    private var pendingZombieOnResult: ((Boolean) -> Unit)? = null
+    private var pendingZombieIsGuardHeal: Boolean = false
+    private var pendingClearSelfUpdatingRunnable: Runnable? = null
+
+    private fun cancelPendingZombie(notifyResultFalse: Boolean) {
+        pendingZombieReenableRunnable?.let { scheduler.removeCallbacks(it) }
+        pendingZombieReenableRunnable = null
+        pendingZombieIsGuardHeal = false
+        val cb = pendingZombieOnResult
+        pendingZombieOnResult = null
+        if (notifyResultFalse) {
+            runCatching { cb?.invoke(false) }
+        }
+    }
+
+    private fun scheduleClearSelfUpdating(guardGen: Long) {
+        pendingClearSelfUpdatingRunnable?.let { scheduler.removeCallbacks(it) }
+        val r = Runnable {
+            if (clearGuardGen != guardGen) return@Runnable
+            pendingClearSelfUpdatingRunnable = null
+            isSelfUpdating = false
+        }
+        pendingClearSelfUpdatingRunnable = r
+        scheduler.postDelayed(r, selfUpdateGuardMs)
+    }
+
+    fun pauseGuardHeal(cancelManual: Boolean = false) {
+        if (pendingZombieReenableRunnable != null && (cancelManual || pendingZombieIsGuardHeal)) {
+            activeGen++
+            cancelPendingZombie(notifyResultFalse = true)
+            if (isSelfUpdating) {
+                val nextGuardGen = ++clearGuardGen
+                scheduleClearSelfUpdating(nextGuardGen)
+            }
+        }
+    }
+
+    fun resetAll() {
+        activeGen++
+        clearGuardGen++
+        cancelPendingZombie(notifyResultFalse = true)
+        pendingClearSelfUpdatingRunnable?.let { scheduler.removeCallbacks(it) }
+        pendingClearSelfUpdatingRunnable = null
+        isSelfUpdating = false
+        circuitBreaker.reset()
+    }
+
+    fun recordHealthy() {
+        circuitBreaker.recordHealthy()
+    }
+
+    fun resetCircuitBreaker() {
+        circuitBreaker.reset()
+    }
+
+    fun isCircuitBreakerTripped(): Boolean = circuitBreaker.isTripped
+
+    fun healNow(
+        packageName: String,
+        serviceClassName: String,
+        store: KeepAliveSettingsStore,
+        bypassCircuitBreaker: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null,
+    ): Boolean {
+        if (!store.hasWriteSecureSettings()) {
+            onResult?.invoke(false)
+            return false
+        }
+
+        if (store.isServiceRunning()) {
+            circuitBreaker.recordHealthy()
+            onResult?.invoke(true)
+            return true
+        }
+
+        if (!bypassCircuitBreaker && isSelfUpdating) {
+            onResult?.invoke(false)
+            return false
+        }
+
+        val initialRead = store.readEnabledServices()
+        if (initialRead is SecureSettingsReadResult.Failure) {
+            // Never treat a Settings.Secure read exception as an empty list (would wipe other services).
+            onResult?.invoke(false)
+            return false
+        }
+        val currentFlat = (initialRead as SecureSettingsReadResult.Success).value
+        val state = AccessibilityKeepAlive.classifyState(
+            flat = currentFlat,
+            packageName = packageName,
+            serviceClassName = serviceClassName,
+            isServiceRunning = false,
+        )
+
+        if (bypassCircuitBreaker) {
+            circuitBreaker.reset()
+        } else {
+            when (circuitBreaker.tryAcquire(clock())) {
+                SelfHealCircuitBreaker.Decision.ALLOW -> Unit
+                SelfHealCircuitBreaker.Decision.COOLDOWN -> {
+                    onResult?.invoke(false)
+                    return false
+                }
+                SelfHealCircuitBreaker.Decision.TRIPPED -> {
+                    store.onCircuitBreakerTripped()
+                    onResult?.invoke(false)
+                    return false
+                }
+            }
+        }
+
+        val gen = ++activeGen
+        val guardGen = ++clearGuardGen
+        cancelPendingZombie(notifyResultFalse = true)
+        pendingClearSelfUpdatingRunnable?.let { scheduler.removeCallbacks(it) }
+        pendingClearSelfUpdatingRunnable = null
+
+        if (state == AccessibilityRunState.DISABLED) {
+            isSelfUpdating = true
+            val updated = AccessibilityKeepAlive.addService(currentFlat, packageName, serviceClassName)
+            val putServicesOk = runCatching { store.putEnabledServices(updated) }.getOrDefault(false)
+            val ok = putServicesOk && runCatching { store.putAccessibilityEnabled(1) }.getOrDefault(false)
+            scheduleClearSelfUpdating(guardGen)
+            onResult?.invoke(ok)
+            return ok
+        }
+
+        // ZOMBIE: toggle our service off briefly, then re-enable after 180ms to force AMS rebind.
+        isSelfUpdating = true
+        val removed = AccessibilityKeepAlive.removeService(currentFlat, packageName, serviceClassName)
+        val removedOk = runCatching { store.putEnabledServices(removed) }.getOrDefault(false)
+        if (!removedOk) {
+            scheduleClearSelfUpdating(guardGen)
+            onResult?.invoke(false)
+            return false
+        }
+
+        val reenableRunnable = Runnable {
+            if (activeGen != gen) return@Runnable
+            pendingZombieReenableRunnable = null
+            pendingZombieIsGuardHeal = false
+            val callback = pendingZombieOnResult
+            pendingZombieOnResult = null
+
+            if (store.isServiceRunning()) {
+                circuitBreaker.recordHealthy()
+                scheduleClearSelfUpdating(guardGen)
+                runCatching { callback?.invoke(true) }
+                return@Runnable
+            }
+            if (!bypassCircuitBreaker && !store.isGuardEnabled()) {
+                scheduleClearSelfUpdating(guardGen)
+                runCatching { callback?.invoke(false) }
+                return@Runnable
+            }
+
+            val freshRead = store.readEnabledServices()
+            val readdedOk = if (freshRead is SecureSettingsReadResult.Success) {
+                val readded = AccessibilityKeepAlive.addService(freshRead.value, packageName, serviceClassName)
+                val putServicesOk = runCatching { store.putEnabledServices(readded) }.getOrDefault(false)
+                putServicesOk && runCatching { store.putAccessibilityEnabled(1) }.getOrDefault(false)
+            } else {
+                false
+            }
+            scheduleClearSelfUpdating(guardGen)
+            runCatching { callback?.invoke(readdedOk) }
+        }
+        pendingZombieReenableRunnable = reenableRunnable
+        pendingZombieOnResult = onResult
+        pendingZombieIsGuardHeal = !bypassCircuitBreaker
+        scheduler.postDelayed(reenableRunnable, zombieRebindDelayMs)
+        return true
+    }
+}
+
+/**
  * MacroDroid-style `WRITE_SECURE_SETTINGS` accessibility service state inspection & self-healing.
  * Pure string/state logic is kept framework-independent for deterministic JVM unit testing.
  */
 object AccessibilityKeepAlive {
 
-    private const val ZOMBIE_REBIND_DELAY_MS = 180L
-    private const val SELF_UPDATE_GUARD_MS = 750L
+    internal const val ZOMBIE_REBIND_DELAY_MS = 180L
+    internal const val SELF_UPDATE_GUARD_MS = 750L
 
-    private val circuitBreaker = SelfHealCircuitBreaker()
+    private val ownMainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    @Volatile
-    var isSelfUpdating: Boolean = false
-        private set
+    private val coordinator = AccessibilityKeepAliveCoordinator(
+        scheduler = object : KeepAliveTaskScheduler {
+            override fun postDelayed(r: Runnable, delayMs: Long) {
+                ownMainHandler.postDelayed(r, delayMs)
+            }
 
-    private val clearSelfUpdatingRunnable = Runnable {
-        isSelfUpdating = false
-    }
+            override fun removeCallbacks(r: Runnable) {
+                ownMainHandler.removeCallbacks(r)
+            }
+        },
+        clock = { SystemClock.elapsedRealtime() },
+    )
 
-    private var pendingZombieReenableRunnable: Runnable? = null
+    val isSelfUpdating: Boolean
+        get() = coordinator.isSelfUpdating
 
     fun canonicalComponentName(packageName: String, serviceClassName: String): String {
         val fullClass = if (serviceClassName.startsWith(".")) {
@@ -165,12 +386,19 @@ object AccessibilityKeepAlive {
         context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
             PackageManager.PERMISSION_GRANTED
 
-    fun readEnabledServices(context: Context): String? = runCatching {
-        Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+    fun readEnabledServicesResult(context: Context): SecureSettingsReadResult = try {
+        SecureSettingsReadResult.Success(
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ),
         )
-    }.getOrNull()
+    } catch (t: Throwable) {
+        SecureSettingsReadResult.Failure(t)
+    }
+
+    fun readEnabledServices(context: Context): String? =
+        (readEnabledServicesResult(context) as? SecureSettingsReadResult.Success)?.value
 
     fun getRunState(context: Context): AccessibilityRunState = classifyState(
         flat = readEnabledServices(context),
@@ -180,14 +408,18 @@ object AccessibilityKeepAlive {
     )
 
     fun recordHealthy() {
-        circuitBreaker.recordHealthy()
+        coordinator.recordHealthy()
     }
 
     fun resetCircuitBreaker() {
-        circuitBreaker.reset()
+        coordinator.resetCircuitBreaker()
     }
 
-    fun isCircuitBreakerTripped(): Boolean = circuitBreaker.isTripped
+    fun isCircuitBreakerTripped(): Boolean = coordinator.isCircuitBreakerTripped()
+
+    fun pauseGuardHeal(cancelManual: Boolean = false) {
+        coordinator.pauseGuardHeal(cancelManual = cancelManual)
+    }
 
     fun grantViaRoot(packageName: String, timeoutMs: Long = 8_000L): Result<Unit> = runCatching {
         val process = ProcessBuilder(
@@ -217,94 +449,40 @@ object AccessibilityKeepAlive {
 
     fun healNow(
         context: Context,
-        mainHandler: Handler,
         bypassCircuitBreaker: Boolean = false,
         onResult: ((Boolean) -> Unit)? = null,
     ): Boolean {
         val appCtx = context.applicationContext
-        if (!hasWriteSecureSettings(appCtx)) {
-            onResult?.invoke(false)
-            return false
-        }
+        val cr = appCtx.contentResolver
+        val store = object : KeepAliveSettingsStore {
+            override fun hasWriteSecureSettings(): Boolean =
+                this@AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)
 
-        val state = getRunState(appCtx)
-        if (state == AccessibilityRunState.RUNNING) {
-            circuitBreaker.recordHealthy()
-            onResult?.invoke(true)
-            return true
-        }
+            override fun isServiceRunning(): Boolean = TouchpadService.instance != null
 
-        if (!bypassCircuitBreaker && isSelfUpdating) {
-            onResult?.invoke(false)
-            return false
-        }
+            override fun isGuardEnabled(): Boolean = Prefs(appCtx).forceKeepAccessibility
 
-        if (bypassCircuitBreaker) {
-            circuitBreaker.reset()
-        } else {
-            when (circuitBreaker.tryAcquire(SystemClock.elapsedRealtime())) {
-                SelfHealCircuitBreaker.Decision.ALLOW -> Unit
-                SelfHealCircuitBreaker.Decision.COOLDOWN -> {
-                    onResult?.invoke(false)
-                    return false
-                }
-                SelfHealCircuitBreaker.Decision.TRIPPED -> {
-                    Prefs(appCtx).forceKeepAccessibility = false
-                    KeepAliveService.postCircuitBreakerTrippedNotification(appCtx)
-                    KeepAliveService.sync(appCtx)
-                    onResult?.invoke(false)
-                    return false
-                }
+            override fun readEnabledServices(): SecureSettingsReadResult =
+                readEnabledServicesResult(appCtx)
+
+            override fun putEnabledServices(value: String): Boolean =
+                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, value)
+
+            override fun putAccessibilityEnabled(enabled: Int): Boolean =
+                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, enabled)
+
+            override fun onCircuitBreakerTripped() {
+                Prefs(appCtx).forceKeepAccessibility = false
+                KeepAliveService.postCircuitBreakerTrippedNotification(appCtx)
+                KeepAliveService.sync(appCtx)
             }
         }
-
-        val cr = appCtx.contentResolver
-        val pkg = appCtx.packageName
-        val cls = TouchpadService::class.java.name
-        val currentFlat = readEnabledServices(appCtx)
-
-        pendingZombieReenableRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingZombieReenableRunnable = null
-        mainHandler.removeCallbacks(clearSelfUpdatingRunnable)
-
-        if (state == AccessibilityRunState.DISABLED) {
-            isSelfUpdating = true
-            val ok = runCatching {
-                val updated = addService(currentFlat, pkg, cls)
-                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
-                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-            }.isSuccess
-            mainHandler.postDelayed(clearSelfUpdatingRunnable, SELF_UPDATE_GUARD_MS)
-            onResult?.invoke(ok)
-            return ok
-        }
-
-        // ZOMBIE: toggle our service off briefly, then re-enable after 180ms to force AMS rebind.
-        isSelfUpdating = true
-        val removedOk = runCatching {
-            val removed = removeService(currentFlat, pkg, cls)
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, removed)
-        }.isSuccess
-        if (!removedOk) {
-            mainHandler.postDelayed(clearSelfUpdatingRunnable, SELF_UPDATE_GUARD_MS)
-            onResult?.invoke(false)
-            return false
-        }
-
-        val reenableRunnable = Runnable {
-            pendingZombieReenableRunnable = null
-            val freshFlat = readEnabledServices(appCtx)
-            val readdedOk = runCatching {
-                val readded = addService(freshFlat, pkg, cls)
-                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, readded)
-                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-            }.isSuccess
-            mainHandler.removeCallbacks(clearSelfUpdatingRunnable)
-            mainHandler.postDelayed(clearSelfUpdatingRunnable, SELF_UPDATE_GUARD_MS)
-            onResult?.invoke(readdedOk)
-        }
-        pendingZombieReenableRunnable = reenableRunnable
-        mainHandler.postDelayed(reenableRunnable, ZOMBIE_REBIND_DELAY_MS)
-        return true
+        return coordinator.healNow(
+            packageName = appCtx.packageName,
+            serviceClassName = TouchpadService::class.java.name,
+            store = store,
+            bypassCircuitBreaker = bypassCircuitBreaker,
+            onResult = onResult,
+        )
     }
 }
