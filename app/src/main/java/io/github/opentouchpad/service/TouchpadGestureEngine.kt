@@ -74,6 +74,7 @@ internal interface TouchpadGestureHost {
 
     fun onDragStart(armTimeout: Boolean)
     fun onDragEnd()
+    fun onDragCancel()
     fun onDragPauseTimeout()
     fun onDragRefreshTimeout()
     fun onAppendDragTrail(x: Float, y: Float)
@@ -225,6 +226,7 @@ internal class TouchpadGestureEngine(
         if (host.isPassThroughActive) return
         host.onCancelPanelGlide()
         host.onSyncScreenBounds()
+        padFingerDown = false
         padTouchIgnored = hasPad && padW > 0f && padH > 0f && !insideTouchArea(
             localX,
             localY,
@@ -360,6 +362,19 @@ internal class TouchpadGestureEngine(
         padActivePointerId = INVALID_POINTER_ID
     }
 
+    /**
+     * 横屏自动隐藏时立即作废本次手势，但仍等最后一指 UP/CANCEL 后再允许宿主拆窗。
+     * 即使松手前转回竖屏，也不能把旧触摸解释为新点击、滑动或拖拽落位。
+     */
+    fun onLandscapeAutoHide() {
+        if (host.isDragging) host.onDragCancel()
+        if (!padFingerDown || padTouchIgnored) return
+        cancelTouchState()
+        // 仅保留物理按下状态。活动指针和长按任务已清除，剩余事件只负责结束等待。
+        padFingerDown = true
+        padTouchIgnored = true
+    }
+
     fun onTouchUp(eventTimeNs: Long) {
         if (host.isPassThroughActive) {
             cancelTouchState()
@@ -368,6 +383,7 @@ internal class TouchpadGestureEngine(
             return
         }
         if (padTouchIgnored) {
+            padFingerDown = false
             padTouchIgnored = false
             padActivePointerId = INVALID_POINTER_ID
             host.onFlushCancelledTapsIfIdle()
@@ -385,6 +401,7 @@ internal class TouchpadGestureEngine(
             return
         }
         if (padTouchIgnored) {
+            padFingerDown = false
             padTouchIgnored = false
             padActivePointerId = INVALID_POINTER_ID
             host.onFlushCancelledTapsIfIdle()

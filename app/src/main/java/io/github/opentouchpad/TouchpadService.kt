@@ -190,7 +190,7 @@ class TouchpadService : AccessibilityService() {
         handler = main,
         windowManagerProvider = { if (::wm.isInitialized) wm else null },
         dpToPx = { dp(it) },
-        isEnabled = { hotPrefs.touchRingEnabled },
+        isEnabled = { hotPrefs.touchRingEnabled && !landscapeAutoHidden },
         isBusy = { touchpadGesture.isCustomSwipeArmed || gestureDispatch.dragging },
         resolveAccentColor = { resolveTouchRingColor() },
         isConservePower = { powerThermal.isConservePower },
@@ -214,12 +214,8 @@ class TouchpadService : AccessibilityService() {
 
             override fun onRotationModeChanged(releasedForcedLandscape: Boolean) {
                 syncAccessibilityEventSubscription()
-                if (releasedForcedLandscape) {
-                    if (shouldDeferRebuildNow()) {
-                        pendingBoundsRebuild = true
-                    } else {
-                        buildPanel()
-                    }
+                if (releasedForcedLandscape || landscapeAutoHidden != isAutoHiddenInLandscape()) {
+                    rebuildPanelForRotation(isLandscape())
                 }
             }
 
@@ -558,6 +554,7 @@ class TouchpadService : AccessibilityService() {
 
             override fun onDragStart(armTimeout: Boolean) = gestureDispatch.startDrag(armTimeout = armTimeout)
             override fun onDragEnd() = gestureDispatch.endDrag()
+            override fun onDragCancel() = gestureDispatch.cancelDrag()
             override fun onDragPauseTimeout() = gestureDispatch.pauseDragTimeout()
             override fun onDragRefreshTimeout() = gestureDispatch.refreshDragTimeout()
             override fun onAppendDragTrail(x: Float, y: Float) = gestureDispatch.appendDragTrailPoint(x, y)
@@ -646,6 +643,7 @@ class TouchpadService : AccessibilityService() {
             override fun tapAtCursor() = gestureDispatch.tapAt(cursorX, cursorY)
             override fun longPressAtCursor() = gestureDispatch.longPressAt(cursorX, cursorY)
             override fun toggleDragLock() {
+                if (landscapeAutoHidden) return
                 if (gestureDispatch.dragging) gestureDispatch.endDrag() else gestureDispatch.startDrag()
             }
             override fun swipeBy(dx: Float, dy: Float, durationMs: Long) =
@@ -716,6 +714,8 @@ class TouchpadService : AccessibilityService() {
     private var lastPanelScreenW = 0
     private var lastPanelScreenH = 0
     private var lastPanelLandscape = false
+    // 可见性先于窗口重建生效；异步手势回调不能在隐藏期间重新创建圆环。
+    private var landscapeAutoHidden = false
     private var lastPanelDark = false
     private var lastPanelDensity = 0f
     private var actionButtonDownCount = 0
@@ -1010,6 +1010,7 @@ class TouchpadService : AccessibilityService() {
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         syncScreenBoundsIfChanged(rebuildNow = true)
+        flushPendingBoundsRebuild()
         if (this::prefs.isInitialized && shouldSubscribeAccessibilityWindowEvents(
                 screenOff = false,
                 minimizeOnKeyboard = prefs.minimizeOnKeyboard,
@@ -1038,7 +1039,6 @@ class TouchpadService : AccessibilityService() {
         touchpadBg.cancelPendingUpsample()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
-        pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         awaitImeBaselineOnNextSync = false
         cancelPendingLayouts()
@@ -1096,9 +1096,9 @@ class TouchpadService : AccessibilityService() {
         activeDialog = null
     }
 
-    private fun isAutoHiddenInLandscape(): Boolean =
+    private fun isAutoHiddenInLandscape(landscape: Boolean = isLandscape()): Boolean =
         this::prefs.isInitialized && shouldAutoHideInLandscape(
-            isLandscape(),
+            landscape,
             prefs.autoHideLandscape,
             rotationGuard.isForced,
         )
@@ -1146,7 +1146,6 @@ class TouchpadService : AccessibilityService() {
         actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
-        pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         lastObservedImeVisible = false
         awaitImeBaselineOnNextSync = false
@@ -1161,6 +1160,7 @@ class TouchpadService : AccessibilityService() {
         ballHintPill.remove(immediate = false)
         main.removeCallbacksAndMessages(null)
         gestureDispatch.cancelDrag()
+        if (!powerThermal.isScreenOff) flushPendingBoundsRebuild()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1250,6 +1250,28 @@ class TouchpadService : AccessibilityService() {
         }
     }
 
+    private fun syncLandscapeVisibility(landscape: Boolean) {
+        val wasHidden = landscapeAutoHidden
+        landscapeAutoHidden = isAutoHiddenInLandscape(landscape)
+        if (landscapeAutoHidden) {
+            touchpadGesture.onLandscapeAutoHide()
+            touchRingOverlay.remove()
+            hideCursor()
+        } else if (wasHidden && isFullPanelVisible() && !prefs.minimized) {
+            // 快速转回竖屏时旧面板可能还在等待 UP/CANCEL，不能等下次尺寸变化才恢复光标。
+            cursorView?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun rebuildPanelForRotation(landscape: Boolean) {
+        if (shouldDeferRebuildNow()) {
+            pendingBoundsRebuild = true
+            syncLandscapeVisibility(landscape)
+        } else {
+            buildPanel(landscape = landscape)
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         main.removeCallbacks(deferredBoundsCheckRunnable)
@@ -1265,16 +1287,11 @@ class TouchpadService : AccessibilityService() {
         val visualChanged = screenW != lastPanelScreenW ||
             screenH != lastPanelScreenH ||
             newLand != lastPanelLandscape ||
+            landscapeAutoHidden != isAutoHiddenInLandscape(newLand) ||
             newDark != lastPanelDark ||
             abs(newDensity - lastPanelDensity) > 0.01f
         if (visualChanged) {
-            if (shouldDeferRebuildNow()) {
-                pendingBoundsRebuild = true
-            } else {
-                pendingBoundsRebuild = false
-                main.removeCallbacks(flushBoundsRebuildRunnable)
-                buildPanel()
-            }
+            rebuildPanelForRotation(newLand)
             syncCursorSizeForCurrentDensity()
             updateCursor(immediate = true)
             syncAccessibilityEventSubscription()
@@ -1521,12 +1538,22 @@ class TouchpadService : AccessibilityService() {
         cursorView = v
     }
 
-    private fun buildPanel(animate: Boolean = false, dismissDialog: Boolean = true) {
+    private fun hideCursor() {
+        (cursorView as? CursorArrowView)?.resetDynamics()
+        cursorView?.visibility = View.GONE
+        (cursorView as? CursorArrowView)?.releaseCachedBitmap()
+    }
+
+    private fun buildPanel(
+        animate: Boolean = false,
+        dismissDialog: Boolean = true,
+        landscape: Boolean = isLandscape(),
+    ) {
         pendingBoundsRebuild = false
         main.removeCallbacks(flushBoundsRebuildRunnable)
         lastPanelScreenW = screenW
         lastPanelScreenH = screenH
-        lastPanelLandscape = isLandscape()
+        lastPanelLandscape = landscape
         lastPanelDark = isDarkTheme()
         lastPanelDensity = resources.displayMetrics.density
         radialMenu.dismiss(immediate = true)
@@ -1542,24 +1569,18 @@ class TouchpadService : AccessibilityService() {
         // 新窗口在 addView 之前就设为透明，第一帧不会以完整样子闪一下
         panelTransition.enteringWithTransition = animateEntrance
         // 横屏自动隐藏整块触控板与光标，避免无触控板可驱动时残留冻结光标；若用户主动锁定屏幕方向则豁免自动隐藏
-        if (isAutoHiddenInLandscape()) {
-            touchpadGesture.resetPointerTrackers()
-            (cursorView as? CursorArrowView)?.resetDynamics()
-            cursorView?.visibility = View.GONE
-            (cursorView as? CursorArrowView)?.releaseCachedBitmap()
+        syncLandscapeVisibility(landscape)
+        if (landscapeAutoHidden) {
             outgoing?.let { panelTransition.finishOutgoing(it) }
             panelTransition.enteringWithTransition = false
             touchpadBg.scheduleRelease()
-            touchRingOverlay.removeIfIdle()
             syncAccessibilityEventSubscription()
             return
         }
         if (prefs.minimized) {
             // 最小化悬浮球态不需要光标：切为 GONE 释放窗口 Surface 并安全丢弃预渲染位图引用
             touchpadGesture.resetPointerTrackers()
-            (cursorView as? CursorArrowView)?.resetDynamics()
-            cursorView?.visibility = View.GONE
-            (cursorView as? CursorArrowView)?.releaseCachedBitmap()
+            hideCursor()
             floatingBall.attachMiniDot(enteringWithTransition = panelTransition.enteringWithTransition)
             touchpadBg.scheduleRelease()
             touchRingOverlay.removeIfIdle()
@@ -2526,7 +2547,7 @@ class TouchpadService : AccessibilityService() {
     private fun handlePadTouch(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (gestureDispatch.isPassThroughActive) return
+                if (landscapeAutoHidden || gestureDispatch.isPassThroughActive) return
                 panelDragDeform.cancelPanelGlide(persistPosition = true)
                 refreshPanelScreenLocation()
                 val pad = padArea
