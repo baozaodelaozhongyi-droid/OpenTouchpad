@@ -14,8 +14,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -50,6 +48,8 @@ import io.github.opentouchpad.service.OverlayRecoveryEnvironment
 import io.github.opentouchpad.service.OverlayRecoveryTarget
 import io.github.opentouchpad.service.OverlayWindowRecoveryEngine
 import io.github.opentouchpad.service.PrefRefreshCoalescer
+import io.github.opentouchpad.service.PanelButtonRenderer
+import io.github.opentouchpad.service.PanelButtonStyle
 import io.github.opentouchpad.service.PanelDragDeformController
 import io.github.opentouchpad.service.PanelDragDeformHost
 import io.github.opentouchpad.service.PanelTransitionController
@@ -503,7 +503,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun resolveCachedServiceTheme(dark: Boolean): SettingsTheme =
                 this@TouchpadService.resolveCachedServiceTheme(dark)
             override fun rippleColorStateList(ripple: Int): ColorStateList =
-                this@TouchpadService.rippleColorStateList(ripple)
+                buttonRenderer.rippleColorStateList(ripple)
             override fun dpToPx(dp: Int): Int = dp(dp)
 
             override val hasBoundFloatingBall: Boolean
@@ -934,9 +934,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private var cursorX = 0f
     private var cursorY = 0f
 
-    // 按钮水波纹 ColorStateList 缓存：18 键共享同一实例
-    private var cachedRippleColor = 0
-    private var cachedRippleCsl: ColorStateList? = null
+    private val buttonRenderer = PanelButtonRenderer()
     private var lastRejectHapticMs = -1000L
 
     // 键盘弹出时自动最小化的标记存在 Prefs.minimizedByKeyboard（服务重启后也能自动还原）
@@ -1030,7 +1028,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         touchpadGesture.resetEdgeHaptics()
         removeCursorWindow(immediate = true)
         touchpadBg.destroy()
-        cachedRippleCsl = null
+        buttonRenderer.clearCache()
         invalidateCachedServiceTheme()
     }
 
@@ -1417,7 +1415,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (root === floatingBall.ballView) return
         val window = panelParams ?: return
         layoutControlChildren(root, window.width, window.height, updateAppearance = true)
-        refreshDragButtons()
     }
 
     private fun getAccentColor(dark: Boolean): Int {
@@ -1856,7 +1853,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         ) {
             gestureDispatch.cancelDrag()
         }
-        if (gestureDispatch.dragging) refreshDragButtons(precomputedPalette = p, precomputedDark = dark)
 
         val lp = panelLayoutParams(widthPx, heightPx)
         if (panelTransition.enteringWithTransition) root.alpha = 0f
@@ -1915,30 +1911,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         return (grid + dp(extraDp.coerceIn(0, panelExtraHeightLimitDp(screenW, screenH, density)))).coerceAtMost(maxOf(grid, screenH))
     }
 
-    private fun applyRectParams(view: View, r: ControlRect) {
-        val existing = view.layoutParams as? FrameLayout.LayoutParams
-        if (existing != null) {
-            if (existing.width == r.w && existing.height == r.h &&
-                existing.leftMargin == r.x && existing.topMargin == r.y &&
-                existing.gravity == (Gravity.TOP or Gravity.START)
-            ) {
-                return
-            }
-            existing.width = r.w
-            existing.height = r.h
-            existing.gravity = Gravity.TOP or Gravity.START
-            existing.leftMargin = r.x
-            existing.topMargin = r.y
-            view.layoutParams = existing
-        } else {
-            view.layoutParams = FrameLayout.LayoutParams(r.w, r.h).apply {
-                gravity = Gravity.TOP or Gravity.START
-                leftMargin = r.x
-                topMargin = r.y
-            }
-        }
-    }
-
     /** 等间距网格：按钮之间、按钮与触控板之间都是同一个间距。 */
     private fun layoutControlChildren(
         root: FrameLayout,
@@ -1961,7 +1933,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         padControlRect = layout.pad
         padCornerRadius = layout.button * 0.42f
 
-        padArea?.let { applyRectParams(it, layout.pad) }
+        padArea?.let { buttonRenderer.applyRectParams(it, layout.pad) }
 
         val dark = precomputedDark ?: isDarkTheme()
         val p = if (updateAppearance) (precomputedPalette ?: palette(dark)) else null
@@ -1989,40 +1961,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
         }
 
-        val strokePx = dp(1).toFloat()
-        val opacity = prefs.opacityPercent
-        val standardIconPx = (layout.button * 0.56f).roundToInt()
-        val iconMarginPx = dp(3)
-
-        actionViews.forEachIndexed { index, view ->
-            val slot = actionSlots.getOrNull(index) ?: return@forEachIndexed
-            val rect = layout.slots.getOrNull(slot) ?: return@forEachIndexed
-            applyRectParams(view, rect)
-
-            if (updateAppearance && p != null) {
-                val action = buttons.getOrNull(slot)
-                val isHandle = action == PadAction.MOVE_PANEL || action == PadAction.RESIZE_PANEL
-                val btnBg = if (isHandle) p.handleBg else p.buttonBg
-                val btnStroke = if (isHandle) p.handleStroke else p.buttonStroke
-                val btnText = if (isHandle) p.handleText else p.buttonText
-                val btnTint = if (isHandle) p.handleTint else p.buttonTint
-
-                applyButtonBackground(view, btnBg, btnStroke, p.ripple, dark, btnTint, strokePx, opacity, density, rect.w, rect.h)
-                (view as? ImageView)?.setColorFilter(btnText)
-            } else {
-                view.background?.setBounds(0, 0, rect.w, rect.h)
-            }
-
-            val minDim = minOf(rect.w, rect.h).coerceAtLeast(1)
-            val minIconPx = minOf(dp(5), minDim)
-            val maxIconPx = (minDim - iconMarginPx).coerceAtLeast(minIconPx)
-            val iconPx = minOf(standardIconPx, maxIconPx).coerceAtLeast(minIconPx)
-            val padX = ((rect.w - iconPx) / 2).coerceAtLeast(0)
-            val padY = ((rect.h - iconPx) / 2).coerceAtLeast(0)
-            if (view.paddingLeft != padX || view.paddingTop != padY || view.paddingRight != padX || view.paddingBottom != padY) {
-                view.setPadding(padX, padY, padX, padY)
-            }
-        }
+        buttonRenderer.layout(
+            layout, actionViews, actionSlots, buttons, density,
+            style = p?.let { buttonStyle(it, dark, buttons) },
+        )
         root.requestLayout()
         if (prefs.customLayoutEnabled || PadAction.NONE in buttons) scheduleTouchableRegionUpdate()
     }
@@ -2037,88 +1979,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             uiAccentColor = prefs.uiAccentColor,
             dynamicColor = prefs.dynamicColor,
         )
-
-    private fun rippleColorStateList(ripple: Int): ColorStateList {
-        val cached = cachedRippleCsl
-        if (cached != null && cachedRippleColor == ripple) return cached
-        return ColorStateList.valueOf(ripple).also {
-            cachedRippleColor = ripple
-            cachedRippleCsl = it
-        }
-    }
-
-    /** 复用并原地更新气泡按钮的 RippleDrawable/BubbleDrawable，首次不存在时才创建。 */
-    private fun applyButtonBackground(
-        view: View,
-        color: Int,
-        stroke: Int,
-        ripple: Int,
-        dark: Boolean,
-        glassTint: Int,
-        strokeWidthPx: Float,
-        opacityPercent: Int,
-        density: Float,
-        width: Int,
-        height: Int,
-    ) {
-        val existing = view.background as? RippleDrawable
-        val existingContent = existing?.let { rd ->
-            (0 until rd.numberOfLayers).firstNotNullOfOrNull { idx ->
-                rd.getDrawable(idx) as? BubbleDrawable
-            }
-        }
-        if (existing != null && existingContent != null) {
-            if (existingContent.cachedRippleColor != ripple) {
-                existingContent.cachedRippleColor = ripple
-                existing.setColor(rippleColorStateList(ripple))
-            }
-            existingContent.updateStyle(
-                baseColor = color,
-                strokeColor = stroke,
-                strokeWidthPx = strokeWidthPx,
-                opacityPercent = opacityPercent,
-                dark = dark,
-                glassTint = glassTint,
-                density = density,
-            )
-            if (width > 0 && height > 0) {
-                existing.setBounds(0, 0, width, height)
-            }
-            return
-        }
-        val bg = buttonBackground(color, stroke, ripple, dark, glassTint, strokeWidthPx, opacityPercent, density)
-        if (width > 0 && height > 0) {
-            bg.setBounds(0, 0, width, height)
-        }
-        view.background = bg
-    }
-
-    /** 饱满气泡按钮背景：高不透明度呈 Material You，中低不透明度呈 Apple 液态玻璃，带按压水波纹反馈。 */
-    private fun buttonBackground(
-        color: Int,
-        stroke: Int,
-        ripple: Int,
-        dark: Boolean = isDarkTheme(),
-        glassTint: Int = color,
-        strokeWidthPx: Float = dp(1).toFloat(),
-        opacityPercent: Int = prefs.opacityPercent,
-        density: Float = resources.displayMetrics.density,
-    ): Drawable {
-        val mask = BubbleMaskDrawable()
-        val content = BubbleDrawable(
-            baseColor = color,
-            strokeColor = stroke,
-            strokeWidthPx = strokeWidthPx,
-            opacityPercent = opacityPercent,
-            isMask = false,
-            dark = dark,
-            glassTint = glassTint,
-            density = density,
-        ).apply {
-            cachedRippleColor = ripple
-        }
-        return RippleDrawable(rippleColorStateList(ripple), content, mask)
-    }
 
     /** 按当前槽位动作创建对应按键子视图；「无」返回 null（留空，不会让后面的按钮挪位）。 */
     private fun createSlotButton(slot: Int, action: PadAction): View? {
@@ -2534,7 +2394,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (layoutStructureChanged) {
             touchpadBg.scheduleUpsample()
         }
-        refreshDragButtons()
         syncTorchCallbackSubscription()
         flushPanelTouchableRegionNow(force = true)
     }
@@ -2819,44 +2678,21 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         )
     }
 
-    /** 拖拽进行中，面板上的「拖拽锁定」按钮高亮为强调色，提示拖拽已激活、再按一次结束。 */
-    private fun refreshDragButtons(
-        precomputedPalette: TouchpadPalette? = null,
-        precomputedDark: Boolean? = null,
-    ) {
+    private fun buttonStyle(palette: TouchpadPalette, dark: Boolean, buttons: List<PadAction>) =
+        PanelButtonStyle(
+            palette, dark, prefs.opacityPercent,
+            dragAccent = if (gestureDispatch.dragging && PadAction.DRAG_LOCK in buttons) getAccentColor(dark) else null,
+        )
+
+    private fun refreshDragButtons() {
         if (actionViews.isEmpty()) return
         val buttons = currentPageButtons()
-        var hasDragButton = false
-        for (index in actionViews.indices) {
-            val slot = actionSlots.getOrNull(index) ?: continue
-            if (buttons.getOrNull(slot) == PadAction.DRAG_LOCK) {
-                hasDragButton = true
-                break
-            }
-        }
-        if (!hasDragButton) return
-
-        val dark = precomputedDark ?: isDarkTheme()
-        val p = precomputedPalette ?: palette(dark)
-        val accent = getAccentColor(dark)
-        val accentText = resolveOnAccentColor(accent)
-        val (_, accentSoftStrong) = resolveUiAccentSoftColors(accent, dark)
-        val strokePx = dp(1).toFloat()
-        val opacity = prefs.opacityPercent
-        val density = resources.displayMetrics.density
-
-        actionViews.forEachIndexed { index, view ->
-            val slot = actionSlots.getOrNull(index) ?: return@forEachIndexed
-            if (buttons.getOrNull(slot) != PadAction.DRAG_LOCK) return@forEachIndexed
-            val iv = view as? ImageView ?: return@forEachIndexed
-            if (gestureDispatch.dragging) {
-                iv.setColorFilter(accentText)
-                applyButtonBackground(iv, accent, accentSoftStrong, p.ripple, dark, accent, strokePx, opacity, density, iv.width, iv.height)
-            } else {
-                iv.setColorFilter(p.buttonText)
-                applyButtonBackground(iv, p.buttonBg, p.buttonStroke, p.ripple, dark, p.buttonTint, strokePx, opacity, density, iv.width, iv.height)
-            }
-        }
+        if (PadAction.DRAG_LOCK !in buttons) return
+        val dark = isDarkTheme()
+        buttonRenderer.refreshDragButtons(
+            actionViews, actionSlots, buttons, resources.displayMetrics.density,
+            buttonStyle(palette(dark), dark, buttons),
+        )
     }
 
     // ───────────────────────── 动作派发 ─────────────────────────

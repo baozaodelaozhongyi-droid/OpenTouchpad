@@ -105,6 +105,35 @@ class MainActivitySmokeTest {
     }
 
     @Test
+    fun pageCachesFollowImportsAndResetAcrossPreferenceInstances() {
+        val writer = Prefs(targetContext)
+        val observer = Prefs(targetContext)
+        val actions = listOf(PadAction.MOVE_PANEL, PadAction.HOME, PadAction.BACK, PadAction.CLICK)
+        writer.buttonCount = 4
+        writer.setButtonsFor(4, actions)
+        val snapshot = writer.exportPortableSnapshot()
+        assertEquals(actions, observer.buttonsFor(4))
+        writer.customLayoutEnabled = true
+        writer.applyButtonPageCount(2)
+        val changed = CUSTOM_DEFAULT_CONFIG.withCount(CustomEdge.TOP, CUSTOM_DEFAULT_CONFIG.topCount + 1)
+        writer.setCustomLayoutForPage(0, changed)
+        assertEquals(changed, observer.activeCustomLayout)
+        assertEquals(2, observer.buttonPages().size)
+        assertTrue(writer.applyPortableSnapshot(snapshot))
+        for (prefs in listOf(writer, observer)) {
+            assertNull(prefs.activeCustomLayout)
+            assertEquals(listOf(actions), prefs.buttonPages())
+            assertEquals(actions, prefs.buttonsFor(4))
+        }
+        writer.resetAll()
+        for (prefs in listOf(writer, observer)) {
+            assertEquals(DEFAULT_BUTTONS_16, prefs.buttons)
+            assertEquals(DEFAULT_BUTTONS_4, prefs.buttonsFor(4))
+            assertEquals(CUSTOM_DEFAULT_CONFIG, prefs.customLayoutForPage(0))
+        }
+    }
+
+    @Test
     fun pointerCoordinatesStayInScreenSpaceAfterViewOffset() {
         val ids = arrayOf(4, 7)
         val pointers = Array(2) { i -> MotionEvent.PointerProperties().apply { id = ids[i] } }
