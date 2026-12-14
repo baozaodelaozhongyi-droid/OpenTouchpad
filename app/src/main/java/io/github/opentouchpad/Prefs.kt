@@ -1138,7 +1138,11 @@ class Prefs(ctx: Context) {
      * 防串改保护（Materialize-before-Mutate）：多页模式下修改任意一页之前，
      * 先把其他已启用但尚未独立落盘的页面当前解析出的配置显式落盘，确保修改第 1 页绝不连带改变副页。
      */
-    fun setCustomLayoutForPage(page: Int, config: CustomLayoutConfig) {
+    fun setCustomLayoutForPage(
+        page: Int,
+        config: CustomLayoutConfig,
+        changedPages: Map<Int, List<PadAction>> = emptyMap(),
+    ) {
         if (page !in 0 until BUTTON_PAGE_MAX) return
         val normalized = config.normalized()
         val encoded = normalized.encode()
@@ -1161,6 +1165,12 @@ class Prefs(ctx: Context) {
         cachedCustomLayoutRaws[page] = encoded
         cachedCustomLayouts[page] = normalized
         editor.putString(customLayoutKey(page), encoded)
+        // Use the new slot count even though the editor has not yet published the layout.
+        for ((index, actions) in changedPages) {
+            require(index in 0 until pageCount)
+            val count = if (index == page) normalized.totalSlots else customLayoutForPage(index).totalSlots
+            editor.putString(pageKey(index, true, count), actions.take(count).joinToString(",") { it.id })
+        }
         editor.apply()
         pagesSignature = null
         cachedPages = null
@@ -1221,7 +1231,13 @@ class Prefs(ctx: Context) {
         }
     }
 
-    private var pagesSignature: Array<String?>? = null
+    private data class PagesSignature(
+        val layouts: List<CustomLayoutConfig>,
+        val presetCount: Int,
+        val locked: Boolean,
+        val rawPages: List<String?>,
+    )
+    private var pagesSignature: PagesSignature? = null
     private var cachedPages: List<List<PadAction>>? = null
 
     /** 当前布局下全部已启用页的按键（含移动键 / 翻页键守卫修复），按 [buttonPageCount] 页返回。 */
@@ -1231,30 +1247,26 @@ class Prefs(ctx: Context) {
         val locked = panelPositionLocked
         val customConfigs = if (isCustom) List(pageCount) { customLayoutForPage(it) } else emptyList()
         val presetCount = buttonCount
-        val signature = arrayOfNulls<String>(pageCount * 2 + 3)
-        signature[0] = isCustom.toString()
-        signature[1] = pageCount.toString()
-        signature[2] = locked.toString()
-        for (p in 0 until pageCount) {
-            val count = if (isCustom) customConfigs[p].totalSlots else presetCount
-            signature[3 + p * 2] = if (isCustom) customConfigs[p].encode() else "p$presetCount"
-            signature[3 + p * 2 + 1] = rawPage(p, isCustom, count)
+        // List lengths capture page count. Empty layouts identify preset mode.
+        val rawPages = List(pageCount) { p ->
+            rawPage(p, isCustom, if (isCustom) customConfigs[p].totalSlots else presetCount)
         }
+        val signature = PagesSignature(customConfigs, presetCount, locked, rawPages)
         val cached = cachedPages
-        if (cached != null && pagesSignature?.contentEquals(signature) == true) return cached
+        if (cached != null && pagesSignature == signature) return cached
 
         val raw = List(pageCount) { p ->
             if (isCustom) {
                 val cfg = customConfigs[p]
                 decodePageSlots(
-                    signature[3 + p * 2 + 1],
+                    rawPages[p],
                     cfg.totalSlots,
                     customDefaultPageButtons(cfg, p, pageCount),
                 )
             } else if (p == 0) {
-                decodeButtonSlotsUnguarded(signature[4], presetCount)
+                decodeButtonSlotsUnguarded(rawPages[0], presetCount)
             } else {
-                decodePageSlots(signature[3 + p * 2 + 1], presetCount, secondaryPageDefaults(presetCount))
+                decodePageSlots(rawPages[p], presetCount, secondaryPageDefaults(presetCount))
             }
         }
         val repaired = repairButtonPages(raw, locked)
@@ -1280,10 +1292,26 @@ class Prefs(ctx: Context) {
     }
 
     /** 一次写入多页（用于模板 / 镜像 / 修复后的整体落盘）。 */
-    fun setButtonPages(pages: List<List<PadAction>>) {
+    fun setButtonPages(pages: List<List<PadAction>>) = writeButtonPages(pages, sp.edit())
+
+    /** Publish the lock change together with any move-key repairs. Returns whether pages changed. */
+    fun applyPanelPositionLock(locked: Boolean): Boolean {
+        val editor = sp.edit().putBoolean("panelPositionLocked", locked)
+        if (!locked && panelPositionLocked) {
+            val current = buttonPages()
+            val repaired = repairButtonPages(current, positionLocked = false)
+            if (current != repaired) {
+                writeButtonPages(repaired, editor)
+                return true
+            }
+        }
+        editor.apply()
+        return false
+    }
+
+    private fun writeButtonPages(pages: List<List<PadAction>>, editor: android.content.SharedPreferences.Editor) {
         val isCustom = customLayoutEnabled
         val presetCount = buttonCount
-        val editor = sp.edit()
         pages.take(BUTTON_PAGE_MAX).forEachIndexed { p, list ->
             val count = if (isCustom) customLayoutForPage(p).totalSlots else presetCount
             editor.putString(pageKey(p, isCustom, count), list.take(count).joinToString(",") { it.id })
@@ -1328,9 +1356,6 @@ class Prefs(ctx: Context) {
         val isCustom = customLayoutEnabled
         val presetCount = buttonCount
         val locked = panelPositionLocked
-        buttonPageCount = target
-        pagesSignature = null
-        cachedPages = null
         val raw = List(target) { p ->
             if (isCustom) {
                 val cfg = customLayoutForPage(p)
@@ -1350,11 +1375,15 @@ class Prefs(ctx: Context) {
             raw
         }
         val repaired = repairButtonPages(withNext, locked)
-        if (repaired != raw) {
-            repaired.forEachIndexed { p, list ->
-                if (list != raw[p]) setButtonPage(p, list)
+        val editor = sp.edit().putInt("buttonPageCount", target)
+        repaired.forEachIndexed { p, list ->
+            if (list != raw[p]) {
+                editor.putString(pageKey(p, isCustom, presetCount), list.joinToString(",") { it.id })
             }
         }
+        editor.apply()
+        pagesSignature = null
+        cachedPages = null
     }
 
     // ── 手感 ──

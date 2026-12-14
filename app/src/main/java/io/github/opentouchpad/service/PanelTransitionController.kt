@@ -69,8 +69,9 @@ internal class PanelTransitionController(
         val v = host.currentPanel ?: return null
         val lp = host.currentPanelParams ?: return null
         // 退场期间不再接收触摸，避免误触
-        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        host.windowManager?.let { wm -> runCatching { wm.updateViewLayout(v, lp) } }
+        val wm = host.windowManager ?: return null
+        // If this fails, removePanel still owns the window and removes it without animating.
+        if (!wm.trySetOverlayTouchable(v, lp, touchable = false)) return null
         host.clearCurrentPanelRefs()
         return Outgoing(v, lp)
     }

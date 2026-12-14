@@ -15,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.opentouchpad.service.ChoreographerFrameScheduler
 import io.github.opentouchpad.ActionPicker
 import io.github.opentouchpad.BUTTON_PAGE_MAX
 import io.github.opentouchpad.BUTTON_PAGE_MIN
@@ -276,10 +277,8 @@ internal fun customLayoutEditorRow(
         if (!prefs.panelPositionLocked && repairedEnabled != trialEnabled) {
             scope.toast(scope.getString(R.string.button_page_repaired_toast))
         }
-        prefs.setCustomLayoutForPage(page, tpl.config)
-        repairedEnabled.forEachIndexed { i, list ->
-            if (i == page || list != trialEnabled[i]) prefs.setButtonPage(i, list)
-        }
+        val changes = repairedEnabled.indices.filter { it == page || repairedEnabled[it] != trialEnabled[it] }
+        prefs.setCustomLayoutForPage(page, tpl.config, changes.associateWith { repairedEnabled[it] })
         scope.reloadService()
         if (page > 0) host.previewButtonPage(page, animate = false)
         refreshEditorUi?.invoke()
@@ -306,8 +305,7 @@ internal fun customLayoutEditorRow(
         val oldCfg = prefs.customLayoutForPage(page)
         val oldPageButtons = prefs.allStoredButtonPages()[page]
         val (mCfg, mPages) = mirrorCustomLayoutHorizontally(oldCfg, listOf(oldPageButtons))
-        prefs.setCustomLayoutForPage(page, mCfg)
-        prefs.setButtonPage(page, mPages[0])
+        prefs.setCustomLayoutForPage(page, mCfg, mapOf(page to mPages[0]))
         scope.reloadService()
         if (page > 0) host.previewButtonPage(page, animate = false)
         refreshEditorUi?.invoke()
@@ -400,10 +398,8 @@ internal fun customLayoutEditorRow(
         if (!prefs.panelPositionLocked && repairedEnabled != trialEnabled) {
             scope.toast(scope.getString(R.string.button_page_repaired_toast))
         }
-        prefs.setCustomLayoutForPage(page, newCfg)
-        repairedEnabled.forEachIndexed { i, list ->
-            if (i == page || list != trialEnabled[i]) prefs.setButtonPage(i, list)
-        }
+        val changes = repairedEnabled.indices.filter { it == page || repairedEnabled[it] != trialEnabled[it] }
+        prefs.setCustomLayoutForPage(page, newCfg, changes.associateWith { repairedEnabled[it] })
         scope.reloadService()
         if (page > 0) host.previewButtonPage(page, animate = false)
         renderEditorState()
@@ -1019,7 +1015,13 @@ internal fun buttonSlotMap(
             refreshSlotGeometry(slot, rect)
         }
         repositionEdgeDividersFn(edge)
-        prefs.setCustomLayoutForPage(activeEditPage, liveCfg)
+        scope.touchpad()?.previewDivider(activeEditPage, liveCfg)
+    }
+
+    fun saveGeometry() {
+        // A template's implicit actions depend on its weights. Freeze the current actions before changing them.
+        val actions = prefs.buttonPages().getOrNull(activeEditPage) ?: return
+        prefs.setCustomLayoutForPage(activeEditPage, liveCfg, mapOf(activeEditPage to actions))
         host.updatePanelGeometry()
     }
 
@@ -1054,8 +1056,7 @@ internal fun buttonSlotMap(
         }
         CustomEdge.ALL.forEach { repositionEdgeDividersFn(it) }
         repositionCornerHandlesFn()
-        prefs.setCustomLayoutForPage(activeEditPage, liveCfg)
-        host.updatePanelGeometry()
+        saveGeometry()
     }
 
     if (isCustom) {
@@ -1068,9 +1069,16 @@ internal fun buttonSlotMap(
             edgeTotalSpan = ::edgeTotalSpan,
             edgeMinSizes = ::edgeMinSizes,
             onEdgeGeometryUpdated = ::applyUpdatedEdgeGeometry,
-            onDragFinished = {
-                updateSelectionBar()
-                onGeometryMutated()
+            onDragFinished = { original ->
+                if (prefs.customLayoutEnabled && activeEditPage < prefs.buttonPageCount &&
+                    prefs.customLayoutForPage(activeEditPage) == original && liveCfg != original
+                ) {
+                    saveGeometry()
+                    updateSelectionBar()
+                    onGeometryMutated()
+                } else {
+                    host.updatePanelGeometry()
+                }
             },
         )
         repositionCornerHandlesFn = attachCornerSeamHandles(
@@ -1177,11 +1185,26 @@ private fun attachEdgeDividerHandles(
     edgeTotalSpan: (CustomEdge, CustomLayoutConfig) -> Int,
     edgeMinSizes: (CustomEdge, CustomLayoutConfig) -> List<Int>,
     onEdgeGeometryUpdated: (CustomEdge, CustomLayoutConfig) -> Unit,
-    onDragFinished: () -> Unit,
+    onDragFinished: (CustomLayoutConfig) -> Unit,
 ): (CustomEdge) -> Unit {
     val ctx = scope.context
     val theme = scope.theme
     val edgeDividers = HashMap<CustomEdge, MutableList<Triple<FrameLayout, View, Int>>>()
+
+    var activeDrag: DividerDrag? = null
+    val frames = ChoreographerFrameScheduler()
+    lateinit var finishDrag: () -> Unit
+    finishDrag = {
+        scope.unregisterSliderFlusher(finishDrag)
+        val current = activeDrag
+        activeDrag = null
+        current?.finish()
+        Unit
+    }
+    map.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewDetachedFromWindow(v: View) = finishDrag()
+    })
 
     fun repositionEdgeDividers(edge: CustomEdge) {
         val list = edgeDividers[edge] ?: return
@@ -1222,18 +1245,23 @@ private fun attachEdgeDividerHandles(
                 addView(grip, gripLp)
             }
             var startRaw = 0f
-            var startWeights: List<Float> = emptyList()
-            var startCfg = getLiveCfg()
-            var spanPx = 0
-            var minSizes: List<Int> = emptyList()
+            var drag: DividerDrag? = null
             box.setOnTouchListener { v, ev ->
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        if (activeDrag != null) return@setOnTouchListener false
                         startRaw = if (edge.isHorizontal) ev.rawX else ev.rawY
-                        startCfg = getLiveCfg()
-                        startWeights = startCfg.weightsOf(edge)
-                        spanPx = edgeTotalSpan(edge, startCfg)
-                        minSizes = edgeMinSizes(edge, startCfg)
+                        val startCfg = getLiveCfg()
+                        val startWeights = startCfg.weightsOf(edge)
+                        val spanPx = edgeTotalSpan(edge, startCfg)
+                        val minSizes = edgeMinSizes(edge, startCfg)
+                        drag = DividerDrag(frames, preview = { delta ->
+                            val weights = dragEdgeDivider(startWeights, divIdx, delta, spanPx, gap, minSizes)
+                            val next = startCfg.withWeights(edge, weights)
+                            if (next != getLiveCfg()) onEdgeGeometryUpdated(edge, next)
+                        }, commit = { onDragFinished(startCfg) })
+                        activeDrag = drag
+                        scope.registerSliderFlusher(finishDrag)
                         v.parent?.requestDisallowInterceptTouchEvent(true)
                         grip.background = scope.roundedSurface(theme.accentColor, 999)
                         grip.alpha = 1f
@@ -1242,18 +1270,15 @@ private fun attachEdgeDividerHandles(
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val delta = (if (edge.isHorizontal) ev.rawX else ev.rawY) - startRaw
-                        val nextWeights = dragEdgeDivider(startWeights, divIdx, delta, spanPx, gap, minSizes)
-                        val nextCfg = startCfg.withWeights(edge, nextWeights)
-                        if (nextCfg != getLiveCfg()) {
-                            onEdgeGeometryUpdated(edge, nextCfg)
-                        }
+                        drag?.move(delta)
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         v.parent?.requestDisallowInterceptTouchEvent(false)
                         grip.background = scope.roundedSurface(theme.tertiaryTextColor, 999)
                         grip.alpha = 0.7f
-                        onDragFinished()
+                        if (drag === activeDrag) finishDrag()
+                        drag = null
                         true
                     }
                     else -> false

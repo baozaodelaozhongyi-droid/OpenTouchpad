@@ -466,13 +466,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 panel = null
                 this@TouchpadService.panelParams = null
             }
-            override fun onBallWindowDetachedFailure() {
-                if (panel === floatingBall.ballView) {
-                    removePanel(immediate = true, dismissDialog = false)
-                } else {
-                    floatingBall.onPanelRemoved()
+            override fun updateBallWindow(view: View, params: WindowManager.LayoutParams) {
+                if (view !== panel || params !== panelParams || cleanedUp) return
+                if (updatePanelWindowLayoutOrRecover(view, params) == WindowFlushOutcome.RETRY) {
+                    layoutBatcher.markPanelDirty()
+                    layoutBatcher.scheduleFlush()
                 }
-                windowRecovery.onFailure(OverlayRecoveryTarget.PANEL)
             }
         },
     )
@@ -1433,6 +1432,16 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         KeepAliveService.sync(this)
     }
 
+    override fun previewDivider(page: Int, layout: CustomLayoutConfig) {
+        if (cleanedUp || !::prefs.isInitialized || page != activePage || !isFullPanelVisible()) return
+        val root = panel as? FrameLayout ?: return
+        val window = panelParams ?: return
+        val saved = prefs.activeCustomLayoutForPage(page) ?: return
+        if (CustomEdge.ALL.any { saved.countOf(it) != layout.countOf(it) }) return
+        // Changing weights alone keeps the outer window size and slot identities intact.
+        layoutControlChildren(root, window.width, window.height, updateAppearance = false, previewLayout = layout)
+    }
+
     /** 实时平滑更新触控板尺寸与边距（拖拽缩放键或滑动条时调用，绝不重建窗口，零闪烁）。 */
     override fun updatePanelGeometry() {
         if (!this::prefs.isInitialized) return
@@ -2003,11 +2012,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         precomputedPalette: TouchpadPalette? = null,
         precomputedDark: Boolean? = null,
         updatePadAppearance: Boolean = updateAppearance,
+        previewLayout: CustomLayoutConfig? = null,
     ) {
         val density = resources.displayMetrics.density
         val page = activePage.coerceIn(0, prefs.buttonPageCount - 1)
         val buttons = currentPageButtons()
-        val customConfig = prefs.activeCustomLayoutForPage(page)
+        val customConfig = previewLayout ?: prefs.activeCustomLayoutForPage(page)
         val layout = computeControlLayoutFor(
             width, height, density, spacingPx(), prefs.buttonCount, customConfig, buttons,
         )

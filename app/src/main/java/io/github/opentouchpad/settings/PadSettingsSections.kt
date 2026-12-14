@@ -22,7 +22,6 @@ import io.github.opentouchpad.PANEL_MIN_WIDTH_DP
 import io.github.opentouchpad.R
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MAX_PERCENT
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MIN_PERCENT
-import io.github.opentouchpad.isButtonPageGuardSatisfied
 import io.github.opentouchpad.panelExtraHeightLimitDp
 import kotlin.math.roundToInt
 
@@ -590,18 +589,10 @@ internal fun buildButtonsCard(
                 checked = prefs.panelPositionLocked,
                 hint = scope.getString(R.string.switch_panel_position_lock_hint),
                 onChange = { locked ->
-                    val needsRepairToast = !locked && !isButtonPageGuardSatisfied(
-                        prefs.allStoredButtonPages().take(prefs.buttonPageCount),
-                        positionLocked = false,
-                    )
-                    prefs.panelPositionLocked = locked
-                    if (!locked) {
-                        if (needsRepairToast) {
-                            prefs.setButtonPages(prefs.buttonPages())
-                            scope.toast(scope.getString(R.string.button_page_repaired_toast))
-                        }
-                        refreshSlotMap()
+                    if (prefs.applyPanelPositionLock(locked)) {
+                        scope.toast(scope.getString(R.string.button_page_repaired_toast))
                     }
+                    if (!locked) refreshSlotMap()
                     scope.reloadService()
                 },
             ),

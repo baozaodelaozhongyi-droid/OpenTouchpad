@@ -398,16 +398,7 @@ internal class RadialMenuController(
         val wm = host.windowManager ?: return false
         val overlay = radialMenuOverlay ?: return false
         val lp = radialMenuOverlayParams ?: return false
-        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        val prevFlags = lp.flags
-        val next = if (touchable) prevFlags and flag.inv() else prevFlags or flag
-        if (next == prevFlags) return true
-        lp.flags = next
-        if (runCatching { wm.updateViewLayout(overlay, lp) }.isFailure) {
-            lp.flags = prevFlags
-            return false
-        }
-        return true
+        return wm.trySetOverlayTouchable(overlay, lp, touchable)
     }
 
     fun dismiss(immediate: Boolean = false, selectedIndex: Int = -1) {

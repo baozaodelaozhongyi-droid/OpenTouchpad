@@ -3,6 +3,7 @@ package io.github.opentouchpad
 /** Settings views resolve this target for each command so reconnects never leave a stale service. */
 internal interface TouchpadSettingsTarget {
     fun reload()
+    fun previewDivider(page: Int, layout: CustomLayoutConfig)
     fun updatePanelGeometry()
     fun updatePanelAppearance()
     fun updateTouchRingAppearance()

@@ -3,6 +3,9 @@ package io.github.opentouchpad
 import android.app.Activity
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.SharedPreferences
+import android.view.WindowManager
+import io.github.opentouchpad.service.trySetOverlayTouchable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -495,5 +498,78 @@ class MainActivitySmokeTest {
         val DEFAULT_EXPANDED_CARD_IDS = listOf("appearance", "pad", "buttons")
         val DEFAULT_COLLAPSED_CARD_IDS = listOf("ball", "ball_gestures", "cursor", "keep_alive", "about")
         val ALL_CARD_IDS = DEFAULT_EXPANDED_CARD_IDS + DEFAULT_COLLAPSED_CARD_IDS
+    }
+
+    @Test
+    fun layoutAndActionsAreVisibleTogetherAndInheritedPageKeepsOriginalLayout() {
+        instrumentation.runOnMainSync {
+            val prefs = Prefs(targetContext)
+            prefs.customLayoutEnabled = true
+            prefs.applyButtonPageCount(2)
+            val observer = Prefs(targetContext)
+            val old = observer.customLayoutForPage(1)
+            val original = observer.buttonPages()
+            val layout = old.withCount(CustomEdge.TOP, old.topCount + 1)
+            val actions = original[0] + PadAction.HOME
+            var notifications = 0
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                notifications++
+                assertEquals(layout, observer.customLayoutForPage(0))
+                assertEquals(old, observer.customLayoutForPage(1))
+                assertEquals(actions, observer.buttonPages()[0])
+                assertEquals(original[1], observer.buttonPages()[1])
+            }
+            prefs.registerChangeListener(listener)
+            try {
+                prefs.setCustomLayoutForPage(0, layout, mapOf(0 to actions))
+                assertTrue(notifications > 0)
+            } finally {
+                prefs.unregisterChangeListener(listener)
+            }
+        }
+    }
+
+    @Test
+    fun pageCountAndUnlockPublishRepairedKeysTogether() {
+        instrumentation.runOnMainSync {
+            val prefs = Prefs(targetContext)
+            prefs.buttonCount = 4
+            prefs.panelPositionLocked = true
+            prefs.setButtonPage(0, List(4) { PadAction.HOME })
+            val snapshots = mutableListOf<String>()
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, _ ->
+                snapshots.add(sp.getString("buttons_4", null).orEmpty())
+            }
+            prefs.registerChangeListener(listener)
+            try {
+                prefs.applyButtonPageCount(2)
+                assertTrue(snapshots.isNotEmpty())
+                assertTrue(snapshots.all { PadAction.NEXT_PAGE.id in it.split(",") })
+                snapshots.clear()
+                prefs.setButtonPage(1, List(4) { PadAction.HOME })
+                snapshots.clear()
+                assertTrue(prefs.applyPanelPositionLock(false))
+                assertTrue(snapshots.isNotEmpty())
+                assertTrue(snapshots.all { PadAction.MOVE_PANEL.id in it.split(",") })
+            } finally {
+                prefs.unregisterChangeListener(listener)
+            }
+        }
+    }
+
+    @Test
+    fun failedOverlayUpdateRollsBackTouchabilityFlags() {
+        instrumentation.runOnMainSync {
+            val wm = targetContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val view = View(targetContext)
+            val params = WindowManager.LayoutParams()
+            val original = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            params.flags = original
+            assertFalse(wm.trySetOverlayTouchable(view, params, touchable = false))
+            assertEquals(original, params.flags)
+            params.flags = original or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            assertFalse(wm.trySetOverlayTouchable(view, params, touchable = true))
+            assertEquals(original or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, params.flags)
+        }
     }
 }

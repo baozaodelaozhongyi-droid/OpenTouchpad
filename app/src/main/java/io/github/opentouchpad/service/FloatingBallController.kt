@@ -104,7 +104,7 @@ internal interface FloatingBallHost {
     // Panel registration
     fun onBallAttached(ballView: View, lp: WindowManager.LayoutParams)
     fun onBallHidden()
-    fun onBallWindowDetachedFailure() {}
+    fun updateBallWindow(view: View, params: WindowManager.LayoutParams)
 }
 
 internal enum class FloatingBallAttachResult {
@@ -618,17 +618,7 @@ internal class FloatingBallController(
     private fun updateBallWindowLayoutNow(lp: WindowManager.LayoutParams) {
         if (!host.isPanelThisBall) return
         val dot = ballView ?: return
-        val wm = host.windowManager ?: return
-        if (runCatching { wm.updateViewLayout(dot, lp) }.isFailure) {
-            if (!dot.isAttachedToWindow) {
-                if (runCatching { wm.addView(dot, lp) }.isFailure) {
-                    host.onBallWindowDetachedFailure()
-                }
-            } else {
-                host.markPanelLayoutDirty()
-                host.scheduleLayoutFlush()
-            }
-        }
+        host.updateBallWindow(dot, lp)
     }
 
     private fun ballHapticLongPress() {
