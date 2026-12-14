@@ -159,7 +159,10 @@ class KeepAliveService : Service() {
         }
 
         internal fun buildKeepAliveNotification(context: Context, prefs: Prefs): Notification {
-            val isRunning = TouchpadService.instance != null
+            val runState = AccessibilityKeepAlive.getRunState(context)
+            val manualAction = resolveAccessibilityAction(runState) {
+                AccessibilityKeepAlive.hasWriteSecureSettings(context)
+            }
             val forceGuard = prefs.forceKeepAccessibility
             val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
@@ -172,7 +175,7 @@ class KeepAliveService : Service() {
             val desc: String
             val primaryAction: Notification.Action
 
-            if (isRunning) {
+            if (manualAction == AccessibilityAction.CONNECTED) {
                 title = context.getString(R.string.notification_keepalive_title)
                 desc = context.getString(
                     if (forceGuard) {
@@ -191,19 +194,20 @@ class KeepAliveService : Service() {
                     togglePi,
                 ).build()
             } else {
-                title = context.getString(R.string.notification_keepalive_disconnected_title)
+                val unknown = runState == AccessibilityRunState.UNKNOWN
+                title = context.getString(
+                    if (unknown) R.string.accessibility_state_unknown else R.string.notification_keepalive_disconnected_title,
+                )
                 desc = context.getString(
-                    if (forceGuard) {
-                        R.string.notification_keepalive_disconnected_guarding_desc
-                    } else {
-                        R.string.notification_keepalive_disconnected_desc
+                    when {
+                        unknown -> R.string.notification_status_unknown
+                        manualAction == AccessibilityAction.OPEN_SETTINGS -> R.string.notification_check_settings
+                        forceGuard -> R.string.notification_keepalive_disconnected_guarding_desc
+                        else -> R.string.notification_keepalive_disconnected_desc
                     },
                 )
-                val reconnectPi = if (AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
-                        isServiceRunning = false,
-                        hasWriteSecureSettings = AccessibilityKeepAlive.hasWriteSecureSettings(context),
-                    )
-                ) {
+                // Launch settings directly to avoid notification trampolines on Android 12+.
+                val reconnectPi = if (manualAction == AccessibilityAction.OPEN_SETTINGS) {
                     PendingIntent.getActivity(
                         context,
                         2,
@@ -218,7 +222,10 @@ class KeepAliveService : Service() {
                 }
                 primaryAction = Notification.Action.Builder(
                     null,
-                    context.getString(R.string.notification_action_reconnect),
+                    context.getString(
+                        if (manualAction == AccessibilityAction.OPEN_SETTINGS) R.string.notification_action_settings
+                        else R.string.notification_action_reconnect,
+                    ),
                     reconnectPi,
                 ).build()
             }
@@ -515,8 +522,7 @@ class KeepAliveService : Service() {
             return
         }
         if (AccessibilityKeepAlive.isSelfUpdating) return
-        val state = AccessibilityKeepAlive.getRunState(this)
-        if (state == AccessibilityRunState.RUNNING) {
+        if (TouchpadService.instance != null) {
             AccessibilityKeepAlive.recordHealthy()
             return
         }

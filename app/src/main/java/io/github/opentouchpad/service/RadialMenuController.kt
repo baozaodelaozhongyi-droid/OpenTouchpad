@@ -103,7 +103,7 @@ internal class RadialMenuController(
     private val handler: Handler,
     private val hotPrefs: HotPrefsCache,
     private val host: RadialMenuHost,
-) {
+) : BallRadialMenu {
     companion object {
         private val LINEAR_INTERPOLATOR = LinearInterpolator()
         private val OVERSHOOT_130 = OvershootInterpolator(1.3f)
@@ -259,16 +259,16 @@ internal class RadialMenuController(
         clock = GestureClock { SystemClock.uptimeMillis() },
     )
 
-    val isOpen: Boolean
+    override val isOpen: Boolean
         get() = stateEngine.isOpen
 
     val isQuickToolsOpen: Boolean
         get() = stateEngine.isQuickToolsOpen
 
-    val isBoundToBall: Boolean
+    override val isBoundToBall: Boolean
         get() = stateEngine.boundToBall
 
-    val isDragSession: Boolean
+    override val isDragSession: Boolean
         get() = stateEngine.dragSession
 
     val isPassThroughActive: Boolean
@@ -276,6 +276,9 @@ internal class RadialMenuController(
 
     val activeKind: RadialMenuKind?
         get() = stateEngine.activeKind
+
+    override fun showForBall(dragSession: Boolean, action: PadAction) =
+        show(dragSession, kindForAction(action))
 
     fun kindForAction(action: PadAction): RadialMenuKind = stateEngine.kindForAction(action)
 
@@ -300,9 +303,9 @@ internal class RadialMenuController(
      * 若当前未处于拖选会话，返回 `false` 供调用方继续常规抬手逻辑；
      * 否则消费本次抬手，按悬停命中 / 混合模式转点按 / 取消收起决策执行并返回 `true`。
      */
-    fun finishDragSessionOnRelease(
-        onSessionConsumed: () -> Unit = {},
-        onResetUnboundBall: () -> Unit = {},
+    override fun finishDragSessionOnRelease(
+        onSessionConsumed: () -> Unit,
+        onResetUnboundBall: () -> Unit,
     ): Boolean = stateEngine.finishDragSessionOnRelease(
         onSessionConsumed = onSessionConsumed,
         onResetUnboundBall = onResetUnboundBall,
@@ -401,7 +404,7 @@ internal class RadialMenuController(
         return wm.trySetOverlayTouchable(overlay, lp, touchable)
     }
 
-    fun dismiss(immediate: Boolean = false, selectedIndex: Int = -1) {
+    override fun dismiss(immediate: Boolean, selectedIndex: Int) {
         stateEngine.dismiss(immediate = immediate, selectedIndex = selectedIndex)
     }
 
@@ -619,7 +622,7 @@ internal class RadialMenuController(
         }
     }
 
-    fun updateDragHover(rawX: Float, rawY: Float) {
+    override fun updateDragHover(rawX: Float, rawY: Float) {
         val overlay = radialMenuOverlay ?: return
         val layout = radialMenuLayout ?: return
         val bounds = radialMenuWindowBounds ?: return

@@ -28,25 +28,22 @@ class TouchpadTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val service = TouchpadService.instance
-        if (service != null) {
-            service.toggleMinimize()
-            refreshTile()
-            return
-        }
-
         val appCtx = applicationContext
-        if (AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
-            Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
-            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
-                mainHandler.postDelayed({ refreshTile() }, 400L)
+        when (AccessibilityKeepAlive.manualAction(appCtx)) {
+            AccessibilityAction.CONNECTED -> {
+                TouchpadService.instance?.toggleMinimize()
+                refreshTile()
             }
-            KeepAliveService.sync(appCtx)
-            refreshTile()
-            return
+            AccessibilityAction.RECONNECT -> {
+                Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
+                AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
+                    mainHandler.postDelayed({ refreshTile() }, 400L)
+                }
+                KeepAliveService.sync(appCtx)
+                refreshTile()
+            }
+            AccessibilityAction.OPEN_SETTINGS -> openAccessibilitySettings()
         }
-
-        openAccessibilitySettings()
     }
 
     // API 34+ uses the PendingIntent overload; the Intent overload is retained strictly for API 26-33.
@@ -72,8 +69,8 @@ class TouchpadTileService : TileService() {
     private fun refreshTile() {
         val tile = qsTile ?: return
         val prefs = Prefs(this)
-        val running = TouchpadService.instance != null
         val state = AccessibilityKeepAlive.getRunState(this)
+        val running = state == AccessibilityRunState.RUNNING
 
         tile.label = getString(R.string.tile_label)
         tile.state = if (running && !prefs.minimized) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
@@ -82,6 +79,7 @@ class TouchpadTileService : TileService() {
                 running && !prefs.minimized -> getString(R.string.tile_state_running)
                 running && prefs.minimized -> getString(R.string.tile_state_minimized)
                 state == AccessibilityRunState.ZOMBIE -> getString(R.string.tile_state_disconnected)
+                state == AccessibilityRunState.UNKNOWN -> getString(R.string.accessibility_state_unknown)
                 else -> getString(R.string.tile_state_disabled)
             }
         }

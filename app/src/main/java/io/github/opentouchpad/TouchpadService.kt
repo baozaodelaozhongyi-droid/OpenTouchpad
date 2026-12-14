@@ -56,6 +56,7 @@ import io.github.opentouchpad.service.PanelTransitionController
 import io.github.opentouchpad.service.PanelTransitionHost
 import io.github.opentouchpad.service.PinholeRegionController
 import io.github.opentouchpad.service.PowerThermalController
+import io.github.opentouchpad.service.BallRadialMenu
 import io.github.opentouchpad.service.RadialMenuController
 import io.github.opentouchpad.service.RadialMenuHost
 import io.github.opentouchpad.service.RadialMenuKind
@@ -434,22 +435,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun flushPendingLayoutsNow() = this@TouchpadService.flushPendingLayoutsNow()
             override fun clearBallHubPull() = layoutBatcher.clearBallHubPull()
 
-            override val isRadialOpen: Boolean get() = radialMenu.isOpen
-            override val isRadialBoundToBall: Boolean get() = radialMenu.isBoundToBall
-            override val isRadialDragSession: Boolean get() = radialMenu.isDragSession
-
-            override fun showRadialForAction(dragSession: Boolean, action: PadAction) =
-                radialMenu.show(dragSession = dragSession, kind = radialMenu.kindForAction(action))
-            override fun dismissRadial(immediate: Boolean) = radialMenu.dismiss(immediate = immediate)
-            override fun updateRadialDragHover(rawX: Float, rawY: Float) =
-                radialMenu.updateDragHover(rawX, rawY)
-            override fun finishRadialDragSessionOnRelease(
-                onSessionConsumed: () -> Unit,
-                onResetUnboundBall: () -> Unit,
-            ): Boolean = radialMenu.finishDragSessionOnRelease(
-                onSessionConsumed = onSessionConsumed,
-                onResetUnboundBall = onResetUnboundBall,
-            )
+            override val radial: BallRadialMenu get() = radialMenu
 
             override fun performAction(action: PadAction, withHaptic: Boolean) =
                 this@TouchpadService.performAction(action, withHaptic = withHaptic)

@@ -7,6 +7,8 @@
 
     <!-- 状态 / 引导 -->
     <string name="status_on">无障碍服务运行中</string>
+    <string name="accessibility_state_unknown">状态未知</string>
+    <string name="status_unknown">无法读取无障碍服务状态 · 点击查看设置</string>
     <string name="status_off">无障碍服务未开启</string>
     <string name="open_a11y_settings">前往系统无障碍设置</string>
     <string name="cannot_open_settings">无法自动跳转至无障碍设置，请手动前往系统设置开启</string>
@@ -470,6 +472,9 @@
     <string name="notification_keepalive_disconnected_title">OpenTouchpad 无障碍已断开</string>
     <string name="notification_keepalive_disconnected_desc">无障碍服务未连接 · 点击「立即重连」或进入设置恢复</string>
     <string name="notification_keepalive_disconnected_guarding_desc">正在守护无障碍服务 · 可点击重连或暂停守护</string>
+    <string name="notification_status_unknown">无法读取无障碍服务状态</string>
+    <string name="notification_action_settings">打开设置</string>
+    <string name="notification_check_settings">请在系统设置中检查无障碍服务</string>
     <string name="notification_action_toggle">收起/展开面板</string>
     <string name="notification_action_reconnect">立即重连</string>
     <string name="notification_action_pause_guard">暂停守护</string>

@@ -13,6 +13,18 @@ enum class AccessibilityRunState {
     DISABLED,
     ZOMBIE,
     RUNNING,
+    UNKNOWN,
+}
+
+internal enum class AccessibilityAction { CONNECTED, OPEN_SETTINGS, RECONNECT }
+
+internal fun resolveAccessibilityAction(
+    state: AccessibilityRunState,
+    hasPermission: () -> Boolean,
+): AccessibilityAction = when {
+    state == AccessibilityRunState.RUNNING -> AccessibilityAction.CONNECTED
+    state == AccessibilityRunState.UNKNOWN || !hasPermission() -> AccessibilityAction.OPEN_SETTINGS
+    else -> AccessibilityAction.RECONNECT
 }
 
 sealed class SecureSettingsReadResult {
@@ -368,17 +380,6 @@ object AccessibilityKeepAlive {
         else -> AccessibilityRunState.DISABLED
     }
 
-    /**
-     * Android 12+ blocks notification trampolines (BroadcastReceiver -> startActivity).
-     * When the accessibility service is not running and WRITE_SECURE_SETTINGS is not granted,
-     * the Reconnect notification action must launch Accessibility Settings directly via
-     * PendingIntent.getActivity instead of bouncing through TouchpadActionReceiver.
-     */
-    fun shouldUseDirectSettingsActivityForReconnect(
-        isServiceRunning: Boolean,
-        hasWriteSecureSettings: Boolean,
-    ): Boolean = !isServiceRunning && !hasWriteSecureSettings
-
     fun adbGrantCommand(packageName: String): String =
         "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
 
@@ -397,15 +398,25 @@ object AccessibilityKeepAlive {
         SecureSettingsReadResult.Failure(t)
     }
 
-    fun readEnabledServices(context: Context): String? =
-        (readEnabledServicesResult(context) as? SecureSettingsReadResult.Success)?.value
+    internal fun queryRunState(
+        connected: Boolean,
+        packageName: String,
+        serviceClassName: String,
+        read: () -> SecureSettingsReadResult,
+    ): AccessibilityRunState {
+        if (connected) return AccessibilityRunState.RUNNING
+        return when (val result = read()) {
+            is SecureSettingsReadResult.Failure -> AccessibilityRunState.UNKNOWN
+            is SecureSettingsReadResult.Success -> classifyState(result.value, packageName, serviceClassName, false)
+        }
+    }
 
-    fun getRunState(context: Context): AccessibilityRunState = classifyState(
-        flat = readEnabledServices(context),
-        packageName = context.packageName,
-        serviceClassName = TouchpadService::class.java.name,
-        isServiceRunning = TouchpadService.instance != null,
-    )
+    fun getRunState(context: Context): AccessibilityRunState = queryRunState(
+        TouchpadService.instance != null, context.packageName, TouchpadService::class.java.name,
+    ) { readEnabledServicesResult(context) }
+
+    internal fun manualAction(context: Context): AccessibilityAction =
+        resolveAccessibilityAction(getRunState(context)) { hasWriteSecureSettings(context) }
 
     fun recordHealthy() {
         coordinator.recordHealthy()

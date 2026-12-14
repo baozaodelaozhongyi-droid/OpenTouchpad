@@ -82,6 +82,70 @@ internal fun shouldResetBallStateOnEnterPassThrough(
 internal fun resolveBallEffectiveSlopPx(rawSlopPx: Float, swipeThresholdPx: Float): Float =
     if (swipeThresholdPx > 0f) minOf(rawSlopPx, swipeThresholdPx * 0.8f) else rawSlopPx
 
+internal interface BallGestureBindings {
+    val ballGesturesEnabled: Boolean
+    val ballActionSingleTap: PadAction
+    val ballActionDoubleTap: PadAction
+    val ballActionHeavyPress: PadAction
+    val ballActionLongPress: PadAction
+    val ballScheduledHeavyPressMs: Long
+    val ballScheduledLongPressMs: Long
+    val ballDiagonalSwipesEnabled: Boolean
+    val ballSwipeTrackMode: BallSwipeTrackMode
+    val ballSwipeCancelOnReturn: Boolean
+    val ballSwipeCancelOnOtherDirection: Boolean
+    val ballSwipeSmartSectors: Boolean
+    val ballActiveDirectionMask: Int
+    val ballSwipeCardinalSectorDeg: Int
+    val ballLongSwipeMode: BallLongSwipeMode
+    val ballRadialInteractionMode: BallRadialInteractionMode
+    val ballLongSwipeRepeatIntervalMs: Int
+
+    fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction
+    fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction
+    fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int
+    fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int
+    fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean
+}
+
+internal interface BallGestureVisuals {
+    fun setPressedVisual(pressed: Boolean)
+    fun setRingHighlight(alphaByte: Int)
+    fun setIconAction(action: PadAction)
+    fun resetIconToDefault()
+    fun onRadialBoundOpenVisual(dragSession: Boolean)
+    fun animateHeavyPressArmed(action: PadAction)
+    fun animateLongPressAction()
+    fun animateLongSwipeHoldPop(bgScaleX: Float, bgScaleY: Float)
+    fun animateEnterDragMode()
+    fun applyDragMotion(
+        rotation: Float,
+        scaleX: Float,
+        scaleY: Float,
+        iconTx: Float,
+        iconTy: Float,
+        cancelRunningAnimators: Boolean,
+    )
+    fun animateDragHoverSettle()
+    fun animateExitDragModeOnRelease()
+    fun animateExitDragModeOnCancel()
+    fun applySwipeDeformation(dx: Float, dy: Float, maxOffset: Float, scaleBoost: Float)
+    fun resetDeformation(animated: Boolean, duration: Long = 220L)
+    fun enterDirectionCancelledVisual()
+    fun onClickPerformed()
+}
+
+internal interface BallGestureHints {
+    fun showHeavyPressHint(action: PadAction)
+    fun showLongPressHint(action: PadAction)
+    fun showSwipeShortHint(dir: SwipeDirection, shortAct: PadAction, longAct: PadAction)
+    fun showSwipeLongHint(dir: SwipeDirection, longAct: PadAction)
+    fun showCancelledHint()
+    fun hideHintPill(animated: Boolean, durationMs: Long = 120L)
+    fun hideHintPillIfNotCancelled(animated: Boolean, durationMs: Long = 120L)
+    fun updateHintPillPositionIfVisible(x: Int, y: Int, size: Int)
+}
+
 internal interface FloatingBallGestureHost {
     // Dimensions, metrics & environment
     val screenW: Int
@@ -112,67 +176,6 @@ internal interface FloatingBallGestureHost {
     fun snapBackToAnchor()
     fun cancelSnapAnimator()
 
-    // Hot prefs
-    val ballGesturesEnabled: Boolean
-    val ballActionSingleTap: PadAction
-    val ballActionDoubleTap: PadAction
-    val ballActionHeavyPress: PadAction
-    val ballActionLongPress: PadAction
-    val ballScheduledHeavyPressMs: Long
-    val ballScheduledLongPressMs: Long
-    val ballDiagonalSwipesEnabled: Boolean
-    val ballSwipeTrackMode: BallSwipeTrackMode
-    val ballSwipeCancelOnReturn: Boolean
-    val ballSwipeCancelOnOtherDirection: Boolean
-    val ballSwipeSmartSectors: Boolean
-    val ballActiveDirectionMask: Int
-    val ballSwipeCardinalSectorDeg: Int
-    val ballLongSwipeMode: BallLongSwipeMode
-    val ballRadialInteractionMode: BallRadialInteractionMode
-    val ballLongSwipeRepeatIntervalMs: Int
-
-    fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction
-    fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction
-    fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int
-    fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int
-    fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean
-
-    // Visuals, deformation, icon, ring & pressed state
-    fun setPressedVisual(pressed: Boolean)
-    fun setRingHighlight(alphaByte: Int)
-    fun setIconAction(action: PadAction)
-    fun resetIconToDefault()
-    fun onRadialBoundOpenVisual(dragSession: Boolean)
-    fun animateHeavyPressArmed(action: PadAction)
-    fun animateLongPressAction()
-    fun animateLongSwipeHoldPop(bgScaleX: Float, bgScaleY: Float)
-    fun animateEnterDragMode()
-    fun applyDragMotion(
-        rotation: Float,
-        scaleX: Float,
-        scaleY: Float,
-        iconTx: Float,
-        iconTy: Float,
-        cancelRunningAnimators: Boolean,
-    )
-    fun animateDragHoverSettle()
-    fun animateExitDragModeOnRelease()
-    fun animateExitDragModeOnCancel()
-    fun applySwipeDeformation(dx: Float, dy: Float, maxOffset: Float, scaleBoost: Float)
-    fun resetDeformation(animated: Boolean, duration: Long = 220L)
-    fun enterDirectionCancelledVisual()
-    fun onClickPerformed()
-
-    // Hint pill
-    fun showHeavyPressHint(action: PadAction)
-    fun showLongPressHint(action: PadAction)
-    fun showSwipeShortHint(dir: SwipeDirection, shortAct: PadAction, longAct: PadAction)
-    fun showSwipeLongHint(dir: SwipeDirection, longAct: PadAction)
-    fun showCancelledHint()
-    fun hideHintPill(animated: Boolean, durationMs: Long = 120L)
-    fun hideHintPillIfNotCancelled(animated: Boolean, durationMs: Long = 120L)
-    fun updateHintPillPositionIfVisible(x: Int, y: Int, size: Int)
-
     // Radial menu coordination
     fun showRadialForAction(dragSession: Boolean, action: PadAction)
     fun dismissRadial(immediate: Boolean)
@@ -200,6 +203,9 @@ internal interface FloatingBallGestureHost {
  */
 internal class FloatingBallGestureEngine(
     private val host: FloatingBallGestureHost,
+    private val bindings: BallGestureBindings,
+    private val visuals: BallGestureVisuals,
+    private val hints: BallGestureHints,
     private val scheduler: GestureDispatchScheduler,
     private val clock: GestureClock,
 ) {
@@ -270,7 +276,7 @@ internal class FloatingBallGestureEngine(
     private val ballSingleTapRunnable = Runnable {
         if (isWaitingForBallDoubleTap) {
             isWaitingForBallDoubleTap = false
-            val act = host.ballActionSingleTap
+            val act = bindings.ballActionSingleTap
             if (act != PadAction.NONE) {
                 host.performAction(act, withHaptic = false)
             }
@@ -288,12 +294,12 @@ internal class FloatingBallGestureEngine(
         ) {
             return@Runnable
         }
-        val act = host.ballActionHeavyPress
+        val act = bindings.ballActionHeavyPress
         if (act == PadAction.NONE) return@Runnable
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
         scheduler.removeCallbacks(ballSingleTapRunnable)
-        if (shouldStartBallDragImmediatelyOnHeavyPress(act, host.ballScheduledLongPressMs)) {
+        if (shouldStartBallDragImmediatelyOnHeavyPress(act, bindings.ballScheduledLongPressMs)) {
             scheduler.removeCallbacks(ballLongPressRunnable)
             ballHeavyPressArmed = false
             ballLongPressTriggered = true
@@ -301,31 +307,31 @@ internal class FloatingBallGestureEngine(
             enterDragMode(ballFromX, ballFromY)
             return@Runnable
         }
-        if (shouldShowBallRadialOnHeavyPressTimeout(act, host.ballActionLongPress)) {
+        if (shouldShowBallRadialOnHeavyPressTimeout(act, bindings.ballActionLongPress)) {
             scheduler.removeCallbacks(ballLongPressRunnable)
             ballHeavyPressArmed = false
             ballLongPressTriggered = true
             host.haptic()
-            host.hideHintPill(animated = false)
-            host.setRingHighlight(BALL_RING_ALPHA_STAGE1)
-            host.setIconAction(act)
-            val startDrag = resolveBallRadialDragStart(host.ballRadialInteractionMode)
+            hints.hideHintPill(animated = false)
+            visuals.setRingHighlight(BALL_RING_ALPHA_STAGE1)
+            visuals.setIconAction(act)
+            val startDrag = resolveBallRadialDragStart(bindings.ballRadialInteractionMode)
             host.showRadialForAction(dragSession = startDrag, action = act)
             return@Runnable
         }
         ballHeavyPressArmed = true
         host.haptic()
-        host.setRingHighlight(BALL_RING_ALPHA_STAGE1)
-        host.setIconAction(act)
-        host.showHeavyPressHint(act)
-        host.animateHeavyPressArmed(act)
+        visuals.setRingHighlight(BALL_RING_ALPHA_STAGE1)
+        visuals.setIconAction(act)
+        hints.showHeavyPressHint(act)
+        visuals.animateHeavyPressArmed(act)
     }
 
     private val ballLongPressRunnable: Runnable = Runnable {
         if (ballMoved || !ballTouchDown || host.isPassThroughActive || ballHeavyPressCancelled) return@Runnable
         scheduler.removeCallbacks(ballHeavyPressRunnable)
         ballHeavyPressArmed = false
-        val act = host.ballActionLongPress
+        val act = bindings.ballActionLongPress
         if (act == PadAction.NONE) return@Runnable
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
@@ -335,16 +341,16 @@ internal class FloatingBallGestureEngine(
         if (act == PadAction.MOVE_BALL) {
             enterDragMode(ballFromX, ballFromY)
         } else if (isBallRadialMenuAction(act)) {
-            host.hideHintPill(animated = false)
-            host.setIconAction(act)
-            host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
-            val startDrag = resolveBallRadialDragStart(host.ballRadialInteractionMode)
+            hints.hideHintPill(animated = false)
+            visuals.setIconAction(act)
+            visuals.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+            val startDrag = resolveBallRadialDragStart(bindings.ballRadialInteractionMode)
             host.showRadialForAction(dragSession = startDrag, action = act)
         } else {
-            host.setIconAction(act)
-            host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
-            host.showLongPressHint(act)
-            host.animateLongPressAction()
+            visuals.setIconAction(act)
+            visuals.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+            hints.showLongPressHint(act)
+            visuals.animateLongPressAction()
             host.performAction(act, withHaptic = false)
         }
     }
@@ -361,12 +367,12 @@ internal class FloatingBallGestureEngine(
             return@Runnable
         }
         val dir = ballSwipeTracker.activeDirection ?: return@Runnable
-        val longAct = host.resolveBallLongSwipeAction(dir)
-        if (!host.isBallLongSwipeRepeatEffective(dir, longAct)) return@Runnable
+        val longAct = bindings.resolveBallLongSwipeAction(dir)
+        if (!bindings.isBallLongSwipeRepeatEffective(dir, longAct)) return@Runnable
         ballLongSwipeRepeatFired = true
         host.hapticEdgeTick()
         host.performAction(longAct, withHaptic = false)
-        val intervalMs = resolveBallLongSwipeRepeatIntervalMs(host.ballLongSwipeRepeatIntervalMs)
+        val intervalMs = resolveBallLongSwipeRepeatIntervalMs(bindings.ballLongSwipeRepeatIntervalMs)
         scheduler.postDelayed(ballLongSwipeRepeatRunnable, intervalMs)
     }
 
@@ -381,18 +387,18 @@ internal class FloatingBallGestureEngine(
             return@Runnable
         }
         val dir = ballSwipeTracker.activeDirection ?: return@Runnable
-        val longAct = host.resolveBallLongSwipeAction(dir)
+        val longAct = bindings.resolveBallLongSwipeAction(dir)
         if (!ballSwipeTracker.upgradeToLongByHold(longAct != PadAction.NONE)) return@Runnable
         ballLongSwipeScaleBoost = 1.08f
-        host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
-        host.setIconAction(longAct)
+        visuals.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+        visuals.setIconAction(longAct)
         host.hapticLatch()
-        host.showSwipeLongHint(dir, longAct)
+        hints.showSwipeLongHint(dir, longAct)
 
         val size = host.currentFrameSizePx()
         val maxOffset = size * 0.45f
         computeBallDeformationInto(ballDeformOut, lastBallSwipeDx, lastBallSwipeDy, maxOffset)
-        host.animateLongSwipeHoldPop(ballDeformOut[0] * 1.08f, ballDeformOut[1] * 1.08f)
+        visuals.animateLongSwipeHoldPop(ballDeformOut[0] * 1.08f, ballDeformOut[1] * 1.08f)
         startLongSwipeRepeatIfEnabled(dir, longAct)
     }
 
@@ -417,11 +423,11 @@ internal class FloatingBallGestureEngine(
             longThresholdPx = ballSwipeTracker.longThresholdFor(dir),
             marginPx = BALL_LONG_SWIPE_EDGE_MARGIN_DP * density,
         )
-        return shouldAllowBallLongSwipeHold(host.ballLongSwipeMode, edgeConstrained)
+        return shouldAllowBallLongSwipeHold(bindings.ballLongSwipeMode, edgeConstrained)
     }
 
     private fun enterDragMode(startRawX: Float, startRawY: Float) {
-        host.hideHintPill(animated = true, durationMs = 100L)
+        hints.hideHintPill(animated = true, durationMs = 100L)
         isDraggingBall = true
         ballDragHoverSettled = true
         ballDragVelocityX = 0f
@@ -430,9 +436,9 @@ internal class FloatingBallGestureEngine(
         ballDragLastTimeNs = 0L
         lastDragRawX = startRawX
         lastDragRawY = startRawY
-        host.resetIconToDefault()
-        host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
-        host.animateEnterDragMode()
+        visuals.resetIconToDefault()
+        visuals.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+        visuals.animateEnterDragMode()
     }
 
     /**
@@ -441,10 +447,10 @@ internal class FloatingBallGestureEngine(
      */
     private fun startLongSwipeRepeatIfEnabled(dir: SwipeDirection, longAct: PadAction) {
         scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
-        if (host.isBallLongSwipeRepeatEffective(dir, longAct)) {
+        if (bindings.isBallLongSwipeRepeatEffective(dir, longAct)) {
             ballLongSwipeRepeatFired = true
             host.performAction(longAct, withHaptic = false)
-            val intervalMs = resolveBallLongSwipeRepeatIntervalMs(host.ballLongSwipeRepeatIntervalMs)
+            val intervalMs = resolveBallLongSwipeRepeatIntervalMs(bindings.ballLongSwipeRepeatIntervalMs)
             scheduler.postDelayed(ballLongSwipeRepeatRunnable, resolveBallLongSwipeRepeatInitialDelayMs(intervalMs))
         } else {
             ballLongSwipeRepeatFired = false
@@ -461,9 +467,9 @@ internal class FloatingBallGestureEngine(
         ballSwipeVisualPulled = false
         lastBallSwipeDx = 0f
         lastBallSwipeDy = 0f
-        host.setRingHighlight(BALL_RING_ALPHA_REST)
-        host.resetIconToDefault()
-        host.enterDirectionCancelledVisual()
+        visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+        visuals.resetIconToDefault()
+        visuals.enterDirectionCancelledVisual()
     }
 
     private fun updateCancelledSwipeVisualFollow(dx: Float, dy: Float, eventTimeNs: Long) {
@@ -489,7 +495,7 @@ internal class FloatingBallGestureEngine(
         ballTouchDown = true
         ballActivePointerId = pointerId
         host.cancelSnapAnimator()
-        host.resetDeformation(animated = false)
+        visuals.resetDeformation(animated = false)
         ballMoved = false
         ballFromX = rawX
         ballFromY = rawY
@@ -517,10 +523,10 @@ internal class FloatingBallGestureEngine(
         if (ballTouchDown && pointerId == ballActivePointerId) {
             ballTouchDown = false
             ballActivePointerId = INVALID_POINTER_ID
-            host.setPressedVisual(false)
+            visuals.setPressedVisual(false)
             host.flushPendingLayoutsNow()
             if (!ballMoved) {
-                host.onClickPerformed()
+                visuals.onClickPerformed()
                 host.haptic()
                 host.performAction(PadAction.MINIMIZE, withHaptic = false)
             } else {
@@ -539,7 +545,7 @@ internal class FloatingBallGestureEngine(
         host.flushPendingLayoutsNow()
         if (wasDown) {
             if (!ballMoved) {
-                host.onClickPerformed()
+                visuals.onClickPerformed()
                 host.haptic()
                 host.performAction(PadAction.MINIMIZE, withHaptic = false)
             } else {
@@ -566,7 +572,7 @@ internal class FloatingBallGestureEngine(
     fun onTouchDown(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
         if (host.isPassThroughActive) return false
         host.syncScreenBoundsIfChanged(rebuildNow = false)
-        if (!host.ballGesturesEnabled) {
+        if (!bindings.ballGesturesEnabled) {
             handleSimpleTouchDown(pointerId, rawX, rawY)
             return true
         }
@@ -588,10 +594,10 @@ internal class FloatingBallGestureEngine(
         ballCancelledLastTimeNs = 0L
         lastBallSwipeDx = 0f
         lastBallSwipeDy = 0f
-        host.hideHintPill(animated = false)
-        host.resetDeformation(animated = false)
+        hints.hideHintPill(animated = false)
+        visuals.resetDeformation(animated = false)
         if (!host.isRadialBoundToBall) {
-            host.resetIconToDefault()
+            visuals.resetIconToDefault()
         }
         val winX = host.currentWindowX()
         val winY = host.currentWindowY()
@@ -608,49 +614,49 @@ internal class FloatingBallGestureEngine(
         val minGapPx = BALL_LONG_SWIPE_MIN_GAP_DP * density
         val longUpPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.UP) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.UP) * density,
             minGapPx,
         )
         val retractUpPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpPx)
         val longDownPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN) * density,
             minGapPx,
         )
         val retractDownPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownPx)
         val longLeftPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.LEFT) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.LEFT) * density,
             minGapPx,
         )
         val retractLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longLeftPx)
         val longRightPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.RIGHT) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.RIGHT) * density,
             minGapPx,
         )
         val retractRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longRightPx)
         val longUpLeftPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.UP_LEFT) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.UP_LEFT) * density,
             minGapPx,
         )
         val retractUpLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpLeftPx)
         val longUpRightPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.UP_RIGHT) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.UP_RIGHT) * density,
             minGapPx,
         )
         val retractUpRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longUpRightPx)
         val longDownLeftPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN_LEFT) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN_LEFT) * density,
             minGapPx,
         )
         val retractDownLeftPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownLeftPx)
         val longDownRightPx = resolveBallLongSwipeThresholdPx(
             swipeThreshold,
-            host.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN_RIGHT) * density,
+            bindings.resolveBallLongSwipeDistanceDp(SwipeDirection.DOWN_RIGHT) * density,
             minGapPx,
         )
         val retractDownRightPx = resolveBallLongSwipeRetractThresholdPx(swipeThreshold, longDownRightPx)
@@ -692,7 +698,7 @@ internal class FloatingBallGestureEngine(
 
         // 在第二次 ACTION_DOWN 就锁定双击资格并取消第一次单击超时，使用硬件事件时间戳免疫主线程调度抖动
         val downNow = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
-        val timeoutMs = resolveBallDoubleTapTimeoutMs(host.ballActionSingleTap)
+        val timeoutMs = resolveBallDoubleTapTimeoutMs(bindings.ballActionSingleTap)
         ballDoubleTapArmed = isBallSecondTapDownWithinWindow(
             isWaitingForDoubleTap = isWaitingForBallDoubleTap,
             lastTapUpMs = lastBallTapTime,
@@ -704,11 +710,11 @@ internal class FloatingBallGestureEngine(
             scheduler.removeCallbacks(ballSingleTapRunnable)
             isWaitingForBallDoubleTap = false
         }
-        if (shouldScheduleBallHeavyPress(host.ballScheduledHeavyPressMs, ballDoubleTapArmed)) {
-            scheduler.postDelayed(ballHeavyPressRunnable, host.ballScheduledHeavyPressMs)
+        if (shouldScheduleBallHeavyPress(bindings.ballScheduledHeavyPressMs, ballDoubleTapArmed)) {
+            scheduler.postDelayed(ballHeavyPressRunnable, bindings.ballScheduledHeavyPressMs)
         }
-        if (host.ballScheduledLongPressMs > 0L) {
-            scheduler.postDelayed(ballLongPressRunnable, host.ballScheduledLongPressMs)
+        if (bindings.ballScheduledLongPressMs > 0L) {
+            scheduler.postDelayed(ballLongPressRunnable, bindings.ballScheduledLongPressMs)
         }
         return true
     }
@@ -719,7 +725,7 @@ internal class FloatingBallGestureEngine(
         }
         if (!ballTouchDown) return true
         if (ballActivePointerId != INVALID_POINTER_ID && pointerId != ballActivePointerId) return true
-        if (!host.ballGesturesEnabled) {
+        if (!bindings.ballGesturesEnabled) {
             handleSimpleTouchMove(rawX, rawY)
             return true
         }
@@ -785,7 +791,7 @@ internal class FloatingBallGestureEngine(
                         )
                         val rotAlpha = computeVrrEmaAlpha(dt, 0.028f)
                         ballDragCurrentRotation = lerpAngleDeg(ballDragCurrentRotation, ballDeformOut[2], rotAlpha)
-                        host.applyDragMotion(
+                        visuals.applyDragMotion(
                             rotation = ballDragCurrentRotation,
                             scaleX = ballDeformOut[0],
                             scaleY = ballDeformOut[1],
@@ -795,7 +801,7 @@ internal class FloatingBallGestureEngine(
                         )
                     } else if (!ballDragHoverSettled) {
                         ballDragHoverSettled = true
-                        host.animateDragHoverSettle()
+                        visuals.animateDragHoverSettle()
                     }
                 }
             }
@@ -805,7 +811,7 @@ internal class FloatingBallGestureEngine(
             // 变向打断锁存态：柔和低张力跟手直至抬手，不再未松手抢弹回中心
             updateCancelledSwipeVisualFollow(dx, dy, eventTimeNs)
         } else if (ballHeavyPressArmed) {
-            if (host.ballActionHeavyPress == PadAction.MOVE_BALL) {
+            if (bindings.ballActionHeavyPress == PadAction.MOVE_BALL) {
                 if (dist > slop) {
                     ballHeavyPressArmed = false
                     ballMoved = true
@@ -816,17 +822,17 @@ internal class FloatingBallGestureEngine(
                     val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, host.screenH)
                     host.moveWindowBatched(cx, cy)
                 }
-            } else if (isBallRadialMenuAction(host.ballActionHeavyPress)) {
+            } else if (isBallRadialMenuAction(bindings.ballActionHeavyPress)) {
                 if (dist > slop) {
                     scheduler.removeCallbacks(ballLongPressRunnable)
                     ballHeavyPressArmed = false
                     ballMoved = true
                     ballLongPressTriggered = true
-                    host.hideHintPill(animated = false)
-                    val startDrag = resolveBallRadialDragStart(host.ballRadialInteractionMode)
+                    hints.hideHintPill(animated = false)
+                    val startDrag = resolveBallRadialDragStart(bindings.ballRadialInteractionMode)
                     host.showRadialForAction(
                         dragSession = startDrag,
-                        action = host.ballActionHeavyPress,
+                        action = bindings.ballActionHeavyPress,
                     )
                     if (startDrag) {
                         host.updateRadialDragHover(rawX, rawY)
@@ -840,8 +846,8 @@ internal class FloatingBallGestureEngine(
                     ballMoved = true
                     scheduler.removeCallbacks(ballLongPressRunnable)
                     host.hapticCancel()
-                    host.showCancelledHint()
-                    host.resetDeformation(animated = true, duration = 140L)
+                    hints.showCancelledHint()
+                    visuals.resetDeformation(animated = true, duration = 140L)
                 }
             }
         } else {
@@ -853,8 +859,8 @@ internal class FloatingBallGestureEngine(
 
             val size = host.currentFrameSizePx()
             val lockedDir = ballSwipeTracker.activeDirection
-            val cancelOnReturn = host.ballSwipeCancelOnReturn
-            val cancelOnOtherDir = host.ballSwipeCancelOnOtherDirection
+            val cancelOnReturn = bindings.ballSwipeCancelOnReturn
+            val cancelOnOtherDir = bindings.ballSwipeCancelOnOtherDirection
             val dir = if (lockedDir != null &&
                 (cancelOnOtherDir || (!cancelOnReturn && dist <= ballSwipeTracker.cancelThresholdPx))
             ) {
@@ -863,11 +869,11 @@ internal class FloatingBallGestureEngine(
                 resolveBallSwipeDirection(
                     dx = dx,
                     dy = dy,
-                    diagonalEnabled = host.ballDiagonalSwipesEnabled,
-                    trackMode = host.ballSwipeTrackMode,
-                    smartSectorsEnabled = host.ballSwipeSmartSectors,
-                    activeDirectionMask = host.ballActiveDirectionMask,
-                    cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                    diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
+                    trackMode = bindings.ballSwipeTrackMode,
+                    smartSectorsEnabled = bindings.ballSwipeSmartSectors,
+                    activeDirectionMask = bindings.ballActiveDirectionMask,
+                    cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
                     currentLockedOrActiveDir = lockedDir,
                 )
             }
@@ -875,20 +881,20 @@ internal class FloatingBallGestureEngine(
                 resolveBallSwipeDirection(
                     dx = dx,
                     dy = dy,
-                    diagonalEnabled = host.ballDiagonalSwipesEnabled,
+                    diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
                     trackMode = BallSwipeTrackMode.MAGNETIC,
                     smartSectorsEnabled = false,
                     activeDirectionMask = BALL_ALL_DIR_MASK,
-                    cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                    cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
                     currentLockedOrActiveDir = lockedDir,
                 )
             } else {
                 dir
             }
-            val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, host.ballSwipeTrackMode)
-            val longAct = host.resolveBallLongSwipeAction(dir)
+            val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, bindings.ballSwipeTrackMode)
+            val longAct = bindings.resolveBallLongSwipeAction(dir)
             val hasLongAct = longAct != PadAction.NONE
-            val allowDistanceLong = shouldAllowBallLongSwipeDistance(host.ballLongSwipeMode)
+            val allowDistanceLong = shouldAllowBallLongSwipeDistance(bindings.ballLongSwipeMode)
             val cancelTurnThreshold = maxOf(swipeThreshold * 1.25f, 30f * density)
             val transition = ballSwipeTracker.updateMove(
                 distPx = effectiveDist,
@@ -908,56 +914,56 @@ internal class FloatingBallGestureEngine(
                     scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
                     scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
                     ballLongSwipeScaleBoost = 1f
-                    host.setRingHighlight(BALL_RING_ALPHA_REST)
-                    val shortAct = host.resolveBallShortSwipeAction(dir)
-                    if (shortAct != PadAction.NONE) host.setIconAction(shortAct) else host.resetIconToDefault()
+                    visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+                    val shortAct = bindings.resolveBallShortSwipeAction(dir)
+                    if (shortAct != PadAction.NONE) visuals.setIconAction(shortAct) else visuals.resetIconToDefault()
                     if (transition == BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT &&
-                        host.ballSwipeTrackMode == BallSwipeTrackMode.MAGNETIC
+                        bindings.ballSwipeTrackMode == BallSwipeTrackMode.MAGNETIC
                     ) {
                         host.hapticEdgeTick()
                     }
-                    host.showSwipeShortHint(dir, shortAct, longAct)
+                    hints.showSwipeShortHint(dir, shortAct, longAct)
                     if (hasLongAct && isHoldUpgradeAllowed(dir, size, density)) {
-                        scheduler.postDelayed(ballLongSwipeHoldRunnable, host.resolveBallLongSwipeHoldMs(dir).toLong())
+                        scheduler.postDelayed(ballLongSwipeHoldRunnable, bindings.resolveBallLongSwipeHoldMs(dir).toLong())
                     }
                 }
                 BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
                 BallSwipeTransition.DIRECTION_CHANGED_IN_LONG -> {
                     scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
                     ballLongSwipeScaleBoost = 1.08f
-                    host.setRingHighlight(BALL_RING_ALPHA_STAGE2)
-                    host.setIconAction(longAct)
+                    visuals.setRingHighlight(BALL_RING_ALPHA_STAGE2)
+                    visuals.setIconAction(longAct)
                     host.hapticLatch()
-                    host.showSwipeLongHint(dir, longAct)
+                    hints.showSwipeLongHint(dir, longAct)
                     startLongSwipeRepeatIfEnabled(dir, longAct)
                 }
                 BallSwipeTransition.RETRACTED_TO_SHORT -> {
                     scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
                     scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
                     ballLongSwipeScaleBoost = 1f
-                    host.setRingHighlight(BALL_RING_ALPHA_REST)
-                    val shortAct = host.resolveBallShortSwipeAction(dir)
-                    if (shortAct != PadAction.NONE) host.setIconAction(shortAct) else host.resetIconToDefault()
+                    visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+                    val shortAct = bindings.resolveBallShortSwipeAction(dir)
+                    if (shortAct != PadAction.NONE) visuals.setIconAction(shortAct) else visuals.resetIconToDefault()
                     host.hapticEdgeTick()
-                    host.showSwipeShortHint(dir, shortAct, longAct)
+                    hints.showSwipeShortHint(dir, shortAct, longAct)
                     if (hasLongAct && isHoldUpgradeAllowed(dir, size, density)) {
-                        scheduler.postDelayed(ballLongSwipeHoldRunnable, host.resolveBallLongSwipeHoldMs(dir).toLong())
+                        scheduler.postDelayed(ballLongSwipeHoldRunnable, bindings.resolveBallLongSwipeHoldMs(dir).toLong())
                     }
                 }
                 BallSwipeTransition.CANCELLED_BY_RETURN -> {
                     scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
                     scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
                     ballLongSwipeScaleBoost = 1f
-                    host.setRingHighlight(BALL_RING_ALPHA_REST)
-                    host.resetIconToDefault()
+                    visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+                    visuals.resetIconToDefault()
                     host.hapticCancel()
-                    host.showCancelledHint()
+                    hints.showCancelledHint()
                 }
                 BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE -> {
                     scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
                     scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
                     host.hapticCancel()
-                    host.showCancelledHint()
+                    hints.showCancelledHint()
                     enterDirectionCancelledVisual(eventTimeNs)
                 }
                 BallSwipeTransition.NONE -> Unit
@@ -974,7 +980,7 @@ internal class FloatingBallGestureEngine(
                 if (pullScale > 0f) {
                     ballSwipeVisualPulled = true
                     val visualDir = ballSwipeTracker.activeDirection ?: dir
-                    projectBallSwipeVectorInto(ballRailVecOut, dx, dy, visualDir, host.ballSwipeTrackMode)
+                    projectBallSwipeVectorInto(ballRailVecOut, dx, dy, visualDir, bindings.ballSwipeTrackMode)
                     val railDx = ballRailVecOut[0] * pullScale
                     val railDy = ballRailVecOut[1] * pullScale
                     lastBallSwipeDx = railDx
@@ -984,14 +990,14 @@ internal class FloatingBallGestureEngine(
                     val cx = clampCoordToScreen((host.anchorX + ballOffsetOut[0]).roundToInt(), size, host.screenW)
                     val cy = clampCoordToScreen((host.anchorY + ballOffsetOut[1]).roundToInt(), size, host.screenH)
                     host.moveWindowBatched(cx, cy)
-                    host.updateHintPillPositionIfVisible(cx, cy, size)
-                    host.applySwipeDeformation(railDx, railDy, maxOffset, ballLongSwipeScaleBoost)
+                    hints.updateHintPillPositionIfVisible(cx, cy, size)
+                    visuals.applySwipeDeformation(railDx, railDy, maxOffset, ballLongSwipeScaleBoost)
                 } else if (ballSwipeVisualPulled) {
                     ballSwipeVisualPulled = false
                     lastBallSwipeDx = 0f
                     lastBallSwipeDy = 0f
                     host.moveWindowBatched(host.anchorX, host.anchorY)
-                    host.resetDeformation(animated = false)
+                    visuals.resetDeformation(animated = false)
                 }
             }
         }
@@ -1000,12 +1006,12 @@ internal class FloatingBallGestureEngine(
 
     fun onPointerUp(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
         if (host.isPassThroughActive) return false
-        if (!host.ballGesturesEnabled) {
+        if (!bindings.ballGesturesEnabled) {
             handleSimplePointerUp(pointerId)
             return true
         }
         if (ballTouchDown && pointerId == ballActivePointerId) {
-            host.setPressedVisual(false)
+            visuals.setPressedVisual(false)
             finishTouchUp(releaseRawX = rawX, releaseRawY = rawY, eventTimeMs = eventTimeMs)
         }
         return true
@@ -1030,7 +1036,7 @@ internal class FloatingBallGestureEngine(
             }
             return false
         }
-        if (!host.ballGesturesEnabled) {
+        if (!bindings.ballGesturesEnabled) {
             handleSimpleTouchUp()
             return true
         }
@@ -1057,7 +1063,7 @@ internal class FloatingBallGestureEngine(
             }
             return false
         }
-        if (!host.ballGesturesEnabled) {
+        if (!bindings.ballGesturesEnabled) {
             handleSimpleTouchCancel()
             return true
         }
@@ -1078,14 +1084,14 @@ internal class FloatingBallGestureEngine(
         ballTouchDown = false
         ballActivePointerId = INVALID_POINTER_ID
         host.flushPendingLayoutsNow()
-        host.hideHintPillIfNotCancelled(animated = true, durationMs = 120L)
+        hints.hideHintPillIfNotCancelled(animated = true, durationMs = 120L)
         if (!wasDown) {
             ballHeavyPressArmed = false
             ballHeavyPressCancelled = false
             ballDoubleTapArmed = false
             if (!host.isRadialBoundToBall) {
-                host.resetIconToDefault()
-                host.setRingHighlight(BALL_RING_ALPHA_REST)
+                visuals.resetIconToDefault()
+                visuals.setRingHighlight(BALL_RING_ALPHA_REST)
             }
             host.flushCancelledTapsIfIdle()
             host.flushPendingBoundsRebuild()
@@ -1102,9 +1108,9 @@ internal class FloatingBallGestureEngine(
                     ballLongSwipeScaleBoost = 1f
                 },
                 onResetUnboundBall = {
-                    host.resetDeformation(animated = true, duration = 180L)
-                    host.setRingHighlight(BALL_RING_ALPHA_REST)
-                    host.resetIconToDefault()
+                    visuals.resetDeformation(animated = true, duration = 180L)
+                    visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+                    visuals.resetIconToDefault()
                     host.snapBackToAnchor()
                 },
             )
@@ -1116,7 +1122,7 @@ internal class FloatingBallGestureEngine(
         val dx = releaseRawX - ballFromX
         val dy = releaseRawY - ballFromY
         val lockedDir = ballSwipeTracker.activeDirection
-        val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, host.ballSwipeTrackMode)
+        val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, bindings.ballSwipeTrackMode)
         val swipeThreshold = ballSwipeTracker.swipeThresholdPx
 
         if (isDraggingBall) {
@@ -1129,9 +1135,9 @@ internal class FloatingBallGestureEngine(
             ballLongSwipeScaleBoost = 1f
             ballDragLastTimeNs = 0L
             ballDragHoverSettled = true
-            host.resetIconToDefault()
-            host.setRingHighlight(BALL_RING_ALPHA_REST)
-            host.animateExitDragModeOnRelease()
+            visuals.resetIconToDefault()
+            visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+            visuals.animateExitDragModeOnRelease()
             host.keepInBounds()
         } else if (ballLongPressTriggered) {
             ballLongPressTriggered = false
@@ -1152,7 +1158,7 @@ internal class FloatingBallGestureEngine(
             scheduler.removeCallbacks(ballSingleTapRunnable)
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
-            val act = host.ballActionHeavyPress
+            val act = bindings.ballActionHeavyPress
             host.snapBackToAnchor()
             if (act != PadAction.NONE && act != PadAction.MOVE_BALL) {
                 if (act != PadAction.DRAG_LOCK) host.hapticRelease()
@@ -1172,14 +1178,14 @@ internal class FloatingBallGestureEngine(
             val dir = lockedDir ?: resolveBallSwipeDirection(
                 dx = dx,
                 dy = dy,
-                diagonalEnabled = host.ballDiagonalSwipesEnabled,
-                trackMode = host.ballSwipeTrackMode,
-                smartSectorsEnabled = host.ballSwipeSmartSectors,
-                activeDirectionMask = host.ballActiveDirectionMask,
-                cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
+                trackMode = bindings.ballSwipeTrackMode,
+                smartSectorsEnabled = bindings.ballSwipeSmartSectors,
+                activeDirectionMask = bindings.ballActiveDirectionMask,
+                cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
                 currentLockedOrActiveDir = null,
             )
-            val longAct = host.resolveBallLongSwipeAction(dir)
+            val longAct = bindings.resolveBallLongSwipeAction(dir)
             ballSwipeTracker.reset()
             host.snapBackToAnchor()
             if (shouldSuppressBallReleaseActionAfterRepeat(repeatFiredBeforeRelease)) {
@@ -1204,21 +1210,21 @@ internal class FloatingBallGestureEngine(
             val dir = lockedDir ?: resolveBallSwipeDirection(
                 dx = dx,
                 dy = dy,
-                diagonalEnabled = host.ballDiagonalSwipesEnabled,
-                trackMode = host.ballSwipeTrackMode,
-                smartSectorsEnabled = host.ballSwipeSmartSectors,
-                activeDirectionMask = host.ballActiveDirectionMask,
-                cardinalSectorDeg = host.ballSwipeCardinalSectorDeg,
+                diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
+                trackMode = bindings.ballSwipeTrackMode,
+                smartSectorsEnabled = bindings.ballSwipeSmartSectors,
+                activeDirectionMask = bindings.ballActiveDirectionMask,
+                cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
                 currentLockedOrActiveDir = null,
             )
-            val longAct = host.resolveBallLongSwipeAction(dir)
+            val longAct = bindings.resolveBallLongSwipeAction(dir)
             val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
-                mode = host.ballLongSwipeMode,
+                mode = bindings.ballLongSwipeMode,
                 hasLongAction = longAct != PadAction.NONE,
                 distPx = effectiveDist,
                 longThresholdPx = ballSwipeTracker.longThresholdFor(dir),
             )
-            val act = if (promoteLong) longAct else host.resolveBallShortSwipeAction(dir)
+            val act = if (promoteLong) longAct else bindings.resolveBallShortSwipeAction(dir)
             ballSwipeTracker.reset()
             host.snapBackToAnchor()
             if (act != PadAction.NONE) {
@@ -1240,9 +1246,9 @@ internal class FloatingBallGestureEngine(
             ballDoubleTapArmed = false
             scheduler.removeCallbacks(ballSingleTapRunnable)
             isWaitingForBallDoubleTap = false
-            host.onClickPerformed()
+            visuals.onClickPerformed()
             host.snapBackToAnchor()
-            val doubleAction = host.ballActionDoubleTap
+            val doubleAction = bindings.ballActionDoubleTap
             if (doubleAction != PadAction.NONE) {
                 if (doubleAction != PadAction.DRAG_LOCK) host.haptic()
                 host.performAction(doubleAction, withHaptic = false)
@@ -1256,10 +1262,10 @@ internal class FloatingBallGestureEngine(
             )
         ) {
             ballDoubleTapArmed = false
-            host.onClickPerformed()
+            visuals.onClickPerformed()
             host.snapBackToAnchor()
-            val doubleAction = host.ballActionDoubleTap
-            val singleAction = host.ballActionSingleTap
+            val doubleAction = bindings.ballActionDoubleTap
+            val singleAction = bindings.ballActionSingleTap
             if (doubleAction == PadAction.NONE) {
                 // 未开启双击功能：单击完全零延迟，立即震动并触发动作
                 if (singleAction != PadAction.NONE) {
@@ -1296,7 +1302,7 @@ internal class FloatingBallGestureEngine(
         host.flushPendingLayoutsNow()
         ballTouchDown = false
         ballActivePointerId = INVALID_POINTER_ID
-        host.setPressedVisual(false)
+        visuals.setPressedVisual(false)
         isWaitingForBallDoubleTap = false
         ballDoubleTapArmed = false
         ballHeavyPressArmed = false
@@ -1306,14 +1312,14 @@ internal class FloatingBallGestureEngine(
         ballCancelledOffsetY = 0f
         ballCancelledLastTimeNs = 0L
         ballSwipeTracker.reset()
-        host.hideHintPill(animated = true, durationMs = 120L)
+        hints.hideHintPill(animated = true, durationMs = 120L)
         host.dismissRadial(immediate = true)
-        host.resetDeformation(animated = true, duration = 180L)
+        visuals.resetDeformation(animated = true, duration = 180L)
         if (isDraggingBall) {
             isDraggingBall = false
             ballDragLastTimeNs = 0L
             ballDragHoverSettled = true
-            host.animateExitDragModeOnCancel()
+            visuals.animateExitDragModeOnCancel()
             host.keepInBounds()
         } else {
             host.snapBackToAnchor()
@@ -1323,7 +1329,7 @@ internal class FloatingBallGestureEngine(
     }
 
     fun onRadialBoundOpen(dragSession: Boolean) {
-        host.onRadialBoundOpenVisual(dragSession)
+        visuals.onRadialBoundOpenVisual(dragSession)
     }
 
     fun onRadialNonDragSessionOpened() {
@@ -1336,7 +1342,7 @@ internal class FloatingBallGestureEngine(
     fun onEnterPassThrough() {
         cancelAllTimers()
         ballLongSwipeRepeatFired = false
-        host.setPressedVisual(false)
+        visuals.setPressedVisual(false)
         if (shouldResetBallStateOnEnterPassThrough(
                 ballTouchDown = ballTouchDown,
                 isWaitingForDoubleTap = isWaitingForBallDoubleTap,
@@ -1353,10 +1359,10 @@ internal class FloatingBallGestureEngine(
             ballMoved = false
             ballSwipeTracker.reset()
             if (!host.isRadialBoundToBall) {
-                host.resetDeformation(animated = false)
+                visuals.resetDeformation(animated = false)
             }
         }
-        host.hideHintPill(animated = false)
+        hints.hideHintPill(animated = false)
     }
 
     fun onPanelRemoved() {
@@ -1385,7 +1391,7 @@ internal class FloatingBallGestureEngine(
         ballLongSwipeRepeatFired = false
         ballTouchDown = false
         ballActivePointerId = INVALID_POINTER_ID
-        host.setPressedVisual(false)
+        visuals.setPressedVisual(false)
         isDraggingBall = false
         ballLongPressTriggered = false
         ballHeavyPressArmed = false
@@ -1400,6 +1406,6 @@ internal class FloatingBallGestureEngine(
         ballMoved = false
         ballSwipeTracker.reset()
         host.cancelSnapAnimator()
-        host.resetDeformation(animated = false)
+        visuals.resetDeformation(animated = false)
     }
 }

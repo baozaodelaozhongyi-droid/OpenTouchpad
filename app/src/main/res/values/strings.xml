@@ -7,6 +7,8 @@
 
     <!-- 状态 / 引导 -->
     <string name="status_on">Accessibility service is running</string>
+    <string name="accessibility_state_unknown">Status unknown</string>
+    <string name="status_unknown">Cannot read accessibility status · Tap to check settings</string>
     <string name="status_off">Accessibility service is inactive</string>
     <string name="open_a11y_settings">Open Accessibility Settings</string>
     <string name="cannot_open_settings">Unable to open system settings automatically. Please navigate to Accessibility manually.</string>
@@ -470,6 +472,9 @@
     <string name="notification_keepalive_disconnected_title">OpenTouchpad Disconnected</string>
     <string name="notification_keepalive_disconnected_desc">Accessibility service stopped · Tap Reconnect to restore</string>
     <string name="notification_keepalive_disconnected_guarding_desc">Guarding accessibility service · Tap Reconnect or Pause Guard</string>
+    <string name="notification_status_unknown">Unable to read accessibility service status</string>
+    <string name="notification_action_settings">Open settings</string>
+    <string name="notification_check_settings">Check the accessibility service in system settings</string>
     <string name="notification_action_toggle">Toggle Panel</string>
     <string name="notification_action_reconnect">Reconnect</string>
     <string name="notification_action_pause_guard">Pause Guard</string>

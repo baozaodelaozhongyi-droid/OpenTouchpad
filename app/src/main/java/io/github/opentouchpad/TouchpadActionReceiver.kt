@@ -26,20 +26,18 @@ class TouchpadActionReceiver : BroadcastReceiver() {
         val mainHandler = Handler(Looper.getMainLooper())
 
         when (action) {
-            ACTION_TOGGLE_PANEL -> {
-                val service = TouchpadService.instance
-                if (service != null) {
-                    service.toggleMinimize()
-                } else {
-                    reconnectOrOpenSettings(appCtx, mainHandler)
-                }
-            }
-            ACTION_RECONNECT_ACCESSIBILITY -> {
-                if (TouchpadService.instance != null) {
-                    KeepAliveService.sync(appCtx)
-                    TouchpadTileService.requestTileUpdate(appCtx)
-                } else {
-                    reconnectOrOpenSettings(appCtx, mainHandler)
+            ACTION_TOGGLE_PANEL, ACTION_RECONNECT_ACCESSIBILITY -> {
+                when (AccessibilityKeepAlive.manualAction(appCtx)) {
+                    AccessibilityAction.CONNECTED -> {
+                        if (action == ACTION_TOGGLE_PANEL) {
+                            TouchpadService.instance?.toggleMinimize()
+                        } else {
+                            KeepAliveService.sync(appCtx)
+                            TouchpadTileService.requestTileUpdate(appCtx)
+                        }
+                    }
+                    AccessibilityAction.RECONNECT -> reconnect(appCtx, mainHandler)
+                    AccessibilityAction.OPEN_SETTINGS -> openSettings(appCtx)
                 }
             }
             ACTION_DISABLE_FORCE_KEEP_ALIVE -> {
@@ -57,34 +55,34 @@ class TouchpadActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun reconnectOrOpenSettings(appCtx: Context, mainHandler: Handler) {
-        if (AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
-            Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
-            val pendingResult = goAsync()
-            var finished = false
-            val finishOnce = Runnable {
-                if (!finished) {
-                    finished = true
-                    runCatching { pendingResult.finish() }
-                }
+    private fun reconnect(appCtx: Context, mainHandler: Handler) {
+        Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
+        val pendingResult = goAsync()
+        var finished = false
+        val finishOnce = Runnable {
+            if (!finished) {
+                finished = true
+                runCatching { pendingResult.finish() }
             }
-            mainHandler.postDelayed(finishOnce, 1_000L)
-            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
-                KeepAliveService.sync(appCtx)
-                TouchpadTileService.requestTileUpdate(appCtx)
-                mainHandler.removeCallbacks(finishOnce)
-                finishOnce.run()
-            }
+        }
+        mainHandler.postDelayed(finishOnce, 1_000L)
+        AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
             KeepAliveService.sync(appCtx)
-        } else {
-            KeepAliveService.sync(appCtx)
-            runCatching {
-                appCtx.startActivity(
-                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    },
-                )
-            }
+            TouchpadTileService.requestTileUpdate(appCtx)
+            mainHandler.removeCallbacks(finishOnce)
+            finishOnce.run()
+        }
+        KeepAliveService.sync(appCtx)
+    }
+
+    private fun openSettings(appCtx: Context) {
+        KeepAliveService.sync(appCtx)
+        runCatching {
+            appCtx.startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
         }
     }
 }

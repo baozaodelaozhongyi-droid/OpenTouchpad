@@ -69,7 +69,7 @@ class FloatingBallGestureEngineTest {
         }
     }
 
-    private class FakeBallGestureHost : FloatingBallGestureHost {
+    private class FakeBallGestureHost : FloatingBallGestureHost, BallGestureBindings, BallGestureVisuals, BallGestureHints {
         override var screenW: Int = 1080
         override var screenH: Int = 2400
         override var density: Float = 2f
@@ -326,7 +326,10 @@ class FloatingBallGestureEngineTest {
         val clock = FakeClock(10_000L)
         val scheduler = FakeScheduler(clock)
         val host = FakeBallGestureHost()
-        val engine = FloatingBallGestureEngine(host, scheduler, clock)
+        val engine = FloatingBallGestureEngine(
+            host = host, bindings = host, visuals = host, hints = host,
+            scheduler = scheduler, clock = clock,
+        )
     }
 
     // ───────────────────────── 1. Single Tap & Double Tap ─────────────────────────

@@ -101,6 +101,17 @@ class MainActivitySmokeTest {
     }
 
     @Test
+    fun disconnectedNotificationOpensSettingsDirectlyWithoutPermission() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 31)
+        org.junit.Assume.assumeTrue(TouchpadService.instance == null)
+        org.junit.Assume.assumeFalse(AccessibilityKeepAlive.hasWriteSecureSettings(targetContext))
+        val notification = KeepAliveService.buildKeepAliveNotification(targetContext, Prefs(targetContext))
+        val action = notification.actions.first()
+        assertEquals(targetContext.getString(R.string.notification_action_settings), action.title.toString())
+        if (android.os.Build.VERSION.SDK_INT >= 31) assertTrue(action.actionIntent?.isActivity == true)
+    }
+
+    @Test
     fun backgroundSavedAfterRecreationRefreshesVisibleScreen() = verifyLateSave(stopped = false)
 
     @Test

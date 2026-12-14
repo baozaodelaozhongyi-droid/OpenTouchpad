@@ -74,7 +74,7 @@ internal class HotPrefsCache(
     private val onPressFeedbackChanged: (Boolean) -> Unit = {},
     private val onBallGestureHintDisabled: () -> Unit = {},
     private val onPadDragLockPrefsChanged: () -> Unit = {},
-) {
+) : BallGestureBindings {
     var sensitivity: Float = 1.4f
         private set
     var pointerAccelEnabled: Boolean = false
@@ -107,40 +107,40 @@ internal class HotPrefsCache(
 
     var floatingBallSizeDp: Int = 64
         private set
-    var ballGesturesEnabled: Boolean = true
+    override var ballGesturesEnabled: Boolean = true
         private set
-    var ballDiagonalSwipesEnabled: Boolean = false
+    override var ballDiagonalSwipesEnabled: Boolean = false
         private set
-    var ballSwipeTrackMode: BallSwipeTrackMode = BallSwipeTrackMode.MAGNETIC
+    override var ballSwipeTrackMode: BallSwipeTrackMode = BallSwipeTrackMode.MAGNETIC
         private set
-    var ballSwipeCancelOnReturn: Boolean = true
+    override var ballSwipeCancelOnReturn: Boolean = true
         private set
-    var ballSwipeCancelOnOtherDirection: Boolean = true
+    override var ballSwipeCancelOnOtherDirection: Boolean = true
         private set
-    var ballSwipeSmartSectors: Boolean = true
+    override var ballSwipeSmartSectors: Boolean = true
         private set
-    var ballSwipeCardinalSectorDeg: Int = BALL_CARDINAL_SECTOR_DEFAULT_DEG
+    override var ballSwipeCardinalSectorDeg: Int = BALL_CARDINAL_SECTOR_DEFAULT_DEG
         private set
     var ballGestureHintEnabled: Boolean = true
         private set
-    var ballActiveDirectionMask: Int = BALL_CARDINAL_DIR_MASK
+    override var ballActiveDirectionMask: Int = BALL_CARDINAL_DIR_MASK
         private set
 
-    var ballActionSingleTap: PadAction = PadAction.BACK
+    override var ballActionSingleTap: PadAction = PadAction.BACK
         private set
-    var ballActionDoubleTap: PadAction = PadAction.MINIMIZE
+    override var ballActionDoubleTap: PadAction = PadAction.MINIMIZE
         private set
-    var ballActionHeavyPress: PadAction = PadAction.NONE
+    override var ballActionHeavyPress: PadAction = PadAction.NONE
         private set
     var ballHeavyPressMs: Int = BALL_HEAVY_PRESS_DEFAULT_MS
         private set
-    var ballActionLongPress: PadAction = PadAction.MOVE_BALL
+    override var ballActionLongPress: PadAction = PadAction.MOVE_BALL
         private set
     var ballLongPressMs: Int = BALL_LONG_PRESS_DEFAULT_MS
         private set
-    var ballScheduledHeavyPressMs: Long = 0L
+    override var ballScheduledHeavyPressMs: Long = 0L
         private set
-    var ballScheduledLongPressMs: Long = BALL_LONG_PRESS_DEFAULT_MS.toLong()
+    override var ballScheduledLongPressMs: Long = BALL_LONG_PRESS_DEFAULT_MS.toLong()
         private set
 
     var ballActionSwipeUp: PadAction = PadAction.HOME
@@ -177,7 +177,7 @@ internal class HotPrefsCache(
     var ballActionLongSwipeDownRight: PadAction = PadAction.NONE
         private set
 
-    var ballLongSwipeMode: BallLongSwipeMode = BallLongSwipeMode.HYBRID
+    override var ballLongSwipeMode: BallLongSwipeMode = BallLongSwipeMode.HYBRID
         private set
     var ballLongSwipeHoldMsUp: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
         private set
@@ -229,10 +229,10 @@ internal class HotPrefsCache(
         private set
     var ballLongSwipeRepeatDownRight: Boolean = false
         private set
-    var ballLongSwipeRepeatIntervalMs: Int = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
+    override var ballLongSwipeRepeatIntervalMs: Int = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
         private set
 
-    var ballRadialInteractionMode: BallRadialInteractionMode = BallRadialInteractionMode.HYBRID
+    override var ballRadialInteractionMode: BallRadialInteractionMode = BallRadialInteractionMode.HYBRID
         private set
     var ballRadialRadiusDp: Int = BALL_RADIAL_RADIUS_DEFAULT_DP
         private set
@@ -389,7 +389,7 @@ internal class HotPrefsCache(
         }
     }
 
-    fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction =
+    override fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction =
         resolveBallSwipeAction(
             direction = dir,
             upAction = ballActionSwipeUp,
@@ -402,7 +402,7 @@ internal class HotPrefsCache(
             downRightAction = ballActionSwipeDownRight,
         )
 
-    fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction =
+    override fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction =
         resolveBallLongSwipeActionForDir(
             direction = dir,
             upAction = ballActionLongSwipeUp,
@@ -415,7 +415,7 @@ internal class HotPrefsCache(
             downRightAction = ballActionLongSwipeDownRight,
         )
 
-    fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
+    override fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
         SwipeDirection.UP -> ballLongSwipeHoldMsUp
         SwipeDirection.DOWN -> ballLongSwipeHoldMsDown
         SwipeDirection.LEFT -> ballLongSwipeHoldMsLeft
@@ -426,7 +426,7 @@ internal class HotPrefsCache(
         SwipeDirection.DOWN_RIGHT -> ballLongSwipeHoldMsDownRight
     }
 
-    fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
+    override fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
         SwipeDirection.UP -> ballLongSwipeDistanceDpUp
         SwipeDirection.DOWN -> ballLongSwipeDistanceDpDown
         SwipeDirection.LEFT -> ballLongSwipeDistanceDpLeft
@@ -437,7 +437,7 @@ internal class HotPrefsCache(
         SwipeDirection.DOWN_RIGHT -> ballLongSwipeDistanceDpDownRight
     }
 
-    fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
+    override fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
         val enabled = when (dir) {
             SwipeDirection.UP -> ballLongSwipeRepeatUp
             SwipeDirection.DOWN -> ballLongSwipeRepeatDown

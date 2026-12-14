@@ -174,31 +174,27 @@ class AccessibilityKeepAliveTest {
     }
 
     @Test
-    fun shouldUseDirectSettingsActivityForReconnectAvoidsTrampolineWhenUnprivilegedAndStopped() {
-        assertTrue(
-            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
-                isServiceRunning = false,
-                hasWriteSecureSettings = false,
-            ),
-        )
-        assertFalse(
-            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
-                isServiceRunning = false,
-                hasWriteSecureSettings = true,
-            ),
-        )
-        assertFalse(
-            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
-                isServiceRunning = true,
-                hasWriteSecureSettings = false,
-            ),
-        )
-        assertFalse(
-            AccessibilityKeepAlive.shouldUseDirectSettingsActivityForReconnect(
-                isServiceRunning = true,
-                hasWriteSecureSettings = true,
-            ),
-        )
+    fun connectedServiceSkipsSettingsAndPermissionReads() {
+        val state = AccessibilityKeepAlive.queryRunState(true, pkg, cls) { error("Unexpected read") }
+        assertEquals(AccessibilityRunState.RUNNING, state)
+        assertEquals(AccessibilityAction.CONNECTED, resolveAccessibilityAction(state) { error("Unexpected check") })
+    }
+
+    @Test
+    fun failedReadIsDistinctFromDisabledAndAlwaysOpensSettings() {
+        val unknown = AccessibilityKeepAlive.queryRunState(false, pkg, cls) {
+            SecureSettingsReadResult.Failure(IllegalStateException())
+        }
+        assertEquals(AccessibilityRunState.UNKNOWN, unknown)
+        assertEquals(AccessibilityAction.OPEN_SETTINGS, resolveAccessibilityAction(unknown) { true })
+        for ((value, expected) in listOf(null to AccessibilityRunState.DISABLED, shortName to AccessibilityRunState.ZOMBIE)) {
+            val state = AccessibilityKeepAlive.queryRunState(false, pkg, cls) {
+                SecureSettingsReadResult.Success(value)
+            }
+            assertEquals(expected, state)
+            assertEquals(AccessibilityAction.OPEN_SETTINGS, resolveAccessibilityAction(state) { false })
+            assertEquals(AccessibilityAction.RECONNECT, resolveAccessibilityAction(state) { true })
+        }
     }
 
     private class FakeKeepAliveScheduler(var nowMs: Long = 10_000L) : KeepAliveTaskScheduler {
