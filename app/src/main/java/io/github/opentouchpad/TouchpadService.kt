@@ -7,26 +7,21 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ComponentCallbacks2
-import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
-import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.Choreographer
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -41,13 +36,16 @@ import io.github.opentouchpad.service.BallHintPillController
 import io.github.opentouchpad.service.BallHintPillHost
 import io.github.opentouchpad.service.FloatingBallController
 import io.github.opentouchpad.service.FloatingBallHost
+import io.github.opentouchpad.service.GestureClock
 import io.github.opentouchpad.service.GestureDispatchController
 import io.github.opentouchpad.service.GestureDispatchHost
+import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
 import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.OverlayLayoutBatcher
+import io.github.opentouchpad.service.PanelDragDeformController
+import io.github.opentouchpad.service.PanelDragDeformHost
 import io.github.opentouchpad.service.PanelTransitionController
 import io.github.opentouchpad.service.PanelTransitionHost
-import io.github.opentouchpad.service.shouldAnimatePanelEntrance
 import io.github.opentouchpad.service.PinholeRegionController
 import io.github.opentouchpad.service.PowerThermalController
 import io.github.opentouchpad.service.RadialMenuController
@@ -55,9 +53,17 @@ import io.github.opentouchpad.service.RadialMenuHost
 import io.github.opentouchpad.service.RadialMenuKind
 import io.github.opentouchpad.service.RotationGuardController
 import io.github.opentouchpad.service.RotationGuardHost
+import io.github.opentouchpad.service.ServiceActionDispatcher
+import io.github.opentouchpad.service.ServiceActionHost
 import io.github.opentouchpad.service.TorchStateController
 import io.github.opentouchpad.service.TouchRingOverlayController
 import io.github.opentouchpad.service.TouchpadBgMemoryController
+import io.github.opentouchpad.service.TouchpadGestureEngine
+import io.github.opentouchpad.service.TouchpadGestureHost
+import io.github.opentouchpad.service.eventRawX
+import io.github.opentouchpad.service.eventRawY
+import io.github.opentouchpad.service.motionEventTimeNs
+import io.github.opentouchpad.service.shouldAnimatePanelEntrance
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -76,8 +82,6 @@ class TouchpadService : AccessibilityService() {
         private const val IME_WINDOW_EVENT_DEBOUNCE_MS = 50L
         /** 亮屏恢复无障碍交互窗口订阅后的同步校验延迟，等待 AccessibilityManagerService 刷新窗口列表。 */
         private const val SCREEN_ON_IME_SYNC_DELAY_MS = 80L
-        /** 面板位置锁定态下拒绝拖动时的提示最小间隔，避免连续触摸刷屏 Toast。 */
-        private const val POSITION_LOCKED_TOAST_INTERVAL_MS = 2000L
         /** 切页微动效中按键图标缩放起点（110ms 内恢复到 1）。 */
         private const val PAGE_SWITCH_ICON_SCALE = 0.82f
         private const val INVALID_POINTER_ID = MotionEvent.INVALID_POINTER_ID
@@ -100,15 +104,15 @@ class TouchpadService : AccessibilityService() {
 
     // 系统级性能优化控制器模块
     private val hotPrefs: HotPrefsCache = HotPrefsCache(
-        onPointerAccelDisabled = { pointerBallistics.reset() },
-        onEdgeHapticsDisabled = { edgeHapticTracker.reset() },
+        onPointerAccelDisabled = { touchpadGesture.resetBallistics() },
+        onEdgeHapticsDisabled = { touchpadGesture.resetEdgeHaptics() },
         onPressFeedbackChanged = { enabled -> (cursorView as? CursorArrowView)?.dynamicsEnabled = enabled },
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
         onPadDragLockPrefsChanged = {
             if (this::prefs.isInitialized && gestureDispatch.dragging) {
                 if (!canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled)) {
                     gestureDispatch.cancelDrag()
-                } else if (!padFingerDown) {
+                } else if (!touchpadGesture.isFingerDown) {
                     gestureDispatch.refreshDragTimeout()
                 }
             }
@@ -164,7 +168,7 @@ class TouchpadService : AccessibilityService() {
         onFlushBallHubPull = { tx, ty -> floatingBall.applyHubPull(tx, ty) },
         shouldFlushTouchableRegion = { hasPendingRegion, panelMovedOrResized ->
             (hasPendingRegion || (panelMovedOrResized && isFullPanelVisible())) &&
-                !movingPanel && !panelGlideActive
+                !panelDragDeform.isMovingOrGliding
         },
         onFlushTouchableRegion = { panelMovedOrResized ->
             flushPanelTouchableRegionNow(force = panelMovedOrResized)
@@ -187,7 +191,7 @@ class TouchpadService : AccessibilityService() {
         windowManagerProvider = { if (::wm.isInitialized) wm else null },
         dpToPx = { dp(it) },
         isEnabled = { hotPrefs.touchRingEnabled },
-        isBusy = { customSwipeArmed || gestureDispatch.dragging },
+        isBusy = { touchpadGesture.isCustomSwipeArmed || gestureDispatch.dragging },
         resolveAccentColor = { resolveTouchRingColor() },
         isConservePower = { powerThermal.isConservePower },
         onMarkLayoutDirty = {
@@ -388,7 +392,7 @@ class TouchpadService : AccessibilityService() {
             override fun isMiniBall(view: View?): Boolean = view != null && view === floatingBall.ballView
             override fun ballRestingAlpha(): Float = floatingBall.restingAlpha()
             override fun onBeforeDetachPanelForTransition() {
-                stopPanelDeformation(resetVisuals = true)
+                panelDragDeform.stopPanelDeformation(resetVisuals = true)
                 layoutBatcher.clearPanelDirty()
                 gestureDispatch.onPanelDetachedForTransition()
                 resetPinholeRegionState()
@@ -465,6 +469,210 @@ class TouchpadService : AccessibilityService() {
         },
     )
 
+    private val touchpadGesture: TouchpadGestureEngine = TouchpadGestureEngine(
+        host = object : TouchpadGestureHost {
+            override val screenW: Int get() = this@TouchpadService.screenW
+            override val screenH: Int get() = this@TouchpadService.screenH
+            override val density: Float get() = resources.displayMetrics.density
+            override val padCornerRadius: Float get() = this@TouchpadService.padCornerRadius
+            override val isDragging: Boolean get() = gestureDispatch.dragging
+            override val isPassThroughActive: Boolean get() = gestureDispatch.isPassThroughActive
+            override val isFullPanelVisible: Boolean get() = this@TouchpadService.isFullPanelVisible()
+            override val hasPendingTouchableRegion: Boolean get() = layoutBatcher.hasPendingTouchableRegion()
+            override val isTrailingPinholeScheduled: Boolean get() = pinholeRegion.isTrailingCommitScheduled
+            override val cursorX: Float get() = this@TouchpadService.cursorX
+            override val cursorY: Float get() = this@TouchpadService.cursorY
+
+            override val sensitivity: Float get() = hotPrefs.sensitivity
+            override val pointerAccelEnabled: Boolean get() = hotPrefs.pointerAccelEnabled
+            override val pointerAccelMinMul: Float get() = hotPrefs.pointerAccelMinMul
+            override val pointerAccelMaxMul: Float get() = hotPrefs.pointerAccelMaxMul
+            override val pointerAccelThresholdDpPerSec: Float get() = hotPrefs.pointerAccelThresholdDpPerSec
+            override val pressFeedback: Boolean get() = hotPrefs.pressFeedback
+            override val touchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
+            override val padEdgeDeadZoneDp: Int get() = hotPrefs.padEdgeDeadZoneDp
+            override val longPressMs: Int get() = hotPrefs.longPressMs
+            override val padDragLockGestureEnabled: Boolean get() = hotPrefs.padDragLockGestureEnabled
+            override val padDragLockExtraHoldMs: Int get() = hotPrefs.padDragLockExtraHoldMs
+            override val haptics: Boolean get() = hotPrefs.haptics
+            override val edgeHaptics: Boolean get() = hotPrefs.edgeHaptics
+
+            override fun dpToPx(dp: Int): Int = dp(dp)
+            override fun onCancelPanelGlide() = panelDragDeform.cancelPanelGlide(persistPosition = true)
+            override fun onSyncScreenBounds() = syncScreenBoundsIfChanged(rebuildNow = false)
+            override fun onCursorMoved(nextX: Float, nextY: Float) {
+                this@TouchpadService.cursorX = nextX
+                this@TouchpadService.cursorY = nextY
+                updateCursor()
+            }
+            override fun onCursorEdgeMotion(
+                vxDpPerSec: Float,
+                edgePushX: Float,
+                edgePushY: Float,
+                eventTimeNs: Long,
+            ) {
+                (cursorView as? CursorArrowView)?.onCursorMotion(
+                    vxDpPerSec = vxDpPerSec,
+                    edgePushX = edgePushX,
+                    edgePushY = edgePushY,
+                    eventTimeNs = eventTimeNs,
+                )
+            }
+            override fun onEdgeHapticTick() = hapticEdgeTick()
+            override fun onHapticLatch() = hapticLatch()
+
+            override fun onPadPressDown(rawX: Float, rawY: Float, localX: Float, localY: Float) {
+                updatePadNormCoords(localX, localY, rawX, rawY)
+                padArea?.let { pad ->
+                    PressFeedback.applyPadDown(pad, padNormOut[0], padNormOut[1], resources.displayMetrics.density)
+                }
+            }
+            override fun onPadPressMove(rawX: Float, rawY: Float, localX: Float, localY: Float) {
+                updatePadNormCoords(localX, localY, rawX, rawY)
+                padArea?.let { pad ->
+                    PressFeedback.applyPadMove(pad, padNormOut[0], padNormOut[1], resources.displayMetrics.density)
+                }
+            }
+            override fun onPadPressRelease() {
+                padArea?.let { pad -> PressFeedback.applyPadRelease(pad) }
+            }
+
+            override fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long) {
+                (cursorView as? CursorArrowView)?.onPadTouchDown(eventTimeNs, longPressMs)
+            }
+            override fun onCursorMovedPastSlop() {
+                (cursorView as? CursorArrowView)?.onPadMovedPastSlop()
+            }
+            override fun onCursorLongPressLatched() {
+                (cursorView as? CursorArrowView)?.onLongPressLatched()
+            }
+            override fun onCursorTouchUp() {
+                (cursorView as? CursorArrowView)?.onPadTouchUp()
+            }
+
+            override fun onTouchRingPress() = touchRingOverlay.pressUntilRelease()
+            override fun onTouchRingMove(x: Float, y: Float, immediate: Boolean) =
+                touchRingOverlay.move(x, y, immediate = immediate)
+            override fun onTouchRingRelease() = touchRingOverlay.release()
+
+            override fun onDragStart(armTimeout: Boolean) = gestureDispatch.startDrag(armTimeout = armTimeout)
+            override fun onDragEnd() = gestureDispatch.endDrag()
+            override fun onDragPauseTimeout() = gestureDispatch.pauseDragTimeout()
+            override fun onDragRefreshTimeout() = gestureDispatch.refreshDragTimeout()
+            override fun onAppendDragTrail(x: Float, y: Float) = gestureDispatch.appendDragTrailPoint(x, y)
+
+            override fun onTapClick() = tapOrDouble()
+            override fun onLongPressAtCursor() =
+                gestureDispatch.longPressAt(cursorX, cursorY, showFeedbackRing = false)
+            override fun onCustomSwipe(
+                startX: Float,
+                startY: Float,
+                endX: Float,
+                endY: Float,
+                vx: Float,
+                vy: Float,
+            ) = gestureDispatch.customSwipeAt(startX, startY, endX, endY, vx, vy)
+
+            override fun onFlushTouchableRegion(force: Boolean) = flushPanelTouchableRegionNow(force = force)
+            override fun onScheduleTouchableRegionUpdate() = scheduleTouchableRegionUpdate()
+            override fun onFlushCancelledTapsIfIdle() = gestureDispatch.flushCancelledTapsIfIdle()
+            override fun onFlushPendingBoundsRebuild() = flushPendingBoundsRebuild()
+        },
+        scheduler = HandlerGestureDispatchScheduler(main),
+        clock = GestureClock { SystemClock.uptimeMillis() },
+    )
+
+    private val panelDragDeform: PanelDragDeformController = PanelDragDeformController(
+        host = object : PanelDragDeformHost {
+            override val screenW: Int get() = this@TouchpadService.screenW
+            override val screenH: Int get() = this@TouchpadService.screenH
+            override val density: Float get() = resources.displayMetrics.density
+            override val panel: View? get() = this@TouchpadService.panel
+            override val panelParams: WindowManager.LayoutParams? get() = this@TouchpadService.panelParams
+            override val padArea: View? get() = this@TouchpadService.padArea
+            override val isPrefsReady: Boolean get() = this@TouchpadService::prefs.isInitialized
+            override val isPanelPositionLocked: Boolean get() = prefs.panelPositionLocked
+            override val isPadFingerDown: Boolean get() = touchpadGesture.isFingerDown
+            override val panelWidthDp: Int get() = prefs.panelWidthDp
+            override val padWidthPercent: Int get() = prefs.padWidthPercent
+            override val extraHeightDp: Int get() = prefs.extraHeightDp
+
+            override fun isMiniBall(view: View?): Boolean = view != null && view === floatingBall.ballView
+            override fun isLandscape(): Boolean = this@TouchpadService.isLandscape()
+            override fun dpToPx(dp: Int): Int = dp(dp)
+            override fun spacingPx(): Int = this@TouchpadService.spacingPx()
+            override fun panelHeightFor(widthPx: Int, extraDp: Int): Int =
+                this@TouchpadService.panelHeightFor(widthPx, extraDp)
+            override fun syncScreenBoundsIfChanged(rebuildNow: Boolean) =
+                this@TouchpadService.syncScreenBoundsIfChanged(rebuildNow)
+            override fun layoutControlChildrenForResize(root: FrameLayout, width: Int, height: Int) =
+                layoutControlChildren(root, width, height, updateAppearance = false)
+            override fun setPadPosition(land: Boolean, x: Int, y: Int) = prefs.setPadPosition(land, x, y)
+            override fun setPanelSize(widthDp: Int, widthPercent: Int, extraHeightDp: Int) =
+                prefs.setPanelSize(widthDp, widthPercent, extraHeightDp)
+            override fun maybeUpsampleTouchpadBg() = this@TouchpadService.maybeUpsampleTouchpadBg()
+            override fun keepPanelInBounds() = this@TouchpadService.keepPanelInBounds()
+            override fun notifyPanelResized(widthDp: Int, extraHeightDp: Int) {
+                onPanelResized?.invoke(widthDp, extraHeightDp)
+            }
+            override fun markPanelLayoutDirty() = layoutBatcher.markPanelDirty()
+            override fun hasPendingPanelLayout(): Boolean = layoutBatcher.hasPendingPanel()
+            override fun markTouchableRegionDirty() = layoutBatcher.markTouchableRegionDirty()
+            override fun scheduleLayoutFlush() = this@TouchpadService.scheduleLayoutFlush()
+            override fun flushPendingLayoutsNow() = this@TouchpadService.flushPendingLayoutsNow()
+            override fun scheduleTouchableRegionUpdate() = this@TouchpadService.scheduleTouchableRegionUpdate()
+            override fun flushCancelledTapsIfIdle() = gestureDispatch.flushCancelledTapsIfIdle()
+            override fun flushPendingBoundsRebuild() = this@TouchpadService.flushPendingBoundsRebuild()
+            override fun showPositionLockedToast() = toast(getString(R.string.panel_position_locked_toast))
+        },
+    )
+
+    private val actionDispatcher: ServiceActionDispatcher = ServiceActionDispatcher(
+        context = this,
+        handler = main,
+        host = object : ServiceActionHost {
+            override val screenW: Int get() = this@TouchpadService.screenW
+            override val screenH: Int get() = this@TouchpadService.screenH
+            override val scrollDistanceDp: Int get() = prefs.scrollDistanceDp
+            override val swipeDistanceDp: Int get() = prefs.swipeDistanceDp
+            override val excludeFromRecents: Boolean get() = prefs.excludeFromRecents
+            override val rootInActiveWindow: AccessibilityNodeInfo?
+                get() = this@TouchpadService.rootInActiveWindow
+            override val settingsActivityClass: Class<*> get() = MainActivity::class.java
+
+            override fun dpToPx(dp: Int): Int = dp(dp)
+            override fun tapAtCursor() = gestureDispatch.tapAt(cursorX, cursorY)
+            override fun longPressAtCursor() = gestureDispatch.longPressAt(cursorX, cursorY)
+            override fun toggleDragLock() {
+                if (gestureDispatch.dragging) gestureDispatch.endDrag() else gestureDispatch.startDrag()
+            }
+            override fun swipeBy(dx: Float, dy: Float, durationMs: Long) =
+                gestureDispatch.swipeBy(dx, dy, durationMs)
+            override fun dispatchPageTurnGesture(
+                gesture: GestureDescription,
+                checkPoints: FloatArray,
+                startPoints: FloatArray,
+                expectedMs: Long,
+            ) = gestureDispatch.dispatch(
+                gesture,
+                checkPoints = checkPoints,
+                startPoints = startPoints,
+                expectedMs = expectedMs,
+            )
+            override fun performGlobalAction(action: Int): Boolean =
+                this@TouchpadService.performGlobalAction(action)
+            override fun toggleFlashlight() = this@TouchpadService.toggleFlashlight()
+            override fun toggleRadialMenu(kind: RadialMenuKind) =
+                radialMenu.toggle(dragSession = false, kind = kind)
+            override fun rotateClockwise() = rotationGuard.rotateClockwise()
+            override fun applyRotationLockMode(mode: ScreenRotationLockMode) =
+                rotationGuard.applyRotationLockMode(mode)
+            override fun toggleMinimize() = this@TouchpadService.toggleMinimize()
+            override fun haptic() = this@TouchpadService.haptic()
+            override fun showToast(message: String) = toast(message)
+        },
+    )
+
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
         hotPrefs.refreshForKey(prefs, key)
@@ -537,9 +745,9 @@ class TouchpadService : AccessibilityService() {
     }
 
     private fun shouldDeferRebuildNow(): Boolean = shouldDeferPanelRebuild(
-        padFingerDown = padFingerDown,
-        movingPanel = movingPanel || panelGlideActive,
-        resizingPanel = resizingPanel,
+        padFingerDown = touchpadGesture.isFingerDown,
+        movingPanel = panelDragDeform.isMovingOrGliding,
+        resizingPanel = panelDragDeform.isResizingPanel,
         isDraggingBall = floatingBall.isDragging,
         ballTouchDown = floatingBall.isTouchDown,
         isWaitingForBallDoubleTap = floatingBall.isWaitingForDoubleTap,
@@ -561,12 +769,7 @@ class TouchpadService : AccessibilityService() {
         if (screenW != oldW || screenH != oldH) {
             cursorX = clampGestureCoord(cursorX, screenW)
             cursorY = clampGestureCoord(cursorY, screenH)
-            edgeHapticTracker.syncInitialPosition(
-                cursorX,
-                cursorY,
-                (screenW - 1).coerceAtLeast(0).toFloat(),
-                (screenH - 1).coerceAtLeast(0).toFloat(),
-            )
+            touchpadGesture.syncEdgeHapticPosition(cursorX, cursorY)
             if (rebuildNow && !shouldDeferRebuildNow()) {
                 pendingBoundsRebuild = false
                 main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -629,7 +832,6 @@ class TouchpadService : AccessibilityService() {
     private var activePage = 0
     private var lastAppliedPageConfig: CustomLayoutConfig? = null
     private var lastControlLayout: ControlLayout? = null
-    private var lastPositionLockedToastMs = 0L
     private val pageReturnRunnable: Runnable = Runnable { returnToFirstButtonPage(deferIfTouching = true) }
 
     private fun refreshHotPrefs() {
@@ -653,8 +855,8 @@ class TouchpadService : AccessibilityService() {
 
     private fun collectPinholeCandidatePoints(): Int {
         var count = pinholeRegion.appendPoint(0, cursorX, cursorY)
-        if (customSwipeArmed) {
-            count = pinholeRegion.appendPoint(count, customSwipeStartX, customSwipeStartY)
+        if (touchpadGesture.isCustomSwipeArmed) {
+            count = pinholeRegion.appendPoint(count, touchpadGesture.swipeStartX, touchpadGesture.swipeStartY)
         }
         return gestureDispatch.collectPinholePointsInto(pinholeRegion, count)
     }
@@ -665,7 +867,7 @@ class TouchpadService : AccessibilityService() {
             isFullPanelVisible = isFullPanelVisible(),
             panel = panel,
             panelParams = panelParams,
-            padFingerDown = padFingerDown,
+            padFingerDown = touchpadGesture.isFingerDown,
             panelLocationOnScreen = panelLocationOnScreen,
         )
     }
@@ -701,143 +903,15 @@ class TouchpadService : AccessibilityService() {
     private var cursorX = 0f
     private var cursorY = 0f
 
-    // 热路径复用的基本类型临时缓冲，消除 120–360Hz ACTION_MOVE / Choreographer 短命堆分配
+    // 热路径复用的基本类型临时缓冲，消除 120–360Hz ACTION_MOVE 短命堆分配
     private val padNormOut = FloatArray(2)
-    private val panelDragTargetOut = FloatArray(2)
 
     // 按钮水波纹 ColorStateList 缓存：18 键共享同一实例
     private var cachedRippleColor = 0
     private var cachedRippleCsl: ColorStateList? = null
-
-    // 手指状态
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var lastRawX = 0f
-    private var lastRawY = 0f
-    private var downTime = 0L
-    private var moved = false
-    private var longPressFired = false
-
-    private var customSwipeArmed = false
-    private var dragLockTriggeredByPadHold = false
-    private var customSwipeStartX = 0f
-    private var customSwipeStartY = 0f
-    private var customSwipeEndX = 0f
-    private var customSwipeEndY = 0f
-    private val swipeVelocityTracker = SwipeVelocityTracker()
-    private val pointerBallistics = MutablePointerBallisticsState()
-    private val edgeHapticTracker = CursorEdgeHapticTracker()
     private var lastRejectHapticMs = -1000L
 
-    // 面板拖动 / 缩放
-    private var movingPanel = false
-    private var moveActivePointerId = INVALID_POINTER_ID
-    private var movingFromX = 0f
-    private var movingFromY = 0f
-    private var movingPanelX = 0
-    private var movingPanelY = 0
-    private var movingHandleView: View? = null
-    private var moveAnchorX = 0f
-    private var moveAnchorY = 0f
-    private var moveHandleCx = 0f
-    private var moveHandleCy = 0f
-    private var moveLastClampedX = 0f
-    private var moveLastClampedY = 0f
-    private var moveSubPixelX = 0f
-    private var moveSubPixelY = 0f
-    private var moveLastEventNs = 0L
-    private var moveLastEventUptimeMs = 0L
-    private var moveSmoothedVx = 0f
-    private var moveSmoothedVy = 0f
-    private val panelVelocityTracker = PanelDragVelocityTracker()
-    private val panelVelOut = FloatArray(2)
-    private val panelGlideState = FloatArray(4)
-    private var panelGlideActive = false
-    private val panelSpringState = MutablePanelSpringState()
-    private var panelDeformRunning = false
-    private var panelDeformLastFrameNs = 0L
-    private val panelDeformMatrixValues = FloatArray(9)
-    private var lastMoveHandleTiltMs = -1000L
-    private var padFingerDown = false
-    private var padActivePointerId = INVALID_POINTER_ID
-    private var resizingPanel = false
-    private var resizeActivePointerId = INVALID_POINTER_ID
-    private var resizingFromX = 0f
-    private var resizingFromY = 0f
-    private var resizingPanelWidth = 0
-    private var resizingPanelHeight = 0
-    private var resizingCurrentWidthDp = 0
-    private var resizingCurrentWidthPercent = 0
-    private var resizingCurrentExtraHeightDp = 0
-    private var resizingLastAppliedWidth = -1
-    private var resizingLastAppliedHeight = -1
-
-    private val lastAppSecondRecentsRunnable: Runnable = Runnable {
-        global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-    }
-
-    private fun motionEventTimeNs(e: MotionEvent): Long =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            e.eventTimeNanos
-        } else {
-            e.eventTime * 1_000_000L
-        }
-
-    private fun eventRawX(e: MotionEvent, pointerIndex: Int): Float =
-        if (pointerIndex <= 0) {
-            e.rawX
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            e.getRawX(pointerIndex)
-        } else {
-            e.getX(pointerIndex) + (e.rawX - e.x)
-        }
-
-    private fun eventRawY(e: MotionEvent, pointerIndex: Int): Float =
-        if (pointerIndex <= 0) {
-            e.rawY
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            e.getRawY(pointerIndex)
-        } else {
-            e.getY(pointerIndex) + (e.rawY - e.y)
-        }
-
     // 键盘弹出时自动最小化的标记存在 Prefs.minimizedByKeyboard（服务重启后也能自动还原）
-
-    private val dragLockStage2Runnable = Runnable {
-        if (!moved && padFingerDown && longPressFired && customSwipeArmed &&
-            !gestureDispatch.isPassThroughActive && !gestureDispatch.dragging &&
-            hotPrefs.padDragLockGestureEnabled
-        ) {
-            customSwipeArmed = false
-            dragLockTriggeredByPadHold = true
-            touchRingOverlay.release()
-            gestureDispatch.startDrag(armTimeout = false)
-        }
-    }
-
-    private val longPressRunnable = Runnable {
-        if (!moved && padFingerDown && !gestureDispatch.isPassThroughActive) {
-            longPressFired = true
-            customSwipeArmed = true
-            customSwipeStartX = cursorX
-            customSwipeStartY = cursorY
-            customSwipeEndX = cursorX
-            customSwipeEndY = cursorY
-            flushPanelTouchableRegionNow(force = true)
-            swipeVelocityTracker.reset()
-            swipeVelocityTracker.addMovement(SystemClock.uptimeMillis(), cursorX, cursorY)
-            if (hotPrefs.touchRingEnabled) {
-                touchRingOverlay.move(cursorX, cursorY, immediate = true)
-                touchRingOverlay.pressUntilRelease()
-            }
-            (cursorView as? CursorArrowView)?.onLongPressLatched()
-            hapticLatch()
-            if (shouldSchedulePadDragLockStage2(hotPrefs.padDragLockGestureEnabled, gestureDispatch.dragging)) {
-                main.removeCallbacks(dragLockStage2Runnable)
-                main.postDelayed(dragLockStage2Runnable, hotPrefs.padDragLockExtraHoldMs.toLong())
-            }
-        }
-    }
 
     // ───────────────────────── 生命周期 ─────────────────────────
 
@@ -897,7 +971,7 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
-        main.removeCallbacks(lastAppSecondRecentsRunnable)
+        actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
         pendingBoundsRebuild = false
@@ -915,12 +989,10 @@ class TouchpadService : AccessibilityService() {
         ballHintPill.destroy()
         panelTransition.cancelTransitions(immediate = true)
         removePanel(immediate = true)
+        panelDragDeform.destroy()
         floatingBall.destroy()
-        padActivePointerId = INVALID_POINTER_ID
-        moveActivePointerId = INVALID_POINTER_ID
-        resizeActivePointerId = INVALID_POINTER_ID
-        resetPointerTouchTrackers()
-        edgeHapticTracker.reset()
+        touchpadGesture.resetPointerTrackers()
+        touchpadGesture.resetEdgeHaptics()
         (cursorView as? CursorArrowView)?.resetDynamics()
         cursorView?.let { v ->
             runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
@@ -953,9 +1025,7 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
-        main.removeCallbacks(longPressRunnable)
-        main.removeCallbacks(dragLockStage2Runnable)
-        main.removeCallbacks(lastAppSecondRecentsRunnable)
+        actionDispatcher.cancelPendingActions()
         val wasSubPage = activePage != 0
         resetButtonPageState()
         if (wasSubPage && isFullPanelVisible()) {
@@ -973,28 +1043,14 @@ class TouchpadService : AccessibilityService() {
         activeButtonCancelCallback?.invoke()
         activeButtonCancelCallback = null
         actionButtonDownCount = 0
-        val wasPadFingerDown = padFingerDown
-        padFingerDown = false
-        padActivePointerId = INVALID_POINTER_ID
-        padTouchIgnored = false
-        dragLockTriggeredByPadHold = false
-        movingPanel = false
-        moveActivePointerId = INVALID_POINTER_ID
-        resizingPanel = false
-        resizeActivePointerId = INVALID_POINTER_ID
-        stopPanelDeformation(resetVisuals = true)
+        panelDragDeform.onScreenOff()
         padArea?.let { PressFeedback.cancel(it) }
         actionViews.forEach { PressFeedback.cancel(it) }
         floatingBall.onScreenOff()
-        resetPointerTouchTrackers()
-        edgeHapticTracker.reset()
         (cursorView as? CursorArrowView)?.resetDynamics()
-        customSwipeArmed = false
         // 息屏时清空挂起/未完结的手势派发，防止系统息屏吞掉 GestureResultCallback 导致亮屏后永久死锁或卡在不可触摸态
         gestureDispatch.resetState(clearQueue = true)
-        if (wasPadFingerDown && gestureDispatch.dragging) {
-            gestureDispatch.refreshDragTimeout()
-        }
+        touchpadGesture.onScreenOff()
         // 始终清理退场过渡窗并恢复当前入场面板的静息透明度，避免息屏中断过渡动画导致透明可触摸窗残留
         panelTransition.cancelTransitions(immediate = false)
         panel?.let { current ->
@@ -1022,7 +1078,7 @@ class TouchpadService : AccessibilityService() {
         touchRingOverlay.onTrimMemory(
             level = level,
             isFullPanelVisible = isFullPanelVisible(),
-            isBusy = customSwipeArmed || gestureDispatch.dragging,
+            isBusy = touchpadGesture.isCustomSwipeArmed || gestureDispatch.dragging,
         )
     }
 
@@ -1085,7 +1141,7 @@ class TouchpadService : AccessibilityService() {
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
-        main.removeCallbacks(lastAppSecondRecentsRunnable)
+        actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
         pendingBoundsRebuild = false
@@ -1095,16 +1151,9 @@ class TouchpadService : AccessibilityService() {
         activeButtonCancelCallback?.invoke()
         activeButtonCancelCallback = null
         actionButtonDownCount = 0
-        padFingerDown = false
-        padActivePointerId = INVALID_POINTER_ID
-        padTouchIgnored = false
-        movingPanel = false
-        moveActivePointerId = INVALID_POINTER_ID
-        resizingPanel = false
-        resizeActivePointerId = INVALID_POINTER_ID
         floatingBall.onInterrupt()
-        stopPanelDeformation(resetVisuals = true)
-        resetPointerTouchTrackers()
+        panelDragDeform.onInterrupt()
+        touchpadGesture.onInterrupt()
         gestureDispatch.resetState(clearQueue = true)
         radialMenu.destroy()
         ballHintPill.remove(immediate = false)
@@ -1261,7 +1310,7 @@ class TouchpadService : AccessibilityService() {
         if (!this::prefs.isInitialized) return
         val root = panel as? FrameLayout ?: return
         if (root === floatingBall.ballView) return
-        if (!movingPanel) stopPanelDeformation(resetVisuals = true)
+        if (!panelDragDeform.isMovingPanel) panelDragDeform.stopPanelDeformation(resetVisuals = true)
         val window = panelParams ?: return
         val widthRange = controlWidthRange(screenW, resources.displayMetrics.density)
         val widthPx = if (prefs.panelWidthDp > 0) {
@@ -1492,7 +1541,7 @@ class TouchpadService : AccessibilityService() {
         panelTransition.enteringWithTransition = animateEntrance
         // 横屏自动隐藏整块触控板与光标，避免无触控板可驱动时残留冻结光标；若用户主动锁定屏幕方向则豁免自动隐藏
         if (isAutoHiddenInLandscape()) {
-            resetPointerTouchTrackers()
+            touchpadGesture.resetPointerTrackers()
             (cursorView as? CursorArrowView)?.resetDynamics()
             cursorView?.visibility = View.GONE
             (cursorView as? CursorArrowView)?.releaseCachedBitmap()
@@ -1505,7 +1554,7 @@ class TouchpadService : AccessibilityService() {
         }
         if (prefs.minimized) {
             // 最小化悬浮球态不需要光标：切为 GONE 释放窗口 Surface 并安全丢弃预渲染位图引用
-            resetPointerTouchTrackers()
+            touchpadGesture.resetPointerTrackers()
             (cursorView as? CursorArrowView)?.resetDynamics()
             cursorView?.visibility = View.GONE
             (cursorView as? CursorArrowView)?.releaseCachedBitmap()
@@ -1534,7 +1583,7 @@ class TouchpadService : AccessibilityService() {
     private fun removePanel(immediate: Boolean = false, dismissDialog: Boolean = true) {
         // 面板收起 / 重建 / 配置变更：键位页回到第 1 页并清理延迟回首页回调
         resetButtonPageState()
-        stopPanelDeformation(resetVisuals = false)
+        panelDragDeform.onPanelRemoved()
         ballHintPill.remove(immediate = immediate)
         if (dismissDialog) {
             dismissActiveDialog()
@@ -1550,10 +1599,7 @@ class TouchpadService : AccessibilityService() {
             it.animate().cancel()
         }
         actionViews.forEach { PressFeedback.cancel(it) }
-        val wasPadFingerDown = padFingerDown
-        padFingerDown = false
-        padActivePointerId = INVALID_POINTER_ID
-        resetPointerTouchTrackers()
+        touchpadGesture.onPanelRemoved()
         // 拖拽锁定状态（以及跟随光标的圆环）跨面板重建保留，不在这里结束
         panel?.let { v ->
             v.animate().setListener(null).cancel()
@@ -1573,21 +1619,6 @@ class TouchpadService : AccessibilityService() {
         actionSlots.clear()
         lastAppliedPageConfig = null
         gestureDispatch.onPanelRemoved()
-        movingPanel = false
-        moveActivePointerId = INVALID_POINTER_ID
-        resizingPanel = false
-        resizeActivePointerId = INVALID_POINTER_ID
-        // 手指还按在旧触控板上时面板被重建（转屏 / 键盘弹出 / 改设置），旧窗口收不到 UP：
-        // 这里把长按计时取消，已经展开的长按圆环收起，避免之后在新面板上误触发、圆环卡住。
-        main.removeCallbacks(longPressRunnable)
-        main.removeCallbacks(dragLockStage2Runnable)
-        dragLockTriggeredByPadHold = false
-        if (wasPadFingerDown && gestureDispatch.dragging) {
-            gestureDispatch.refreshDragTimeout()
-        }
-        if (customSwipeArmed) touchRingOverlay.release()
-        customSwipeArmed = false
-        padTouchIgnored = false
         resetPinholeRegionState()
     }
 
@@ -1929,9 +1960,9 @@ class TouchpadService : AccessibilityService() {
     private fun createSlotButton(slot: Int, action: PadAction): View? {
         val view = when (action) {
             PadAction.NONE -> return null
-            PadAction.MOVE_PANEL -> makeHandle(action.iconRes) { v, e -> handleMoveTouch(v, e) }
+            PadAction.MOVE_PANEL -> makeHandle(action.iconRes) { v, e -> panelDragDeform.handleMoveTouch(v, e) }
                 .also { it.contentDescription = getString(R.string.act_move_panel) }
-            PadAction.RESIZE_PANEL -> makeHandle(action.iconRes) { v, e -> handleResizeTouch(v, e) }
+            PadAction.RESIZE_PANEL -> makeHandle(action.iconRes) { v, e -> panelDragDeform.handleResizeTouch(v, e) }
                 .also { it.contentDescription = getString(R.string.act_resize_panel) }
             else -> makeActionButton(slot, action)
         }
@@ -1955,7 +1986,9 @@ class TouchpadService : AccessibilityService() {
                         haptic(v)
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (gestureDispatch.isPassThroughActive && !movingPanel && !resizingPanel) return@setOnTouchListener false
+                        if (gestureDispatch.isPassThroughActive && !panelDragDeform.isMovingPanel && !panelDragDeform.isResizingPanel) {
+                            return@setOnTouchListener false
+                        }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         v.isPressed = false
@@ -2091,7 +2124,7 @@ class TouchpadService : AccessibilityService() {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    cancelPanelGlide(persistPosition = true)
+                    panelDragDeform.cancelPanelGlide(persistPosition = true)
                     syncScreenBoundsIfChanged(rebuildNow = false)
                     refreshPanelScreenLocation()
                     btnScreenLeft = panelLocationOnScreen[0] + v.left
@@ -2205,7 +2238,7 @@ class TouchpadService : AccessibilityService() {
             activePage = 0
             return
         }
-        if (deferIfTouching && (movingPanel || resizingPanel || actionButtonDownCount > 0 || padFingerDown)) {
+        if (deferIfTouching && (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel || actionButtonDownCount > 0 || touchpadGesture.isFingerDown)) {
             main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
             return
         }
@@ -2430,7 +2463,7 @@ class TouchpadService : AccessibilityService() {
         val p = panel
         val lp = panelParams
         if (p != null && lp != null && isFullPanelVisible()) {
-            stopPanelDeformation(resetVisuals = true)
+            panelDragDeform.stopPanelDeformation(resetVisuals = true)
             layoutBatcher.clearPanelDirty()
             gestureDispatch.onPanelReattached()
             resetPinholeRegionState()
@@ -2464,46 +2497,12 @@ class TouchpadService : AccessibilityService() {
     // ───────────────────────── 触控板手势 ─────────────────────────
 
     private var padCornerRadius = 0f
-    /**
-     * 这次触摸是从触控板边缘那一圈（含圆角外侧）开始的：整段忽略，防止按旁边按钮时误碰。
-     * v0.5.3 及以前，触控板 View 的整个矩形（包括圆角外侧的四个小角）都响应，紧挨着按钮只隔一个按钮间距。
-     */
-    private var padTouchIgnored = false
-
-    private fun resetPointerTouchTrackers() {
-        swipeVelocityTracker.reset()
-        pointerBallistics.reset()
-    }
 
     private fun cancelPadTouchState() {
-        val wasDown = padFingerDown
-        val wasCustomSwipeArmed = customSwipeArmed
-        padFingerDown = false
-        padActivePointerId = INVALID_POINTER_ID
-        padTouchIgnored = false
-        dragLockTriggeredByPadHold = false
-        main.removeCallbacks(longPressRunnable)
-        main.removeCallbacks(dragLockStage2Runnable)
-        resetPointerTouchTrackers()
-        (cursorView as? CursorArrowView)?.onPadTouchUp()
-        if (customSwipeArmed) touchRingOverlay.release()
-        customSwipeArmed = false
-        if (gestureDispatch.dragging) {
-            gestureDispatch.refreshDragTimeout()
-        }
-        if (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled) {
-            if (isFullPanelVisible()) {
-                flushPanelTouchableRegionNow(force = true)
-            } else {
-                scheduleTouchableRegionUpdate()
-            }
-        }
-        if (wasDown && hotPrefs.pressFeedback) {
-            padArea?.let { pad -> PressFeedback.applyPadRelease(pad) }
-        }
+        touchpadGesture.cancelTouchState()
     }
 
-    private fun updatePadNormCoords(e: MotionEvent, pointerIndex: Int, rawX: Float, rawY: Float) {
+    private fun updatePadNormCoords(localX: Float, localY: Float, rawX: Float, rawY: Float) {
         val panelX = panelLocationOnScreen[0]
         val panelY = panelLocationOnScreen[1]
         if (padControlRect.w > 0 && padControlRect.h > 0) {
@@ -2517,280 +2516,78 @@ class TouchpadService : AccessibilityService() {
             val pad = padArea
             val w = pad?.width?.toFloat()?.coerceAtLeast(1f) ?: 1f
             val h = pad?.height?.toFloat()?.coerceAtLeast(1f) ?: 1f
-            padNormOut[0] = ((e.getX(pointerIndex) - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)
-            padNormOut[1] = ((e.getY(pointerIndex) - h / 2f) / (h / 2f)).coerceIn(-1f, 1f)
+            padNormOut[0] = ((localX - w / 2f) / (w / 2f)).coerceIn(-1f, 1f)
+            padNormOut[1] = ((localY - h / 2f) / (h / 2f)).coerceIn(-1f, 1f)
         }
-    }
-
-    private fun finishPadTouchUp(e: MotionEvent) {
-        val eventTimeNs = motionEventTimeNs(e)
-        val eventTimeMs = eventTimeNs / 1_000_000L
-        val wasDown = padFingerDown
-        val wasCustomSwipeArmed = customSwipeArmed
-        val wasDragLockTriggeredByPadHold = dragLockTriggeredByPadHold
-        padFingerDown = false
-        padActivePointerId = INVALID_POINTER_ID
-        dragLockTriggeredByPadHold = false
-        if (hotPrefs.pressFeedback) {
-            padArea?.let { pad ->
-                PressFeedback.applyPadRelease(pad)
-            }
-        }
-        main.removeCallbacks(longPressRunnable)
-        main.removeCallbacks(dragLockStage2Runnable)
-        val (vx, vy) = if (customSwipeArmed) {
-            swipeVelocityTracker.computeVelocity(eventTimeMs)
-        } else {
-            0f to 0f
-        }
-        resetPointerTouchTrackers()
-        (cursorView as? CursorArrowView)?.onPadTouchUp()
-        if (!wasDown) {
-            customSwipeArmed = false
-            if (gestureDispatch.dragging) {
-                gestureDispatch.refreshDragTimeout()
-            }
-            if (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled) {
-                flushPanelTouchableRegionNow(force = true)
-            }
-            gestureDispatch.flushCancelledTapsIfIdle()
-            flushPendingBoundsRebuild()
-            return
-        }
-        val distance = kotlin.math.hypot(customSwipeEndX - customSwipeStartX, customSwipeEndY - customSwipeStartY)
-        if (gestureDispatch.dragging) {
-            // 拖拽锁定期间：本次若开启触控板手势且原地轻点，直接落位结束；否则保持锁定并刷新无操作超时
-            customSwipeArmed = false
-            val dragUpOutcome = resolveDragLockPadUpOutcome(
-                triggeredByCurrentTouch = wasDragLockTriggeredByPadHold,
-                moved = moved,
-                padDragLockGestureEnabled = hotPrefs.padDragLockGestureEnabled,
-            )
-            if (dragUpOutcome == DragLockPadUpOutcome.COMMIT_DROP) {
-                gestureDispatch.endDrag()
-            } else {
-                gestureDispatch.refreshDragTimeout()
-            }
-            if (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled) {
-                flushPanelTouchableRegionNow(force = true)
-            }
-            gestureDispatch.flushCancelledTapsIfIdle()
-            flushPendingBoundsRebuild()
-            return
-        }
-        val minSwipeDist = dp(CUSTOM_SWIPE_MIN_DISTANCE_DP).toFloat()
-        val outcome = resolvePadTouchOutcome(longPressFired, moved, distance, minSwipeDist)
-        // 松手即收缩：触控板长按松手时圆环立即收缩，不再在松手后强行多停留
-        if (customSwipeArmed) touchRingOverlay.release()
-        when (outcome) {
-            PadTouchOutcome.CUSTOM_SWIPE -> gestureDispatch.customSwipeAt(
-                customSwipeStartX,
-                customSwipeStartY,
-                customSwipeEndX,
-                customSwipeEndY,
-                vx,
-                vy,
-            )
-            PadTouchOutcome.LONG_PRESS -> gestureDispatch.longPressAt(cursorX, cursorY, showFeedbackRing = false)
-            PadTouchOutcome.CLICK -> tapOrDouble()
-            PadTouchOutcome.MOVE_ONLY -> Unit
-        }
-        customSwipeArmed = false
-        if ((outcome == PadTouchOutcome.MOVE_ONLY || wasCustomSwipeArmed) &&
-            outcome != PadTouchOutcome.CUSTOM_SWIPE &&
-            (wasCustomSwipeArmed || layoutBatcher.hasPendingTouchableRegion() || pinholeRegion.isTrailingCommitScheduled)
-        ) {
-            flushPanelTouchableRegionNow(force = true)
-        }
-        gestureDispatch.flushCancelledTapsIfIdle()
-        flushPendingBoundsRebuild()
     }
 
     private fun handlePadTouch(e: MotionEvent) {
-        if (gestureDispatch.isPassThroughActive) {
-            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
-                cancelPadTouchState()
-                gestureDispatch.flushCancelledTapsIfIdle()
-                flushPendingBoundsRebuild()
-            }
-            return
-        }
-        val slop = dp(6).toFloat()
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-            cancelPanelGlide(persistPosition = true)
-            syncScreenBoundsIfChanged(rebuildNow = false)
-            refreshPanelScreenLocation()
-            val pad = padArea
-            val p = panel
-            val panelAtRestScale = p != null && abs(p.scaleX - 1f) < 0.01f && abs(p.scaleY - 1f) < 0.01f
-            val localX: Float
-            val localY: Float
-            val padW: Float
-            val padH: Float
-            if (padControlRect.w > 0 && padControlRect.h > 0 && panelAtRestScale) {
-                // 使用未形变底座坐标判定边缘死区，免疫上一笔松手 200ms 回弹动画期间的局部坐标偏移
-                localX = e.rawX - (panelLocationOnScreen[0] + padControlRect.x)
-                localY = e.rawY - (panelLocationOnScreen[1] + padControlRect.y)
-                padW = padControlRect.w.toFloat()
-                padH = padControlRect.h.toFloat()
-            } else {
-                localX = e.x
-                localY = e.y
-                padW = pad?.width?.toFloat() ?: 0f
-                padH = pad?.height?.toFloat() ?: 0f
-            }
-            padTouchIgnored = pad != null && padW > 0f && padH > 0f && !insideTouchArea(
-                localX, localY, padW, padH, padCornerRadius,
-                dp(hotPrefs.padEdgeDeadZoneDp).toFloat(),
-            )
-            padActivePointerId = if (padTouchIgnored) INVALID_POINTER_ID else e.getPointerId(0)
-        }
-        if (padTouchIgnored) {
-            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
-                padTouchIgnored = false
-                padActivePointerId = INVALID_POINTER_ID
-                gestureDispatch.flushCancelledTapsIfIdle()
-                flushPendingBoundsRebuild()
-            }
-            return
-        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val eventTimeNs = motionEventTimeNs(e)
-                val rawX = eventRawX(e, 0)
-                val rawY = eventRawY(e, 0)
-                updatePadNormCoords(e, 0, rawX, rawY)
-                padFingerDown = true
-                if (hotPrefs.pressFeedback) {
-                    padArea?.let { pad ->
-                        PressFeedback.applyPadDown(pad, padNormOut[0], padNormOut[1], resources.displayMetrics.density)
-                    }
-                }
-                downRawX = rawX; downRawY = rawY
-                lastRawX = rawX; lastRawY = rawY
-                downTime = eventTimeNs / 1_000_000L
-                moved = false; longPressFired = false
-                customSwipeArmed = false
-                dragLockTriggeredByPadHold = false
-                customSwipeStartX = cursorX
-                customSwipeStartY = cursorY
-                customSwipeEndX = cursorX
-                customSwipeEndY = cursorY
-                resetPointerTouchTrackers()
-                edgeHapticTracker.syncInitialPosition(
-                    cursorX,
-                    cursorY,
-                    (screenW - 1).coerceAtLeast(0).toFloat(),
-                    (screenH - 1).coerceAtLeast(0).toFloat(),
-                )
-                (cursorView as? CursorArrowView)?.onPadTouchDown(eventTimeNs, hotPrefs.longPressMs.toLong())
-                main.removeCallbacks(longPressRunnable)
-                main.removeCallbacks(dragLockStage2Runnable)
-                // 拖拽锁定期间触控板只移动光标，不点击、不长按，同时暂停无操作超时避免在滑动中途过期
-                if (gestureDispatch.dragging) {
-                    gestureDispatch.pauseDragTimeout()
+                if (gestureDispatch.isPassThroughActive) return
+                panelDragDeform.cancelPanelGlide(persistPosition = true)
+                refreshPanelScreenLocation()
+                val pad = padArea
+                val p = panel
+                val panelAtRestScale = p != null && abs(p.scaleX - 1f) < 0.01f && abs(p.scaleY - 1f) < 0.01f
+                val localX: Float
+                val localY: Float
+                val padW: Float
+                val padH: Float
+                if (padControlRect.w > 0 && padControlRect.h > 0 && panelAtRestScale) {
+                    // 使用未形变底座坐标判定边缘死区，免疫上一笔松手 200ms 回弹动画期间的局部坐标偏移
+                    localX = e.rawX - (panelLocationOnScreen[0] + padControlRect.x)
+                    localY = e.rawY - (panelLocationOnScreen[1] + padControlRect.y)
+                    padW = padControlRect.w.toFloat()
+                    padH = padControlRect.h.toFloat()
                 } else {
-                    if (shouldScheduleLongPress(dragging = false)) {
-                        main.postDelayed(longPressRunnable, hotPrefs.longPressMs.toLong())
-                    }
+                    localX = e.x
+                    localY = e.y
+                    padW = pad?.width?.toFloat() ?: 0f
+                    padH = pad?.height?.toFloat() ?: 0f
                 }
+                touchpadGesture.onTouchDown(
+                    pointerId = e.getPointerId(0),
+                    rawX = eventRawX(e, 0),
+                    rawY = eventRawY(e, 0),
+                    localX = localX,
+                    localY = localY,
+                    padW = padW,
+                    padH = padH,
+                    hasPad = pad != null,
+                    eventTimeNs = motionEventTimeNs(e),
+                )
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
-                val ptrIdx = e.findPointerIndex(padActivePointerId)
+                val activeId = touchpadGesture.activePointerId
+                if (activeId == TouchpadGestureEngine.INVALID_POINTER_ID) return
+                val ptrIdx = e.findPointerIndex(activeId)
                 if (ptrIdx < 0) return
-                val rawX = eventRawX(e, ptrIdx)
-                val rawY = eventRawY(e, ptrIdx)
-                val eventTimeNs = motionEventTimeNs(e)
-                val density = resources.displayMetrics.density
-                if (hotPrefs.pressFeedback) {
-                    updatePadNormCoords(e, ptrIdx, rawX, rawY)
-                    padArea?.let { pad ->
-                        PressFeedback.applyPadMove(pad, padNormOut[0], padNormOut[1], density)
-                    }
-                }
-                val dx = rawX - lastRawX
-                val dy = rawY - lastRawY
-                lastRawX = rawX; lastRawY = rawY
-                if (abs(rawX - downRawX) > slop || abs(rawY - downRawY) > slop) {
-                    if (!moved) {
-                        moved = true
-                        main.removeCallbacks(longPressRunnable)
-                        main.removeCallbacks(dragLockStage2Runnable)
-                        (cursorView as? CursorArrowView)?.onPadMovedPastSlop()
-                    }
-                }
-                val accel = pointerBallistics.onMove(
-                    dxPx = dx,
-                    dyPx = dy,
-                    eventTimeNs = eventTimeNs,
-                    density = density,
-                    minMultiplier = hotPrefs.pointerAccelMinMul,
-                    maxMultiplier = hotPrefs.pointerAccelMaxMul,
-                    thresholdDpPerSec = hotPrefs.pointerAccelThresholdDpPerSec,
+                touchpadGesture.onTouchMove(
+                    pointerId = activeId,
+                    rawX = eventRawX(e, ptrIdx),
+                    rawY = eventRawY(e, ptrIdx),
+                    localX = e.getX(ptrIdx),
+                    localY = e.getY(ptrIdx),
+                    eventTimeNs = motionEventTimeNs(e),
                 )
-                val effectiveGain = if (hotPrefs.pointerAccelEnabled) {
-                    hotPrefs.sensitivity * accel
-                } else {
-                    hotPrefs.sensitivity
-                }
-                val stepX = dx * effectiveGain
-                val stepY = dy * effectiveGain
-                val rawNextX = cursorX + stepX
-                val rawNextY = cursorY + stepY
-                cursorX = clampGestureCoord(rawNextX, screenW)
-                cursorY = clampGestureCoord(rawNextY, screenH)
-                updateCursor()
-
-                val maxCursorX = (screenW - 1).coerceAtLeast(0).toFloat()
-                val maxCursorY = (screenH - 1).coerceAtLeast(0).toFloat()
-                val eventTimeMs = eventTimeNs / 1_000_000L
-                if (hotPrefs.haptics && hotPrefs.edgeHaptics) {
-                    if (edgeHapticTracker.onCursorMoved(cursorX, cursorY, maxCursorX, maxCursorY, density, eventTimeMs) != CURSOR_EDGE_NONE) {
-                        hapticEdgeTick()
-                    }
-                }
-                val pushX = computeCursorEdgePushAmount(rawNextX, maxCursorX, stepX, density)
-                val pushY = computeCursorEdgePushAmount(rawNextY, maxCursorY, stepY, density)
-                val cursorVxDpPerSec = pointerBallistics.smoothedVxDpPerSec * effectiveGain
-                (cursorView as? CursorArrowView)?.onCursorMotion(
-                    vxDpPerSec = cursorVxDpPerSec,
-                    edgePushX = pushX,
-                    edgePushY = pushY,
-                    eventTimeNs = eventTimeNs,
-                )
-
-                if (customSwipeArmed) {
-                    customSwipeEndX = cursorX
-                    customSwipeEndY = cursorY
-                    swipeVelocityTracker.addMovement(eventTimeMs, cursorX, cursorY)
-                    if (hotPrefs.touchRingEnabled) {
-                        touchRingOverlay.move(cursorX, cursorY)
-                    }
-                }
-                gestureDispatch.appendDragTrailPoint(cursorX, cursorY)
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
                 val actionIndex = e.actionIndex
-                if (e.getPointerId(actionIndex) != padActivePointerId) return
-                // 主指抬起而副指/掌缘仍在屏上：立即按主指完结本次触摸，并忽略残余副指直至全部抬起，防止光标瞬移或误拖
-                finishPadTouchUp(e)
-                padTouchIgnored = true
-                padActivePointerId = INVALID_POINTER_ID
+                touchpadGesture.onPointerUp(
+                    pointerId = e.getPointerId(actionIndex),
+                    eventTimeNs = motionEventTimeNs(e),
+                )
             }
 
             MotionEvent.ACTION_UP -> {
-                finishPadTouchUp(e)
+                touchpadGesture.onTouchUp(motionEventTimeNs(e))
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                motionEventTimeNs(e)
-                cancelPadTouchState()
-                gestureDispatch.flushCancelledTapsIfIdle()
-                flushPendingBoundsRebuild()
+                touchpadGesture.onTouchCancel()
             }
         }
     }
@@ -2814,519 +2611,6 @@ class TouchpadService : AccessibilityService() {
         haptic()
     }
 
-    private fun setBubbleViewTilt(view: View, normX: Float, normY: Float) {
-        when (val bg = view.background) {
-            is BubbleDrawable -> bg.setInteractiveTilt(normX, normY)
-            is RippleDrawable -> {
-                for (i in 0 until bg.numberOfLayers) {
-                    (bg.getDrawable(i) as? BubbleDrawable)?.setInteractiveTilt(normX, normY)
-                }
-            }
-        }
-    }
-
-    private val panelDeformFrameCallback = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            if (!panelDeformRunning) return
-            val root = panel as? DeformablePanelLayout
-            if (root == null || root === floatingBall.ballView) {
-                stopPanelDeformation(resetVisuals = false)
-                return
-            }
-            if (!ValueAnimator.areAnimatorsEnabled()) {
-                cancelPanelGlide(persistPosition = true)
-                stopPanelDeformation(resetVisuals = true)
-                return
-            }
-
-            val prevFrameNs = panelDeformLastFrameNs
-            panelDeformLastFrameNs = frameTimeNanos
-            val frameDt = if (prevFrameNs > 0L) {
-                ((frameTimeNanos - prevFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.040f)
-            } else {
-                1f / 60f
-            }
-
-            val density = resources.displayMetrics.density
-            val nowMs = SystemClock.uptimeMillis()
-            var targetX = 0f
-            var targetY = 0f
-            var targetSwing = 0f
-            var hasRecentMotion = false
-
-            if (movingPanel) {
-                val elapsedSinceMoveMs = (nowMs - moveLastEventUptimeMs).coerceAtLeast(0L)
-                val pauseGraceMs = maxOf(20L, (frameDt * 1000f * 1.35f).toLong())
-                if (elapsedSinceMoveMs < pauseGraceMs) {
-                    // 使用 MotionEvent 同源时间戳叠加已流逝毫秒数，避免跨时钟域相减在 API 26–36 产生偏差
-                    val estimatedEventNowNs = moveLastEventNs + elapsedSinceMoveMs * 1_000_000L
-                    panelVelocityTracker.computeVelocityInto(panelVelOut, estimatedEventNowNs)
-                    val rawVx = panelVelOut[0]
-                    val rawVy = panelVelOut[1]
-                    val alpha = computeVrrEmaAlpha(frameDt, 0.018f)
-                    moveSmoothedVx += (rawVx - moveSmoothedVx) * alpha
-                    moveSmoothedVy += (rawVy - moveSmoothedVy) * alpha
-                    hasRecentMotion = abs(rawVx) > 0.5f || abs(rawVy) > 0.5f
-                } else {
-                    val decay = kotlin.math.exp(-frameDt / 0.024f)
-                    moveSmoothedVx *= decay
-                    moveSmoothedVy *= decay
-                }
-                if (abs(moveSmoothedVx) < 1f && abs(moveSmoothedVy) < 1f) {
-                    moveSmoothedVx = 0f
-                    moveSmoothedVy = 0f
-                }
-                computePanelDragTargetInto(panelDragTargetOut, moveSmoothedVx, moveSmoothedVy, density)
-                targetX = panelDragTargetOut[0]
-                targetY = panelDragTargetOut[1]
-                val baseTorque = moveAnchorX * targetY - moveAnchorY * targetX
-                val whipTorque = moveAnchorX * (targetY - panelSpringState.y) - moveAnchorY * (targetX - panelSpringState.x)
-                targetSwing = (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
-            } else if (panelGlideActive) {
-                val lp = panelParams
-                val panelW = root.width.takeIf { it > 0 } ?: (lp?.width ?: 0)
-                val panelH = root.height.takeIf { it > 0 } ?: (lp?.height ?: 0)
-                val maxX = (screenW - panelW.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
-                val maxY = (screenH - panelH.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
-
-                val prevVx = panelGlideState[2]
-                val prevVy = panelGlideState[3]
-                val hits = stepPanelGlideInPlace(
-                    posAndVel = panelGlideState,
-                    dtSec = frameDt,
-                    maxX = maxX,
-                    maxY = maxY,
-                    density = density,
-                )
-                if (hits != 0) {
-                    val maxGlideSpeed = (PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)).coerceAtLeast(1f)
-                    val hitAxisX = when {
-                        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
-                        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
-                        else -> 0f
-                    }
-                    val hitAxisY = when {
-                        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
-                        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
-                        else -> 0f
-                    }
-                    val impactSpeed = kotlin.math.hypot(
-                        if (hitAxisX != 0f) prevVx else 0f,
-                        if (hitAxisY != 0f) prevVy else 0f,
-                    )
-                    panelSpringState.applyWallBumpImpulse(
-                        hitAxisX = hitAxisX,
-                        hitAxisY = hitAxisY,
-                        speedRatio = (impactSpeed / maxGlideSpeed).coerceIn(0f, 1f),
-                    )
-                }
-
-                val gx = panelGlideState[0]
-                val gy = panelGlideState[1]
-                val nextX = clampCoordToScreen(gx.roundToInt(), panelW, screenW)
-                val nextY = clampCoordToScreen(gy.roundToInt(), panelH, screenH)
-                if (lp != null && (lp.x != nextX || lp.y != nextY)) {
-                    lp.x = nextX
-                    lp.y = nextY
-                    layoutBatcher.markPanelDirty()
-                    scheduleLayoutFlush()
-                }
-
-                val gvx = panelGlideState[2]
-                val gvy = panelGlideState[3]
-                val glideSpeed = kotlin.math.hypot(gvx, gvy)
-                val stopSpeed = PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
-                if (glideSpeed < stopSpeed) {
-                    panelGlideActive = false
-                    panelGlideState[2] = 0f
-                    panelGlideState[3] = 0f
-                    if (lp != null) {
-                        prefs.setPadPosition(isLandscape(), lp.x, lp.y)
-                    }
-                    flushPendingBoundsRebuild()
-                } else {
-                    moveSubPixelX = gx - nextX
-                    moveSubPixelY = gy - nextY
-                }
-                // 松手滑行期间不再拉住形变目标，让果冻拉伸与钟摆摆角在抬手首帧即刻自由回弹，与短距滑行同步轻盈收尾
-            } else {
-                moveSmoothedVx = 0f
-                moveSmoothedVy = 0f
-                if (moveSubPixelX != 0f || moveSubPixelY != 0f) {
-                    val subDecay = kotlin.math.exp(-frameDt / 0.030f)
-                    moveSubPixelX *= subDecay
-                    moveSubPixelY *= subDecay
-                    if (abs(moveSubPixelX) < 0.02f) moveSubPixelX = 0f
-                    if (abs(moveSubPixelY) < 0.02f) moveSubPixelY = 0f
-                }
-            }
-
-            val targetGrab = if (movingPanel) 1f else 0f
-            stepPanelDragSpringInPlace(
-                state = panelSpringState,
-                targetX = targetX,
-                targetY = targetY,
-                targetGrab = targetGrab,
-                dtSec = frameDt,
-                isDragging = movingPanel,
-                targetSwing = targetSwing,
-            )
-
-            val w = root.width.toFloat().takeIf { it > 0f } ?: (panelParams?.width?.toFloat() ?: 0f)
-            val h = root.height.toFloat().takeIf { it > 0f } ?: (panelParams?.height?.toFloat() ?: 0f)
-            val active = computePanelDragMatrix(
-                outMatrix = panelDeformMatrixValues,
-                widthPx = w,
-                heightPx = h,
-                springX = panelSpringState.x,
-                springY = panelSpringState.y,
-                grabProgress = panelSpringState.grab,
-                anchorX = moveAnchorX,
-                anchorY = moveAnchorY,
-                swing = panelSpringState.swing,
-                subPixelX = moveSubPixelX,
-                subPixelY = moveSubPixelY,
-            )
-            root.setDeformationState(
-                values = panelDeformMatrixValues,
-                active = active,
-                activeHandle = movingHandleView,
-                springX = panelSpringState.x,
-                springY = panelSpringState.y,
-                grabProgress = panelSpringState.grab,
-                handleCx = moveHandleCx,
-                handleCy = moveHandleCy,
-                maxChildLagPx = resolvePanelMaxChildLagPx(density, spacingPx()),
-            )
-
-            // 同步更新触控板表面与移动把手的动态流光（移动前缘提亮、尾缘微暗）
-            val mag = kotlin.math.hypot(panelSpringState.x, panelSpringState.y)
-            val tiltX = (-panelSpringState.x).coerceIn(-1f, 1f)
-            val tiltY = (-panelSpringState.y).coerceIn(-1f, 1f)
-            if (!padFingerDown) {
-                (padArea as? TouchpadSurfaceView)?.setTilt(tiltX, tiltY, (mag * 0.65f).coerceIn(0f, 0.8f))
-            }
-            val shouldPause = movingPanel && !hasRecentMotion &&
-                abs(moveSmoothedVx) < 0.5f && abs(moveSmoothedVy) < 0.5f &&
-                panelSpringState.isAtRestForTarget(targetX, targetY, targetGrab, targetSwing)
-            if (shouldPause || shouldUpdateAmbientGlassShaders(nowMs, lastMoveHandleTiltMs, 1f, 1f, 13L)) {
-                lastMoveHandleTiltMs = nowMs
-                movingHandleView?.let { setBubbleViewTilt(it, tiltX, tiltY) }
-            }
-
-            if (!movingPanel && !panelGlideActive && panelSpringState.isSettled &&
-                abs(moveSubPixelX) < 0.02f && abs(moveSubPixelY) < 0.02f
-            ) {
-                stopPanelDeformation(resetVisuals = true)
-                scheduleTouchableRegionUpdate()
-                return
-            }
-            // 按住移动把手但手指完全停顿且弹簧已收敛时，暂停 Choreographer 空转，等待下次移动或松手再唤醒
-            if (shouldPause) {
-                panelDeformRunning = false
-                panelDeformLastFrameNs = 0L
-                return
-            }
-            Choreographer.getInstance().postFrameCallback(this)
-        }
-    }
-
-    private fun startPanelDeformationLoop() {
-        if (!ValueAnimator.areAnimatorsEnabled()) return
-        if (panelDeformRunning) return
-        panelDeformRunning = true
-        panelDeformLastFrameNs = 0L
-        Choreographer.getInstance().postFrameCallback(panelDeformFrameCallback)
-    }
-
-    private fun cancelPanelGlide(persistPosition: Boolean) {
-        if (!panelGlideActive) return
-        panelGlideActive = false
-        panelGlideState[2] = 0f
-        panelGlideState[3] = 0f
-        moveSubPixelX = 0f
-        moveSubPixelY = 0f
-        if (persistPosition) {
-            layoutBatcher.markTouchableRegionDirty()
-            flushPendingLayoutsNow()
-            if (this::prefs.isInitialized) {
-                panelParams?.let { lp ->
-                    prefs.setPadPosition(isLandscape(), lp.x, lp.y)
-                }
-            }
-        }
-    }
-
-    private fun stopPanelDeformation(resetVisuals: Boolean) {
-        cancelPanelGlide(persistPosition = resetVisuals)
-        if (panelDeformRunning) {
-            panelDeformRunning = false
-            runCatching { Choreographer.getInstance().removeFrameCallback(panelDeformFrameCallback) }
-        }
-        panelDeformLastFrameNs = 0L
-        lastMoveHandleTiltMs = -1000L
-        moveSubPixelX = 0f
-        moveSubPixelY = 0f
-        moveLastEventNs = 0L
-        moveLastEventUptimeMs = 0L
-        moveSmoothedVx = 0f
-        moveSmoothedVy = 0f
-        panelVelocityTracker.reset()
-        panelSpringState.reset()
-        if (resetVisuals) {
-            (panel as? DeformablePanelLayout)?.clearDeformation()
-            if (!padFingerDown) {
-                (padArea as? TouchpadSurfaceView)?.setTilt(0f, 0f, 0f)
-            }
-            movingHandleView?.let { setBubbleViewTilt(it, 0f, 0f) }
-        }
-        movingHandleView = null
-    }
-
-    private fun finishMovePanel(e: MotionEvent, isUp: Boolean) {
-        moveActivePointerId = INVALID_POINTER_ID
-        if (movingPanel) {
-            movingPanel = false
-            moveSmoothedVx = 0f
-            moveSmoothedVy = 0f
-            val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
-            val startedGlide = if (isUp && animatorsEnabled) {
-                panelVelocityTracker.computeVelocityInto(panelVelOut, motionEventTimeNs(e))
-                val density = resources.displayMetrics.density
-                if (computePanelReleaseGlideVelocityInto(panelVelOut, panelVelOut[0], panelVelOut[1], density)) {
-                    panelGlideState[0] = moveLastClampedX
-                    panelGlideState[1] = moveLastClampedY
-                    panelGlideState[2] = panelVelOut[0]
-                    panelGlideState[3] = panelVelOut[1]
-                    panelGlideActive = true
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-            if (startedGlide) {
-                startPanelDeformationLoop()
-            } else {
-                panelParams?.let { lp ->
-                    prefs.setPadPosition(isLandscape(), lp.x, lp.y)
-                }
-                if (animatorsEnabled) {
-                    if (layoutBatcher.hasPendingPanel()) layoutBatcher.scheduleFlush()
-                    startPanelDeformationLoop()
-                } else {
-                    moveSubPixelX = 0f
-                    moveSubPixelY = 0f
-                    layoutBatcher.markTouchableRegionDirty()
-                    flushPendingLayoutsNow()
-                    stopPanelDeformation(resetVisuals = true)
-                }
-            }
-        }
-        gestureDispatch.flushCancelledTapsIfIdle()
-        flushPendingBoundsRebuild()
-    }
-
-    private fun handleMoveTouch(v: View, e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                if (prefs.panelPositionLocked) {
-                    // 已锁定面板位置：拒绝拖动并给出温和提示（限频，避免连按刷屏）
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastPositionLockedToastMs > POSITION_LOCKED_TOAST_INTERVAL_MS) {
-                        lastPositionLockedToastMs = now
-                        toast(getString(R.string.panel_position_locked_toast))
-                    }
-                    return true
-                }
-                cancelPanelGlide(persistPosition = false)
-                syncScreenBoundsIfChanged(rebuildNow = false)
-                movingPanel = true
-                moveActivePointerId = e.getPointerId(0)
-                if (movingHandleView !== v) {
-                    movingHandleView?.let { setBubbleViewTilt(it, 0f, 0f) }
-                    movingHandleView = v
-                }
-                movingFromX = e.rawX; movingFromY = e.rawY
-                movingPanelX = panelParams?.x ?: 0
-                movingPanelY = panelParams?.y ?: 0
-                moveLastClampedX = movingPanelX.toFloat()
-                moveLastClampedY = movingPanelY.toFloat()
-                moveSubPixelX = 0f
-                moveSubPixelY = 0f
-                moveSmoothedVx = 0f
-                moveSmoothedVy = 0f
-                val eventTimeNs = motionEventTimeNs(e)
-                panelVelocityTracker.reset()
-                panelVelocityTracker.addSample(eventTimeNs, moveLastClampedX, moveLastClampedY)
-                moveLastEventNs = eventTimeNs
-                moveLastEventUptimeMs = SystemClock.uptimeMillis()
-
-                val panelW = panel?.width?.toFloat()?.takeIf { it > 0f } ?: (panelParams?.width?.toFloat() ?: 0f)
-                val panelH = panel?.height?.toFloat()?.takeIf { it > 0f } ?: (panelParams?.height?.toFloat() ?: 0f)
-                moveHandleCx = v.left + v.width * 0.5f
-                moveHandleCy = v.top + v.height * 0.5f
-                val (ax, ay) = computePanelHandleAnchor(
-                    handleLeft = v.left.toFloat(),
-                    handleTop = v.top.toFloat(),
-                    handleWidth = v.width.toFloat(),
-                    handleHeight = v.height.toFloat(),
-                    panelWidth = panelW,
-                    panelHeight = panelH,
-                )
-                moveAnchorX = ax
-                moveAnchorY = ay
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    panelSpringState.applyGrabImpulse()
-                    startPanelDeformationLoop()
-                } else {
-                    stopPanelDeformation(resetVisuals = true)
-                }
-            }
-            MotionEvent.ACTION_MOVE -> if (movingPanel && moveActivePointerId != INVALID_POINTER_ID) {
-                val ptrIdx = e.findPointerIndex(moveActivePointerId)
-                if (ptrIdx < 0) return true
-                val rawX = eventRawX(e, ptrIdx)
-                val rawY = eventRawY(e, ptrIdx)
-                val lp = panelParams ?: return true
-                val panelW = panel?.width ?: 0
-                val panelH = panel?.height ?: 0
-                val maxX = (screenW - panelW.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
-                val maxY = (screenH - panelH.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
-                val clampedX = (movingPanelX + (rawX - movingFromX)).coerceIn(0f, maxX)
-                val clampedY = (movingPanelY + (rawY - movingFromY)).coerceIn(0f, maxY)
-                val nextX = clampCoordToScreen(movingPanelX + (rawX - movingFromX).roundToInt(), panelW, screenW)
-                val nextY = clampCoordToScreen(movingPanelY + (rawY - movingFromY).roundToInt(), panelH, screenH)
-                if (lp.x != nextX || lp.y != nextY) {
-                    lp.x = nextX
-                    lp.y = nextY
-                    layoutBatcher.markPanelDirty()
-                    scheduleLayoutFlush()
-                }
-
-                val moved = clampedX != moveLastClampedX || clampedY != moveLastClampedY
-                moveLastClampedX = clampedX
-                moveLastClampedY = clampedY
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    moveSubPixelX = clampedX - nextX
-                    moveSubPixelY = clampedY - nextY
-                    val eventTimeNs = motionEventTimeNs(e)
-                    panelVelocityTracker.addSample(eventTimeNs, clampedX, clampedY)
-                    moveLastEventNs = eventTimeNs
-                    if (moved) {
-                        moveLastEventUptimeMs = SystemClock.uptimeMillis()
-                        startPanelDeformationLoop()
-                    }
-                } else {
-                    moveSubPixelX = 0f
-                    moveSubPixelY = 0f
-                }
-            }
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (movingPanel && moveActivePointerId != INVALID_POINTER_ID &&
-                    e.getPointerId(e.actionIndex) == moveActivePointerId
-                ) {
-                    finishMovePanel(e, isUp = true)
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                finishMovePanel(e, isUp = e.actionMasked == MotionEvent.ACTION_UP)
-            }
-        }
-        return true
-    }
-
-    private fun finishResizePanel() {
-        resizeActivePointerId = INVALID_POINTER_ID
-        if (resizingPanel) {
-            resizingPanel = false
-            flushPendingLayoutsNow()
-            prefs.setPanelSize(
-                resizingCurrentWidthDp,
-                resizingCurrentWidthPercent,
-                resizingCurrentExtraHeightDp,
-            )
-            maybeUpsampleTouchpadBg()
-            panel?.post { keepPanelInBounds() }
-            onPanelResized?.invoke(resizingCurrentWidthDp, resizingCurrentExtraHeightDp)
-        }
-        gestureDispatch.flushCancelledTapsIfIdle()
-        flushPendingBoundsRebuild()
-    }
-
-    private fun handleResizeTouch(v: View, e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                cancelPanelGlide(persistPosition = true)
-                syncScreenBoundsIfChanged(rebuildNow = false)
-                stopPanelDeformation(resetVisuals = true)
-                resizingPanel = true
-                resizeActivePointerId = e.getPointerId(0)
-                resizingFromX = e.rawX
-                resizingFromY = e.rawY
-                resizingPanelWidth = panel?.width ?: dp(prefs.panelWidthDp.coerceAtLeast(PANEL_MIN_WIDTH_DP))
-                resizingPanelHeight = prefs.extraHeightDp
-                resizingCurrentWidthDp = prefs.panelWidthDp
-                resizingCurrentWidthPercent = prefs.padWidthPercent
-                resizingCurrentExtraHeightDp = resizingPanelHeight
-                resizingLastAppliedWidth = panelParams?.width ?: resizingPanelWidth
-                resizingLastAppliedHeight = panelParams?.height ?: -1
-            }
-            MotionEvent.ACTION_MOVE -> if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID) {
-                val ptrIdx = e.findPointerIndex(resizeActivePointerId)
-                if (ptrIdx < 0) return true
-                val rawX = eventRawX(e, ptrIdx)
-                val rawY = eventRawY(e, ptrIdx)
-                val density = resources.displayMetrics.density
-                val widthRange = controlWidthRange(screenW, density)
-                val width = resizePanelWidth(
-                    resizingPanelWidth,
-                    (rawX - resizingFromX).roundToInt(),
-                    widthRange.first,
-                    widthRange.last,
-                )
-                // 横向拖动改宽度（按钮跟着缩放），纵向拖动只改触控板的额外高度
-                val extraDp = (resizingPanelHeight +
-                    ((rawY - resizingFromY) / density).roundToInt())
-                    .coerceIn(0, CONTROL_EXTRA_HEIGHT_MAX_DP)
-                val height = panelHeightFor(width, extraDp)
-                if (width == resizingLastAppliedWidth && height == resizingLastAppliedHeight) {
-                    return true
-                }
-                resizingLastAppliedWidth = width
-                resizingLastAppliedHeight = height
-                val widthDp = pixelsToDp(width, density)
-                resizingCurrentWidthDp = widthDp
-                resizingCurrentWidthPercent = if (screenW > 0) (width * 100 / screenW).coerceIn(10, 100) else 96
-                resizingCurrentExtraHeightDp = extraDp
-                panel?.let { panelView ->
-                    val root = panelView as? FrameLayout ?: return@let
-                    val window = panelParams ?: return@let
-                    window.width = width
-                    window.height = height
-                    root.layoutParams = window
-                    // 缩放过程中颜色与透明度未变，跳过 Drawable 重建，仅原地更新布局参数与边距
-                    layoutControlChildren(root, width, height, updateAppearance = false)
-                    layoutBatcher.markPanelDirty()
-                    scheduleLayoutFlush()
-                }
-                onPanelResized?.invoke(widthDp, extraDp)
-            }
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID &&
-                    e.getPointerId(e.actionIndex) == resizeActivePointerId
-                ) {
-                    finishResizePanel()
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                finishResizePanel()
-            }
-        }
-        return true
-    }
-
     private fun keepPanelInBounds() {
         val lp = panelParams ?: return
         val position = clampPanelPosition(
@@ -3348,14 +2632,16 @@ class TouchpadService : AccessibilityService() {
     // ───────────────────────── 手势注入宿主回调 ─────────────────────────
 
     private fun isUserTouchingOverlay(): Boolean =
-        padFingerDown || actionButtonDownCount > 0 || floatingBall.isTouchDown || movingPanel || resizingPanel
+        touchpadGesture.isFingerDown ||
+            actionButtonDownCount > 0 ||
+            floatingBall.isTouchDown ||
+            panelDragDeform.isMovingPanel ||
+            panelDragDeform.isResizingPanel
 
     private fun handleEnterPassThrough() {
         // 切入穿透态瞬间主动取消当前活跃的按钮/触控板/悬浮球长按计时，防止被穿透吞掉抬手事件后延迟误弹 ActionPicker 或误触发长按
         activeButtonCancelCallback?.invoke()
-        main.removeCallbacks(longPressRunnable)
-        main.removeCallbacks(dragLockStage2Runnable)
-        dragLockTriggeredByPadHold = false
+        touchpadGesture.onPassThroughEntered()
         floatingBall.onEnterPassThrough()
         if (!radialMenu.isPassThroughActive) {
             radialMenu.dismiss(immediate = true)
@@ -3418,110 +2704,8 @@ class TouchpadService : AccessibilityService() {
 
     // ───────────────────────── 动作派发 ─────────────────────────
 
-    fun performAction(action: PadAction, withHaptic: Boolean = true) {
-        when (action) {
-            PadAction.CLICK -> gestureDispatch.tapAt(cursorX, cursorY)
-            PadAction.LONG_PRESS -> gestureDispatch.longPressAt(cursorX, cursorY)
-            PadAction.DRAG_LOCK -> if (gestureDispatch.dragging) gestureDispatch.endDrag() else gestureDispatch.startDrag()
-
-            PadAction.SCROLL_UP -> gestureDispatch.swipeBy(0f, -dp(prefs.scrollDistanceDp).toFloat(), 150)
-            PadAction.SCROLL_DOWN -> gestureDispatch.swipeBy(0f, dp(prefs.scrollDistanceDp).toFloat(), 150)
-            PadAction.SCROLL_LEFT -> gestureDispatch.swipeBy(-dp(prefs.scrollDistanceDp).toFloat(), 0f, 150)
-            PadAction.SCROLL_RIGHT -> gestureDispatch.swipeBy(dp(prefs.scrollDistanceDp).toFloat(), 0f, 150)
-
-            PadAction.SWIPE_UP -> gestureDispatch.swipeBy(0f, -dp(prefs.swipeDistanceDp).toFloat(), 320)
-            PadAction.SWIPE_DOWN -> gestureDispatch.swipeBy(0f, dp(prefs.swipeDistanceDp).toFloat(), 320)
-            PadAction.SWIPE_LEFT -> gestureDispatch.swipeBy(-dp(prefs.swipeDistanceDp).toFloat(), 0f, 320)
-            PadAction.SWIPE_RIGHT -> gestureDispatch.swipeBy(dp(prefs.swipeDistanceDp).toFloat(), 0f, 320)
-
-            PadAction.PAGE_UP -> performPageTurn(SwipeDirection.UP)
-            PadAction.PAGE_DOWN -> performPageTurn(SwipeDirection.DOWN)
-            PadAction.PAGE_LEFT -> performPageTurn(SwipeDirection.LEFT)
-            PadAction.PAGE_RIGHT -> performPageTurn(SwipeDirection.RIGHT)
-
-            PadAction.NOTIFICATIONS -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-            PadAction.QUICK_SETTINGS -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-            PadAction.LOCK_SCREEN -> lockScreen()
-            PadAction.POWER -> global(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)
-            PadAction.FLASHLIGHT -> toggleFlashlight()
-            PadAction.BACK -> global(AccessibilityService.GLOBAL_ACTION_BACK)
-            PadAction.HOME -> global(AccessibilityService.GLOBAL_ACTION_HOME)
-            PadAction.RECENTS -> global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-            PadAction.LAST_APP -> switchToLastApp()
-            PadAction.SCREENSHOT -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
-                } else {
-                    toast(getString(R.string.screenshot_needs_p))
-                }
-            }
-            PadAction.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE)
-            PadAction.VOLUME_DOWN -> adjustVolume(AudioManager.ADJUST_LOWER)
-            PadAction.VOLUME_MUTE -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE)
-            PadAction.VOLUME_PANEL -> adjustVolume(AudioManager.ADJUST_SAME)
-            PadAction.MEDIA_PLAY_PAUSE -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            PadAction.MEDIA_PREVIOUS -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-            PadAction.MEDIA_NEXT -> dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-            PadAction.ROTATION_CONTROL -> radialMenu.toggle(dragSession = false, kind = RadialMenuKind.ROTATION_CONTROL)
-            PadAction.ROTATE_CLOCKWISE -> rotationGuard.rotateClockwise()
-            PadAction.ROTATE_PORTRAIT -> rotationGuard.applyRotationLockMode(ScreenRotationLockMode.PORTRAIT)
-            PadAction.ROTATE_LANDSCAPE -> rotationGuard.applyRotationLockMode(ScreenRotationLockMode.LANDSCAPE)
-            PadAction.ROTATE_REVERSE_LANDSCAPE -> rotationGuard.applyRotationLockMode(ScreenRotationLockMode.REVERSE_LANDSCAPE)
-            PadAction.ROTATE_REVERSE_PORTRAIT -> rotationGuard.applyRotationLockMode(ScreenRotationLockMode.REVERSE_PORTRAIT)
-            PadAction.ROTATE_FULL_SENSOR -> rotationGuard.applyRotationLockMode(ScreenRotationLockMode.FULL_SENSOR)
-            PadAction.ROTATE_SYSTEM -> rotationGuard.applyRotationLockMode(ScreenRotationLockMode.SYSTEM)
-            PadAction.KEYBOARD -> focusEditable()
-            PadAction.SETTINGS -> openSettings()
-            PadAction.MINIMIZE -> toggleMinimize()
-            PadAction.QUICK_TOOLS -> radialMenu.toggle(dragSession = false)
-            PadAction.MOVE_PANEL, PadAction.RESIZE_PANEL, PadAction.MOVE_BALL -> Unit
-            // 翻页键由面板按钮事件原地切页（见 onPanelButtonActionPerformed），这里不做任何事
-            PadAction.NEXT_PAGE -> Unit
-            PadAction.NONE -> Unit
-        }
-        if (withHaptic && action != PadAction.DRAG_LOCK) {
-            haptic()
-        }
-    }
-
-    private fun global(action: Int) {
-        runCatching { performGlobalAction(action) }
-    }
-
-    private fun lockScreen() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
-        } else {
-            toast(getString(R.string.lock_screen_needs_p))
-        }
-    }
-
-    private fun performPageTurn(direction: SwipeDirection) {
-        val stroke = computePageTurnStroke(direction, screenW, screenH) ?: return
-        val path = Path().apply {
-            moveTo(stroke.startX, stroke.startY)
-            lineTo(stroke.endX, stroke.endY)
-        }
-        val midX = (stroke.startX + stroke.endX) * 0.5f
-        val midY = (stroke.startY + stroke.endY) * 0.5f
-        gestureDispatch.dispatch(
-            GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 220L))
-                .build(),
-            checkPoints = floatArrayOf(stroke.startX, stroke.startY, midX, midY, stroke.endX, stroke.endY),
-            startPoints = floatArrayOf(stroke.startX, stroke.startY),
-            expectedMs = 220L,
-        )
-    }
-
-    private fun dispatchMediaKey(keyCode: Int) {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val now = SystemClock.uptimeMillis()
-        runCatching {
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
-        }
-    }
+    fun performAction(action: PadAction, withHaptic: Boolean = true) =
+        actionDispatcher.performAction(action, withHaptic = withHaptic)
 
     private fun syncTorchCallbackSubscription() {
         val active = !cleanedUp && this::prefs.isInitialized
@@ -3539,100 +2723,11 @@ class TouchpadService : AccessibilityService() {
         torchController.toggle { syncTorchCallbackSubscription() }
     }
 
-    private fun switchToLastApp() {
-        main.removeCallbacks(lastAppSecondRecentsRunnable)
-        global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-        main.postDelayed(lastAppSecondRecentsRunnable, 160L)
-    }
-
     // ───────────────────────── 悬浮球环形菜单视觉协同 ─────────────────────────
 
     /** 实时原地更新已展开环形快捷工具栏的颜色、不透明度与阴影（零闪烁、不重建窗口）。 */
     fun updateRadialMenuAppearance() {
         radialMenu.updateAppearance()
-    }
-
-    private fun adjustVolume(dir: Int) {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI) }
-    }
-
-    /** 让输入法弹出来：把焦点交给当前界面里的输入框（限深限节点数遍历防大型 WebView 卡顿）。 */
-    private fun focusEditable() {
-        val root = rootInActiveWindow
-        if (root == null) {
-            toast(getString(R.string.no_input_field))
-            return
-        }
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        val target = if (focused != null && focused.isEditable) {
-            focused
-        } else {
-            recycleNodeLegacy(focused)
-            findEditableBounded(root, maxNodes = 250, maxDepth = 24)
-        }
-        if (target == null) {
-            recycleNodeLegacy(root)
-            toast(getString(R.string.no_input_field))
-            return
-        }
-        runCatching {
-            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
-        if (target !== root) recycleNodeLegacy(target)
-        recycleNodeLegacy(root)
-    }
-
-    private fun findEditableBounded(
-        root: AccessibilityNodeInfo,
-        maxNodes: Int,
-        maxDepth: Int,
-    ): AccessibilityNodeInfo? {
-        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        queue.addLast(root to 0)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < maxNodes) {
-            val (node, depth) = queue.removeFirst()
-            visited++
-            if (node.isEditable && node.isVisibleToUser) {
-                while (queue.isNotEmpty()) {
-                    val rem = queue.removeFirst().first
-                    if (rem !== root) recycleNodeLegacy(rem)
-                }
-                return node
-            }
-            if (depth < maxDepth) {
-                val count = node.childCount
-                for (i in 0 until count) {
-                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-                    queue.addLast(child to (depth + 1))
-                }
-            }
-            if (node !== root) recycleNodeLegacy(node)
-        }
-        while (queue.isNotEmpty()) {
-            val rem = queue.removeFirst().first
-            if (rem !== root) recycleNodeLegacy(rem)
-        }
-        return null
-    }
-
-    private fun recycleNodeLegacy(node: AccessibilityNodeInfo?) {
-        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            @Suppress("DEPRECATION")
-            runCatching { node.recycle() }
-        }
-    }
-
-    private fun openSettings() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (prefs.excludeFromRecents) {
-                addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-            }
-        }
-        runCatching { startActivity(intent) }
     }
 
     private fun isImeVisible(): Boolean = runCatching {
