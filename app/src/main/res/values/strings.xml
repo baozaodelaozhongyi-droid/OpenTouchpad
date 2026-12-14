@@ -142,6 +142,10 @@
     <string name="config_export_failed">Failed to export settings</string>
     <string name="config_import_success">Settings imported successfully</string>
     <string name="config_import_failed">Invalid or unreadable configuration file</string>
+    <string name="config_import_confirm_title">Confirm Settings Import</string>
+    <string name="config_import_confirm_action">Import Anyway</string>
+    <string name="config_import_partial_message">This configuration contains %1$d valid settings and %2$d unsupported or invalid entries that will be skipped. Continuing will replace your current portable settings.</string>
+    <string name="config_import_empty_message">This configuration snapshot contains no custom settings. Continuing will reset your portable settings to their defaults.</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>
     <string name="btn_github">Source Code Repository (GitHub)</string>
@@ -411,6 +415,7 @@
     <string name="bg_image_applied">Custom background applied</string>
     <string name="bg_image_cleared">Custom background removed</string>
     <string name="bg_image_failed">Failed to load image, please try again</string>
+    <string name="bg_image_clear_failed">Failed to remove custom background, please try again</string>
     <string name="set_touchpad_bg_focus_y">Background Vertical Focus</string>
     <string name="set_touchpad_bg_focus_y_hint" formatted="false">0% Top (shows face/head) · 50% Center · 100% Bottom</string>
     <string name="set_touchpad_bg_focus_x">Background Horizontal Focus</string>

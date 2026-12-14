@@ -118,6 +118,7 @@ class TouchpadGestureEngineTest {
         var touchRingReleaseCount = 0
         var dragStartCalls = mutableListOf<Boolean>()
         var dragEndCount = 0
+        var dragCancelCount = 0
         var dragPauseTimeoutCount = 0
         var dragRefreshTimeoutCount = 0
         var dragTrailPoints = mutableListOf<Pair<Float, Float>>()
@@ -213,6 +214,12 @@ class TouchpadGestureEngineTest {
             dragEndCount++
         }
 
+        override fun onDragCancel() {
+            isDragging = false
+            dragCancelCount++
+            dragTrailPoints.clear()
+        }
+
         override fun onDragPauseTimeout() {
             dragPauseTimeoutCount++
         }
@@ -287,6 +294,91 @@ class TouchpadGestureEngineTest {
             hasPad = true,
             eventTimeNs = clock.nowNs,
         )
+    }
+
+    @Test
+    fun landscapeHideWaitsForFinalUpWithoutClickingAfterQuickPortraitReturn() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        downInsidePad(engine, clock)
+        engine.onLandscapeAutoHide()
+        engine.onLandscapeAutoHide()
+        assertTrue(engine.isFingerDown)
+        assertTrue(engine.isTouchIgnored)
+        assertEquals(TouchpadGestureEngine.INVALID_POINTER_ID, engine.activePointerId)
+        assertEquals(1, host.padPressReleaseCount)
+        assertEquals(0, scheduler.pendingCount())
+
+        // Old MOVE/POINTER_UP events can arrive after the portrait panel is visible again.
+        scheduler.advanceBy(1500L)
+        engine.onTouchMove(0, 430f, 1570f, 330f, 270f, clock.nowNs)
+        engine.onPointerUp(0, clock.nowNs)
+        assertTrue(engine.isFingerDown)
+        assertEquals(0, host.cursorMovedCount)
+        assertEquals(0, host.flushPendingBoundsRebuildCount)
+        engine.onTouchUp(clock.nowNs)
+        assertFalse(engine.isFingerDown)
+        assertFalse(engine.isTouchIgnored)
+        assertEquals(1, host.flushPendingBoundsRebuildCount)
+        assertEquals(0, host.tapClickCount)
+        assertEquals(0, host.touchRingPressCount)
+        assertTrue(host.dragStartCalls.isEmpty())
+
+        downInsidePad(engine, clock, pointerId = 1)
+        scheduler.advanceBy(30L)
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(1, host.tapClickCount)
+    }
+
+    @Test
+    fun landscapeHideReleasesLongPressAndSuppressesSwipeAndStageTwo() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        assertTrue(engine.isCustomSwipeArmed)
+        assertEquals(1, scheduler.pendingCount())
+        engine.onLandscapeAutoHide()
+        assertFalse(engine.isCustomSwipeArmed)
+        assertEquals(1, host.touchRingReleaseCount)
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(1500L)
+        engine.onTouchCancel()
+        assertFalse(engine.isFingerDown)
+        assertEquals(1, host.flushPendingBoundsRebuildCount)
+        assertEquals(0, host.longPressAtCursorCount)
+        assertTrue(host.customSwipes.isEmpty())
+        assertTrue(host.dragStartCalls.isEmpty())
+    }
+
+    @Test
+    fun landscapeHideCancelsDragWithoutDroppingWithOrWithoutFingerDown() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy((host.longPressMs + host.padDragLockExtraHoldMs).toLong())
+        assertTrue(host.isDragging)
+        engine.onLandscapeAutoHide()
+        assertFalse(host.isDragging)
+        assertFalse(engine.isDragLockTriggeredByPadHold)
+        assertEquals(1, host.dragCancelCount)
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(0, host.dragRefreshTimeoutCount)
+        assertEquals(0, host.tapClickCount)
+
+        host.isDragging = true
+        engine.onLandscapeAutoHide()
+        engine.onLandscapeAutoHide()
+        assertFalse(host.isDragging)
+        assertFalse(engine.isFingerDown)
+        assertEquals(2, host.dragCancelCount)
+        assertEquals(0, host.dragEndCount)
     }
 
     @Test

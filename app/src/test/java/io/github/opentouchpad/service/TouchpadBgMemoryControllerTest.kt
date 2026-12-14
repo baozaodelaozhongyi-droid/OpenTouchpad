@@ -60,9 +60,13 @@ class TouchpadBgMemoryControllerTest {
         }
     }
 
-    private class Harness {
+    private class Harness(
+        var asyncBg: Boolean = false,
+    ) {
         val scheduler = FakeScheduler()
+        val pendingBgTasks = ArrayDeque<Runnable>()
         var canRelease = true
+        var canApply = true
         var fileExists = true
         var nextDecodeCeiling = false
         var decodeReturnsNull = false
@@ -90,7 +94,22 @@ class TouchpadBgMemoryControllerTest {
             },
             recycleBitmap = { it.recycled = true },
             onUpsample = { defaultUpsampleCount++ },
+            bgExecutor = { r ->
+                if (asyncBg) {
+                    pendingBgTasks.addLast(r)
+                } else {
+                    r.run()
+                    scheduler.advanceBy(0L)
+                }
+            },
+            canApplyDecoded = { canApply },
         )
+
+        fun drainNextBgTask() {
+            val task = pendingBgTasks.removeFirstOrNull() ?: return
+            task.run()
+            scheduler.advanceBy(0L)
+        }
     }
 
     @Test
@@ -305,5 +324,134 @@ class TouchpadBgMemoryControllerTest {
         assertEquals(0, h.scheduler.pendingCount())
         assertNull(h.state.bitmap)
         assertTrue(reloadApplied!!.recycled)
+    }
+
+    @Test
+    fun asyncBackgroundDecodeDiscardsAndRecyclesStaleResultsAfterClearSupersedeOrDestroy() {
+        val h = Harness(asyncBg = true)
+        h.state.refreshPresence()
+
+        // 1. Decode runs on bgExecutor (not synchronously on caller thread)
+        var appliedCount = 0
+        var lastApplied: FakeBitmap? = null
+        val immediate = h.state.ensureLoadedForRect(400, 300) { bmp ->
+            appliedCount++
+            lastApplied = bmp
+        }
+        assertNull("Decode must not block caller thread synchronously", immediate)
+        assertEquals(1, h.pendingBgTasks.size)
+        assertEquals(0, h.decodeRequests.size)
+
+        // 2. Clear background (file deleted + reload) BEFORE bg decode finishes
+        h.fileExists = false
+        h.state.reload(
+            isFullPanelVisible = true,
+            hasRunningOutgoing = false,
+            padW = 400,
+            padH = 300,
+        ) { bmp ->
+            appliedCount++
+            lastApplied = bmp
+        }
+        assertEquals(1, appliedCount)
+        assertNull(lastApplied)
+
+        // Stale bg decode now finishes -> must be discarded and recycled, never resurrecting cleared bg!
+        h.drainNextBgTask()
+        assertNull("Stale decoded bitmap must not overwrite cleared state", h.state.bitmap)
+        assertEquals(1, appliedCount)
+        assertEquals(1, h.createdBitmaps.size)
+        assertTrue("Stale decoded bitmap must be recycled to prevent memory leak", h.createdBitmaps[0].recycled)
+
+        // 3. Newer larger decode supersedes older in-flight decode
+        h.fileExists = true
+        h.state.refreshPresence()
+        h.state.loadForRect(300, 200) { bmp ->
+            appliedCount++
+            lastApplied = bmp
+        }
+        h.state.loadForRect(700, 500) { bmp ->
+            appliedCount++
+            lastApplied = bmp
+        }
+        assertEquals(2, h.pendingBgTasks.size)
+
+        // Older 300x200 finishes first -> stale -> recycled & ignored
+        h.drainNextBgTask()
+        assertNull(h.state.bitmap)
+        assertTrue(h.createdBitmaps[1].recycled)
+
+        // Newer 700x500 finishes -> applied cleanly
+        h.drainNextBgTask()
+        assertSame(h.createdBitmaps[2], h.state.bitmap)
+        assertSame(h.createdBitmaps[2], lastApplied)
+        assertFalse(h.createdBitmaps[2].recycled)
+
+        // 4. Destroy while a decode is in flight discards & recycles the late result
+        h.state.loadForRect(900, 650) { appliedCount += 100 }
+        h.state.destroy()
+        h.drainNextBgTask()
+        assertNull(h.state.bitmap)
+        assertTrue(h.createdBitmaps[3].recycled)
+        assertEquals(2, appliedCount)
+    }
+
+    @Test
+    fun backgroundSlotEpochRejectsStaleCommitAfterClearOrNewerSave() {
+        val epoch = io.github.opentouchpad.BackgroundSlotEpoch()
+        val save1 = epoch.beginSave()
+        var diskValue: String? = null
+
+        // Clear happens while save1 is still decoding/compressing
+        epoch.runClear { diskValue = null }
+
+        val committed1 = epoch.commitIfCurrent(save1) {
+            diskValue = "stale-image-1"
+            true
+        }
+        assertNull("Save started before clear must be rejected", committed1)
+        assertNull("Disk must remain cleared", diskValue)
+
+        // Newer save2 starts, then save3 supersedes save2 before save2 commits
+        val save2 = epoch.beginSave()
+        val save3 = epoch.beginSave()
+        assertNull(epoch.commitIfCurrent(save2) { diskValue = "image-2"; true })
+        assertEquals(true, epoch.commitIfCurrent(save3) { diskValue = "image-3"; true })
+        assertEquals("image-3", diskValue)
+    }
+
+    @Test
+    fun asyncDecodeOnDedicatedSchedulerSurvivesUnrelatedInterruptClear() {
+        val h = Harness(asyncBg = true)
+        val unrelatedMainScheduler = FakeScheduler()
+        h.state.refreshPresence()
+
+        var applied: FakeBitmap? = null
+        h.state.loadForRect(480, 320) { applied = it }
+        assertEquals(1, h.pendingBgTasks.size)
+
+        // Background decode finishes and posts completion onto the dedicated bg scheduler
+        val bgTask = h.pendingBgTasks.removeFirst()
+        bgTask.run()
+        assertEquals(1, h.scheduler.pendingCount())
+
+        // Simulate TouchpadService.onInterrupt() clearing its own main scheduler (must NOT drop bg completion)
+        val unrelatedTask = Runnable {}
+        unrelatedMainScheduler.postDelayed(unrelatedTask, 50L)
+        unrelatedMainScheduler.removeCallbacks(unrelatedTask)
+        assertEquals(0, unrelatedMainScheduler.pendingCount())
+
+        // Dedicated bg scheduler still delivers the decoded bitmap without leaking or wedging inFlightGen
+        assertEquals(1, h.scheduler.pendingCount())
+        h.scheduler.advanceBy(0L)
+        assertNotNull(applied)
+        assertSame(applied, h.state.bitmap)
+        assertFalse(applied!!.recycled)
+
+        // Subsequent decode requests continue to work cleanly
+        h.state.loadForRect(800, 600) { applied = it }
+        h.drainNextBgTask()
+        assertEquals(800, h.state.bitmap!!.w)
+        assertSame(h.state.bitmap, applied)
     }
 }

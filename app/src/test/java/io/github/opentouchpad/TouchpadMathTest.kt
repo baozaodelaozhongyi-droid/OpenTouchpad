@@ -292,6 +292,32 @@ class TouchpadMathTest {
     }
 
     @Test
+    fun tabletPanelUsesAvailableSpaceInBothOrientations() {
+        assertEquals(400, panelExtraHeightLimitDp(1080, 2400, 3f))
+        for ((width, height) in listOf(2560 to 1600, 1600 to 2560)) {
+            val maxExtra = panelExtraHeightLimitDp(width, height, 2f)
+            assertEquals(height / 2, maxExtra)
+            for (count in listOf(4, 8, 12, 16, 18)) {
+                val grid = controlGridHeight(width, 2f, 6, count)
+                assertTrue(grid + maxExtra * 2 >= height)
+                val layout = computeControlLayout(width, height, 2f, 6, count)
+                assertEquals(92, layout.button)
+                assertEquals(ControlRect(100, 100, width - 200, height - 200), layout.pad)
+                assertEquals(count, layout.slots.size)
+                assertNoOverlap(layout)
+                if (count == 18) {
+                    assertEquals(2, layout.slots[16].x)
+                    assertEquals(width - 2, layout.slots[17].x + layout.slots[17].w)
+                    assertEquals(width - 100, layout.slots[3].x + layout.slots[3].w)
+                }
+            }
+            val custom = computeCustomControlLayout(width, height, 2f, 6, CUSTOM_TEMPLATE_BALANCED.config)
+            assertEquals(ControlRect(100, 100, width - 200, height - 200), custom.pad)
+            assertNoOverlap(custom)
+        }
+    }
+
+    @Test
     fun selectableButtonModesGenerateCorrectSlotCountsAndShapes() {
         for (count in listOf(4, 8, 12, 16)) {
             val l = gridOf(168, 3, buttonCount = count)

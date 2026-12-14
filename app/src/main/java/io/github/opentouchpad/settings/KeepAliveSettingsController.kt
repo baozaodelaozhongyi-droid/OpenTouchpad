@@ -286,6 +286,7 @@ internal class KeepAliveSettingsController(
         val ctx = host.context
         if (!enable) {
             host.prefs.forceKeepAccessibility = false
+            AccessibilityKeepAlive.pauseGuardHeal()
             KeepAliveService.sync(ctx)
             refreshKeepAliveUi()
             return
@@ -305,7 +306,7 @@ internal class KeepAliveSettingsController(
         AccessibilityKeepAlive.resetCircuitBreaker()
         KeepAliveService.sync(ctx)
         if (AccessibilityKeepAlive.getRunState(ctx) != AccessibilityRunState.RUNNING) {
-            AccessibilityKeepAlive.healNow(ctx, host.mainHandler, bypassCircuitBreaker = true) {
+            AccessibilityKeepAlive.healNow(ctx, bypassCircuitBreaker = true) {
                 host.mainHandler.postDelayed({
                     if (host.isActive) refreshKeepAliveUi()
                 }, 500L)
@@ -327,7 +328,9 @@ internal class KeepAliveSettingsController(
             return
         }
         host.toast(ctx.getString(R.string.keepalive_reconnecting_toast))
-        val started = AccessibilityKeepAlive.healNow(ctx, host.mainHandler, bypassCircuitBreaker = true) { ok ->
+        var callbackHandled = false
+        val started = AccessibilityKeepAlive.healNow(ctx, bypassCircuitBreaker = true) { ok ->
+            callbackHandled = true
             host.mainHandler.postDelayed({
                 if (host.isActive) {
                     refreshKeepAliveUi()
@@ -339,7 +342,9 @@ internal class KeepAliveSettingsController(
         }
         KeepAliveService.sync(ctx)
         if (!started) {
-            host.toast(ctx.getString(R.string.keepalive_reconnect_failed_toast))
+            if (!callbackHandled) {
+                host.toast(ctx.getString(R.string.keepalive_reconnect_failed_toast))
+            }
         } else {
             host.mainHandler.postDelayed({
                 if (host.isActive) refreshKeepAliveUi()

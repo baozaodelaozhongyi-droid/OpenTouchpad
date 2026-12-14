@@ -1454,7 +1454,15 @@ class Prefs(ctx: Context) {
         return ConfigBackupCodec.sanitizeEntries(raw)
     }
 
-    fun applyPortableSnapshot(entries: Map<String, Any>) {
+    fun applyPortableSnapshot(
+        entries: Map<String, Any>,
+        allowEmptySnapshot: Boolean = false,
+    ): Boolean {
+        val sanitized = ConfigBackupCodec.sanitizeEntries(entries)
+        if (sanitized.isEmpty() && (entries.isNotEmpty() || !allowEmptySnapshot)) {
+            return false
+        }
+
         clearAllLivePreviews()
         cachedButtonsCount = -1
         cachedButtonsRaw = null
@@ -1464,7 +1472,6 @@ class Prefs(ctx: Context) {
         cachedCustomLayoutRaws.fill(null)
         cachedCustomLayouts.fill(null)
 
-        val sanitized = ConfigBackupCodec.sanitizeEntries(entries)
         val editor = sp.edit()
         for (key in ConfigBackupCodec.PORTABLE_KEYS) {
             editor.remove(key)
@@ -1480,6 +1487,7 @@ class Prefs(ctx: Context) {
             }
         }
         editor.apply()
+        return true
     }
 
     fun resetAll() {

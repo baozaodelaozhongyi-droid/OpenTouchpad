@@ -383,4 +383,130 @@ class ConfigBackupCodecTest {
         val res = ConfigBackupCodec.decode(deep)
         assertTrue(res is ConfigImportResult.Error)
     }
+
+    @Test
+    fun allInvalidNonEmptySettingsAreRejectedInsteadOfClearingExistingPrefs() {
+        val allUnknownJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "appVersion": "0.6.34",
+              "settings": {
+                "futureKeyA": "abc",
+                "forceKeepAccessibility": true,
+                "padX": 120
+              }
+            }
+        """.trimIndent()
+        val resUnknown = ConfigBackupCodec.decode(allUnknownJson)
+        assertTrue("All-unknown non-empty settings must return Error, got $resUnknown", resUnknown is ConfigImportResult.Error)
+
+        val allInvalidValuesJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "themeMode": "invalid_theme",
+                "buttonCount": 7,
+                "dynamicColor": "not_bool",
+                "buttons_8": "bogus1,bogus2"
+              }
+            }
+        """.trimIndent()
+        val resInvalid = ConfigBackupCodec.decode(allInvalidValuesJson)
+        assertTrue("All-invalid portable values must return Error, got $resInvalid", resInvalid is ConfigImportResult.Error)
+    }
+
+    @Test
+    fun emptyAndPartialSnapshotsRequireExplicitConfirmationWhileCleanSnapshotDoesNot() {
+        val cleanJson = ConfigBackupCodec.encode(mapOf("themeMode" to ThemeMode.DARK.id, "sensitivity" to 2.0f), "0.6.34")
+        val cleanRes = ConfigBackupCodec.decode(cleanJson) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, cleanRes.confirmationKind)
+        assertFalse(cleanRes.isEmptySnapshot)
+        assertEquals(0, cleanRes.ignoredKeyCount)
+
+        val emptyJson = ConfigBackupCodec.encode(emptyMap(), "0.6.34")
+        val emptyRes = ConfigBackupCodec.decode(emptyJson) as ConfigImportResult.Success
+        assertTrue(emptyRes.isEmptySnapshot)
+        assertEquals(0, emptyRes.rawEntryCount)
+        assertEquals(0, emptyRes.ignoredKeyCount)
+        assertEquals(ConfigImportConfirmation.EMPTY_SNAPSHOT, emptyRes.confirmationKind)
+
+        val partialJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "themeMode": "dark",
+                "buttonCount": 999,
+                "unknownExtra": true
+              }
+            }
+        """.trimIndent()
+        val partialRes = ConfigBackupCodec.decode(partialJson) as ConfigImportResult.Success
+        assertFalse(partialRes.isEmptySnapshot)
+        assertEquals(1, partialRes.settings.size)
+        assertEquals(2, partialRes.ignoredKeyCount)
+        assertEquals(3, partialRes.rawEntryCount)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, partialRes.confirmationKind)
+    }
+
+    @Test
+    fun legacyButtonsExportsAsButtonsNAndRoundTripsCleanly() {
+        // Case 1: Legacy buttons with explicit buttonCount=4 -> exported as buttons_4
+        val legacyWithCount: Map<String, Any> = linkedMapOf(
+            "buttonCount" to 4,
+            "buttons" to "movepanel,home,back,recents,extra_ignored",
+        )
+        val exported4 = ConfigBackupCodec.encode(legacyWithCount, appVersion = "0.6.34")
+        assertTrue("Expected buttons_4 in export:\n$exported4", exported4.contains("\"buttons_4\""))
+        assertFalse("Legacy 'buttons' key must not be emitted in export:\n$exported4", exported4.contains("\"buttons\":"))
+
+        val decoded4 = ConfigBackupCodec.decode(exported4) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, decoded4.confirmationKind)
+        assertEquals(4, decoded4.settings["buttonCount"])
+        assertEquals("movepanel,home,back,recents", decoded4.settings["buttons_4"])
+
+        // Round-trip re-encode produces identical JSON
+        assertEquals(exported4, ConfigBackupCodec.encode(decoded4.settings, appVersion = "0.6.34"))
+
+        // Case 2: Legacy buttons without explicit buttonCount defaults to 16 -> buttons_16
+        val legacyDefault16: Map<String, Any> = linkedMapOf(
+            "buttons" to "movepanel,click,back,home",
+        )
+        val exported16 = ConfigBackupCodec.encode(legacyDefault16, appVersion = "0.6.34")
+        assertTrue("Expected buttons_16 in export:\n$exported16", exported16.contains("\"buttons_16\""))
+        val decoded16 = ConfigBackupCodec.decode(exported16) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, decoded16.confirmationKind)
+        assertEquals("movepanel,click,back,home", decoded16.settings["buttons_16"])
+
+        // Case 3: Decoding JSON with legacy 'buttons' before 'buttonCount' still targets buttons_8
+        val legacyJsonReversed = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttons": "movepanel,home,back,recents,volup,voldown,click,longpress",
+                "buttonCount": 8
+              }
+            }
+        """.trimIndent()
+        val decodedLegacyJson = ConfigBackupCodec.decode(legacyJsonReversed) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, decodedLegacyJson.confirmationKind)
+        assertEquals(8, decodedLegacyJson.settings["buttonCount"])
+        assertEquals(
+            "movepanel,home,back,recents,volup,voldown,click,longpress",
+            decodedLegacyJson.settings["buttons_8"],
+        )
+
+        // Case 4: Explicit buttons_4 takes precedence over legacy buttons
+        val bothPresent: Map<String, Any> = linkedMapOf(
+            "buttonCount" to 4,
+            "buttons_4" to "movepanel,click,back,home",
+            "buttons" to "movepanel,volup,voldown,recents",
+        )
+        val sanitizedBoth = ConfigBackupCodec.sanitizeEntries(bothPresent)
+        assertEquals("movepanel,click,back,home", sanitizedBoth["buttons_4"])
+        assertNull(sanitizedBoth["buttons"])
+    }
 }

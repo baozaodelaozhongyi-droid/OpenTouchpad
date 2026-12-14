@@ -67,7 +67,7 @@ class KeepAliveService : Service() {
             }
             val started = startServiceAction(appCtx, ACTION_WATCHDOG_CHECK)
             if (!started && prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
-                AccessibilityKeepAlive.healNow(appCtx, staticMainHandler, bypassCircuitBreaker = false) {
+                AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
                     TouchpadTileService.requestTileUpdate(appCtx)
                 }
             }
@@ -95,7 +95,7 @@ class KeepAliveService : Service() {
                 if (!started && prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
                     staticMainHandler.postDelayed({
                         if (Prefs(appCtx).forceKeepAccessibility && TouchpadService.instance == null) {
-                            AccessibilityKeepAlive.healNow(appCtx, staticMainHandler, bypassCircuitBreaker = false) {
+                            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
                                 TouchpadTileService.requestTileUpdate(appCtx)
                             }
                         }
@@ -253,7 +253,7 @@ class KeepAliveService : Service() {
             val intent = Intent(appCtx, KeepAliveService::class.java).apply {
                 this.action = action
             }
-            if (instance != null) {
+            if (instance?.isForegroundPromoted == true) {
                 val delivered = runCatching { appCtx.startService(intent) }.isSuccess
                 if (delivered) return true
             }
@@ -286,9 +286,62 @@ class KeepAliveService : Service() {
 
     private lateinit var prefs: Prefs
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var watchdogRegistered = false
-    private var settingsObserver: ContentObserver? = null
-    private var userPresentReceiver: BroadcastReceiver? = null
+
+    @Volatile
+    private var isForegroundPromoted: Boolean = false
+
+    @Volatile
+    private var isServiceDestroyed: Boolean = false
+
+    private val watchdogRegistrar = KeepAliveWatchdogRegistrar<ContentObserver, BroadcastReceiver>(
+        createObserver = {
+            object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    if (AccessibilityKeepAlive.isSelfUpdating) return
+                    if (!prefs.forceKeepAccessibility) return
+                    mainHandler.removeCallbacks(debouncedObserverCheckRunnable)
+                    mainHandler.postDelayed(debouncedObserverCheckRunnable, OBSERVER_DEBOUNCE_MS)
+                }
+            }
+        },
+        registerEnabledServicesObserver = { observer ->
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                false,
+                observer,
+            )
+        },
+        registerAccessibilityEnabledObserver = { observer ->
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED),
+                false,
+                observer,
+            )
+        },
+        unregisterObserver = { observer ->
+            runCatching { contentResolver.unregisterContentObserver(observer) }
+        },
+        createReceiver = {
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent?) {
+                    if (intent?.action != Intent.ACTION_USER_PRESENT) return
+                    if (!prefs.forceKeepAccessibility) return
+                    triggerWatchdogCheck()
+                }
+            }
+        },
+        registerReceiver = { receiver ->
+            val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+        },
+        unregisterReceiver = { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        },
+    )
 
     private val debouncedDisconnectCheckRunnable = Runnable {
         triggerWatchdogCheck()
@@ -313,15 +366,42 @@ class KeepAliveService : Service() {
         }
         val shouldRun = prefs.keepAliveNotification || prefs.forceKeepAccessibility
         if (!shouldRun) {
+            AccessibilityKeepAlive.pauseGuardHeal()
             mainHandler.removeCallbacksAndMessages(null)
             unregisterWatchdog()
+            isForegroundPromoted = false
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             cancelKeepAliveNotification(this)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        promoteOrNotify()
+        val promoted = promoteOrNotify()
+        if (!promoted) {
+            // Foreground promotion failed (e.g. Android 12+ background FGS restriction):
+            // fall back to best-effort one-shot heal if requested, tear down cleanly, and
+            // avoid leaving a non-foreground START_STICKY zombie service behind.
+            if (prefs.forceKeepAccessibility &&
+                AccessibilityKeepAlive.hasWriteSecureSettings(this) &&
+                intent?.action != ACTION_A11Y_CONNECTED
+            ) {
+                val appCtx = applicationContext
+                AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
+                    TouchpadTileService.requestTileUpdate(appCtx)
+                }
+            }
+            mainHandler.removeCallbacksAndMessages(null)
+            unregisterWatchdog()
+            if (instance === this) {
+                instance = null
+            }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        if (!prefs.forceKeepAccessibility) {
+            AccessibilityKeepAlive.pauseGuardHeal()
+        }
         syncWatchdogRegistration()
 
         when (intent?.action) {
@@ -375,118 +455,61 @@ class KeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         mainHandler.removeCallbacksAndMessages(null)
         unregisterWatchdog()
+        isForegroundPromoted = false
         if (instance === this) {
             instance = null
         }
         super.onDestroy()
     }
 
-    private fun promoteOrNotify() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    private fun promoteOrNotify(): Boolean {
+        if (isServiceDestroyed || instance !== this) return false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return isForegroundPromoted
         ensureNotificationChannel(this, nm)
         val notification = buildKeepAliveNotification(this, prefs)
-        val promoted = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID_KEEPALIVE,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID_KEEPALIVE, notification)
-            }
-            true
-        } catch (_: SecurityException) {
-            false
-        } catch (e: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                e is ForegroundServiceStartNotAllowedException
-            ) {
-                false
-            } else {
-                false
-            }
-        }
-        if (!promoted) {
-            runCatching { nm.notify(NOTIFICATION_ID_KEEPALIVE, notification) }
-        }
+        val promoted = resolveForegroundPromotion(
+            alreadyPromoted = isForegroundPromoted,
+            startForegroundAction = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIFICATION_ID_KEEPALIVE,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID_KEEPALIVE, notification)
+                }
+            },
+            notifyAction = {
+                runCatching { nm.notify(NOTIFICATION_ID_KEEPALIVE, notification) }
+            },
+        )
+        isForegroundPromoted = promoted
+        return promoted
     }
 
     private fun syncWatchdogRegistration() {
         val shouldWatch = prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(this)
-        if (shouldWatch && !watchdogRegistered) {
-            registerWatchdog()
-        } else if (!shouldWatch && watchdogRegistered) {
-            unregisterWatchdog()
-        }
-    }
-
-    private fun registerWatchdog() {
-        if (watchdogRegistered) return
-        val observer = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                if (AccessibilityKeepAlive.isSelfUpdating) return
-                if (!prefs.forceKeepAccessibility) return
-                mainHandler.removeCallbacks(debouncedObserverCheckRunnable)
-                mainHandler.postDelayed(debouncedObserverCheckRunnable, OBSERVER_DEBOUNCE_MS)
-            }
-        }
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent?) {
-                if (intent?.action != Intent.ACTION_USER_PRESENT) return
-                if (!prefs.forceKeepAccessibility) return
-                triggerWatchdogCheck()
-            }
-        }
-
-        val observerOk = runCatching {
-            contentResolver.registerContentObserver(
-                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
-                false,
-                observer,
-            )
-            contentResolver.registerContentObserver(
-                Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED),
-                false,
-                observer,
-            )
-        }.isSuccess
-
-        val receiverOk = runCatching {
-            val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(receiver, filter)
-            }
-        }.isSuccess
-
-        if (observerOk) settingsObserver = observer
-        if (receiverOk) userPresentReceiver = receiver
-        watchdogRegistered = observerOk || receiverOk
+        watchdogRegistrar.sync(shouldWatch)
     }
 
     private fun unregisterWatchdog() {
-        settingsObserver?.let { obs ->
-            runCatching { contentResolver.unregisterContentObserver(obs) }
-        }
-        settingsObserver = null
-        userPresentReceiver?.let { rcv ->
-            runCatching { unregisterReceiver(rcv) }
-        }
-        userPresentReceiver = null
-        watchdogRegistered = false
+        watchdogRegistrar.unregisterAll()
     }
 
     private fun triggerWatchdogCheck() {
+        if (isServiceDestroyed || instance !== this) return
         if (!prefs.forceKeepAccessibility) {
+            AccessibilityKeepAlive.pauseGuardHeal()
             unregisterWatchdog()
             return
         }
         if (!AccessibilityKeepAlive.hasWriteSecureSettings(this)) {
             prefs.forceKeepAccessibility = false
+            AccessibilityKeepAlive.pauseGuardHeal()
             unregisterWatchdog()
             sync(this)
             return
@@ -497,9 +520,131 @@ class KeepAliveService : Service() {
             AccessibilityKeepAlive.recordHealthy()
             return
         }
-        AccessibilityKeepAlive.healNow(this, mainHandler, bypassCircuitBreaker = false) {
-            promoteOrNotify()
-            TouchpadTileService.requestTileUpdate(this)
+        val appCtx = applicationContext
+        AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
+            if (shouldRefreshKeepAliveNotificationAfterHeal(
+                    isCurrentInstance = instance === this,
+                    isServiceDestroyed = isServiceDestroyed,
+                    isForegroundPromoted = isForegroundPromoted,
+                    forceKeepAccessibility = prefs.forceKeepAccessibility,
+                )
+            ) {
+                promoteOrNotify()
+            }
+            TouchpadTileService.requestTileUpdate(appCtx)
         }
+    }
+}
+
+/**
+ * Pure-JVM guard deciding whether a delayed AccessibilityKeepAlive.healNow() completion callback
+ * may refresh the keep-alive notification.
+ * Requires the service instance to still be active, non-destroyed, already foreground-promoted
+ * (so it never re-promotes via startForeground), and still actively guarding accessibility.
+ */
+internal fun shouldRefreshKeepAliveNotificationAfterHeal(
+    isCurrentInstance: Boolean,
+    isServiceDestroyed: Boolean,
+    isForegroundPromoted: Boolean,
+    forceKeepAccessibility: Boolean,
+): Boolean = isCurrentInstance && !isServiceDestroyed && isForegroundPromoted && forceKeepAccessibility
+
+/**
+ * Pure-JVM foreground promotion helper:
+ * - Already-promoted services refresh the notification via NotificationManager.notify() instead of
+ *   re-invoking startForeground() from background callbacks.
+ * - Initial promotion failures fall back to NotificationManager.notify() and return false so the
+ *   service stops cleanly instead of staying alive as a non-foreground zombie.
+ */
+internal fun resolveForegroundPromotion(
+    alreadyPromoted: Boolean,
+    startForegroundAction: () -> Unit,
+    notifyAction: () -> Unit,
+): Boolean {
+    if (alreadyPromoted) {
+        notifyAction()
+        return true
+    }
+    val promoted = try {
+        startForegroundAction()
+        true
+    } catch (_: Throwable) {
+        false
+    }
+    if (!promoted) {
+        notifyAction()
+    }
+    return promoted
+}
+
+/**
+ * Pure-JVM watchdog registration coordinator with rollback on partial ContentObserver registration.
+ * If registering the second Settings.Secure URI fails after the first succeeds, the observer is
+ * immediately unregistered so no partial registration leaks.
+ */
+internal class KeepAliveWatchdogRegistrar<O : Any, R : Any>(
+    private val createObserver: () -> O,
+    private val registerEnabledServicesObserver: (O) -> Unit,
+    private val registerAccessibilityEnabledObserver: (O) -> Unit,
+    private val unregisterObserver: (O) -> Unit,
+    private val createReceiver: () -> R,
+    private val registerReceiver: (R) -> Unit,
+    private val unregisterReceiver: (R) -> Unit,
+) {
+    var settingsObserver: O? = null
+        private set
+
+    var userPresentReceiver: R? = null
+        private set
+
+    val isFullyRegistered: Boolean
+        get() = settingsObserver != null && userPresentReceiver != null
+
+    fun sync(shouldWatch: Boolean) {
+        if (!shouldWatch) {
+            unregisterAll()
+            return
+        }
+        if (settingsObserver == null) {
+            val observer = createObserver()
+            var firstRegistered = false
+            val bothRegistered = try {
+                registerEnabledServicesObserver(observer)
+                firstRegistered = true
+                registerAccessibilityEnabledObserver(observer)
+                true
+            } catch (_: Throwable) {
+                if (firstRegistered) {
+                    runCatching { unregisterObserver(observer) }
+                }
+                false
+            }
+            if (bothRegistered) {
+                settingsObserver = observer
+            }
+        }
+        if (userPresentReceiver == null) {
+            val receiver = createReceiver()
+            val registered = try {
+                registerReceiver(receiver)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (registered) {
+                userPresentReceiver = receiver
+            }
+        }
+    }
+
+    fun unregisterAll() {
+        settingsObserver?.let { obs ->
+            runCatching { unregisterObserver(obs) }
+        }
+        settingsObserver = null
+        userPresentReceiver?.let { rcv ->
+            runCatching { unregisterReceiver(rcv) }
+        }
+        userPresentReceiver = null
     }
 }

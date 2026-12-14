@@ -44,6 +44,7 @@ class TouchpadActionReceiver : BroadcastReceiver() {
             }
             ACTION_DISABLE_FORCE_KEEP_ALIVE -> {
                 Prefs(appCtx).forceKeepAccessibility = false
+                AccessibilityKeepAlive.pauseGuardHeal()
                 KeepAliveService.sync(appCtx)
                 Toast.makeText(appCtx, R.string.keepalive_guard_paused_toast, Toast.LENGTH_SHORT).show()
             }
@@ -68,7 +69,7 @@ class TouchpadActionReceiver : BroadcastReceiver() {
                 }
             }
             mainHandler.postDelayed(finishOnce, 1_000L)
-            AccessibilityKeepAlive.healNow(appCtx, mainHandler, bypassCircuitBreaker = true) {
+            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
                 KeepAliveService.sync(appCtx)
                 TouchpadTileService.requestTileUpdate(appCtx)
                 mainHandler.removeCallbacks(finishOnce)

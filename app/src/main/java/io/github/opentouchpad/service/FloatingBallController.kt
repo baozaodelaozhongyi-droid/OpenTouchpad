@@ -612,7 +612,14 @@ internal class FloatingBallController(
         if (!host.isPanelThisBall) return
         val dot = ballView ?: return
         val wm = host.windowManager ?: return
-        runCatching { wm.updateViewLayout(dot, lp) }
+        if (runCatching { wm.updateViewLayout(dot, lp) }.isFailure) {
+            if (!dot.isAttachedToWindow) {
+                runCatching { wm.addView(dot, lp) }
+            } else {
+                host.markPanelLayoutDirty()
+                host.scheduleLayoutFlush()
+            }
+        }
     }
 
     private fun ballHapticLongPress() {

@@ -366,6 +366,10 @@ internal class HotPrefsCache(
         ballRadialSlotActions = prefs.ballRadialSlotActions
     }
 
+    fun refreshFloatingBallSize(prefs: Prefs) {
+        floatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
+    }
+
     fun refreshAll(prefs: Prefs) {
         refreshPointer(prefs)
         refreshPadFeedback(prefs)
@@ -378,8 +382,7 @@ internal class HotPrefsCache(
             HotPrefKeyGroup.ALL -> refreshAll(prefs)
             HotPrefKeyGroup.POINTER -> refreshPointer(prefs)
             HotPrefKeyGroup.PAD_FEEDBACK -> refreshPadFeedback(prefs)
-            HotPrefKeyGroup.FLOATING_BALL_SIZE ->
-                floatingBallSizeDp = prefs.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP)
+            HotPrefKeyGroup.FLOATING_BALL_SIZE -> refreshFloatingBallSize(prefs)
             HotPrefKeyGroup.BALL_RADIAL -> refreshBallRadial(prefs)
             HotPrefKeyGroup.BALL_GESTURE -> refreshBallGesture(prefs)
             HotPrefKeyGroup.IGNORE -> Unit
@@ -471,5 +474,127 @@ internal class HotPrefsCache(
             add(ballActionLongSwipeDownLeft)
             add(ballActionLongSwipeDownRight)
         }
+    }
+}
+
+internal object PrefRefreshMask {
+    const val HOT_ALL = 1 shl 0
+    const val HOT_POINTER = 1 shl 1
+    const val HOT_PAD_FEEDBACK = 1 shl 2
+    const val HOT_FLOATING_BALL_SIZE = 1 shl 3
+    const val HOT_BALL_RADIAL = 1 shl 4
+    const val HOT_BALL_GESTURE = 1 shl 5
+    const val THEME_CACHE = 1 shl 6
+    const val A11Y_EVENTS = 1 shl 7
+    const val TORCH_CALLBACK = 1 shl 8
+}
+
+internal fun classifyPrefRefreshMask(key: String?): Int {
+    var mask = when (classifyHotPrefKey(key)) {
+        HotPrefKeyGroup.ALL -> PrefRefreshMask.HOT_ALL
+        HotPrefKeyGroup.POINTER -> PrefRefreshMask.HOT_POINTER
+        HotPrefKeyGroup.PAD_FEEDBACK -> PrefRefreshMask.HOT_PAD_FEEDBACK
+        HotPrefKeyGroup.FLOATING_BALL_SIZE -> PrefRefreshMask.HOT_FLOATING_BALL_SIZE
+        HotPrefKeyGroup.BALL_RADIAL -> PrefRefreshMask.HOT_BALL_RADIAL
+        HotPrefKeyGroup.BALL_GESTURE -> PrefRefreshMask.HOT_BALL_GESTURE
+        HotPrefKeyGroup.IGNORE -> 0
+    }
+    if (key == null || key == "dynamicColor" || key == "uiAccentColor" || key == "themeMode") {
+        mask = mask or PrefRefreshMask.THEME_CACHE
+    }
+    if (key == null ||
+        key == "minimizeOnKeyboard" ||
+        key == "minimizedByKeyboard" ||
+        key == "minimized" ||
+        key == "autoHideLandscape"
+    ) {
+        mask = mask or PrefRefreshMask.A11Y_EVENTS
+    }
+    if (key == null ||
+        key == "buttonCount" ||
+        key.startsWith("customLayout") ||
+        key == "buttonPageCount" ||
+        key == "panelPositionLocked" ||
+        key.startsWith("buttons") ||
+        key == "ballGesturesEnabled" ||
+        key == "ballDiagonalSwipesEnabled" ||
+        key.startsWith("ballAction") ||
+        key == "ballRadialSlotCount" ||
+        key.startsWith("ballRadialSlot")
+    ) {
+        mask = mask or PrefRefreshMask.TORCH_CALLBACK
+    }
+    return mask
+}
+
+/**
+ * Pure-JVM batch preference refresh coalescer:
+ * merges dozens of synchronous OnSharedPreferenceChangeListener callbacks from a single
+ * SharedPreferences.Editor.apply() (such as config import or reset) into one deduplicated
+ * refresh per affected subsystem on the next Looper turn.
+ */
+internal class PrefRefreshCoalescer(
+    private val scheduler: GestureDispatchScheduler,
+    private val onRefreshHotAll: () -> Unit,
+    private val onRefreshPointer: () -> Unit,
+    private val onRefreshPadFeedback: () -> Unit,
+    private val onRefreshFloatingBallSize: () -> Unit,
+    private val onRefreshBallRadial: () -> Unit,
+    private val onRefreshBallGesture: () -> Unit,
+    private val onInvalidateThemeCache: () -> Unit,
+    private val onSyncA11yEvents: () -> Unit,
+    private val onSyncTorchCallback: () -> Unit,
+) {
+    private var pendingMask: Int = 0
+    private var flushScheduled: Boolean = false
+
+    private val flushRunnable = Runnable { flushNow() }
+
+    val hasPending: Boolean
+        get() = pendingMask != 0
+
+    fun onKeyChanged(key: String?) {
+        val bits = classifyPrefRefreshMask(key)
+        if (bits == 0) return
+        pendingMask = pendingMask or bits
+        if (!flushScheduled) {
+            flushScheduled = true
+            scheduler.post(flushRunnable)
+        }
+    }
+
+    fun flushNow() {
+        if (flushScheduled) {
+            flushScheduled = false
+            scheduler.removeCallbacks(flushRunnable)
+        }
+        val mask = pendingMask
+        if (mask == 0) return
+        pendingMask = 0
+
+        if ((mask and PrefRefreshMask.HOT_ALL) != 0) {
+            onRefreshHotAll()
+        } else {
+            if ((mask and PrefRefreshMask.HOT_POINTER) != 0) onRefreshPointer()
+            if ((mask and PrefRefreshMask.HOT_PAD_FEEDBACK) != 0) onRefreshPadFeedback()
+            val refreshedBallGesture = (mask and PrefRefreshMask.HOT_BALL_GESTURE) != 0
+            if (refreshedBallGesture) {
+                onRefreshBallGesture()
+            } else if ((mask and PrefRefreshMask.HOT_FLOATING_BALL_SIZE) != 0) {
+                onRefreshFloatingBallSize()
+            }
+            if ((mask and PrefRefreshMask.HOT_BALL_RADIAL) != 0) onRefreshBallRadial()
+        }
+        if ((mask and PrefRefreshMask.THEME_CACHE) != 0) onInvalidateThemeCache()
+        if ((mask and PrefRefreshMask.A11Y_EVENTS) != 0) onSyncA11yEvents()
+        if ((mask and PrefRefreshMask.TORCH_CALLBACK) != 0) onSyncTorchCallback()
+    }
+
+    fun clearPending() {
+        if (flushScheduled) {
+            flushScheduled = false
+            scheduler.removeCallbacks(flushRunnable)
+        }
+        pendingMask = 0
     }
 }

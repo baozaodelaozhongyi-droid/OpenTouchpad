@@ -8,7 +8,6 @@ import io.github.opentouchpad.BUTTON_CUSTOMIZE_HOLD_MIN_MS
 import io.github.opentouchpad.BUTTON_OPACITY_MAX_PERCENT
 import io.github.opentouchpad.BUTTON_OPACITY_MIN_PERCENT
 import io.github.opentouchpad.BUTTON_SPACING_MAX_DP
-import io.github.opentouchpad.CONTROL_EXTRA_HEIGHT_MAX_DP
 import io.github.opentouchpad.CONTROL_MAX_SIZE_DP
 import io.github.opentouchpad.CustomBackgroundManager
 import io.github.opentouchpad.DRAG_LOCK_HOLD_MAX_MS
@@ -25,6 +24,7 @@ import io.github.opentouchpad.TOUCHPAD_OPACITY_MAX_PERCENT
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MIN_PERCENT
 import io.github.opentouchpad.TouchpadService
 import io.github.opentouchpad.isButtonPageGuardSatisfied
+import io.github.opentouchpad.panelExtraHeightLimitDp
 import kotlin.math.roundToInt
 
 /**
@@ -36,6 +36,7 @@ internal interface PadSettingsHost {
 
     fun allActiveBindings(): List<UiBindings>
     fun fullScreenWidthPx(): Int
+    fun fullScreenHeightPx(): Int
     fun invalidateThemeCache()
     fun scheduleDelayedRecreate()
     fun launchPickSettingsBg()
@@ -165,6 +166,9 @@ internal fun buildPadCard(
     ) {
         val maxPanelWidth = pixelsToDp(host.fullScreenWidthPx(), ctx.resources.displayMetrics.density)
             .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
+        val maxExtraHeight = panelExtraHeightLimitDp(
+            host.fullScreenWidthPx(), host.fullScreenHeightPx(), ctx.resources.displayMetrics.density,
+        )
         val currentPanelWidth = (prefs.panelWidthDp.takeIf { it > 0 }
             ?: (maxPanelWidth * prefs.padWidthPercent / 100)).coerceIn(PANEL_MIN_WIDTH_DP, maxPanelWidth)
         latestPadWidthDp = currentPanelWidth
@@ -194,8 +198,8 @@ internal fun buildPadCard(
                 scope = scope,
                 title = scope.getString(R.string.set_pad_height),
                 min = 0,
-                max = CONTROL_EXTRA_HEIGHT_MAX_DP,
-                value = prefs.extraHeightDp.coerceIn(0, CONTROL_EXTRA_HEIGHT_MAX_DP),
+                max = maxExtraHeight,
+                value = prefs.extraHeightDp.coerceIn(0, maxExtraHeight),
                 unit = "dp",
                 hint = scope.getString(R.string.pad_height_hint),
                 bind = { bindings.heightSliderController = it },

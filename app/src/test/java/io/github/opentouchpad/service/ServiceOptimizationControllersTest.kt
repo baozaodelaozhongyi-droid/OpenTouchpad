@@ -275,13 +275,22 @@ class ServiceOptimizationControllersTest {
 
         lateinit var batcher: OverlayLayoutBatcher
         batcher = OverlayLayoutBatcher(
-            onFlushCursor = { cursorFlushes++ },
-            onFlushRing = { ringFlushes++ },
-            onFlushPanel = {
-                panelFlushes++
+            onFlushCursor = {
+                cursorFlushes++
                 true
             },
-            onFlushHintPill = { hintFlushes++ },
+            onFlushRing = {
+                ringFlushes++
+                true
+            },
+            onFlushPanel = {
+                panelFlushes++
+                WindowFlushOutcome.APPLIED
+            },
+            onFlushHintPill = {
+                hintFlushes++
+                true
+            },
             onFlushBallHubPull = { tx, ty ->
                 pullFlushes++
                 lastPullX = tx
@@ -339,13 +348,13 @@ class ServiceOptimizationControllersTest {
 
         lateinit var batcher: OverlayLayoutBatcher
         batcher = OverlayLayoutBatcher(
-            onFlushCursor = {},
-            onFlushRing = {},
+            onFlushCursor = { true },
+            onFlushRing = { true },
             onFlushPanel = {
                 panelFlushes++
-                true
+                WindowFlushOutcome.APPLIED
             },
-            onFlushHintPill = {},
+            onFlushHintPill = { true },
             onFlushBallHubPull = { _, _ -> },
             shouldFlushTouchableRegion = { hasPending, panelMoved ->
                 allowRegionFlush && (hasPending || panelMoved)
@@ -390,5 +399,419 @@ class ServiceOptimizationControllersTest {
         assertFalse(batcher.hasPendingPanel())
         assertFalse(batcher.hasPendingTouchableRegion())
         assertEquals(2, scheduler.removeCount)
+    }
+
+    @Test
+    fun overlayLayoutBatcherRetriesTransientWindowUpdateFailuresAndCapsPersistentFailures() {
+        val scheduler = FakeFrameScheduler()
+        var cursorAttempts = 0
+        var panelAttempts = 0
+        var ringAttempts = 0
+        var hintAttempts = 0
+        var regionFlushes = 0
+
+        lateinit var batcher: OverlayLayoutBatcher
+        batcher = OverlayLayoutBatcher(
+            onFlushCursor = {
+                cursorAttempts++
+                cursorAttempts >= 2 // transient failure on attempt 1, succeeds on attempt 2
+            },
+            onFlushRing = {
+                ringAttempts++
+                false // persistent failure -> must stop after MAX_RETRY_FRAMES retries
+            },
+            onFlushPanel = {
+                panelAttempts++
+                if (panelAttempts < 3) WindowFlushOutcome.RETRY else WindowFlushOutcome.APPLIED
+            },
+            onFlushHintPill = {
+                hintAttempts++
+                hintAttempts >= 2
+            },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { hasPending, panelMoved -> hasPending || panelMoved },
+            onFlushTouchableRegion = {
+                regionFlushes++
+                batcher.clearTouchableRegionDirty()
+            },
+            frameScheduler = scheduler,
+        )
+
+        batcher.markCursorDirty()
+        batcher.markRingDirty()
+        batcher.markPanelDirty()
+        batcher.markHintPillDirty()
+        batcher.scheduleFlush()
+
+        // Frame 1: all 4 fail -> panelMovedOrResized must be false (no premature region flush), retry scheduled
+        scheduler.fireNextFrame()
+        assertEquals(1, cursorAttempts)
+        assertEquals(1, panelAttempts)
+        assertEquals(1, ringAttempts)
+        assertEquals(1, hintAttempts)
+        assertEquals(0, regionFlushes)
+        assertTrue(batcher.isFlushScheduled())
+        assertTrue(batcher.hasPendingPanel())
+
+        // Frame 2: cursor & hint recover; panel still retries; ring still fails
+        scheduler.fireNextFrame()
+        assertEquals(2, cursorAttempts)
+        assertEquals(2, hintAttempts)
+        assertEquals(2, panelAttempts)
+        assertEquals(2, ringAttempts)
+        assertEquals(0, regionFlushes)
+        assertTrue(batcher.isFlushScheduled())
+
+        // Frame 3: panel recovers -> triggers touchable region flush; ring fails retry 3
+        scheduler.fireNextFrame()
+        assertEquals(2, cursorAttempts)
+        assertEquals(2, hintAttempts)
+        assertEquals(3, panelAttempts)
+        assertEquals(3, ringAttempts)
+        assertEquals(1, regionFlushes)
+        assertFalse(batcher.hasPendingPanel())
+        assertTrue(batcher.isFlushScheduled()) // ring still has its final retry attempt
+
+        // Frame 4: ring exhausts MAX_RETRY_FRAMES -> stops scheduling (no infinite Choreographer spin!)
+        scheduler.fireNextFrame()
+        assertEquals(OverlayLayoutBatcher.MAX_RETRY_FRAMES + 1, ringAttempts)
+        assertFalse(batcher.isFlushScheduled())
+    }
+
+    @Test
+    fun prefRefreshCoalescerDeduplicatesBatchKeyBurstsAndClearPending() {
+        val scheduler = FakeDispatchScheduler()
+        var hotAll = 0
+        var pointer = 0
+        var padFeedback = 0
+        var ballSize = 0
+        var ballRadial = 0
+        var ballGesture = 0
+        var theme = 0
+        var a11y = 0
+        var torch = 0
+
+        val coalescer = PrefRefreshCoalescer(
+            scheduler = scheduler,
+            onRefreshHotAll = { hotAll++ },
+            onRefreshPointer = { pointer++ },
+            onRefreshPadFeedback = { padFeedback++ },
+            onRefreshFloatingBallSize = { ballSize++ },
+            onRefreshBallRadial = { ballRadial++ },
+            onRefreshBallGesture = { ballGesture++ },
+            onInvalidateThemeCache = { theme++ },
+            onSyncA11yEvents = { a11y++ },
+            onSyncTorchCallback = { torch++ },
+        )
+
+        // Ignored keys schedule nothing
+        coalescer.onKeyChanged("ballX")
+        coalescer.onKeyChanged("padY_portrait")
+        assertFalse(coalescer.hasPending)
+        assertEquals(0, scheduler.pendingCount())
+
+        // Batch burst (simulating applyPortableSnapshot / resetBallActions): 30+ keys -> 1 posted flush
+        listOf(
+            "sensitivity", "pointerAccelEnabled", "pointerAccelMaxPercent",
+            "haptics", "edgeHaptics", "pressFeedback", "longPressMs",
+            "floatingBallSize",
+            "ballGesturesEnabled", "ballActionSingleTap", "ballActionSwipeUp", "ballActionLongSwipeUp",
+            "ballRadialRadiusDp", "ballRadialSlot0", "ballRadialSlot1",
+            "themeMode", "dynamicColor", "uiAccentColor",
+            "minimizeOnKeyboard", "minimized", "autoHideLandscape",
+            "buttonCount", "buttons_16", "customLayout",
+        ).forEach { coalescer.onKeyChanged(it) }
+
+        assertTrue(coalescer.hasPending)
+        assertEquals("Burst must coalesce into a single posted flush", 1, scheduler.pendingCount())
+
+        scheduler.advanceBy(0L)
+        assertFalse(coalescer.hasPending)
+        assertEquals(0, hotAll)
+        assertEquals(1, pointer)
+        assertEquals(1, padFeedback)
+        assertEquals("floatingBallSize skipped when ballGesture already refreshes it", 0, ballSize)
+        assertEquals(1, ballGesture)
+        assertEquals(1, ballRadial)
+        assertEquals(1, theme)
+        assertEquals(1, a11y)
+        assertEquals(1, torch)
+
+        // Floating ball size alone refreshes only floatingBallSize
+        coalescer.onKeyChanged("floatingBallSize")
+        scheduler.advanceBy(0L)
+        assertEquals(1, ballSize)
+        assertEquals(1, ballGesture)
+
+        // key == null (SharedPreferences.clear()) + individual keys collapses into single hotAll
+        coalescer.onKeyChanged(null)
+        coalescer.onKeyChanged("sensitivity")
+        coalescer.onKeyChanged("ballActionSwipeUp")
+        coalescer.onKeyChanged("themeMode")
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(0L)
+        assertEquals(1, hotAll)
+        assertEquals(1, pointer)
+        assertEquals(1, ballGesture)
+        assertEquals(2, theme)
+        assertEquals(2, a11y)
+        assertEquals(2, torch)
+
+        // clearPending cancels queued work before Looper runs
+        coalescer.onKeyChanged("sensitivity")
+        assertTrue(coalescer.hasPending)
+        coalescer.clearPending()
+        assertFalse(coalescer.hasPending)
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(0L)
+        assertEquals(1, pointer)
+    }
+
+    @Test
+    fun prefRefreshCoalescerFlushesPendingOnInterruptAndContinuesRefreshingAfterInterrupt() {
+        val dedicatedScheduler = FakeDispatchScheduler()
+        val serviceMainScheduler = FakeDispatchScheduler()
+        var pointerRefreshes = 0
+        var themeRefreshes = 0
+
+        val coalescer = PrefRefreshCoalescer(
+            scheduler = dedicatedScheduler,
+            onRefreshHotAll = {},
+            onRefreshPointer = { pointerRefreshes++ },
+            onRefreshPadFeedback = {},
+            onRefreshFloatingBallSize = {},
+            onRefreshBallRadial = {},
+            onRefreshBallGesture = {},
+            onInvalidateThemeCache = { themeRefreshes++ },
+            onSyncA11yEvents = {},
+            onSyncTorchCallback = {},
+        )
+
+        // Queue preference updates before TouchpadService.onInterrupt()
+        coalescer.onKeyChanged("sensitivity")
+        coalescer.onKeyChanged("themeMode")
+        assertTrue(coalescer.hasPending)
+        assertEquals(1, dedicatedScheduler.pendingCount())
+
+        // Simulate onInterrupt(): flush pending preferences synchronously, then clear unrelated service main queue
+        val unrelatedMainTask = Runnable {}
+        serviceMainScheduler.postDelayed(unrelatedMainTask, 100L)
+        coalescer.flushNow()
+        serviceMainScheduler.removeCallbacks(unrelatedMainTask)
+
+        assertFalse("Pending preferences must be flushed on interrupt", coalescer.hasPending)
+        assertEquals(0, dedicatedScheduler.pendingCount())
+        assertEquals(1, pointerRefreshes)
+        assertEquals(1, themeRefreshes)
+
+        // Subsequent preference changes after interrupt MUST still schedule and flush cleanly
+        coalescer.onKeyChanged("sensitivity")
+        coalescer.onKeyChanged("uiAccentColor")
+        assertTrue(coalescer.hasPending)
+        assertEquals(1, dedicatedScheduler.pendingCount())
+
+        dedicatedScheduler.advanceBy(0L)
+        assertFalse(coalescer.hasPending)
+        assertEquals(2, pointerRefreshes)
+        assertEquals(2, themeRefreshes)
+    }
+
+    private class FakeA11yNode(
+        val id: String,
+        val editableVisible: Boolean = false,
+        val children: MutableList<FakeA11yNode?> = mutableListOf(),
+    ) {
+        var recycled = false
+    }
+
+    @Test
+    fun findEditableNodeBoundedEnforcesStrictChildReadBudgetAndRecyclesAllNonResultNodes() {
+        // Case 1: Flat container with 5,000 children -> getChild must stop at maxNodes - 1 (not 5,000!)
+        val wideRoot = FakeA11yNode("root")
+        repeat(5_000) { idx ->
+            wideRoot.children += FakeA11yNode("c$idx", editableVisible = (idx == 4_999))
+        }
+        var getChildCalls = 0
+        val foundWide = findEditableNodeBounded(
+            root = wideRoot,
+            maxNodes = 25,
+            maxDepth = 10,
+            isEditableVisible = { it.editableVisible },
+            childCount = { it.children.size },
+            getChild = { n, i ->
+                getChildCalls++
+                n.children[i]
+            },
+            recycle = { it.recycled = true },
+        )
+        assertEquals(null, foundWide)
+        assertEquals("getChild IPC calls must be strictly bounded by maxNodes - 1", 24, getChildCalls)
+        assertFalse("Root must not be recycled by findEditableNodeBounded", wideRoot.recycled)
+        for (i in 0 until 24) {
+            assertTrue("Read child $i must be recycled", wideRoot.children[i]!!.recycled)
+        }
+
+        // Case 2: 5,000 null children also respect read budget
+        val nullRoot = FakeA11yNode("null-root")
+        repeat(5_000) { nullRoot.children += null }
+        var nullGetChildCalls = 0
+        findEditableNodeBounded(
+            root = nullRoot,
+            maxNodes = 15,
+            maxDepth = 5,
+            isEditableVisible = { it.editableVisible },
+            childCount = { it.children.size },
+            getChild = { n, i ->
+                nullGetChildCalls++
+                n.children[i]
+            },
+            recycle = { it.recycled = true },
+        )
+        assertEquals(14, nullGetChildCalls)
+
+        // Case 3: Finds editable node within budget, keeps target unrecycled, recycles siblings/queued nodes
+        val root = FakeA11yNode("root")
+        val target = FakeA11yNode("target", editableVisible = true)
+        val sibling1 = FakeA11yNode("s1")
+        val sibling2 = FakeA11yNode("s2")
+        val sibling3 = FakeA11yNode("s3")
+        root.children += listOf(sibling1, target, sibling2, sibling3)
+        val found = findEditableNodeBounded(
+            root = root,
+            maxNodes = 10,
+            maxDepth = 5,
+            isEditableVisible = { it.editableVisible },
+            childCount = { it.children.size },
+            getChild = { n, i -> n.children[i] },
+            recycle = { it.recycled = true },
+        )
+        assertEquals(target, found)
+        assertFalse("Returned target node must not be recycled", target.recycled)
+        assertTrue(sibling1.recycled)
+        assertTrue(sibling2.recycled)
+        assertTrue(sibling3.recycled)
+        assertFalse(root.recycled)
+
+        // Case 4: Respects maxDepth and maxNodes <= 0
+        val deepRoot = FakeA11yNode("d0")
+        val d1 = FakeA11yNode("d1")
+        val d2 = FakeA11yNode("d2", editableVisible = true)
+        d1.children += d2
+        deepRoot.children += d1
+        assertEquals(
+            null,
+            findEditableNodeBounded(
+                root = deepRoot,
+                maxNodes = 10,
+                maxDepth = 1,
+                isEditableVisible = { it.editableVisible },
+                childCount = { it.children.size },
+                getChild = { n, i -> n.children[i] },
+                recycle = { it.recycled = true },
+            ),
+        )
+        assertTrue(d1.recycled)
+        assertFalse(d2.recycled)
+        assertEquals(
+            null,
+            findEditableNodeBounded(
+                root = deepRoot,
+                maxNodes = 0,
+                maxDepth = 5,
+                isEditableVisible = { it.editableVisible },
+                childCount = { it.children.size },
+                getChild = { n, i -> n.children[i] },
+                recycle = { it.recycled = true },
+            ),
+        )
+    }
+
+    @Test
+    fun overlayTouchableFlagControllerRetriesRollsBackAndRebuildsOnceOnExhaustedRestore() {
+        val scheduler = FakeDispatchScheduler()
+        val flagMask = 0x10
+        var hasWindow = true
+        var attached = true
+        var currentFlags = 0
+        var remainingFailures = 0
+        var updateCalls = 0
+        var successCalls = 0
+        var rebuildRequests = 0
+
+        val controller = OverlayTouchableFlagController(
+            scheduler = scheduler,
+            flagNotTouchableMask = flagMask,
+            maxRetries = 3,
+            hasWindow = { hasWindow },
+            isAttached = { attached },
+            readFlags = { currentFlags },
+            writeFlags = { currentFlags = it },
+            updateWindowLayout = {
+                updateCalls++
+                if (remainingFailures > 0) {
+                    remainingFailures--
+                    false
+                } else {
+                    true
+                }
+            },
+            onUpdateSucceeded = { successCalls++ },
+            onRequestPanelRebuild = { rebuildRequests++ },
+        )
+
+        // 1. Entering pass-through (touchable = false) fails all retries -> rolls back flag, NO panel rebuild
+        remainingFailures = 10
+        controller.apply(touchable = false)
+        assertEquals(0, currentFlags and flagMask)
+        assertTrue(controller.isRetryScheduled)
+        scheduler.advanceBy(0L)
+        assertFalse(controller.isRetryScheduled)
+        assertEquals("Initial attempt + 3 retries = 4 attempts", 4, updateCalls)
+        assertEquals("Failed FLAG_NOT_TOUCHABLE must remain rolled back", 0, currentFlags and flagMask)
+        assertEquals("Entering pass-through failure must NOT request panel rebuild", 0, rebuildRequests)
+
+        // 2. Entering pass-through fails once then succeeds on retry #1 -> flag applied cleanly
+        updateCalls = 0
+        remainingFailures = 1
+        controller.apply(touchable = false)
+        assertEquals(0, currentFlags and flagMask)
+        scheduler.advanceBy(0L)
+        assertEquals(2, updateCalls)
+        assertEquals(flagMask, currentFlags and flagMask)
+        assertEquals(1, successCalls)
+        assertEquals(0, rebuildRequests)
+
+        // 3. Restoring touchability (touchable = true) exhausts all retries -> rolls back flag & requests rebuild ONCE
+        updateCalls = 0
+        remainingFailures = 10
+        controller.apply(touchable = true)
+        assertEquals(flagMask, currentFlags and flagMask)
+        assertTrue(controller.isRetryScheduled)
+        scheduler.advanceBy(0L)
+        assertFalse(controller.isRetryScheduled)
+        assertEquals(4, updateCalls)
+        assertEquals(flagMask, currentFlags and flagMask)
+        assertEquals("Exhausted touch restore must request a single panel rebuild", 1, rebuildRequests)
+
+        // Repeated restore attempts before panel rebuild completes must NOT spam rebuild requests
+        remainingFailures = 10
+        controller.apply(touchable = true)
+        scheduler.advanceBy(0L)
+        assertEquals(1, rebuildRequests)
+
+        // After panel rebuild resets lifecycle, subsequent failures can request rebuild again if needed
+        controller.onPanelLifecycleReset()
+        currentFlags = flagMask
+        remainingFailures = 10
+        attached = false
+        controller.apply(touchable = true)
+        assertEquals(2, rebuildRequests)
+
+        // Successful restore clears flag and resets rebuild guard
+        attached = true
+        remainingFailures = 0
+        controller.apply(touchable = true)
+        assertEquals(0, currentFlags and flagMask)
+        assertEquals(2, successCalls)
     }
 }
