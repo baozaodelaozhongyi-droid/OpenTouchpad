@@ -1102,4 +1102,65 @@ class TouchpadMathTest {
         val expectedCustom = computeCustomControlLayout(width, hCustom + 24, density, gap, custom)
         assertEquals(expectedCustom, computeControlLayoutFor(width, hCustom + 24, density, gap, 18, custom))
     }
+
+    @Test
+    fun normalizedPositionPreservesRelativePlacementAcrossFoldableAndDpiChanges() {
+        // Cover screen (1080x2400, panel 480x600) placed at right-bottom corner (75% X, 90% Y)
+        val coverMaxX = 1080 - 480 // 600
+        val coverMaxY = 2400 - 600 // 1800
+        val fracX = encodeNormalizedPosition(450, coverMaxX)
+        val fracY = encodeNormalizedPosition(1620, coverMaxY)
+        assertEquals(0.75f, fracX, 0.0001f)
+        assertEquals(0.90f, fracY, 0.0001f)
+
+        // Unfolded inner screen (2208x1840, panel 528x640) preserves relative 75% X, 90% Y
+        val innerMaxX = 2208 - 528 // 1680
+        val innerMaxY = 1840 - 640 // 1200
+        assertEquals(1260, decodeNormalizedPosition(fracX, innerMaxX))
+        assertEquals(1080, decodeNormalizedPosition(fracY, innerMaxY))
+
+        // DPI change (3x -> 2x): panel shrinks proportionally, floating ball pinned to right edge (1.0f) stays right-aligned
+        val rightEdgeFrac = encodeNormalizedPosition(1080 - 192, 1080 - 192)
+        assertEquals(1f, rightEdgeFrac, 0.0001f)
+        val newScreenMaxX = 1080 - 128
+        assertEquals(newScreenMaxX, decodeNormalizedPosition(rightEdgeFrac, newScreenMaxX))
+
+        // Center (0.5f) stays centered across foldable cover <-> inner screens
+        val centerFrac = encodeNormalizedPosition(300, 600)
+        assertEquals(0.5f, centerFrac, 0.0001f)
+        assertEquals(840, decodeNormalizedPosition(centerFrac, 1680))
+    }
+
+    @Test
+    fun normalizedPositionHandlesEdgeCasesAndInvalidInputs() {
+        // Zero or negative maxTravelPx encodes to 0f and decodes to 0
+        assertEquals(0f, encodeNormalizedPosition(100, 0), 0.0001f)
+        assertEquals(0f, encodeNormalizedPosition(100, -50), 0.0001f)
+        assertEquals(0, decodeNormalizedPosition(0.5f, 0))
+        assertEquals(0, decodeNormalizedPosition(0.5f, -50))
+
+        // Out-of-range pixel positions clamp cleanly to [0f, 1f]
+        assertEquals(0f, encodeNormalizedPosition(-40, 500), 0.0001f)
+        assertEquals(1f, encodeNormalizedPosition(800, 500), 0.0001f)
+
+        // Non-finite or negative fractions return -1 sentinel
+        assertEquals(-1, decodeNormalizedPosition(-1f, 1000))
+        assertEquals(-1, decodeNormalizedPosition(-0.001f, 1000))
+        assertEquals(-1, decodeNormalizedPosition(Float.NaN, 1000))
+        assertEquals(-1, decodeNormalizedPosition(Float.POSITIVE_INFINITY, 1000))
+        assertEquals(-1, decodeNormalizedPosition(Float.NEGATIVE_INFINITY, 1000))
+
+        // Fractions > 1f clamp to maxTravelPx
+        assertEquals(1000, decodeNormalizedPosition(1.5f, 1000))
+
+        // Key helpers match exact persisted schema
+        assertEquals("padXFrac_portrait", panelFracPrefKey(isLandscape = false, isY = false))
+        assertEquals("padXFrac_landscape", panelFracPrefKey(isLandscape = true, isY = false))
+        assertEquals("padYFrac_portrait", panelFracPrefKey(isLandscape = false, isY = true))
+        assertEquals("padYFrac_landscape", panelFracPrefKey(isLandscape = true, isY = true))
+        assertEquals("ballXFrac_portrait", floatingBallFracPrefKey(isLandscape = false, isY = false))
+        assertEquals("ballXFrac_landscape", floatingBallFracPrefKey(isLandscape = true, isY = false))
+        assertEquals("ballYFrac_portrait", floatingBallFracPrefKey(isLandscape = false, isY = true))
+        assertEquals("ballYFrac_landscape", floatingBallFracPrefKey(isLandscape = true, isY = true))
+    }
 }

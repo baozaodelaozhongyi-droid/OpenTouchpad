@@ -111,7 +111,18 @@ class ServiceOptimizationControllersTest {
 
         assertEquals(HotPrefKeyGroup.FLOATING_BALL_SIZE, classifyHotPrefKey("floatingBallSize"))
 
-        for (k in listOf("ballX", "ballXLand", "ballY", "ballYLand", "dynamicColor", "opacityPercent")) {
+        for (k in listOf(
+            "ballX",
+            "ballXLand",
+            "ballY",
+            "ballYLand",
+            "ballXFrac_portrait",
+            "ballXFrac_landscape",
+            "ballYFrac_portrait",
+            "ballYFrac_landscape",
+            "dynamicColor",
+            "opacityPercent",
+        )) {
             assertEquals("key=$k", HotPrefKeyGroup.IGNORE, classifyHotPrefKey(k))
         }
 

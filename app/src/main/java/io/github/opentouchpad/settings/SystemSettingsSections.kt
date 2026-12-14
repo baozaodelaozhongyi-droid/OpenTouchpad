@@ -16,6 +16,8 @@ internal interface SystemSettingsHost {
     fun appVersion(): String
     fun applyExcludeFromRecents(exclude: Boolean)
     fun openExternalUrl(intent: Intent)
+    fun exportConfig()
+    fun importConfig()
     fun resetAllSettings()
 }
 
@@ -133,6 +135,20 @@ internal fun buildAboutCard(
             },
             actionRow(scope, scope.getString(R.string.btn_github)) {
                 host.openExternalUrl(Intent(Intent.ACTION_VIEW, Uri.parse(scope.getString(R.string.project_url))))
+            },
+            actionRow(
+                scope = scope,
+                title = scope.getString(R.string.btn_export_config),
+                viewTag = "btn_export_config",
+            ) {
+                host.exportConfig()
+            },
+            actionRow(
+                scope = scope,
+                title = scope.getString(R.string.btn_import_config),
+                viewTag = "btn_import_config",
+            ) {
+                host.importConfig()
             },
             actionRow(
                 scope = scope,

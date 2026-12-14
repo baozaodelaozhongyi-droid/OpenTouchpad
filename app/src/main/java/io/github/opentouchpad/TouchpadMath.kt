@@ -858,6 +858,36 @@ internal fun panelPrefKey(isLandscape: Boolean, isY: Boolean): String {
     return "pad${axis}_$suffix"
 }
 
+internal fun floatingBallFracPrefKey(isLandscape: Boolean, isY: Boolean): String {
+    val suffix = if (isLandscape) "landscape" else "portrait"
+    val axis = if (isY) "Y" else "X"
+    return "ball${axis}Frac_$suffix"
+}
+
+internal fun panelFracPrefKey(isLandscape: Boolean, isY: Boolean): String {
+    val suffix = if (isLandscape) "landscape" else "portrait"
+    val axis = if (isY) "Y" else "X"
+    return "pad${axis}Frac_$suffix"
+}
+
+/**
+ * 将窗口左上角像素坐标归一化为 `[0f, 1f]` 行程比例，便于在折叠屏展开/折叠或 DPI 切换后保持相对位置。
+ * 当可移动行程 `maxTravelPx <= 0` 时返回 `0f`。
+ */
+internal fun encodeNormalizedPosition(posPx: Int, maxTravelPx: Int): Float {
+    if (maxTravelPx <= 0) return 0f
+    return (posPx.toFloat() / maxTravelPx.toFloat()).coerceIn(0f, 1f)
+}
+
+/**
+ * 将归一化行程比例解码回当前屏幕可移动行程内的像素坐标。
+ * 非有限数或负数（未设置哨兵 `-1f`）返回 `-1`。
+ */
+internal fun decodeNormalizedPosition(fraction: Float, maxTravelPx: Int): Int {
+    if (!fraction.isFinite() || fraction < 0f) return -1
+    return (fraction.coerceIn(0f, 1f) * maxTravelPx.coerceAtLeast(0)).roundToInt()
+}
+
 internal fun computeSeekBarHorizontalPaddingPx(
     minPaddingPx: Int,
     defaultPaddingStartPx: Int,

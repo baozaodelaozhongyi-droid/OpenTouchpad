@@ -274,13 +274,56 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("padY", -1)
         set(v) = sp.edit().putInt("padY", v).apply()
 
-    fun setPadPosition(landscape: Boolean, x: Int, y: Int) {
+    fun setPadPosition(
+        landscape: Boolean,
+        x: Int,
+        y: Int,
+        screenW: Int = 0,
+        screenH: Int = 0,
+        panelW: Int = 0,
+        panelH: Int = 0,
+    ) {
         val keyX = panelPrefKey(landscape, isY = false)
         val keyY = panelPrefKey(landscape, isY = true)
-        sp.edit()
+        val editor = sp.edit()
             .putInt(keyX, x).putInt("padX", x)
             .putInt(keyY, y).putInt("padY", y)
-            .apply()
+        if (screenW > 0 && panelW > 0) {
+            editor.putFloat(
+                panelFracPrefKey(landscape, isY = false),
+                encodeNormalizedPosition(x, screenW - panelW),
+            )
+        }
+        if (screenH > 0 && panelH > 0) {
+            editor.putFloat(
+                panelFracPrefKey(landscape, isY = true),
+                encodeNormalizedPosition(y, screenH - panelH),
+            )
+        }
+        editor.apply()
+    }
+
+    private fun getPadFrac(landscape: Boolean, isY: Boolean): Float {
+        val key = panelFracPrefKey(landscape, isY = isY)
+        val v = sp.getFloat(key, -1f)
+        if (v.isFinite() && v >= 0f) return v
+        val hasLandscapeSpecificPixel = landscape && sp.getInt(panelPrefKey(true, isY = isY), -1) >= 0
+        if (landscape && !hasLandscapeSpecificPixel) {
+            val portraitFrac = sp.getFloat(panelFracPrefKey(false, isY = isY), -1f)
+            if (portraitFrac.isFinite() && portraitFrac >= 0f) return portraitFrac
+        }
+        return -1f
+    }
+
+    internal fun resolvePadPosition(landscape: Boolean, panelW: Int, panelH: Int, screenW: Int, screenH: Int): PanelPosition? {
+        val fracX = getPadFrac(landscape, isY = false)
+        val fracY = getPadFrac(landscape, isY = true)
+        val maxX = (screenW - panelW.coerceAtLeast(0)).coerceAtLeast(0)
+        val maxY = (screenH - panelH.coerceAtLeast(0)).coerceAtLeast(0)
+        val x = if (fracX >= 0f) decodeNormalizedPosition(fracX, maxX) else getPadX(landscape)
+        val y = if (fracY >= 0f) decodeNormalizedPosition(fracY, maxY) else getPadY(landscape)
+        if (x < 0 || y < 0) return null
+        return clampPanelPosition(x, y, panelW, panelH, screenW, screenH)
     }
 
     fun getPadX(landscape: Boolean): Int {
@@ -326,13 +369,55 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("ballY", -1)
         set(v) = sp.edit().putInt("ballY", v).apply()
 
-    fun setBallPosition(landscape: Boolean, x: Int, y: Int) {
+    fun setBallPosition(
+        landscape: Boolean,
+        x: Int,
+        y: Int,
+        screenW: Int = 0,
+        screenH: Int = 0,
+        ballSize: Int = 0,
+    ) {
         val keyX = floatingBallPrefKey(landscape, isY = false)
         val keyY = floatingBallPrefKey(landscape, isY = true)
-        sp.edit()
+        val editor = sp.edit()
             .putInt(keyX, x).putInt("ballX", x)
             .putInt(keyY, y).putInt("ballY", y)
-            .apply()
+        if (screenW > 0 && ballSize > 0) {
+            editor.putFloat(
+                floatingBallFracPrefKey(landscape, isY = false),
+                encodeNormalizedPosition(x, screenW - ballSize),
+            )
+        }
+        if (screenH > 0 && ballSize > 0) {
+            editor.putFloat(
+                floatingBallFracPrefKey(landscape, isY = true),
+                encodeNormalizedPosition(y, screenH - ballSize),
+            )
+        }
+        editor.apply()
+    }
+
+    private fun getBallFrac(landscape: Boolean, isY: Boolean): Float {
+        val key = floatingBallFracPrefKey(landscape, isY = isY)
+        val v = sp.getFloat(key, -1f)
+        if (v.isFinite() && v >= 0f) return v
+        val hasLandscapeSpecificPixel = landscape && sp.getInt(floatingBallPrefKey(true, isY = isY), -1) >= 0
+        if (landscape && !hasLandscapeSpecificPixel) {
+            val portraitFrac = sp.getFloat(floatingBallFracPrefKey(false, isY = isY), -1f)
+            if (portraitFrac.isFinite() && portraitFrac >= 0f) return portraitFrac
+        }
+        return -1f
+    }
+
+    internal fun resolveBallPosition(landscape: Boolean, ballSize: Int, screenW: Int, screenH: Int): PanelPosition? {
+        val fracX = getBallFrac(landscape, isY = false)
+        val fracY = getBallFrac(landscape, isY = true)
+        val maxX = (screenW - ballSize.coerceAtLeast(0)).coerceAtLeast(0)
+        val maxY = (screenH - ballSize.coerceAtLeast(0)).coerceAtLeast(0)
+        val x = if (fracX >= 0f) decodeNormalizedPosition(fracX, maxX) else getBallX(landscape)
+        val y = if (fracY >= 0f) decodeNormalizedPosition(fracY, maxY) else getBallY(landscape)
+        if (x < 0 || y < 0) return null
+        return clampFloatingBallPosition(x, y, ballSize, screenW, screenH)
     }
 
     fun getBallX(landscape: Boolean): Int {
@@ -369,10 +454,18 @@ class Prefs(ctx: Context) {
             .remove("ballX_landscape")
             .remove("ballY_portrait")
             .remove("ballY_landscape")
+            .remove("ballXFrac_portrait")
+            .remove("ballXFrac_landscape")
+            .remove("ballYFrac_portrait")
+            .remove("ballYFrac_landscape")
             .remove("padX_portrait")
             .remove("padX_landscape")
             .remove("padY_portrait")
             .remove("padY_landscape")
+            .remove("padXFrac_portrait")
+            .remove("padXFrac_landscape")
+            .remove("padYFrac_portrait")
+            .remove("padYFrac_landscape")
             .apply()
     }
 
@@ -1325,6 +1418,39 @@ class Prefs(ctx: Context) {
 
     fun unregisterChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
         sp.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun exportPortableSnapshot(): Map<String, Any> {
+        val raw = sp.all
+        return ConfigBackupCodec.sanitizeEntries(raw)
+    }
+
+    fun applyPortableSnapshot(entries: Map<String, Any>) {
+        clearAllLivePreviews()
+        cachedButtonsCount = -1
+        cachedButtonsRaw = null
+        cachedButtonsList = null
+        pagesSignature = null
+        cachedPages = null
+        cachedCustomLayoutRaws.fill(null)
+        cachedCustomLayouts.fill(null)
+
+        val sanitized = ConfigBackupCodec.sanitizeEntries(entries)
+        val editor = sp.edit()
+        for (key in ConfigBackupCodec.PORTABLE_KEYS) {
+            editor.remove(key)
+        }
+        // Clear legacy single-key button storage so imported layouts take precedence cleanly
+        editor.remove("buttons")
+        for ((key, value) in sanitized) {
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Float -> editor.putFloat(key, value)
+                is String -> editor.putString(key, value)
+            }
+        }
+        editor.apply()
     }
 
     fun resetAll() {

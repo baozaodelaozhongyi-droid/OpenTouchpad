@@ -85,7 +85,7 @@ internal interface PanelDragDeformHost {
     fun panelHeightFor(widthPx: Int, extraDp: Int): Int
     fun syncScreenBoundsIfChanged(rebuildNow: Boolean)
     fun layoutControlChildrenForResize(root: FrameLayout, width: Int, height: Int)
-    fun setPadPosition(land: Boolean, x: Int, y: Int)
+    fun setPadPosition(land: Boolean, x: Int, y: Int, panelW: Int, panelH: Int)
     fun setPanelSize(widthDp: Int, widthPercent: Int, extraHeightDp: Int)
     fun maybeUpsampleTouchpadBg()
     fun keepPanelInBounds()
@@ -296,7 +296,7 @@ internal class PanelDragDeformController(
                     panelGlideState[2] = 0f
                     panelGlideState[3] = 0f
                     if (lp != null) {
-                        host.setPadPosition(host.isLandscape(), lp.x, lp.y)
+                        host.setPadPosition(host.isLandscape(), lp.x, lp.y, panelW, panelH)
                     }
                     host.flushPendingBoundsRebuild()
                 } else {
@@ -406,7 +406,9 @@ internal class PanelDragDeformController(
             host.flushPendingLayoutsNow()
             if (host.isPrefsReady) {
                 host.panelParams?.let { lp ->
-                    host.setPadPosition(host.isLandscape(), lp.x, lp.y)
+                    val panelW = host.panel?.width?.takeIf { it > 0 } ?: lp.width
+                    val panelH = host.panel?.height?.takeIf { it > 0 } ?: lp.height
+                    host.setPadPosition(host.isLandscape(), lp.x, lp.y, panelW, panelH)
                 }
             }
         }
@@ -497,7 +499,9 @@ internal class PanelDragDeformController(
                 startPanelDeformationLoop()
             } else {
                 host.panelParams?.let { lp ->
-                    host.setPadPosition(host.isLandscape(), lp.x, lp.y)
+                    val panelW = host.panel?.width?.takeIf { it > 0 } ?: lp.width
+                    val panelH = host.panel?.height?.takeIf { it > 0 } ?: lp.height
+                    host.setPadPosition(host.isLandscape(), lp.x, lp.y, panelW, panelH)
                 }
                 if (animatorsEnabled) {
                     if (host.hasPendingPanelLayout()) host.scheduleLayoutFlush()
