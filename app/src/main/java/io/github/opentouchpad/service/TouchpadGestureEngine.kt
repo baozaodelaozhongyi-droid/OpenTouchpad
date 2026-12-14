@@ -50,6 +50,8 @@ internal interface TouchpadGestureHost {
     fun onCancelPanelGlide()
     fun onSyncScreenBounds()
     fun onCursorMoved(nextX: Float, nextY: Float)
+    val dwellClickEnabled: Boolean get() = false
+    fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? = null
     fun onCursorEdgeMotion(
         vxDpPerSec: Float,
         edgePushX: Float,
@@ -264,7 +266,7 @@ internal class TouchpadGestureEngine(
         if (host.isDragging) {
             host.onDragPauseTimeout()
         } else {
-            if (shouldScheduleLongPress(dragging = false)) {
+            if (!host.dwellClickEnabled && shouldScheduleLongPress(dragging = false)) {
                 scheduler.postDelayed(longPressRunnable, host.longPressMs.toLong())
             }
         }
@@ -313,8 +315,11 @@ internal class TouchpadGestureEngine(
         } else {
             host.sensitivity
         }
-        val stepX = dx * effectiveGain
-        val stepY = dy * effectiveGain
+        val rawStepX = dx * effectiveGain
+        val rawStepY = dy * effectiveGain
+        val adjusted = host.adjustCursorStep(rawStepX, rawStepY, host.isDragging || customSwipeArmed)
+        val stepX = adjusted?.first ?: rawStepX
+        val stepY = adjusted?.second ?: rawStepY
         val rawNextX = host.cursorX + stepX
         val rawNextY = host.cursorY + stepY
         val nextX = clampGestureCoord(rawNextX, host.screenW)
@@ -544,7 +549,7 @@ internal class TouchpadGestureEngine(
                 vy,
             )
             PadTouchOutcome.LONG_PRESS -> host.onLongPressAtCursor()
-            PadTouchOutcome.CLICK -> host.onTapClick()
+            PadTouchOutcome.CLICK -> if (!host.dwellClickEnabled) host.onTapClick()
             PadTouchOutcome.MOVE_ONLY -> Unit
         }
         customSwipeArmed = false

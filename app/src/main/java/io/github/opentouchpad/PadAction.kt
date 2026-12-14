@@ -74,6 +74,7 @@ enum class PadAction(
     MOVE_BALL("moveball", R.string.act_move_ball, "⊙", R.drawable.ic_lu_circle_dot),
 
     SETTINGS("settings", R.string.act_settings, "⚙", R.drawable.ic_lu_settings),
+    GESTURE_SHORTCUT("gesture_shortcut", R.string.assist_draw_mode, "⌁", R.drawable.ic_lu_gesture),
     MINIMIZE("minimize", R.string.act_minimize, "✕", R.drawable.ic_lu_chevrons_down_up),
     QUICK_TOOLS("quicktools", R.string.act_quick_tools, "✦", R.drawable.ic_lu_layout_grid),
     NONE("none", R.string.act_none, "·", R.drawable.ic_lu_plus),

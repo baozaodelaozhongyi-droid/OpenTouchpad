@@ -43,6 +43,7 @@ internal interface ServiceActionHost {
     fun rotateClockwise()
     fun applyRotationLockMode(mode: ScreenRotationLockMode)
     fun toggleMinimize()
+    fun armGestureShortcut() = Unit
     fun haptic()
     fun showToast(message: String)
 }
@@ -67,6 +68,7 @@ internal class ServiceActionDispatcher(
 
     fun performAction(action: PadAction, withHaptic: Boolean = true) {
         when (action) {
+            PadAction.GESTURE_SHORTCUT -> host.armGestureShortcut()
             PadAction.CLICK -> host.tapAtCursor()
             PadAction.LONG_PRESS -> host.longPressAtCursor()
             PadAction.DRAG_LOCK -> host.toggleDragLock()
