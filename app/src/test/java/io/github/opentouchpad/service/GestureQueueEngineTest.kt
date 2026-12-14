@@ -840,4 +840,114 @@ class GestureQueueEngineTest {
         assertEquals(0, h.engine.cancelledTapCount)
         assertEquals(0, h.host.blockedCount)
     }
+
+    @Test
+    fun passThroughAbortsInjectionWhenFlagFailedAndRequestsRebuildWhenTouchRestoreExhausted() {
+        val clock = FakeClock(2_000L)
+        val scheduler = FakeScheduler(clock)
+        val executor = FakeExecutor()
+        val flagMask = 0x10
+        var windowFlags = 0
+        var remainingWmFailures = 0
+        var rebuildRequests = 0
+        var flushBoundsCount = 0
+
+        val flagController = OverlayTouchableFlagController(
+            scheduler = scheduler,
+            flagNotTouchableMask = flagMask,
+            maxRetries = 3,
+            hasWindow = { true },
+            isAttached = { true },
+            readFlags = { windowFlags },
+            writeFlags = { windowFlags = it },
+            updateWindowLayout = {
+                if (remainingWmFailures > 0) {
+                    remainingWmFailures--
+                    false
+                } else {
+                    true
+                }
+            },
+            onUpdateSucceeded = {},
+            onRequestPanelRebuild = { rebuildRequests++ },
+        )
+
+        val host = object : GestureQueueHost {
+            override val isCleanedUp: Boolean = false
+            override val isApi33FullPanelVisible: Boolean = false
+            override val hasPanelWindow: Boolean = true
+            override val isPanelFlagNotTouchable: Boolean
+                get() = (windowFlags and flagMask) != 0
+            override val pinholeLastCommitUptimeMs: Long = 0L
+
+            override fun isUserTouchingOverlay(): Boolean = false
+            override fun isAnyPointInsidePanel(points: FloatArray): Boolean = points[0] >= 400f
+            override fun flushPinholeRegionNow(force: Boolean) {}
+            override fun scheduleTouchableRegionUpdate() {}
+            override fun areStartPointsCoveredByPinhole(startPoints: FloatArray): Boolean = false
+            override fun onEnterPassThrough() {}
+            override fun setOverlayTouchable(touchable: Boolean) {
+                flagController.apply(touchable)
+            }
+            override fun flushPendingBoundsRebuild() {
+                flushBoundsCount++
+            }
+            override fun onGestureCancelledWhileNotTouching() {}
+        }
+
+        val engine = GestureQueueEngine(host, executor, scheduler, clock)
+        val inside = floatArrayOf(500f, 900f)
+        val outside = floatArrayOf(10f, 10f)
+
+        // 1. All WindowManager retries fail when entering pass-through:
+        //    FLAG_NOT_TOUCHABLE is rolled back, so at 50ms runDispatch MUST abort injection,
+        //    run onCancel, clean up pass-through, and drain the next gesture without rebuilding.
+        remainingWmFailures = 10
+        var insideCancelCount = 0
+        var insideCompleteCount = 0
+        var outsideCompleteCount = 0
+        engine.dispatch(
+            gesture = "inside-wm-fail",
+            checkPoints = inside,
+            startPoints = inside,
+            onCancel = { insideCancelCount++ },
+            onComplete = { insideCompleteCount++ },
+        )
+        engine.dispatch(
+            gesture = "outside-next",
+            checkPoints = outside,
+            startPoints = outside,
+            onComplete = { outsideCompleteCount++ },
+        )
+
+        scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+        assertEquals(listOf("outside-next"), executor.dispatched.map { it.gesture })
+        assertEquals(1, insideCancelCount)
+        assertEquals(0, insideCompleteCount)
+        assertFalse(engine.isPassThroughActive)
+        assertFalse(engine.passThroughSynced)
+        assertEquals(0, windowFlags and flagMask)
+        assertEquals(0, rebuildRequests)
+
+        executor.completeLast()
+        assertEquals(1, outsideCompleteCount)
+        assertFalse(engine.isDispatching)
+        assertEquals(1, flushBoundsCount)
+
+        // 2. Entering pass-through succeeds, gesture completes, then restoring touchable exhausts all retries:
+        //    must request a single panel rebuild to prevent permanent pass-through lockup.
+        remainingWmFailures = 0
+        engine.dispatch("inside-ok", inside, inside, expectedMs = 22L)
+        scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+        assertEquals(listOf("outside-next", "inside-ok"), executor.dispatched.map { it.gesture })
+        assertEquals(flagMask, windowFlags and flagMask)
+
+        remainingWmFailures = 10
+        executor.completeLast()
+        scheduler.advanceBy(GestureQueueEngine.RESTORE_TOUCH_DELAY_MS)
+        assertFalse(engine.isPassThroughActive)
+        assertFalse(flagController.isRetryScheduled)
+        assertEquals(flagMask, windowFlags and flagMask)
+        assertEquals("Exhausted touchable restore must request a single panel rebuild", 1, rebuildRequests)
+    }
 }

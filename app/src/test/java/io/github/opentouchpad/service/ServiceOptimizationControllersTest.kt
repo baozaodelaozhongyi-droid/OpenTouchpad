@@ -725,4 +725,93 @@ class ServiceOptimizationControllersTest {
             ),
         )
     }
+
+    @Test
+    fun overlayTouchableFlagControllerRetriesRollsBackAndRebuildsOnceOnExhaustedRestore() {
+        val scheduler = FakeDispatchScheduler()
+        val flagMask = 0x10
+        var hasWindow = true
+        var attached = true
+        var currentFlags = 0
+        var remainingFailures = 0
+        var updateCalls = 0
+        var successCalls = 0
+        var rebuildRequests = 0
+
+        val controller = OverlayTouchableFlagController(
+            scheduler = scheduler,
+            flagNotTouchableMask = flagMask,
+            maxRetries = 3,
+            hasWindow = { hasWindow },
+            isAttached = { attached },
+            readFlags = { currentFlags },
+            writeFlags = { currentFlags = it },
+            updateWindowLayout = {
+                updateCalls++
+                if (remainingFailures > 0) {
+                    remainingFailures--
+                    false
+                } else {
+                    true
+                }
+            },
+            onUpdateSucceeded = { successCalls++ },
+            onRequestPanelRebuild = { rebuildRequests++ },
+        )
+
+        // 1. Entering pass-through (touchable = false) fails all retries -> rolls back flag, NO panel rebuild
+        remainingFailures = 10
+        controller.apply(touchable = false)
+        assertEquals(0, currentFlags and flagMask)
+        assertTrue(controller.isRetryScheduled)
+        scheduler.advanceBy(0L)
+        assertFalse(controller.isRetryScheduled)
+        assertEquals("Initial attempt + 3 retries = 4 attempts", 4, updateCalls)
+        assertEquals("Failed FLAG_NOT_TOUCHABLE must remain rolled back", 0, currentFlags and flagMask)
+        assertEquals("Entering pass-through failure must NOT request panel rebuild", 0, rebuildRequests)
+
+        // 2. Entering pass-through fails once then succeeds on retry #1 -> flag applied cleanly
+        updateCalls = 0
+        remainingFailures = 1
+        controller.apply(touchable = false)
+        assertEquals(0, currentFlags and flagMask)
+        scheduler.advanceBy(0L)
+        assertEquals(2, updateCalls)
+        assertEquals(flagMask, currentFlags and flagMask)
+        assertEquals(1, successCalls)
+        assertEquals(0, rebuildRequests)
+
+        // 3. Restoring touchability (touchable = true) exhausts all retries -> rolls back flag & requests rebuild ONCE
+        updateCalls = 0
+        remainingFailures = 10
+        controller.apply(touchable = true)
+        assertEquals(flagMask, currentFlags and flagMask)
+        assertTrue(controller.isRetryScheduled)
+        scheduler.advanceBy(0L)
+        assertFalse(controller.isRetryScheduled)
+        assertEquals(4, updateCalls)
+        assertEquals(flagMask, currentFlags and flagMask)
+        assertEquals("Exhausted touch restore must request a single panel rebuild", 1, rebuildRequests)
+
+        // Repeated restore attempts before panel rebuild completes must NOT spam rebuild requests
+        remainingFailures = 10
+        controller.apply(touchable = true)
+        scheduler.advanceBy(0L)
+        assertEquals(1, rebuildRequests)
+
+        // After panel rebuild resets lifecycle, subsequent failures can request rebuild again if needed
+        controller.onPanelLifecycleReset()
+        currentFlags = flagMask
+        remainingFailures = 10
+        attached = false
+        controller.apply(touchable = true)
+        assertEquals(2, rebuildRequests)
+
+        // Successful restore clears flag and resets rebuild guard
+        attached = true
+        remainingFailures = 0
+        controller.apply(touchable = true)
+        assertEquals(0, currentFlags and flagMask)
+        assertEquals(2, successCalls)
+    }
 }

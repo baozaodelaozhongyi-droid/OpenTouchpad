@@ -288,6 +288,11 @@ class TouchpadService : AccessibilityService() {
             override fun flushPinholeRegionNow(force: Boolean) = flushPanelTouchableRegionNow(force = force)
             override fun scheduleTouchableRegionUpdate() = this@TouchpadService.scheduleTouchableRegionUpdate()
             override fun flushPendingBoundsRebuild() = this@TouchpadService.flushPendingBoundsRebuild()
+            override fun requestPanelRebuildForTouchRecovery() {
+                if (cleanedUp || !::wm.isInitialized || !::prefs.isInitialized || panel == null) return
+                pendingBoundsRebuild = true
+                flushPendingBoundsRebuild()
+            }
             override fun onEnterPassThrough() = handleEnterPassThrough()
             override fun onDragStateChanged() = refreshDragButtons()
             override fun onCursorClickPeck() {

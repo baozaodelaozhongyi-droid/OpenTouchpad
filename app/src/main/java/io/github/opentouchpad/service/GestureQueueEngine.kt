@@ -447,6 +447,19 @@ internal class GestureQueueEngine<G>(
             val runDispatch = Runnable {
                 if (gestureDispatchGen != gen) return@Runnable
                 pendingPassThroughDispatchRunnable = null
+                if (host.hasPanelWindow && !host.isPanelFlagNotTouchable) {
+                    val failedGen = ++gestureDispatchGen
+                    cancelGestureWatchdog()
+                    scheduler.removeCallbacks(delayedRestoreTouchRunnable)
+                    setOverlayTouchable(true)
+                    activeGestureItem = null
+                    isDispatching = false
+                    runCatching { item.onCancel?.invoke() }
+                    if (gestureDispatchGen == failedGen && !isDispatching) {
+                        drain()
+                    }
+                    return@Runnable
+                }
                 passThroughSynced = isPassThroughActive
                 val ok = runCatching {
                     executor.dispatch(
