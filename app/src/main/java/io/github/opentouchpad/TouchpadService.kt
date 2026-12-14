@@ -1186,11 +1186,11 @@ class TouchpadService : AccessibilityService() {
         floatingBall.onInterrupt()
         panelDragDeform.onInterrupt()
         touchpadGesture.onInterrupt()
-        gestureDispatch.resetState(clearQueue = true)
         radialMenu.destroy()
         ballHintPill.remove(immediate = false)
         prefRefreshCoalescer.flushNow()
         main.removeCallbacksAndMessages(null)
+        gestureDispatch.resetState(clearQueue = true)
         gestureDispatch.cancelDrag()
         if (!powerThermal.isScreenOff) flushPendingBoundsRebuild()
     }
