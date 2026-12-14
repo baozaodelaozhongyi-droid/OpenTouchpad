@@ -136,6 +136,12 @@
     <string name="switch_exclude_from_recents">Hide from Recent Tasks</string>
     <string name="switch_exclude_from_recents_hint">When enabled, hides this app from the system\'s overview and recent apps list (note: disables locking the task card in Recent Tasks).</string>
     <string name="btn_reset_position">Reset Panel &amp; Ball Positions</string>
+    <string name="btn_export_config">Export Settings (JSON)</string>
+    <string name="btn_import_config">Import Settings (JSON)</string>
+    <string name="config_export_success">Settings exported successfully</string>
+    <string name="config_export_failed">Failed to export settings</string>
+    <string name="config_import_success">Settings imported successfully</string>
+    <string name="config_import_failed">Invalid or unreadable configuration file</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>
     <string name="btn_github">Source Code Repository (GitHub)</string>

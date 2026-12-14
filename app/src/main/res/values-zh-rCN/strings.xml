@@ -136,6 +136,12 @@
     <string name="switch_exclude_from_recents">隐藏后台</string>
     <string name="switch_exclude_from_recents_hint">开启后，在系统的多任务与最近任务列表中隐藏本应用界面卡片（注意：开启后将无法在多任务界面手动加锁防杀）。</string>
     <string name="btn_reset_position">重置面板与悬浮球位置</string>
+    <string name="btn_export_config">导出配置 (JSON)</string>
+    <string name="btn_import_config">导入配置 (JSON)</string>
+    <string name="config_export_success">配置已导出</string>
+    <string name="config_export_failed">导出配置失败</string>
+    <string name="config_import_success">配置已导入</string>
+    <string name="config_import_failed">配置文件无效或无法读取</string>
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
     <string name="btn_github">开源代码仓库 (GitHub)</string>

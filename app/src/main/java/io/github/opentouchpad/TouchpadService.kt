@@ -336,9 +336,10 @@ class TouchpadService : AccessibilityService() {
             override val floatingBallColor: Int get() = prefs.floatingBallColor
             override val floatingBallSizeDp: Int get() = prefs.floatingBallSizeDp
 
-            override fun getBallX(land: Boolean): Int = prefs.getBallX(land)
-            override fun getBallY(land: Boolean): Int = prefs.getBallY(land)
-            override fun setBallPos(land: Boolean, x: Int, y: Int) = prefs.setBallPosition(land, x, y)
+            override fun resolveBallPos(land: Boolean, ballSize: Int): PanelPosition? =
+                prefs.resolveBallPosition(land, ballSize, screenW, screenH)
+            override fun setBallPos(land: Boolean, x: Int, y: Int, ballSize: Int) =
+                prefs.setBallPosition(land, x, y, screenW = screenW, screenH = screenH, ballSize = ballSize)
 
             override fun markPanelLayoutDirty() = layoutBatcher.markPanelDirty()
             override fun clearPanelLayoutDirty() = layoutBatcher.clearPanelDirty()
@@ -607,7 +608,8 @@ class TouchpadService : AccessibilityService() {
                 this@TouchpadService.syncScreenBoundsIfChanged(rebuildNow)
             override fun layoutControlChildrenForResize(root: FrameLayout, width: Int, height: Int) =
                 layoutControlChildren(root, width, height, updateAppearance = false)
-            override fun setPadPosition(land: Boolean, x: Int, y: Int) = prefs.setPadPosition(land, x, y)
+            override fun setPadPosition(land: Boolean, x: Int, y: Int, panelW: Int, panelH: Int) =
+                prefs.setPadPosition(land, x, y, screenW = screenW, screenH = screenH, panelW = panelW, panelH = panelH)
             override fun setPanelSize(widthDp: Int, widthPercent: Int, extraHeightDp: Int) =
                 prefs.setPanelSize(widthDp, widthPercent, extraHeightDp)
             override fun maybeUpsampleTouchpadBg() = this@TouchpadService.maybeUpsampleTouchpadBg()
@@ -1638,10 +1640,8 @@ class TouchpadService : AccessibilityService() {
         lp.windowAnimations = 0
         applyCutoutMode(lp)
         val land = isLandscape()
-        val storedX = prefs.getPadX(land)
-        val storedY = prefs.getPadY(land)
-        if (storedX >= 0 && storedY >= 0) {
-            val position = clampPanelPosition(storedX, storedY, w, h, screenW, screenH)
+        val position = prefs.resolvePadPosition(land, w, h, screenW, screenH)
+        if (position != null) {
             lp.x = position.x
             lp.y = position.y
         } else {
@@ -1729,8 +1729,10 @@ class TouchpadService : AccessibilityService() {
         root.post {
             if (panel === root) {
                 val land = isLandscape()
-                if (prefs.getPadX(land) < 0 || prefs.getPadY(land) < 0) {
-                    val position = clampPanelPosition((screenW - root.width) / 2, screenH - root.height - dp(12), root.width, root.height, screenW, screenH)
+                val panelW = root.width.takeIf { it > 0 } ?: lp.width
+                val panelH = root.height.takeIf { it > 0 } ?: lp.height
+                if (prefs.resolvePadPosition(land, panelW, panelH, screenW, screenH) == null) {
+                    val position = clampPanelPosition((screenW - panelW) / 2, screenH - panelH - dp(12), panelW, panelH, screenW, screenH)
                     lp.x = position.x
                     lp.y = position.y
                     runCatching { wm.updateViewLayout(root, lp) }
@@ -2613,18 +2615,20 @@ class TouchpadService : AccessibilityService() {
 
     private fun keepPanelInBounds() {
         val lp = panelParams ?: return
+        val panelW = panel?.width?.takeIf { it > 0 } ?: lp.width
+        val panelH = panel?.height?.takeIf { it > 0 } ?: lp.height
         val position = clampPanelPosition(
             lp.x,
             lp.y,
-            panel?.width ?: 0,
-            panel?.height ?: 0,
+            panelW,
+            panelH,
             screenW,
             screenH,
         )
         if (position.x == lp.x && position.y == lp.y) return
         lp.x = position.x
         lp.y = position.y
-        prefs.setPadPosition(isLandscape(), position.x, position.y)
+        prefs.setPadPosition(isLandscape(), position.x, position.y, screenW, screenH, panelW, panelH)
         panel?.let { runCatching { wm.updateViewLayout(it, lp) } }
         flushPanelTouchableRegionNow(force = true)
     }

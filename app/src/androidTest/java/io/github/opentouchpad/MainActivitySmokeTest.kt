@@ -371,6 +371,16 @@ class MainActivitySmokeTest {
             }
             assertTrue("about card should expand and inflate", inflated)
 
+            scenario.onActivity { activity ->
+                val exportRow = activity.requireTag<View>("btn_export_config")
+                assertEquals("btn_export_config should be visible", View.VISIBLE, exportRow.visibility)
+                assertTrue("btn_export_config should be clickable", exportRow.isClickable)
+
+                val importRow = activity.requireTag<View>("btn_import_config")
+                assertEquals("btn_import_config should be visible", View.VISIBLE, importRow.visibility)
+                assertTrue("btn_import_config should be clickable", importRow.isClickable)
+            }
+
             clickTag(scenario, "btn_reset_all")
             val dialogShown = waitForCondition(scenario) { activity ->
                 activity.activeDialogForTest?.isShowing == true

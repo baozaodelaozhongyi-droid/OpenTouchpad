@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -26,6 +27,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import io.github.opentouchpad.settings.*
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -136,6 +138,8 @@ class MainActivity : Activity() {
         override fun appVersion(): String = this@MainActivity.appVersion()
         override fun applyExcludeFromRecents(exclude: Boolean) = this@MainActivity.applyExcludeFromRecents(exclude)
         override fun openExternalUrl(intent: Intent) { runCatching { startActivity(intent) } }
+        override fun exportConfig() = launchConfigExport()
+        override fun importConfig() = launchConfigImport()
 
         override fun resetAllSettings() {
             prefs.resetAll()
@@ -434,6 +438,52 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            REQUEST_CODE_EXPORT_CONFIG -> {
+                val json = ConfigBackupCodec.encode(prefs.exportPortableSnapshot(), appVersion())
+                getBgIoExecutor().execute {
+                    val success = runCatching {
+                        val stream = appContext.contentResolver.openOutputStream(uri, "wt")
+                            ?: appContext.contentResolver.openOutputStream(uri)
+                            ?: error("Unable to open output stream")
+                        stream.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
+                    }.isSuccess
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            toast(getString(if (success) R.string.config_export_success else R.string.config_export_failed))
+                        }
+                    }
+                }
+            }
+            REQUEST_CODE_IMPORT_CONFIG -> {
+                getBgIoExecutor().execute {
+                    val rawJson = readBoundedUtf8FromUri(appContext, uri, ConfigBackupCodec.MAX_IMPORT_BYTES)
+                    val result = if (rawJson != null) {
+                        ConfigBackupCodec.decode(rawJson)
+                    } else {
+                        ConfigImportResult.Error("Unable to read config file or file exceeds size limit")
+                    }
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            when (result) {
+                                is ConfigImportResult.Success -> {
+                                    prefs.applyPortableSnapshot(result.settings)
+                                    invalidateThemeCache()
+                                    applyExcludeFromRecents(prefs.excludeFromRecents)
+                                    reload()
+                                    toast(getString(R.string.config_import_success))
+                                    recreateKeepingScroll()
+                                }
+                                is ConfigImportResult.Error -> {
+                                    toast(getString(R.string.config_import_failed))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -573,7 +623,9 @@ class MainActivity : Activity() {
         override fun startActivityOrThrow(intent: Intent) = startActivity(intent)
 
         override fun requestPostNotificationsPermission(requestCode: Int) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), requestCode)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), requestCode)
+            }
         }
 
         override fun executeBackgroundIo(task: () -> Unit) {
@@ -623,6 +675,50 @@ class MainActivity : Activity() {
             toast(getString(R.string.bg_image_failed))
         }
     }
+
+    private fun launchConfigExport() {
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+                putExtra(Intent.EXTRA_TITLE, "OpenTouchpad-config.json")
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_CODE_EXPORT_CONFIG)
+        } catch (_: Exception) {
+            toast(getString(R.string.config_export_failed))
+        }
+    }
+
+    private fun launchConfigImport() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_CODE_IMPORT_CONFIG)
+        } catch (_: Exception) {
+            toast(getString(R.string.config_import_failed))
+        }
+    }
+
+    private fun readBoundedUtf8FromUri(context: Context, uri: Uri, maxBytes: Int): String? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return@runCatching null
+                out.write(buf, 0, n)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }.getOrNull()
 
     private fun updateResizedSliders(widthDp: Int, extraHeightDp: Int) {
         val padSummary = formatPadSummary(widthDp, prefs.touchpadOpacityPercent, prefs.opacityPercent)
@@ -719,5 +815,7 @@ class MainActivity : Activity() {
         const val KEY_SCROLL_Y = "settings_scroll_y"
         const val REQUEST_CODE_PICK_TOUCHPAD_BG = 1001
         const val REQUEST_CODE_PICK_SETTINGS_BG = 1002
+        const val REQUEST_CODE_EXPORT_CONFIG = 1004
+        const val REQUEST_CODE_IMPORT_CONFIG = 1005
     }
 }

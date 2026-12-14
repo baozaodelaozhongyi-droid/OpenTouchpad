@@ -70,9 +70,8 @@ internal interface FloatingBallHost {
     val floatingBallColor: Int
     val floatingBallSizeDp: Int
 
-    fun getBallX(land: Boolean): Int
-    fun getBallY(land: Boolean): Int
-    fun setBallPos(land: Boolean, x: Int, y: Int)
+    fun resolveBallPos(land: Boolean, ballSize: Int): PanelPosition?
+    fun setBallPos(land: Boolean, x: Int, y: Int, ballSize: Int)
 
     // Layout batcher hooks
     fun markPanelLayoutDirty()
@@ -189,9 +188,9 @@ internal class FloatingBallController(
         override fun currentWindowX(): Int? = host.panelParams?.x
         override fun currentWindowY(): Int? = host.panelParams?.y
         override fun resolveFallbackAnchorX(): Int =
-            host.panelParams?.x ?: host.getBallX(host.isLandscape()).coerceAtLeast(0)
+            host.panelParams?.x ?: host.resolveBallPos(host.isLandscape(), currentFrameSizePx())?.x ?: 0
         override fun resolveFallbackAnchorY(): Int =
-            host.panelParams?.y ?: host.getBallY(host.isLandscape()).coerceAtLeast(0)
+            host.panelParams?.y ?: host.resolveBallPos(host.isLandscape(), currentFrameSizePx())?.y ?: 0
 
         override fun snapWindowToAnchorImmediately() {
             host.panelParams?.let { lp ->
@@ -654,13 +653,8 @@ internal class FloatingBallController(
         lp.windowAnimations = 0
         applyCutoutMode(lp)
         val land = host.isLandscape()
-        val storedX = host.getBallX(land)
-        val storedY = host.getBallY(land)
-        val position = if (storedX >= 0 && storedY >= 0) {
-            clampFloatingBallPosition(storedX, storedY, size, host.screenW, host.screenH)
-        } else {
-            PanelPosition(host.screenW - size - host.dpToPx(18), host.screenH / 2 - size / 2)
-        }
+        val position = host.resolveBallPos(land, size)
+            ?: PanelPosition(host.screenW - size - host.dpToPx(18), host.screenH / 2 - size / 2)
         lp.x = position.x
         lp.y = position.y
         return lp
@@ -910,7 +904,7 @@ internal class FloatingBallController(
                 lp.x = clampedX
                 lp.y = clampedY
                 if (clampedX != oldX || clampedY != oldY) {
-                    host.setBallPos(host.isLandscape(), clampedX, clampedY)
+                    host.setBallPos(host.isLandscape(), clampedX, clampedY, size)
                 }
                 ballAnchorX = clampedX
                 ballAnchorY = clampedY
@@ -930,7 +924,7 @@ internal class FloatingBallController(
         val movedPos = lp.x != position.x || lp.y != position.y
         lp.x = position.x
         lp.y = position.y
-        host.setBallPos(host.isLandscape(), position.x, position.y)
+        host.setBallPos(host.isLandscape(), position.x, position.y, size)
         ballAnchorX = position.x
         ballAnchorY = position.y
         if (movedPos) {

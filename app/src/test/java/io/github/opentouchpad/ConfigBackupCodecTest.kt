@@ -1,0 +1,386 @@
+package io.github.opentouchpad
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ConfigBackupCodecTest {
+
+    @Test
+    fun roundTripPreservesAllPortableValueTypesAndComplexLayouts() {
+        val customP0 = CustomLayoutConfig(
+            topCount = 2,
+            bottomCount = 3,
+            leftCount = 1,
+            rightCount = 2,
+            topLeft = CornerOwner.HORIZONTAL,
+            topRight = CornerOwner.VERTICAL,
+            bottomLeft = CornerOwner.OPEN,
+            bottomRight = CornerOwner.HORIZONTAL,
+            topWeights = listOf(1.5f, 2.25f),
+            bottomWeights = listOf(1.0f, 1.0f, 1.0f),
+            leftWeights = listOf(2.0f),
+            rightWeights = listOf(0.8f, 1.2f),
+        ).encode()
+
+        val input: Map<String, Any> = linkedMapOf(
+            "themeMode" to ThemeMode.DARK.id,
+            "dynamicColor" to true,
+            "uiAccentColor" to 0xFFD97757.toInt(),
+            "settingsBgScrimPercent" to 65,
+            "touchpadBgFocusXPercent" to 30,
+            "touchpadBgFocusYPercent" to 70,
+            "sensitivity" to 2.25f,
+            "pointerAccelEnabled" to true,
+            "pointerAccelMinPercent" to 75,
+            "pointerAccelMaxPercent" to 190,
+            "pointerAccelThresholdDpPerSec" to 220,
+            "cursorSize" to 48,
+            "cursorOpacity" to 85,
+            "cursorColor" to 0xFF141413.toInt(),
+            "touchRingEnabled" to false,
+            "touchRingColor" to COLOR_DYNAMIC,
+            "touchpadColor" to 0xFF2B2A27.toInt(),
+            "panelWidthDp" to 210,
+            "extraHeightDp" to 64,
+            "opacity" to 80,
+            "touchpadOpacity" to 45,
+            "buttonSpacing" to 6,
+            "floatingBallSize" to 72,
+            "floatingBallOpacity" to 92,
+            "floatingBallColor" to 0xFF6A9BCC.toInt(),
+            "hideFloatingBall" to true,
+            "autoHideLandscape" to false,
+            "minimizeOnKeyboard" to false,
+            "excludeFromRecents" to true,
+            "ballGesturesEnabled" to true,
+            "ballDiagonalSwipesEnabled" to true,
+            "ballSwipeTrackMode" to BallSwipeTrackMode.LOCKED.id,
+            "ballSwipeCancelOnReturn" to false,
+            "ballSwipeCancelOnOtherDirection" to false,
+            "ballSwipeSmartSectors" to false,
+            "ballSwipeCardinalSectorDeg" to 62,
+            "ballGestureHintEnabled" to false,
+            "ballActionSingleTap" to PadAction.HOME.id,
+            "ballActionDoubleTap" to PadAction.QUICK_TOOLS.id,
+            "ballActionHeavyPress" to PadAction.MOVE_BALL.id,
+            "ballHeavyPressMs" to 320,
+            "ballActionLongPress" to PadAction.MOVE_BALL.id,
+            "ballLongPressMs" to 620,
+            "ballActionSwipeUp" to PadAction.BACK.id,
+            "ballActionSwipeDown" to PadAction.NOTIFICATIONS.id,
+            "ballActionSwipeLeft" to PadAction.RECENTS.id,
+            "ballActionSwipeRight" to PadAction.LAST_APP.id,
+            "ballActionSwipeUpLeft" to PadAction.SCREENSHOT.id,
+            "ballActionSwipeUpRight" to PadAction.FLASHLIGHT.id,
+            "ballActionSwipeDownLeft" to PadAction.VOLUME_DOWN.id,
+            "ballActionSwipeDownRight" to PadAction.VOLUME_UP.id,
+            "ballActionLongSwipeUp" to PadAction.LOCK_SCREEN.id,
+            "ballActionLongSwipeDown" to PadAction.QUICK_SETTINGS.id,
+            "ballActionLongSwipeLeft" to PadAction.MEDIA_PREVIOUS.id,
+            "ballActionLongSwipeRight" to PadAction.MEDIA_NEXT.id,
+            "ballActionLongSwipeUpLeft" to PadAction.PAGE_UP.id,
+            "ballActionLongSwipeUpRight" to PadAction.PAGE_DOWN.id,
+            "ballActionLongSwipeDownLeft" to PadAction.PAGE_LEFT.id,
+            "ballActionLongSwipeDownRight" to PadAction.PAGE_RIGHT.id,
+            "ballLongSwipeMode" to BallLongSwipeMode.DISTANCE.id,
+            "ballLongSwipeHoldMs" to 480,
+            "ballLongSwipeDistanceDp" to 110,
+            "ballLongSwipeHoldMsUp" to 520,
+            "ballLongSwipeHoldMsDownRight" to 600,
+            "ballLongSwipeDistanceDpLeft" to 88,
+            "ballLongSwipeDistanceDpUpLeft" to 124,
+            "ballLongSwipeRepeatUp" to true,
+            "ballLongSwipeRepeatDownRight" to true,
+            "ballLongSwipeRepeatIntervalMs" to 140,
+            "ballRadialInteractionMode" to BallRadialInteractionMode.DRAG_ONLY.id,
+            "ballRadialRadiusDp" to 108,
+            "ballRadialColor" to COLOR_DYNAMIC,
+            "ballRadialOpacity" to 88,
+            "ballRadialShowLabels" to false,
+            "ballRadialKeepOpenRepeatable" to false,
+            "ballRadialSlotCount" to 7,
+            "ballRadialSlot0" to PadAction.FLASHLIGHT.id,
+            "ballRadialSlot6" to PadAction.SCREENSHOT.id,
+            "buttonCount" to 12,
+            "customLayoutEnabled" to true,
+            "customLayout" to customP0,
+            "customLayout_p1" to customP0,
+            "buttonPageCount" to 3,
+            "buttonPageAutoReturn" to false,
+            "panelPositionLocked" to true,
+            "buttons_4" to "movepanel,home,back,recents",
+            "buttons_p1_12" to "click,longpress,back,home,recents,volup,voldown,screenshot,none,none,none,nextpage",
+            "buttonsCustom_p0" to "movepanel,click,back,home,recents,volup,voldown,nextpage",
+            "longPressMs" to 750,
+            "cursorHoldMs" to 1100,
+            "dragLockHoldMs" to 450,
+            "padDragLockGestureEnabled" to false,
+            "padDragLockExtraHoldMs" to 650,
+            "dragLockTimeoutMs" to 12000,
+            "padEdgeDeadZone" to 14,
+            "scrollDistance" to 260,
+            "swipeDistance" to 500,
+            "haptics" to false,
+            "edgeHaptics" to false,
+            "pressFeedback" to false,
+            "longPressButtonToCustomize" to false,
+            "buttonCustomizeHoldMs" to 1500,
+        )
+
+        val json = ConfigBackupCodec.encode(input, appVersion = "0.6.34")
+        assertTrue(json.contains("\"format\": \"opentouchpad-config\""))
+        assertTrue(json.contains("\"schemaVersion\": 1"))
+        assertTrue(json.contains("\"appVersion\": \"0.6.34\""))
+
+        val decoded = ConfigBackupCodec.decode(json)
+        assertTrue("Expected Success, got $decoded", decoded is ConfigImportResult.Success)
+        val success = decoded as ConfigImportResult.Success
+        assertEquals(1, success.schemaVersion)
+        assertEquals("0.6.34", success.appVersion)
+        assertEquals(0, success.ignoredKeyCount)
+        assertEquals(input.keys, success.settings.keys)
+        for ((k, expected) in input) {
+            val actual = success.settings[k]
+            if (expected is Float) {
+                assertEquals("Key $k", expected, actual as Float, 0.0001f)
+            } else {
+                assertEquals("Key $k", expected, actual)
+            }
+        }
+    }
+
+    @Test
+    fun excludedNonPortableKeysAreStrippedOnExportAndIgnoredOnImport() {
+        val excludedKeys = listOf(
+            "forceKeepAccessibility" to true,
+            "keepAliveNotification" to true,
+            "minimized" to true,
+            "minimizedByKeyboard" to true,
+            "padX" to 120,
+            "padY" to 450,
+            "padX_portrait" to 120,
+            "padX_landscape" to 300,
+            "padY_portrait" to 450,
+            "padY_landscape" to 200,
+            "padXFrac_portrait" to 0.5f,
+            "padXFrac_landscape" to 0.2f,
+            "padYFrac_portrait" to 0.8f,
+            "padYFrac_landscape" to 0.7f,
+            "ballX" to 900,
+            "ballY" to 600,
+            "ballX_portrait" to 900,
+            "ballX_landscape" to 1500,
+            "ballY_portrait" to 600,
+            "ballY_landscape" to 400,
+            "ballXFrac_portrait" to 1.0f,
+            "ballXFrac_landscape" to 1.0f,
+            "ballYFrac_portrait" to 0.5f,
+            "ballYFrac_landscape" to 0.5f,
+            "darkCursorV053" to true,
+            "warmColorsV051" to true,
+            "uniformGridV044" to true,
+            "compactLayoutV043" to true,
+        )
+
+        val mixed = LinkedHashMap<String, Any>()
+        mixed["themeMode"] = ThemeMode.DARK.id
+        for ((k, v) in excludedKeys) {
+            mixed[k] = v
+        }
+
+        val exported = ConfigBackupCodec.encode(mixed, appVersion = "0.6.34")
+        for ((k, _) in excludedKeys) {
+            assertFalse("Excluded key '$k' must not appear in export JSON", exported.contains("\"$k\""))
+            assertFalse("Excluded key '$k' must not be in PORTABLE_KEYS", k in ConfigBackupCodec.PORTABLE_KEYS)
+        }
+
+        // Craft JSON manually containing all excluded keys + an unknown future key
+        val rawJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "appVersion": "0.6.34",
+              "settings": {
+                "themeMode": "light",
+                "forceKeepAccessibility": true,
+                "keepAliveNotification": true,
+                "minimized": true,
+                "minimizedByKeyboard": true,
+                "padX": 500,
+                "padXFrac_portrait": 0.4,
+                "ballY": 300,
+                "ballYFrac_landscape": 0.9,
+                "darkCursorV053": false,
+                "futureFeatureFlagV2": "enabled"
+              }
+            }
+        """.trimIndent()
+
+        val result = ConfigBackupCodec.decode(rawJson) as ConfigImportResult.Success
+        assertEquals(mapOf("themeMode" to "light"), result.settings)
+        assertEquals(10, result.ignoredKeyCount)
+    }
+
+    @Test
+    fun malformedJsonWrongFormatAndUnsupportedSchemaAreRejected() {
+        val badInputs = listOf(
+            "",
+            "   ",
+            "not json",
+            "[]",
+            "\"hello\"",
+            "{",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{}} trailing",
+            "{\"format\":\"other-app\",\"schemaVersion\":1,\"settings\":{}}",
+            "{\"schemaVersion\":1,\"settings\":{}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":0,\"settings\":{}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":99,\"settings\":{}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":\"1\",\"settings\":{}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":[]}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":01}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":1.}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":1e}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":\"unterminated}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":\"\\x\"}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":\"\\u12Z4\"}}",
+            "{\"format\":\"opentouchpad-config\",\"schemaVersion\":1,\"settings\":{\"a\":tru}}",
+        )
+        for (bad in badInputs) {
+            val res = ConfigBackupCodec.decode(bad)
+            assertTrue("Expected Error for input: $bad, got $res", res is ConfigImportResult.Error)
+        }
+    }
+
+    @Test
+    fun invalidEnumsOutOfRangeNumbersAndMalformedLayoutsAreClampedOrSanitized() {
+        val rawJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "appVersion": "0.6.34",
+              "settings": {
+                "themeMode": "neon_purple",
+                "ballSwipeTrackMode": "teleport",
+                "ballLongSwipeMode": "instant",
+                "ballRadialInteractionMode": "mind_control",
+                "buttonCount": 7,
+                "sensitivity": 99.5,
+                "panelWidthDp": 12,
+                "extraHeightDp": 999999,
+                "opacity": 5,
+                "touchpadOpacity": -20,
+                "buttonSpacing": 100,
+                "floatingBallSize": 500,
+                "floatingBallOpacity": 1,
+                "cursorSize": 1,
+                "cursorOpacity": 200,
+                "settingsBgScrimPercent": 2,
+                "ballSwipeCardinalSectorDeg": 999,
+                "ballRadialSlotCount": 1,
+                "ballRadialSlot0": "quicktools",
+                "ballRadialSlot1": "nonexistent_action",
+                "ballRadialSlot2": "flashlight",
+                "ballActionSingleTap": "moveball",
+                "ballActionLongPress": "moveball",
+                "ballActionSwipeUp": "invalid_act",
+                "buttonPageCount": 99,
+                "longPressMs": 50,
+                "dragLockTimeoutMs": -100,
+                "padEdgeDeadZone": 999,
+                "scrollDistance": 10,
+                "swipeDistance": 5000,
+                "customLayout": "corrupted_garbage",
+                "buttons_4": "movepanel,bogus_id,home,moveball,extra_slot",
+                "buttons_8": "bogus1,bogus2",
+                "dynamicColor": "not_a_boolean",
+                "uiAccentColor": "not_a_color"
+              }
+            }
+        """.trimIndent()
+
+        val result = ConfigBackupCodec.decode(rawJson) as ConfigImportResult.Success
+        val s = result.settings
+
+        // Invalid enum IDs and wrong types are safely omitted (fall back to defaults)
+        assertNull(s["themeMode"])
+        assertNull(s["ballSwipeTrackMode"])
+        assertNull(s["ballLongSwipeMode"])
+        assertNull(s["ballRadialInteractionMode"])
+        assertNull(s["buttonCount"])
+        assertNull(s["ballRadialSlot0"]) // QUICK_TOOLS forbidden in radial slots
+        assertNull(s["ballRadialSlot1"])
+        assertEquals(PadAction.FLASHLIGHT.id, s["ballRadialSlot2"])
+        assertNull(s["ballActionSingleTap"]) // MOVE_BALL only allowed on heavy/long press
+        assertEquals(PadAction.MOVE_BALL.id, s["ballActionLongPress"])
+        assertNull(s["ballActionSwipeUp"])
+        assertNull(s["customLayout"])
+        assertNull(s["buttons_8"]) // all tokens invalid -> dropped
+        assertNull(s["dynamicColor"])
+        assertNull(s["uiAccentColor"])
+
+        // Numeric values are clamped to safe domain bounds
+        assertEquals(4.0f, s["sensitivity"] as Float, 0.0001f)
+        assertEquals(PANEL_MIN_WIDTH_DP, s["panelWidthDp"])
+        assertEquals(CONTROL_EXTRA_HEIGHT_MAX_DP, s["extraHeightDp"])
+        assertEquals(BUTTON_OPACITY_MIN_PERCENT, s["opacity"])
+        assertEquals(TOUCHPAD_OPACITY_MIN_PERCENT, s["touchpadOpacity"])
+        assertEquals(BUTTON_SPACING_MAX_DP, s["buttonSpacing"])
+        assertEquals(FLOATING_BALL_MAX_DP, s["floatingBallSize"])
+        assertEquals(20, s["floatingBallOpacity"])
+        assertEquals(CURSOR_MIN_DP, s["cursorSize"])
+        assertEquals(100, s["cursorOpacity"])
+        assertEquals(10, s["settingsBgScrimPercent"])
+        assertEquals(BALL_CARDINAL_SECTOR_MAX_DEG, s["ballSwipeCardinalSectorDeg"])
+        assertEquals(BALL_RADIAL_SLOT_MIN, s["ballRadialSlotCount"])
+        assertEquals(BUTTON_PAGE_MAX, s["buttonPageCount"])
+        assertEquals(200, s["longPressMs"])
+        assertEquals(0, s["dragLockTimeoutMs"])
+        assertEquals(PAD_EDGE_DEAD_ZONE_MAX_DP, s["padEdgeDeadZone"])
+        assertEquals(60, s["scrollDistance"])
+        assertEquals(1200, s["swipeDistance"])
+
+        // Button list sanitized: unknown & MOVE_BALL replaced with NONE, truncated to maxSlots=4
+        assertEquals("movepanel,none,home,none", s["buttons_4"])
+    }
+
+    @Test
+    fun pureJsonParserAndEncoderHandleEscapesUnicodeArraysNumbersAndNulls() {
+        val specialString = "line1\nline2\r\ttab\"quote\\slash\b\u000C\u0001\u4E2D\u6587"
+        val encodedStr = ConfigBackupCodec.encodeJsonValue(specialString)
+        assertEquals(specialString, ConfigBackupCodec.parseJsonValue(encodedStr))
+
+        val complex = linkedMapOf<String, Any?>(
+            "str" to specialString,
+            "arr" to listOf(1, -2.5, 1.5e2, true, false, null, emptyList<Any>(), emptyMap<String, Any>()),
+            "nested" to mapOf("k" to "v"),
+        )
+        val encoded = ConfigBackupCodec.encodeJsonValue(complex)
+        val parsed = ConfigBackupCodec.parseJsonValue(encoded) as Map<*, *>
+        assertEquals(specialString, parsed["str"])
+        val arr = parsed["arr"] as List<*>
+        assertEquals(1L, arr[0])
+        assertEquals(-2.5, arr[1] as Double, 0.0001)
+        assertEquals(150.0, arr[2] as Double, 0.0001)
+        assertEquals(true, arr[3])
+        assertEquals(false, arr[4])
+        assertNull(arr[5])
+        assertEquals(emptyList<Any>(), arr[6])
+        assertEquals(emptyMap<String, Any>(), arr[7])
+
+        // Verify \uXXXX and \/ decoding explicitly
+        assertEquals("A/B", ConfigBackupCodec.parseJsonValue("\"\\u0041\\/\\u0042\""))
+        assertNotNull(ConfigBackupCodec.parseJsonValue("{\"a\": 0, \"b\": -0.25e-1}"))
+    }
+
+    @Test
+    fun excessiveJsonNestingDepthIsRejectedSafely() {
+        val deep = "[".repeat(40) + "]".repeat(40)
+        val res = ConfigBackupCodec.decode(deep)
+        assertTrue(res is ConfigImportResult.Error)
+    }
+}
