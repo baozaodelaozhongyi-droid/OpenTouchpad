@@ -652,4 +652,192 @@ class GestureQueueEngineTest {
         assertFalse(h.engine.isPassThroughActive)
         assertFalse(h.engine.passThroughSynced)
     }
+
+    @Test
+    fun emptyQueueWatchdogTimeoutInvalidatesLateCompletionAndCancelAcrossDirectPassThroughAndPinhole() {
+        val outside = floatArrayOf(10f, 10f)
+        val inside = floatArrayOf(500f, 900f)
+
+        // 1. Direct dispatch path (outside panel)
+        run {
+            val h = newHarness()
+            var continuationDispatched = false
+            var cancelCallbackCount = 0
+            h.engine.dispatch(
+                gesture = "direct-hold",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 300L,
+                isShortTap = true,
+                tapX = 10f,
+                tapY = 10f,
+                onCancel = { cancelCallbackCount++ },
+                onComplete = {
+                    continuationDispatched = true
+                    h.engine.dispatchFront("direct-cont", outside, outside)
+                },
+            )
+            assertEquals(1, h.executor.dispatched.size)
+            val call = h.executor.dispatched.single()
+
+            val timeoutMs = resolveGestureWatchdogTimeoutMs(
+                expectedMs = 300L,
+                needsPassThrough = false,
+                passThroughDelayMs = GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS,
+            )
+            h.scheduler.advanceBy(timeoutMs)
+            assertFalse(h.engine.isDispatching)
+            assertEquals(0, h.engine.queueSize)
+
+            // Late completion on empty queue must NOT run continuation
+            call.onCompleted()
+            assertFalse("Direct watchdog timeout must invalidate late onCompleted", continuationDispatched)
+            assertEquals(listOf("direct-hold"), h.executor.dispatched.map { it.gesture })
+
+            // Late cancellation on empty queue must NOT record cancelled tap for replay or trigger blocked feedback
+            h.host.userTouchingOverlay = true
+            call.onCancelled()
+            h.host.userTouchingOverlay = false
+            call.onCancelled()
+            assertEquals(0, cancelCallbackCount)
+            assertEquals(0, h.engine.cancelledTapCount)
+            assertEquals(0, h.host.blockedCount)
+            val coords = FloatArray(MAX_COALESCED_TAPS * 2)
+            assertEquals(0, h.engine.drainCancelledTapsInto(coords, includeNewTap = false))
+        }
+
+        // 2. Pass-through dispatch path (inside panel, legacy FLAG_NOT_TOUCHABLE)
+        run {
+            val h = newHarness()
+            h.host.insidePanelPredicate = { true }
+            var continuationDispatched = false
+            var cancelCallbackCount = 0
+            h.engine.dispatch(
+                gesture = "pt-hold",
+                checkPoints = inside,
+                startPoints = inside,
+                expectedMs = 300L,
+                keepPassThroughAfterComplete = true,
+                isShortTap = true,
+                tapX = 500f,
+                tapY = 900f,
+                onCancel = { cancelCallbackCount++ },
+                onComplete = {
+                    continuationDispatched = true
+                    h.engine.dispatchFront("pt-cont", inside, inside)
+                },
+            )
+            h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            assertEquals(1, h.executor.dispatched.size)
+            val call = h.executor.dispatched.single()
+
+            val timeoutMs = resolveGestureWatchdogTimeoutMs(
+                expectedMs = 300L,
+                needsPassThrough = true,
+                passThroughDelayMs = GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS,
+            )
+            h.scheduler.advanceBy(timeoutMs - GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            assertFalse(h.engine.isDispatching)
+            assertFalse(h.engine.isPassThroughActive)
+            assertFalse(h.host.isPanelFlagNotTouchable)
+
+            // Late completion must NOT continue or re-enter pass-through
+            call.onCompleted()
+            assertFalse("Pass-through watchdog timeout must invalidate late onCompleted", continuationDispatched)
+            assertEquals(listOf("pt-hold"), h.executor.dispatched.map { it.gesture })
+            assertFalse(h.engine.isPassThroughActive)
+
+            // Late cancellation must NOT record replay tap or trigger blocked feedback
+            h.host.userTouchingOverlay = true
+            call.onCancelled()
+            h.host.userTouchingOverlay = false
+            call.onCancelled()
+            assertEquals(0, cancelCallbackCount)
+            assertEquals(0, h.engine.cancelledTapCount)
+            assertEquals(0, h.host.blockedCount)
+        }
+
+        // 3. Pinhole fast path (API 33+ full panel)
+        run {
+            val h = newHarness()
+            h.host.isApi33FullPanelVisible = true
+            h.host.insidePanelPredicate = { true }
+            h.host.coveredByPinholePredicate = { true }
+            h.host.pinholeLastCommitUptimeMs = h.clock.nowMs - 100L
+            var continuationDispatched = false
+            var cancelCallbackCount = 0
+            h.engine.dispatch(
+                gesture = "pinhole-hold",
+                checkPoints = inside,
+                startPoints = inside,
+                expectedMs = 300L,
+                isShortTap = true,
+                tapX = 500f,
+                tapY = 900f,
+                onCancel = { cancelCallbackCount++ },
+                onComplete = {
+                    continuationDispatched = true
+                    h.engine.dispatchFront("pinhole-cont", inside, inside)
+                },
+            )
+            assertEquals(1, h.executor.dispatched.size)
+            val call = h.executor.dispatched.single()
+
+            val timeoutMs = resolveGestureWatchdogTimeoutMs(
+                expectedMs = 300L,
+                needsPassThrough = false,
+                passThroughDelayMs = 0L,
+            )
+            h.scheduler.advanceBy(timeoutMs)
+            assertFalse(h.engine.isDispatching)
+            assertFalse(h.engine.isPassThroughActive)
+
+            // Late completion must NOT continue
+            call.onCompleted()
+            assertFalse("Pinhole watchdog timeout must invalidate late onCompleted", continuationDispatched)
+            assertEquals(listOf("pinhole-hold"), h.executor.dispatched.map { it.gesture })
+
+            // Late cancellation must NOT record replay tap or trigger blocked feedback
+            h.host.userTouchingOverlay = true
+            call.onCancelled()
+            h.host.userTouchingOverlay = false
+            call.onCancelled()
+            assertEquals(0, cancelCallbackCount)
+            assertEquals(0, h.engine.cancelledTapCount)
+            assertEquals(0, h.host.blockedCount)
+        }
+    }
+
+    @Test
+    fun duplicateLateCallbacksAfterTerminalEventOnEmptyQueueAreIgnored() {
+        val h = newHarness()
+        val outside = floatArrayOf(10f, 10f)
+        var completeCount = 0
+        var cancelCount = 0
+
+        h.engine.dispatch(
+            gesture = "tap-once",
+            checkPoints = outside,
+            startPoints = outside,
+            isShortTap = true,
+            tapX = 10f,
+            tapY = 10f,
+            onComplete = { completeCount++ },
+            onCancel = { cancelCount++ },
+        )
+        val call = h.executor.dispatched.single()
+
+        call.onCompleted()
+        // Duplicate completion and late cancel after completion must be ignored
+        call.onCompleted()
+        h.host.userTouchingOverlay = true
+        call.onCancelled()
+        h.host.userTouchingOverlay = false
+        call.onCancelled()
+
+        assertEquals(1, completeCount)
+        assertEquals(0, cancelCount)
+        assertEquals(0, h.engine.cancelledTapCount)
+        assertEquals(0, h.host.blockedCount)
+    }
 }
