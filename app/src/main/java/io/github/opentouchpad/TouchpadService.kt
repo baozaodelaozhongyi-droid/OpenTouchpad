@@ -2053,14 +2053,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     /** 面板高度 = 当前宽度下最紧凑的网格高度（自定义多页取全部启用页最大值防跳动） + 用户加的额外高度，不超过屏幕。 */
     private fun panelHeightFor(widthPx: Int, extraDp: Int = prefs.extraHeightDp): Int {
         val density = resources.displayMetrics.density
-        val gapPx = spacingPx()
-        val customLayouts = prefs.activeCustomLayouts()
-        val grid = if (customLayouts.isNotEmpty()) {
-            customLayouts.maxOf { customControlGridHeight(widthPx, density, gapPx, it) }
-        } else {
-            controlGridHeight(widthPx, density, gapPx, prefs.buttonCount)
-        }
-        return (grid + dp(extraDp.coerceIn(0, panelExtraHeightLimitDp(screenW, screenH, density)))).coerceAtMost(maxOf(grid, screenH))
+        val grid = fitControlGrid(
+            widthPx, screenH, density, spacingPx(), prefs.buttonCount, prefs.activeCustomLayouts(),
+        )
+        val extra = dp(extraDp.coerceIn(0, panelExtraHeightLimitDp(screenW, screenH, density)))
+        return (grid.minHeight + extra).coerceAtMost(if (screenH > 0) screenH else grid.minHeight)
     }
 
     /** 等间距网格：按钮之间、按钮与触控板之间都是同一个间距。 */
@@ -2078,9 +2075,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val density = resources.displayMetrics.density
         val page = activePage.coerceIn(0, prefs.buttonPageCount - 1)
         val buttons = currentPageButtons()
-        val customConfig = previewLayout ?: prefs.activeCustomLayoutForPage(page)
+        val configs = prefs.activeCustomLayouts()
+        val customConfig = previewLayout ?: configs.getOrNull(page)
+        val spacing = spacingPx()
+        val count = prefs.buttonCount
+        val grid = fitControlGrid(width, height, density, spacing, count, configs)
         val layout = computeControlLayoutFor(
-            width, height, density, spacingPx(), prefs.buttonCount, customConfig, buttons,
+            width, height, density, spacing, count, customConfig, buttons, grid.metrics,
         )
         lastControlLayout = layout
         padControlRect = layout.pad

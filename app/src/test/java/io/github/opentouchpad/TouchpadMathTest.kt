@@ -778,9 +778,9 @@ class TouchpadMathTest {
     }
 
     @Test
-    fun swipeVelocityTrackerRingBufferGrowsCapsAndWrapsCleanly() {
+    fun swipeVelocityTrackerCoalescesDuplicatesAndWrapsCleanly() {
         val tracker = SwipeVelocityTracker(maxAgeMs = 100L)
-        // 200 samples within 100ms (> initial 64 capacity -> tests dynamic growth)
+        // Duplicate samples share the same timestamp.
         for (i in 0 until 200) {
             val t = i / 2L // 0..99ms
             tracker.addMovement(t, t * 0.6f, -t * 0.4f) // 600 px/s, -400 px/s
@@ -789,7 +789,7 @@ class TouchpadMathTest {
         assertEquals(600f, vx1, 15f)
         assertEquals(-400f, vy1, 15f)
 
-        // Exceed 512 hard cap in a tight window (800 samples in 80ms -> tests circular overwrite)
+        // 800 samples in 80ms exercise repeated circular overwrite.
         tracker.reset()
         for (i in 0 until 800) {
             val t = i / 10L // 0..79ms
@@ -1188,5 +1188,47 @@ class TouchpadMathTest {
         assertEquals("ballXFrac_landscape", floatingBallFracPrefKey(isLandscape = true, isY = false))
         assertEquals("ballYFrac_portrait", floatingBallFracPrefKey(isLandscape = false, isY = true))
         assertEquals("ballYFrac_landscape", floatingBallFracPrefKey(isLandscape = true, isY = true))
+    }
+
+    @Test
+    fun swipeVelocityTracksTheLastDirectionAcrossSamplingRatesAndPauses() {
+        val tracker = SwipeVelocityTracker()
+        listOf(100, 130, 160, 190, 220, 210, 200).forEachIndexed { i, x ->
+            tracker.addMovement(i * 20L, x.toFloat(), 100f)
+        }
+        val (vx, vy) = tracker.computeVelocity(120L)
+        assertEquals(-500f, vx, 0.1f)
+        val plan = planCustomSwipe(100f, 100f, 200f, 100f, vx, vy, 2f, 1f, 1080, 1920)
+        assertFalse(plan!!.isInertial)
+        for (step in listOf(4L, 8L, 16L)) {
+            tracker.reset()
+            for (i in 0L..96L step step) tracker.addMovement(i, 100f + i.toFloat(), 10f)
+            assertEquals(1000f, tracker.computeVelocity(96L).first, 0.1f)
+            tracker.addMovement(210L, 260f, 10f)
+            assertEquals(0f, tracker.computeVelocity(210L).first, 0f)
+            tracker.addMovement(226L, 284f, 10f)
+            assertEquals(1500f, tracker.computeVelocity(226L).first, 0.1f)
+            assertEquals(0f, tracker.computeVelocity(307L).first, 0f)
+        }
+        tracker.reset()
+        for (i in 0..4) tracker.addMovement(i * 10L, 10f * i, 0f)
+        tracker.addMovement(50L, 25f, 0f)
+        assertTrue(tracker.computeVelocity(50L).first <= 0f)
+    }
+
+    @Test
+    fun longDragPreservesCornersAndReversalsWithinBudget() {
+        val trail = mutableListOf<TrailPoint>()
+        for (i in 0..420) {
+            appendTrailPoint(trail, 100f + 4 * minOf(i, 32), 100f + 4 * maxOf(i - 32, 0), 4f)
+        }
+        assertTrue(TrailPoint(228f, 100f) in trail)
+        assertEquals(1680f, trailLength(trail), 0.01f)
+        for (i in 1..200) appendTrailPoint(trail, 228f, 1652f - 4 * i, 4f)
+        assertTrue(TrailPoint(228f, 1652f) in trail)
+        assertEquals(2480f, trailLength(trail), 0.01f)
+        assertTrue(trail.size <= DRAG_TRAIL_MAX_POINTS)
+        assertEquals(TrailPoint(100f, 100f), trail.first())
+        assertEquals(TrailPoint(228f, 852f), trail.last())
     }
 }

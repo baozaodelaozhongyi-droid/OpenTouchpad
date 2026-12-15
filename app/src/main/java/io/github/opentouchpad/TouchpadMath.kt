@@ -47,93 +47,25 @@ internal data class CustomSwipe(val startX: Float, val startY: Float, val endX: 
         get() = kotlin.math.hypot(endX - startX, endY - startY)
 }
 
-internal data class SwipeSample(val timeMs: Long, val x: Float, val y: Float)
+/** Estimate release velocity from a short continuous window, independently of the panel glide settings. */
+internal class SwipeVelocityTracker(private val maxAgeMs: Long = 50L) {
+    private val samples = PanelDragVelocityTracker()
+    private val velocity = FloatArray(2)
 
-internal class SwipeVelocityTracker(
-    private val maxAgeMs: Long = 140L,
-) {
-    private var times = LongArray(INITIAL_CAPACITY)
-    private var xs = FloatArray(INITIAL_CAPACITY)
-    private var ys = FloatArray(INITIAL_CAPACITY)
-    private var head = 0
-    private var count = 0
+    fun reset() = samples.reset()
 
-    fun reset() {
-        head = 0
-        count = 0
-    }
+    fun addMovement(timeMs: Long, x: Float, y: Float) =
+        samples.addSample(timeMs * 1_000_000L, x, y)
 
-    fun addMovement(timeMs: Long, x: Float, y: Float) {
-        val cap = times.size
-        if (count == cap) {
-            if (cap < MAX_CAPACITY) {
-                grow()
-            } else {
-                // 极端高采样爆发达到上限时丢弃最旧样本
-                head = (head + 1) % cap
-                count--
-            }
-        }
-        val idx = (head + count) % times.size
-        times[idx] = timeMs
-        xs[idx] = x
-        ys[idx] = y
-        count++
-        prune(timeMs)
-    }
-
-    private fun grow() {
-        val oldCap = times.size
-        val newCap = minOf(oldCap * 2, MAX_CAPACITY)
-        val newTimes = LongArray(newCap)
-        val newXs = FloatArray(newCap)
-        val newYs = FloatArray(newCap)
-        val firstPart = minOf(count, oldCap - head)
-        System.arraycopy(times, head, newTimes, 0, firstPart)
-        System.arraycopy(xs, head, newXs, 0, firstPart)
-        System.arraycopy(ys, head, newYs, 0, firstPart)
-        val remaining = count - firstPart
-        if (remaining > 0) {
-            System.arraycopy(times, 0, newTimes, firstPart, remaining)
-            System.arraycopy(xs, 0, newXs, firstPart, remaining)
-            System.arraycopy(ys, 0, newYs, firstPart, remaining)
-        }
-        times = newTimes
-        xs = newXs
-        ys = newYs
-        head = 0
-    }
-
-    private fun prune(nowMs: Long) {
-        val cap = times.size
-        while (count > 2 && (nowMs - times[head]) > maxAgeMs) {
-            head = (head + 1) % cap
-            count--
-        }
-    }
-
-    /**
-     * 计算当前的释放速度（像素 / 秒）。
-     * 若最后一次采样距离抬手时间已超过静止门限（80ms），判定用户已停顿，速度归零。
-     */
     fun computeVelocity(nowMs: Long, stopThresholdMs: Long = 80L): Pair<Float, Float> {
-        prune(nowMs)
-        if (count < 2) return 0f to 0f
-        val lastIdx = (head + count - 1) % times.size
-        val lastTime = times[lastIdx]
-        if (nowMs - lastTime > stopThresholdMs) {
-            return 0f to 0f
-        }
-        val firstTime = times[head]
-        val dt = (lastTime - firstTime).coerceAtLeast(12L)
-        val vx = (xs[lastIdx] - xs[head]) / dt * 1000f
-        val vy = (ys[lastIdx] - ys[head]) / dt * 1000f
-        return vx to vy
-    }
-
-    companion object {
-        private const val INITIAL_CAPACITY = 64
-        private const val MAX_CAPACITY = 512
+        samples.computeVelocityInto(
+            velocity, nowMs * 1_000_000L,
+            windowNs = maxAgeMs * 1_000_000L,
+            stopTimeoutNs = stopThresholdMs * 1_000_000L,
+            minDtNs = 12_000_000L,
+            suppressReversedTail = true,
+        )
+        return velocity[0] to velocity[1]
     }
 }
 
@@ -360,7 +292,10 @@ internal fun controlMinPadHeight(b: Int, gap: Int, buttonCount: Int = 16): Int =
 
 /** 网格最紧凑时的面板高度（上下按键 + 间距 + 最低触控板高度）。 */
 internal fun controlGridHeight(width: Int, density: Float, gapPx: Int, buttonCount: Int = 16): Int {
-    val metrics = resolveControlGridMetrics(width, density, gapPx)
+    return presetGridHeightFor(resolveControlGridMetrics(width, density, gapPx), buttonCount)
+}
+
+internal fun presetGridHeightFor(metrics: ControlGridMetrics, buttonCount: Int): Int {
     val minPadH = controlMinPadHeight(metrics.button, metrics.gap, buttonCount)
     return 2 * metrics.edge + 2 * metrics.button + 2 * metrics.gap + minPadH
 }
@@ -386,8 +321,8 @@ internal fun computeControlLayout(
     density: Float,
     spacingPx: Int,
     buttonCount: Int = 16,
+    metrics: ControlGridMetrics = resolveControlGridMetrics(width, density, spacingPx),
 ): ControlLayout {
-    val metrics = resolveControlGridMetrics(width, density, spacingPx)
     val edge = metrics.edge
     val gap = metrics.gap
     val b = metrics.button
@@ -474,20 +409,45 @@ internal fun computeActionPickerMaxListHeight(screenHeightPx: Int, density: Floa
 
 internal data class TrailPoint(val x: Float, val y: Float)
 
-/** 记录拖拽轨迹：离上一个点超过 [minStepPx] 才追加，点数超过上限时隔一个删一个（保留首尾）。 */
+/** Squared distance to the finite segment. Clamping the projection protects U-turns. */
+private fun removalErrorSquared(a: TrailPoint, p: TrailPoint, b: TrailPoint): Float {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val px = p.x - a.x
+    val py = p.y - a.y
+    val length2 = dx * dx + dy * dy
+    val t = if (length2 > 0f) ((px * dx + py * dy) / length2).coerceIn(0f, 1f) else 0f
+    val ex = px - t * dx
+    val ey = py - t * dy
+    return ex * ex + ey * ey
+}
+
+/** At capacity, remove the least significant interior point without allocating a second list. */
 internal fun appendTrailPoint(trail: MutableList<TrailPoint>, x: Float, y: Float, minStepPx: Float) {
     val last = trail.lastOrNull()
     if (last != null && kotlin.math.hypot(x - last.x, y - last.y) < minStepPx) return
     trail += TrailPoint(x, y)
-    if (trail.size > DRAG_TRAIL_MAX_POINTS) {
-        val kept = trail.filterIndexed { i, _ -> i == 0 || i == trail.lastIndex || i % 2 == 0 }
-        trail.clear()
-        trail += kept
+    if (trail.size <= DRAG_TRAIL_MAX_POINTS) return
+    var drop = 1
+    var best = Float.POSITIVE_INFINITY
+    for (i in 1 until trail.lastIndex) {
+        val error = removalErrorSquared(trail[i - 1], trail[i], trail[i + 1])
+        if (error < best) {
+            best = error
+            drop = i
+            if (best == 0f) break
+        }
     }
+    trail.removeAt(drop)
 }
 
-internal fun trailLength(trail: List<TrailPoint>): Float =
-    trail.zipWithNext { a, b -> kotlin.math.hypot(b.x - a.x, b.y - a.y) }.sum()
+internal fun trailLength(trail: List<TrailPoint>): Float {
+    var length = 0f
+    for (i in 1 until trail.size) {
+        length += kotlin.math.hypot(trail[i].x - trail[i - 1].x, trail[i].y - trail[i - 1].y)
+    }
+    return length
+}
 
 /** 拖拽移动段时长：按路径长度 ≈ 1.2 px/ms，限制在 250–1500 ms。 */
 internal fun dragMoveDurationMs(lengthPx: Float): Long =
@@ -618,7 +578,8 @@ internal fun planDragLockGesture(
             clamped += TrailPoint(cx, cy)
         }
     }
-    if (clamped.size < 2 || trailLength(clamped) < minDistancePx) return null
+    val clampedLength = trailLength(clamped)
+    if (clamped.size < 2 || clampedLength < minDistancePx) return null
 
     val resolvedHoldMs = resolveDragLockHoldMs(holdMs)
     val start = clamped.first()
@@ -638,7 +599,7 @@ internal fun planDragLockGesture(
             holdEndY = start.y,
             holdDurationMs = 0L,
             movePoints = clamped,
-            moveDurationMs = dragMoveDurationMs(trailLength(clamped)),
+            moveDurationMs = dragMoveDurationMs(clampedLength),
             settleEndX = end.x,
             settleEndY = end.y,
             settleDurationMs = 0L,

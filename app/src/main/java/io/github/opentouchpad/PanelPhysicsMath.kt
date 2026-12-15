@@ -99,7 +99,14 @@ internal class PanelDragVelocityTracker {
         count++
     }
 
-    fun computeVelocityInto(out: FloatArray, nowNs: Long) {
+    fun computeVelocityInto(
+        out: FloatArray,
+        nowNs: Long,
+        windowNs: Long = WINDOW_NS,
+        stopTimeoutNs: Long = STOP_TIMEOUT_NS,
+        minDtNs: Long = MIN_DT_NS,
+        suppressReversedTail: Boolean = false,
+    ) {
         if (count < 2) {
             out[0] = 0f
             out[1] = 0f
@@ -108,22 +115,24 @@ internal class PanelDragVelocityTracker {
         val lastOffset = count - 1
         val lastIdx = (head + lastOffset) % CAPACITY
         val lastTime = times[lastIdx]
-        if (nowNs - lastTime > STOP_TIMEOUT_NS) {
+        if (nowNs - lastTime > stopTimeoutNs) {
             out[0] = 0f
             out[1] = 0f
             return
         }
 
-        // 回溯 45ms 窗口内的连续有效样本，遇到 >35ms 停顿断层即截断，防止停顿前样本拉低速度
+        // Only fit a continuous run of samples ending at the last movement.
+        var tailStart = lastIdx
         var startOffset = lastOffset
         var newerTime = lastTime
         var offset = lastOffset - 1
         while (offset >= 0) {
             val idx = (head + offset) % CAPACITY
             val t = times[idx]
-            if (lastTime - t > WINDOW_NS || newerTime - t > STOP_TIMEOUT_NS) {
+            if (lastTime - t > windowNs || newerTime - t > stopTimeoutNs) {
                 break
             }
+            if (suppressReversedTail && lastTime - times[tailStart] < minDtNs) tailStart = idx
             startOffset = offset
             newerTime = t
             offset--
@@ -138,7 +147,7 @@ internal class PanelDragVelocityTracker {
         val firstIdx = (head + startOffset) % CAPACITY
         val firstTime = times[firstIdx]
         val spanNs = lastTime - firstTime
-        if (spanNs < MIN_DT_NS) {
+        if (spanNs < minDtNs) {
             out[0] = 0f
             out[1] = 0f
             return
@@ -177,7 +186,10 @@ internal class PanelDragVelocityTracker {
             numX += dt * ((xs[idx] - firstX).toDouble() - meanX)
             numY += dt * ((ys[idx] - firstY).toDouble() - meanY)
         }
-        if (denom < 1e-12) {
+        // A recent stop or reversal must not fling in the previous direction.
+        if (denom < 1e-12 || (suppressReversedTail &&
+                numX * (xs[lastIdx] - xs[tailStart]) + numY * (ys[lastIdx] - ys[tailStart]) <= 0.0)
+        ) {
             out[0] = 0f
             out[1] = 0f
             return

@@ -792,4 +792,29 @@ class RadialMenuMathTest {
             }
         }
     }
+
+    @Test
+    fun compactRingClearsLargeHubAndAllButtonCentersRemainSelectable() {
+        for (count in 3..8) {
+            for (x in listOf(70f, 180f, 290f)) for (y in listOf(70f, 400f, 730f)) {
+                val layout = computeRadialMenuLayout(
+                    x, y, count, 52f, 38f, 4f, 360, 800, 14f, 42f, 42f, hubRadiusPx = 70f,
+                )
+                val deadzone = resolveRadialCancelDeadzone(layout, 56f, 19f)
+                assertEquals(-1, hitTestRadialMenuItem(x, y, layout, deadzone, 27f, 400f))
+                assertEquals(count, layout.items.size)
+                for (item in layout.items) {
+                    val distance = kotlin.math.hypot(item.centerX - x, item.centerY - y)
+                    assertTrue(distance >= 93f - 0.01f)
+                    assertEquals(item.index, hitTestRadialMenuItem(
+                        item.centerX, item.centerY, layout, deadzone, 27f, 400f,
+                    ))
+                }
+            }
+        }
+        val constrained = computeRadialMenuLayout(
+            180f, 400f, 6, 52f, 38f, 4f, 360, 800, 14f, 42f, 42f,
+        )
+        assertEquals(33f, resolveRadialCancelDeadzone(constrained, 56f, 19f), 0.01f)
+    }
 }

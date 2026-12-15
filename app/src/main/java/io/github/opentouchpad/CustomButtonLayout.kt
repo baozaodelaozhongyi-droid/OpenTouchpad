@@ -829,7 +829,8 @@ private fun edgeNeed(count: Int, b: Int, gap: Int): Int = if (count <= 0) 0 else
 
 /** 自定义布局的最低触控板高度（按左右边各自的跨角 bonus 精确计算，用于真实面板与缩略图）。 */
 internal fun customMinPadHeight(b: Int, gap: Int, config: CustomLayoutConfig): Int {
-    val cfg = config.normalized()
+    // countOf already clamps raw counts. Geometry does not require normalizing weight lists.
+    val cfg = config
     val topN = cfg.countOf(CustomEdge.TOP)
     val bottomN = cfg.countOf(CustomEdge.BOTTOM)
     val leftN = cfg.countOf(CustomEdge.LEFT)
@@ -861,13 +862,51 @@ internal fun customControlGridHeight(width: Int, density: Float, gapPx: Int, con
     return customGridHeightFor(m, config)
 }
 
-private fun customGridHeightFor(m: ControlGridMetrics, config: CustomLayoutConfig): Int {
+private fun customGridHeightFor(m: ControlGridMetrics, cfg: CustomLayoutConfig): Int {
     val b = m.button
     val gap = m.gap
-    val cfg = config.normalized()
     val tracks = (if (cfg.countOf(CustomEdge.TOP) > 0) b + gap else 0) +
         (if (cfg.countOf(CustomEdge.BOTTOM) > 0) b + gap else 0)
     return 2 * m.edge + tracks + customMinPadHeight(b, gap, cfg)
+}
+
+internal data class FittedControlGrid(val metrics: ControlGridMetrics, val minHeight: Int)
+
+/** Keep the width-derived grid when possible. On short displays shrink gaps first, then buttons. */
+internal fun fitControlGrid(
+    width: Int,
+    maxHeight: Int,
+    density: Float,
+    spacingPx: Int,
+    buttonCount: Int,
+    pages: List<CustomLayoutConfig>,
+): FittedControlGrid {
+    val base = resolveControlGridMetrics(width, density, spacingPx)
+    fun height(m: ControlGridMetrics): Int = if (pages.isEmpty()) {
+        presetGridHeightFor(m, buttonCount)
+    } else {
+        pages.maxOf { customGridHeightFor(m, it) }
+    }
+
+    val originalHeight = height(base)
+    if (maxHeight <= 0 || originalHeight <= maxHeight) return FittedControlGrid(base, originalHeight)
+
+    // Keep the original grid width so any horizontal space freed up goes to the pad.
+    // Both height formulas are monotone in gap and button size, including the 16-key preset.
+    val shrinkButton = height(base.copy(gap = 0)) > maxHeight
+    fun candidate(value: Int) = if (shrinkButton) {
+        base.copy(button = value, gap = 0)
+    } else {
+        base.copy(gap = value)
+    }
+    var lo = if (shrinkButton) 1 else 0
+    var hi = if (shrinkButton) base.button else base.gap
+    while (lo < hi) {
+        val mid = (lo + hi + 1) / 2
+        if (height(candidate(mid)) <= maxHeight) lo = mid else hi = mid - 1
+    }
+    val fitted = candidate(lo)
+    return FittedControlGrid(fitted, height(fitted))
 }
 
 /**
@@ -882,9 +921,10 @@ internal fun computeCustomControlLayout(
     spacingPx: Int,
     config: CustomLayoutConfig,
     slotActions: List<PadAction>? = null,
+    metrics: ControlGridMetrics = resolveControlGridMetrics(width, density, spacingPx),
 ): ControlLayout {
-    val cfg = config.normalized()
-    val m = resolveControlGridMetrics(width, density, spacingPx)
+    val cfg = config
+    val m = metrics
     val b = m.button
     val gap = m.gap
     val gridW = m.gridWidth
@@ -956,10 +996,11 @@ internal fun computeControlLayoutFor(
     buttonCount: Int,
     custom: CustomLayoutConfig?,
     slotActions: List<PadAction>? = null,
+    metrics: ControlGridMetrics = resolveControlGridMetrics(width, density, spacingPx),
 ): ControlLayout = if (custom != null) {
-    computeCustomControlLayout(width, height, density, spacingPx, custom, slotActions)
+    computeCustomControlLayout(width, height, density, spacingPx, custom, slotActions, metrics)
 } else {
-    computeControlLayout(width, height, density, spacingPx, buttonCount)
+    computeControlLayout(width, height, density, spacingPx, buttonCount, metrics)
 }
 
 internal fun controlGridHeightFor(

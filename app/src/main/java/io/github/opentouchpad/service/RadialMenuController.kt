@@ -48,6 +48,7 @@ import io.github.opentouchpad.computeRadialMenuLayout
 import io.github.opentouchpad.computeRadialMenuWindowBounds
 import io.github.opentouchpad.computeRadialTitlePillPosition
 import io.github.opentouchpad.hitTestRadialMenuItem
+import io.github.opentouchpad.resolveRadialCancelDeadzone
 import io.github.opentouchpad.radialItemLabelRes
 import io.github.opentouchpad.resolveBallRadialButtonSizeDp
 import io.github.opentouchpad.resolveBallRadialMinGapDp
@@ -803,6 +804,7 @@ internal class RadialMenuController(
         val btnSizePx = dp(btnSizeDp)
         val iconSizePx = (btnSizePx * 0.48f).roundToInt().coerceAtLeast(dp(16))
         val minGapPx = dp(resolveBallRadialMinGapDp(hotPrefs.ballRadialRadiusDp)).toFloat()
+        val hubSizePx = if (hasBoundBall) ballFrameSize else dp(52)
         val layout = computeRadialMenuLayout(
             originX = originX,
             originY = originY,
@@ -815,6 +817,7 @@ internal class RadialMenuController(
             edgeMarginPx = dp(14).toFloat(),
             topSafeMarginPx = dp(42).toFloat(),
             bottomSafeMarginPx = dp(42).toFloat(),
+            hubRadiusPx = hubSizePx * 0.5f,
         )
         if (layout.items.isEmpty()) return
 
@@ -848,7 +851,6 @@ internal class RadialMenuController(
         radialMenuHubBaseElevationPx = hubBaseElevPx
         radialMenuTitlePillBaseElevationPx = titlePillBaseElevPx
 
-        val hubSizePx = if (hasBoundBall) ballFrameSize else dp(52)
         val showLabels = hotPrefs.ballRadialShowLabels
         val containerW = if (showLabels) maxOf(btnSizePx, dp(72)) else btnSizePx
         val labelHeightEst = dp(20)
@@ -1235,7 +1237,9 @@ internal class RadialMenuController(
         radialMenuTitlePillParams = titlePillLp
         radialMenuTitleIcon = titleIcon
         radialMenuTitleText = titleText
-        radialMenuCancelDeadzonePx = maxOf(dp(20).toFloat(), ballFrameSize * 0.40f)
+        radialMenuCancelDeadzonePx = resolveRadialCancelDeadzone(
+            layout, maxOf(dp(20).toFloat(), hubSizePx * 0.40f), btnSizePx * 0.5f,
+        )
         radialMenuButtonHitRadiusPx = btnSizePx * 0.72f
         val maxItemDist = layout.items.maxOfOrNull {
             hypot(it.centerX - layout.originX, it.centerY - layout.originY)
