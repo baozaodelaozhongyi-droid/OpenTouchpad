@@ -135,6 +135,7 @@ internal class PinholeRegionState(
         cursorY: Float,
         hasExtraPoints: Boolean,
         panelLocationOnScreen: IntArray,
+        panelAtRest: () -> Boolean,
         clearRegion: () -> Boolean,
         applyRegion: (
             panelW: Int,
@@ -150,16 +151,24 @@ internal class PinholeRegionState(
             return
         }
 
-        // 目标窗口内的移动无需先读 View 位置。边缘/窗口外仍需核对实际屏幕原点。
+        val samePanel = committedPinholePanelW == panelW && committedPinholePanelH == panelH
+        val canSkipOutside = !hasExtraPoints && !contentDirty && committedPinholeRectCount == 0 &&
+            (!hasCustomTouchableRegionApplied || samePanel)
         val inTarget = isPointInsidePanelBounds(cursorX, cursorY, paramX, paramY, paramX, paramY, panelW, panelH)
-        if (!inTarget) refreshPanelScreenLocation()
+        if (!inTarget) {
+            // 按下时已采样屏幕位置。仅当双原点一致、窗口稳定且没有待恢复的孔时复用。
+            if (canSkipOutside && padFingerDown && !force && panelAtRest() &&
+                panelLocationOnScreen[0] == paramX && panelLocationOnScreen[1] == paramY
+            ) {
+                cancelTrailingCommit()
+                return
+            }
+            refreshPanelScreenLocation()
+        }
         val inside = inTarget || isPointInsidePanelBounds(
             cursorX, cursorY, panelLocationOnScreen[0], panelLocationOnScreen[1], paramX, paramY, panelW, panelH,
         )
-        val samePanel = committedPinholePanelW == panelW && committedPinholePanelH == panelH
-        if (!inside && !hasExtraPoints && !contentDirty && committedPinholeRectCount == 0 &&
-            (!hasCustomTouchableRegionApplied || samePanel)
-        ) {
+        if (!inside && canSkipOutside) {
             cancelTrailingCommit()
             return
         }
@@ -217,9 +226,7 @@ internal class PinholeRegionState(
             committedExtraPoints = hasExtraPoints
             return
         }
-        var anyPointUncoveredBeforeCommit = !hasCustomTouchableRegionApplied ||
-            committedPinholePanelW != panelW ||
-            committedPinholePanelH != panelH
+        var anyPointUncoveredBeforeCommit = !hasCustomTouchableRegionApplied || !samePanel
         if (!anyPointUncoveredBeforeCommit) {
             for (i in 0 until pointCount) {
                 val px = pinholePointsScratch[2 * i]
@@ -381,6 +388,7 @@ internal class PinholeRegionController(
             cursorY = cursorY,
             hasExtraPoints = hasExtraPoints,
             panelLocationOnScreen = panelLocationOnScreen,
+            panelAtRest = { !p.isLayoutRequested && p.scaleX == 1f && p.scaleY == 1f },
             clearRegion = { Api33TouchableRegion.apply(p, null) },
             applyRegion = { panelW, panelH, contentCount, pinholeRects, pinholeCount ->
                 if (contentCount > 0) {

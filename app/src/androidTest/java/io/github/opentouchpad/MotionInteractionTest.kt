@@ -1,5 +1,6 @@
 package io.github.opentouchpad
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -14,6 +15,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opentouchpad.service.PowerThermalController
 import io.github.opentouchpad.settings.ThemeRevealController
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +34,48 @@ class MotionInteractionTest {
             target.dispatchTouchEvent(event)
         } finally {
             event.recycle()
+        }
+    }
+
+    @Test
+    fun stationaryHoldWakesOnMovementAndReleaseAndStopsWhenIdle() {
+        org.junit.Assume.assumeTrue(ValueAnimator.areAnimatorsEnabled())
+        val idle = CountDownLatch(1)
+        lateinit var ring: TouchRingView
+        instrumentation.runOnMainSync {
+            ring = TouchRingView(instrumentation.targetContext)
+            ring.onIdleListener = { idle.countDown() }
+            ring.press(10_000L)
+            assertFalse(ring.slowHoldPending)
+        }
+        fun awaitSlowFrame() {
+            val deadline = SystemClock.uptimeMillis() + 3_000L
+            var slow = false
+            while (!slow && SystemClock.uptimeMillis() < deadline) {
+                SystemClock.sleep(50L)
+                instrumentation.runOnMainSync { slow = ring.slowHoldPending }
+            }
+            assertTrue("hold should reach low frame rate", slow)
+        }
+        try {
+            awaitSlowFrame()
+            instrumentation.runOnMainSync {
+                ring.offsetParticles(3f, 0f)
+                assertFalse(ring.slowHoldPending)
+                ring.conservePower = true
+            }
+            awaitSlowFrame()
+            instrumentation.runOnMainSync {
+                ring.release()
+                assertFalse(ring.slowHoldPending)
+            }
+            assertTrue(idle.await(3, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                assertTrue(ring.isIdle)
+                assertEquals(View.GONE, ring.visibility)
+            }
+        } finally {
+            instrumentation.runOnMainSync { ring.clear() }
         }
     }
 

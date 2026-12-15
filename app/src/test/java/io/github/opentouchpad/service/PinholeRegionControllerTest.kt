@@ -108,6 +108,7 @@ class PinholeRegionControllerTest {
             paramX: Int = 100,
             paramY: Int = 200,
             padFingerDown: Boolean = false,
+            panelAtRest: Boolean = true,
         ) {
             state.flushGeometryNow(
                 force = force,
@@ -120,6 +121,7 @@ class PinholeRegionControllerTest {
                 cursorY = candidatePoints.getOrNull(1) ?: Float.NaN,
                 hasExtraPoints = candidatePoints.size > 2,
                 panelLocationOnScreen = panelLoc,
+                panelAtRest = { panelAtRest },
                 clearRegion = {
                     clearRegionCount++
                     applySucceeds
@@ -267,7 +269,13 @@ class PinholeRegionControllerTest {
         h.flush(padFingerDown = true)
         assertTrue(h.state.isTrailingCommitScheduled)
         h.candidatePoints[0] = 20f
+        h.flush(padFingerDown = true)
+        val readsAfterExit = h.refreshLocCount
         repeat(120) { h.flush(padFingerDown = true) }
+        assertEquals(readsAfterExit, h.refreshLocCount)
+        h.flush(padFingerDown = true, panelAtRest = false)
+        h.flush(padFingerDown = true, force = true)
+        assertEquals(readsAfterExit + 2, h.refreshLocCount)
         assertEquals(0, h.collectCount)
         assertEquals(0, h.scheduler.pendingCount())
         assertEquals(3, h.applied.size)

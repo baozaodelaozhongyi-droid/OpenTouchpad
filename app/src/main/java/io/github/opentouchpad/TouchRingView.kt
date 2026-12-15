@@ -207,7 +207,8 @@ class TouchRingView(context: Context) : View(context) {
     private var frameLoopActive = false
     private var lastFrameNanos = 0L
     private var lastActivityNs = 0L
-    private var slowHoldPending = false
+    internal var slowHoldPending = false
+        private set
 
     private fun scheduleNextFrame(intervalNs: Long) {
         slowHoldPending = intervalNs > decorativeFrameIntervalNs
