@@ -1,11 +1,6 @@
 package io.github.opentouchpad
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.TimeInterpolator
-import android.animation.ValueAnimator
 import android.content.Context
-import android.view.animation.DecelerateInterpolator
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -207,7 +202,6 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     var tiltIntensity: Float = 0f
         private set
 
-    private var tiltAnimator: ValueAnimator? = null
     private var ambientGlassIntervalMs: Long = AMBIENT_GLASS_UPDATE_INTERVAL_NORMAL_MS
     private var lastVotedFrameRateState: Int = FRAME_RATE_UNSET
     private var lastGlassSurfaceUpdateMs: Long = -1000L
@@ -290,8 +284,6 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         if (!quantizeTiltChanged(tiltNormX, tiltNormY, tiltIntensity, nx, ny, ni)) {
             return
         }
-        tiltAnimator?.cancel()
-        tiltAnimator = null
         val prevIntensity = tiltIntensity
         tiltNormX = nx
         tiltNormY = ny
@@ -300,73 +292,6 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         markGlassSurfaceDirtyThrottled(prevIntensity, ni)
         applyFrameRateHint()
         invalidate()
-    }
-
-    fun animateTilt(
-        targetNormX: Float,
-        targetNormY: Float,
-        targetIntensity: Float,
-        durationMs: Long,
-        interpolator: TimeInterpolator = DecelerateInterpolator(),
-    ) {
-        tiltAnimator?.cancel()
-        val startX = tiltNormX
-        val startY = tiltNormY
-        val startI = tiltIntensity
-        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs
-            this.interpolator = interpolator
-            addUpdateListener { va ->
-                val f = va.animatedFraction
-                val nx = (startX + (targetNormX - startX) * f).coerceIn(-1f, 1f)
-                val ny = (startY + (targetNormY - startY) * f).coerceIn(-1f, 1f)
-                val ni = (startI + (targetIntensity - startI) * f).coerceIn(0f, 1f)
-                if (f < 1f && !quantizeTiltChanged(tiltNormX, tiltNormY, tiltIntensity, nx, ny, ni, 0.005f)) {
-                    return@addUpdateListener
-                }
-                val prevIntensity = tiltIntensity
-                tiltNormX = nx
-                tiltNormY = ny
-                tiltIntensity = ni
-                tiltShaderDirty = true
-                markGlassSurfaceDirtyThrottled(prevIntensity, ni)
-                applyFrameRateHint()
-                invalidate()
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                private var canceled = false
-                override fun onAnimationCancel(animation: Animator) {
-                    canceled = true
-                }
-                override fun onAnimationEnd(animation: Animator) {
-                    if (canceled) return
-                    val finalX = targetNormX.coerceIn(-1f, 1f)
-                    val finalY = targetNormY.coerceIn(-1f, 1f)
-                    val finalI = targetIntensity.coerceIn(0f, 1f)
-                    val changed = tiltNormX != finalX || tiltNormY != finalY || tiltIntensity != finalI
-                    if (changed || pendingGlassSurfaceSync) {
-                        if (trailingGlassScheduled) {
-                            removeCallbacks(trailingGlassFlushRunnable)
-                            trailingGlassScheduled = false
-                        }
-                        pendingGlassSurfaceSync = false
-                        lastGlassSurfaceUpdateMs = SystemClock.uptimeMillis()
-                        tiltNormX = finalX
-                        tiltNormY = finalY
-                        tiltIntensity = finalI
-                        tiltShaderDirty = true
-                        val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
-                        if (computeTouchpadLiquidGlassFactor(clampedOpacity) > 0.01f) {
-                            surfaceMatricesDirty = true
-                        }
-                        invalidate()
-                    }
-                    applyFrameRateHint()
-                }
-            })
-        }
-        tiltAnimator = anim
-        anim.start()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -379,8 +304,6 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        tiltAnimator?.cancel()
-        tiltAnimator = null
         if (trailingGlassScheduled) {
             removeCallbacks(trailingGlassFlushRunnable)
             trailingGlassScheduled = false

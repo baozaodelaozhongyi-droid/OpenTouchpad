@@ -164,6 +164,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
         },
         onFlushRing = { touchRingOverlay.flushLayoutUpdate() },
+        onResize = { width, extra -> panelDragDeform.applyResize(width, extra) },
         onFlushPanel = {
             val p = panelParams
             val v = panel
@@ -513,7 +514,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 floatingBall.resolveBoundOriginPx(outOrigin)
 
             override fun currentBallFrameSizePx(): Int = floatingBall.currentFrameSizePx()
-            override fun onBallBoundOpen(dragSession: Boolean) = floatingBall.onRadialBoundOpen(dragSession)
+            override fun onBallBoundOpen(dragSession: Boolean) {
+                panelTransition.cancelEntrance()
+                floatingBall.onRadialBoundOpen(dragSession)
+            }
             override fun onBallBoundRestore(animated: Boolean) = floatingBall.onRadialBoundRestore(animated)
             override fun onBallBoundTransitionToTapMode() = floatingBall.onRadialBoundTransitionToTapMode()
             override fun onBallBoundHubPressChanged(pressed: Boolean) =
@@ -626,6 +630,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val padArea: View? get() = this@TouchpadService.padArea
             override val isPrefsReady: Boolean get() = this@TouchpadService::prefs.isInitialized
             override val isPanelPositionLocked: Boolean get() = prefs.panelPositionLocked
+            override val ambientGlassIntervalMs: Long get() = resolveAmbientGlassIntervalMs(powerThermal.currentMode)
             override val isPadFingerDown: Boolean get() = touchpadGesture.isFingerDown
             override val panelWidthDp: Int get() = prefs.panelWidthDp
             override val padWidthPercent: Int get() = prefs.padWidthPercent
@@ -640,7 +645,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun syncScreenBoundsIfChanged(rebuildNow: Boolean) =
                 this@TouchpadService.syncScreenBoundsIfChanged(rebuildNow)
             override fun layoutControlChildrenForResize(root: FrameLayout, width: Int, height: Int) =
-                layoutControlChildren(root, width, height, updateAppearance = false)
+                layoutControlChildren(root, width, height, updateAppearance = false, scheduleRegion = false)
             override fun setPadPosition(land: Boolean, x: Int, y: Int, panelW: Int, panelH: Int) =
                 prefs.setPadPosition(land, x, y, screenW = screenW, screenH = screenH, panelW = panelW, panelH = panelH)
             override fun setPanelSize(widthDp: Int, widthPercent: Int, extraHeightDp: Int) =
@@ -651,6 +656,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 if (instance === this@TouchpadService) panelSizeEvents.publish(widthDp, extraHeightDp)
             }
             override fun markPanelLayoutDirty() = layoutBatcher.markPanelDirty()
+            override fun scheduleResize(widthPx: Int, extraHeightDp: Int) = layoutBatcher.scheduleResize(widthPx, extraHeightDp)
             override fun hasPendingPanelLayout(): Boolean = layoutBatcher.hasPendingPanel()
             override fun markTouchableRegionDirty() = layoutBatcher.markTouchableRegionDirty()
             override fun scheduleLayoutFlush() = this@TouchpadService.scheduleLayoutFlush()
@@ -1074,7 +1080,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         panelDragDeform.onScreenOff()
         padArea?.let { PressFeedback.cancel(it) }
         actionViews.forEach { PressFeedback.cancel(it) }
-        floatingBall.onScreenOff()
+        floatingBall.onSuspension()
         (cursorView as? CursorArrowView)?.resetDynamics()
         // 息屏时清空挂起/未完结的手势派发，防止系统息屏吞掉 GestureResultCallback 导致亮屏后永久死锁或卡在不可触摸态
         gestureDispatch.resetState(clearQueue = true)
@@ -1179,14 +1185,17 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         pinholeRegion.cancelTrailingCommit()
         // IME visibility and scheduled page return belong to the panel, not this input.
         activePresses.cancelAll()
-        floatingBall.onInterrupt()
+        floatingBall.onSuspension()
         panelDragDeform.onInterrupt()
         touchpadGesture.onInterrupt()
+        actionViews.forEach { PressFeedback.cancel(it) }
+        panelTransition.cancelTransitions()
         radialMenu.destroy()
         ballHintPill.remove(immediate = false)
         prefRefreshCoalescer.flushNow()
         gestureDispatch.resetState(clearQueue = true)
         gestureDispatch.cancelDrag()
+        touchRingOverlay.clear()
         if (!powerThermal.isScreenOff) {
             flushPendingBoundsRebuild()
             windowRecovery.recoverMissingOnResume()
@@ -1426,6 +1435,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
     override fun updateBallAppearance() {
+        if (panel === floatingBall.ballView) panelTransition.cancelEntrance()
         floatingBall.updateAppearance()
     }
 
@@ -1735,6 +1745,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private fun removePanel(immediate: Boolean = false, dismissDialog: Boolean = true) {
         // 面板收起 / 重建 / 配置变更：键位页回到第 1 页并清理延迟回首页回调
         resetButtonPageState()
+        panelTransition.cancelEntrance(settle = false)
         panelDragDeform.onPanelRemoved()
         ballHintPill.remove(immediate = immediate)
         if (dismissDialog) {
@@ -1921,6 +1932,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         precomputedDark: Boolean? = null,
         updatePadAppearance: Boolean = updateAppearance,
         previewLayout: CustomLayoutConfig? = null,
+        scheduleRegion: Boolean = true,
     ) {
         val density = resources.displayMetrics.density
         val page = activePage.coerceIn(0, prefs.buttonPageCount - 1)
@@ -1966,7 +1978,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             style = p?.let { buttonStyle(it, dark, buttons) },
         )
         root.requestLayout()
-        if (prefs.customLayoutEnabled || PadAction.NONE in buttons) scheduleTouchableRegionUpdate()
+        if (scheduleRegion && (prefs.customLayoutEnabled || PadAction.NONE in buttons)) scheduleTouchableRegionUpdate()
     }
 
     // ───────────────────────── 外观 ─────────────────────────
@@ -2152,6 +2164,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                         height = v.height,
                     )
                     if (!accepted) return@setOnTouchListener false
+                    // 翻页淡入尚未完成时，将缩放交给按压弹簧。
+                    if (v.alpha < 1f) {
+                        v.animate().cancel()
+                        v.alpha = 1f
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                    }
                     v.drawableHotspotChanged(event.x, event.y)
                     if (hotPrefs.pressFeedback) {
                         PressFeedback.applyButtonDown(v, event)

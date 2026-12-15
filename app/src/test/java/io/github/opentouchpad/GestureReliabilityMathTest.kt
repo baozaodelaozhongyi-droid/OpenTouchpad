@@ -1096,6 +1096,19 @@ class GestureReliabilityMathTest {
     }
 
     @Test
+    fun decorativePacingKeepsUniformIntervalsAcrossRefreshRates() {
+        for ((hz, stride) in listOf(60 to 1, 90 to 2, 120 to 2, 144 to 3, 165 to 3)) {
+            var last = 1_000_000_000L
+            for (i in 1..hz) {
+                val time = 1_000_000_000L + i * 1_000_000_000L / hz
+                val step = shouldStepPacedFrame(time, last, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS)
+                assertEquals("refresh=$hz frame=$i", i % stride == 0, step)
+                if (step) last = time
+            }
+        }
+    }
+
+    @Test
     fun shouldStepPacedFramePaces120HzTo60HzWithoutSkipping60HzOrFirstFrame() {
         val conserveNs = resolveDecorativeFrameIntervalNs(PowerThermalMode.CONSERVE)
         val normalNs = resolveDecorativeFrameIntervalNs(PowerThermalMode.NORMAL)

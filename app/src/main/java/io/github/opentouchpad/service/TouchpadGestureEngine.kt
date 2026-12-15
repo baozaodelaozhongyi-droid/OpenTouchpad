@@ -43,6 +43,7 @@ internal interface TouchpadFeedback {
     fun onPadPressDown(rawX: Float, rawY: Float, localX: Float, localY: Float)
     fun onPadPressMove(rawX: Float, rawY: Float, localX: Float, localY: Float)
     fun onPadPressRelease()
+    fun resetPressFeedback()
 
     fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long)
     fun onCursorMovedPastSlop()
@@ -444,6 +445,7 @@ internal class TouchpadGestureEngine(
     }
 
     fun onInterrupt() {
+        feedback.resetPressFeedback()
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         padFingerDown = false
@@ -456,6 +458,7 @@ internal class TouchpadGestureEngine(
     }
 
     fun onPanelRemoved() {
+        feedback.resetPressFeedback()
         val wasPadFingerDown = padFingerDown
         val wasCustomSwipeArmed = customSwipeArmed
         padFingerDown = false

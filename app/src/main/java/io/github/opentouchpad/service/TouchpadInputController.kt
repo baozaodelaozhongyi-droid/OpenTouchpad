@@ -22,6 +22,7 @@ internal class TouchpadInputController(
     private val touchRingOverlay: TouchRingOverlayController,
     private val host: TouchpadInputHost,
 ) : TouchpadFeedback {
+    private var useLocalCoords = false
     private val padNormOut = FloatArray(2)
 
     fun handleTouch(e: MotionEvent, touchpadGesture: TouchpadGestureEngine) {
@@ -33,11 +34,12 @@ internal class TouchpadInputController(
                 val padControlRect = host.padControlRect
                 val panelLocationOnScreen = host.panelLocationOnScreen
                 val panelAtRestScale = p != null && abs(p.scaleX - 1f) < 0.01f && abs(p.scaleY - 1f) < 0.01f
+                useLocalCoords = !panelAtRestScale
                 val localX: Float
                 val localY: Float
                 val padW: Float
                 val padH: Float
-                if (padControlRect.w > 0 && padControlRect.h > 0 && panelAtRestScale) {
+                if (!useLocalCoords && padControlRect.w > 0 && padControlRect.h > 0) {
                     // 使用未形变底座坐标判定边缘死区，免疫上一笔松手 200ms 回弹动画期间的局部坐标偏移
                     localX = e.rawX - (panelLocationOnScreen[0] + padControlRect.x)
                     localY = e.rawY - (panelLocationOnScreen[1] + padControlRect.y)
@@ -100,7 +102,7 @@ internal class TouchpadInputController(
         val panelLocationOnScreen = host.panelLocationOnScreen
         val panelX = panelLocationOnScreen[0]
         val panelY = panelLocationOnScreen[1]
-        if (padControlRect.w > 0 && padControlRect.h > 0) {
+        if (!useLocalCoords && padControlRect.w > 0 && padControlRect.h > 0) {
             resolvePadNormalizedCoordsInto(
                 padNormOut,
                 rawX, rawY,
@@ -142,6 +144,11 @@ internal class TouchpadInputController(
             PressFeedback.applyPadMove(pad, padNormOut[0], padNormOut[1], pad.resources.displayMetrics.density)
         }
     }
+    override fun resetPressFeedback() {
+        host.padArea?.let { PressFeedback.cancel(it) }
+        host.cursor?.resetDynamics()
+    }
+
     override fun onPadPressRelease() {
         host.padArea?.let { pad -> PressFeedback.applyPadRelease(pad) }
     }

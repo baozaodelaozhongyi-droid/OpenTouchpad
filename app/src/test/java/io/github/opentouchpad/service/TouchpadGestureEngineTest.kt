@@ -109,6 +109,7 @@ class TouchpadGestureEngineTest {
         var hapticLatchCount = 0
         var padPressDownCount = 0
         var padPressMoveCount = 0
+        var resetFeedbackCount = 0
         var padPressReleaseCount = 0
         var cursorTouchDownCount = 0
         var cursorMovedPastSlopCount = 0
@@ -173,6 +174,7 @@ class TouchpadGestureEngineTest {
             padPressMoveCount++
         }
 
+        override fun resetPressFeedback() { resetFeedbackCount++ }
         override fun onPadPressRelease() {
             padPressReleaseCount++
         }
@@ -753,6 +755,7 @@ class TouchpadGestureEngineTest {
         assertTrue(engine.isCustomSwipeArmed)
         assertEquals(1, scheduler.pendingCount())
         engine.onPanelRemoved()
+        assertEquals(1, host.resetFeedbackCount)
         assertFalse(engine.isFingerDown)
         assertFalse(engine.isCustomSwipeArmed)
         assertEquals(0, scheduler.pendingCount())
@@ -762,6 +765,7 @@ class TouchpadGestureEngineTest {
         downInsidePad(engine, clock, pointerId = 3)
         assertEquals(1, scheduler.pendingCount())
         engine.onInterrupt()
+        assertEquals(2, host.resetFeedbackCount)
         assertFalse(engine.isFingerDown)
         assertFalse(engine.isTouchIgnored)
         assertEquals(TouchpadGestureEngine.INVALID_POINTER_ID, engine.activePointerId)

@@ -1056,7 +1056,7 @@ internal enum class PowerThermalMode {
 internal const val AMBIENT_GLASS_UPDATE_INTERVAL_NORMAL_MS = 13L
 internal const val AMBIENT_GLASS_UPDATE_INTERVAL_CONSERVE_MS = 33L
 internal const val DECORATIVE_FRAME_INTERVAL_NORMAL_NS = 0L
-/** 15ms 门限在 90/120/144Hz 屏幕下将装饰动画稳步降至 ~60Hz，同时在 60Hz 屏幕（16.67ms）上零跳帧。 */
+/** 省电时优先保持均匀整帧间隔。60/90/120/144Hz 分别步进 60/45/60/48 次每秒，仅影响装饰。 */
 internal const val DECORATIVE_FRAME_INTERVAL_CONSERVE_NS = 15_000_000L
 
 internal fun resolvePowerThermalMode(

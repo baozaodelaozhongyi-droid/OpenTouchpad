@@ -114,7 +114,7 @@ class CursorArrowView(context: Context) : View(context) {
             lastFrameNanos = frameTimeNanos
 
             val decayDelayNs = resolveDeformDecayDelayMs(dtSec) * 1_000_000L
-            if (lastMotionEventNs > 0L && (frameTimeNanos - lastMotionEventNs) >= decayDelayNs) {
+            if (lastMotionEventNs <= 0L || frameTimeNanos - lastMotionEventNs >= decayDelayNs) {
                 targetBankDeg = 0f
                 targetSquishX = 0f
                 targetSquishY = 0f
@@ -136,7 +136,7 @@ class CursorArrowView(context: Context) : View(context) {
                 invalidate()
             }
 
-            if (!activelyCharging && dynamics.isSettled(targetScale, targetBankDeg, targetSquishX, targetSquishY)) {
+            if (!activelyCharging && dynamics.canStopFrames(targetScale, targetBankDeg, targetSquishX, targetSquishY)) {
                 dynamics.snapTo(targetScale, targetBankDeg, targetSquishX, targetSquishY)
                 if (!wasIdentity || !dynamics.isIdentity) {
                     invalidate()

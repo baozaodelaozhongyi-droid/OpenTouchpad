@@ -29,6 +29,7 @@ import io.github.opentouchpad.FLOATING_BALL_MIN_DP
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.iconRes
 import io.github.opentouchpad.PanelPosition
+import io.github.opentouchpad.PanelWindowLayout
 import io.github.opentouchpad.R
 import io.github.opentouchpad.clampCoordToScreen
 import io.github.opentouchpad.clampFloatingBallPosition
@@ -199,6 +200,7 @@ internal class FloatingBallController(
             host.panelParams?.y ?: host.resolveBallPos(host.isLandscape(), currentFrameSizePx())?.y ?: 0
 
         override fun snapWindowToAnchorImmediately() {
+            if (!host.isPanelThisBall) return
             host.panelParams?.let { lp ->
                 if (lp.x != ballAnchorX || lp.y != ballAnchorY) {
                     lp.x = ballAnchorX
@@ -277,7 +279,8 @@ internal class FloatingBallController(
             setBallIconRes(R.drawable.ic_lu_plus)
             if (ValueAnimator.areAnimatorsEnabled()) {
                 boundBallDot.animate().cancel()
-                boundBallDot.animate().alpha(1f).setDuration(130L).start()
+                boundBallDot.animate().alpha(1f).setStartDelay(0L).setDuration(130L)
+                    .setInterpolator(TRANSITION_INTERPOLATOR).start()
 
                 ballBgView?.let { bg ->
                     bg.animate().cancel()
@@ -658,7 +661,7 @@ internal class FloatingBallController(
         }
         val hubLp = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
 
-        val dot = FrameLayout(context).apply {
+        val dot = PanelWindowLayout(context).apply {
             clipChildren = false
             clipToPadding = false
             addView(hubContainer, hubLp)
@@ -710,6 +713,7 @@ internal class FloatingBallController(
         val dot = ballView ?: return
         val lp = host.panelParams ?: return
         if (!host.isPanelThisBall) return
+        dot.animate().cancel()
         dot.alpha = restingAlpha()
 
         val size = host.dpToPx(host.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP))
@@ -964,16 +968,17 @@ internal class FloatingBallController(
     }
 
     fun onRadialBoundHubDragStart() {
+        ballHubContainer?.animate()?.cancel()
         setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
     }
 
     fun onRadialBoundHubDragEnd(animated: Boolean) {
         host.clearBallHubPull()
         ballBgView?.isPressed = false
+        ballBgView?.animate()?.cancel()
+        ballHubContainer?.animate()?.cancel()
         if (animated && ValueAnimator.areAnimatorsEnabled()) {
-            ballBgView?.animate()?.cancel()
             ballBgView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(100L)?.start()
-            ballHubContainer?.animate()?.cancel()
             ballHubContainer?.animate()?.translationX(0f)?.translationY(0f)?.setDuration(120L)?.start()
         } else {
             ballBgView?.scaleX = 1f
@@ -984,12 +989,7 @@ internal class FloatingBallController(
     }
 
     fun onRadialBoundHubDragCancel(wasDragged: Boolean) {
-        host.clearBallHubPull()
-        ballBgView?.isPressed = false
-        ballBgView?.scaleX = 1f
-        ballBgView?.scaleY = 1f
-        ballHubContainer?.translationX = 0f
-        ballHubContainer?.translationY = 0f
+        onRadialBoundHubDragEnd(animated = false)
         if (wasDragged) {
             setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
         }
@@ -1271,6 +1271,9 @@ internal class FloatingBallController(
     }
 
     fun onPanelRemoved() {
+        ballHubContainer?.animate()?.cancel()
+        ballBgView?.animate()?.cancel()
+        ballIconView?.animate()?.cancel()
         ballView = null
         ballHubContainer = null
         ballBgView = null
@@ -1288,12 +1291,14 @@ internal class FloatingBallController(
         gestureEngine.onPanelRemoved()
     }
 
-    fun onScreenOff() {
+    fun onSuspension() {
+        // 服务先取消了合帧任务，即使 LayoutParams 已落位，窗口也可能还停在上一帧。
+        val params = host.panelParams
+        val resubmit = host.isPanelThisBall && params != null &&
+            (gestureEngine.isDragging || !hotPrefs.ballGesturesEnabled ||
+                (params.x == ballAnchorX && params.y == ballAnchorY && ballSnapAnimator != null))
         gestureEngine.onSuspension()
-    }
-
-    fun onInterrupt() {
-        gestureEngine.onSuspension()
+        if (resubmit && params != null && params === host.panelParams) updateBallWindowLayoutNow(params)
     }
 
     fun destroy() {

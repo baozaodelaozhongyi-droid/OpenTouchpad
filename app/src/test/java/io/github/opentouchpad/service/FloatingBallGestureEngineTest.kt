@@ -951,6 +951,18 @@ class FloatingBallGestureEngineTest {
     }
 
     @Test
+    fun suspensionPreservesIntentionalRelocationInSimpleMode() {
+        val h = Harness()
+        h.host.ballGesturesEnabled = false
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchMove(0, 600f, 1000f, 1_010_000_000L)
+        h.engine.onSuspension()
+        assertEquals(580, h.host.anchorX)
+        assertEquals(h.host.anchorX, h.host.windowX)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
     fun multiPointerAndLifecycleSuspensionCancelAllTimersWithZeroStuckState() {
         val h = Harness()
         h.host.configurePressSchedule(heavy = PadAction.HOME, longPress = PadAction.MOVE_BALL, heavyMs = 200, longMs = 500)
@@ -969,7 +981,11 @@ class FloatingBallGestureEngineTest {
         // Active pointer enters SHORT (schedules hold timer) then suspension clears everything
         h.engine.onTouchMove(7, 500f, 920f, 1_010_000_000L)
         assertTrue(h.scheduler.pendingCount() > 0)
+        assertTrue(h.host.windowY != h.host.anchorY)
         h.engine.onSuspension()
+        assertEquals(h.host.anchorY, h.host.windowY)
+        assertEquals(h.host.anchorX, h.host.windowX)
+        assertEquals(0, h.host.keepInBoundsCount)
         assertEquals(0, h.scheduler.pendingCount())
         assertFalse(h.engine.isTouchDown)
         assertEquals(FloatingBallGestureEngine.INVALID_POINTER_ID, h.engine.activePointerId)

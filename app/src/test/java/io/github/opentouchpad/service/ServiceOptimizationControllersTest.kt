@@ -261,6 +261,41 @@ class ServiceOptimizationControllersTest {
     }
 
     @Test
+    fun resizeUsesLatestDimensionsBeforeWindowAndRegionAndDrainsOnRelease() {
+        val scheduler = FakeFrameScheduler()
+        val log = mutableListOf<String>()
+        val batcher = OverlayLayoutBatcher(
+            onFlushCursor = { true },
+            onFlushRing = { true },
+            onFlushPanel = { log.add("window"); WindowFlushOutcome.APPLIED },
+            onFlushHintPill = { true },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { _, moved -> moved },
+            onFlushTouchableRegion = { log.add("region") },
+            onResize = { w, extra -> log.add("$w/$extra"); true },
+            frameScheduler = scheduler,
+        )
+        repeat(12) { batcher.scheduleResize(320 + it, it) }
+        assertEquals(1, scheduler.postCount)
+        assertTrue(log.isEmpty())
+        scheduler.fireNextFrame()
+        assertEquals(listOf("331/11", "window", "region"), log)
+        log.clear()
+        batcher.scheduleResize(380, 21)
+        batcher.flushNow()
+        scheduler.fireNextFrame()
+        assertEquals(listOf("380/21", "window", "region"), log)
+        log.clear()
+        batcher.scheduleResize(440, 11)
+        batcher.clearPanelDirty()
+        scheduler.fireNextFrame()
+        batcher.scheduleResize(520, 17)
+        batcher.cancelAll()
+        scheduler.fireNextFrame()
+        assertTrue(log.isEmpty())
+    }
+
+    @Test
     fun overlayLayoutBatcherCoalescesMultipleDirtyMarksIntoSingleFrame() {
         val scheduler = FakeFrameScheduler()
         var cursorFlushes = 0

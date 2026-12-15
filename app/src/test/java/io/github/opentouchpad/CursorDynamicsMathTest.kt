@@ -7,6 +7,20 @@ import org.junit.Test
 
 class CursorDynamicsMathTest {
     @Test
+    fun settledMotionWaitsForDecayButStaticGripMayStop() {
+        val state = MutableCursorDynamicsState()
+        state.snapTo(1f, 3.5f, 0f, 0f)
+        assertTrue(state.isSettled(1f, 3.5f, 0f, 0f))
+        assertTrue(!state.canStopFrames(1f, 3.5f, 0f, 0f))
+        state.snapTo(1f, 0f, 1f, 0.5f)
+        assertTrue(!state.canStopFrames(1f, 0f, 1f, 0.5f))
+        repeat(120) { stepCursorDynamicsInPlace(state, 1f, 0f, 0f, 0f, 1f / 120f) }
+        assertTrue(state.canStopFrames(1f, 0f, 0f, 0f))
+        state.snapTo(CURSOR_ARMED_GRIP_SCALE, 0f, 0f, 0f)
+        assertTrue(state.canStopFrames(CURSOR_ARMED_GRIP_SCALE, 0f, 0f, 0f))
+    }
+
+    @Test
     fun pointerAccelerationDefaultCurveIsFlatBelowThresholdAndC1SmoothAbove() {
         // Default params: min = 1.00f, max = 1.45f, threshold = 160f
         assertEquals(1.00f, POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER, 0.0001f)

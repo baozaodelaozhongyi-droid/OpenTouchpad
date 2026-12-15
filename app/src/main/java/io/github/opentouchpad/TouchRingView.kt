@@ -359,6 +359,7 @@ class TouchRingView(context: Context) : View(context) {
 
     /** 立即清空所有粒子与状态，停帧隐藏。 */
     fun clear() {
+        val wasActive = !isIdle
         removeCallbacks(autoRelease)
         stopFrameLoop()
         holdState = HoldState.IDLE
@@ -370,6 +371,7 @@ class TouchRingView(context: Context) : View(context) {
         activeSparkCount = 0
         hideWhenIdle()
         invalidate()
+        if (wasActive) onIdleListener?.invoke()
     }
 
     private fun spawnClickBurst(includeWave: Boolean) {

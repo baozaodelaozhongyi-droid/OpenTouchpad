@@ -1387,6 +1387,7 @@ internal class FloatingBallGestureEngine(
     }
 
     fun onSuspension() {
+        val relocating = isDraggingBall || (!bindings.ballGesturesEnabled && ballTouchDown && ballMoved)
         cancelAllTimers()
         ballLongSwipeRepeatFired = false
         ballTouchDown = false
@@ -1406,6 +1407,8 @@ internal class FloatingBallGestureEngine(
         ballMoved = false
         ballSwipeTracker.reset()
         host.cancelSnapAnimator()
+        // 主动搬动保留新位置；滑动反馈的临时偏移不能成为新锚点。
+        if (relocating) host.keepInBounds() else host.snapWindowToAnchorImmediately()
         visuals.resetDeformation(animated = false)
     }
 }

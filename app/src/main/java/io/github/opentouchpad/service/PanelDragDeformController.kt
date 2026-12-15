@@ -47,6 +47,7 @@ internal interface PanelDragDeformHost {
     val padArea: View?
     val isPrefsReady: Boolean
     val isPanelPositionLocked: Boolean
+    val ambientGlassIntervalMs: Long
     val isPadFingerDown: Boolean
     val panelWidthDp: Int
     val padWidthPercent: Int
@@ -64,6 +65,7 @@ internal interface PanelDragDeformHost {
     fun maybeUpsampleTouchpadBg()
     fun keepPanelInBounds()
     fun notifyPanelResized(widthDp: Int, extraHeightDp: Int)
+    fun scheduleResize(widthPx: Int, extraHeightDp: Int)
     fun markPanelLayoutDirty()
     fun hasPendingPanelLayout(): Boolean
     fun markTouchableRegionDirty()
@@ -338,7 +340,7 @@ internal class PanelDragDeformController(
             val shouldPause = movingPanel && !hasRecentMotion &&
                 abs(moveSmoothedVx) < 0.5f && abs(moveSmoothedVy) < 0.5f &&
                 panelSpringState.isAtRestForTarget(targetX, targetY, targetGrab, targetSwing)
-            if (shouldPause || shouldUpdateAmbientGlassShaders(nowMs, lastMoveHandleTiltMs, 1f, 1f, 13L)) {
+            if (shouldPause || shouldUpdateAmbientGlassShaders(nowMs, lastMoveHandleTiltMs, 1f, 1f, host.ambientGlassIntervalMs)) {
                 lastMoveHandleTiltMs = nowMs
                 movingHandleView?.let { setBubbleViewTilt(it, tiltX, tiltY) }
             }
@@ -603,11 +605,33 @@ internal class PanelDragDeformController(
         return true
     }
 
+    /** 在合帧提交前执行。输入采样再密集，每帧也只重排一次子控件。 */
+    fun applyResize(width: Int, extraDp: Int): Boolean {
+        if (!resizingPanel) return false
+        val root = host.panel as? FrameLayout ?: return false
+        val window = host.panelParams ?: return false
+        val height = host.panelHeightFor(width, extraDp)
+        if (width == resizingLastAppliedWidth && height == resizingLastAppliedHeight) return false
+        resizingLastAppliedWidth = width
+        resizingLastAppliedHeight = height
+        resizingCurrentWidthDp = pixelsToDp(width, host.density)
+        resizingCurrentWidthPercent = if (host.screenW > 0) (width * 100 / host.screenW).coerceIn(10, 100) else 96
+        resizingCurrentExtraHeightDp = extraDp
+        window.x = clampCoordToScreen(window.x, width, host.screenW)
+        window.y = clampCoordToScreen(window.y, height, host.screenH)
+        window.width = width
+        window.height = height
+        root.layoutParams = window
+        host.layoutControlChildrenForResize(root, width, height)
+        host.notifyPanelResized(resizingCurrentWidthDp, extraDp)
+        return true
+    }
+
     fun finishResizePanel() {
         resizeActivePointerId = INVALID_POINTER_ID
         if (resizingPanel) {
-            resizingPanel = false
             host.flushPendingLayoutsNow()
+            resizingPanel = false
             host.setPanelSize(
                 resizingCurrentWidthDp,
                 resizingCurrentWidthPercent,
@@ -659,30 +683,7 @@ internal class PanelDragDeformController(
                 val extraDp = (resizingPanelHeight +
                     ((rawY - resizingFromY) / density).roundToInt())
                     .coerceIn(0, panelExtraHeightLimitDp(host.screenW, host.screenH, density))
-                val height = host.panelHeightFor(width, extraDp)
-                if (width == resizingLastAppliedWidth && height == resizingLastAppliedHeight) {
-                    return true
-                }
-                resizingLastAppliedWidth = width
-                resizingLastAppliedHeight = height
-                val widthDp = pixelsToDp(width, density)
-                resizingCurrentWidthDp = widthDp
-                resizingCurrentWidthPercent = if (host.screenW > 0) (width * 100 / host.screenW).coerceIn(10, 100) else 96
-                resizingCurrentExtraHeightDp = extraDp
-                host.panel?.let { panelView ->
-                    val root = panelView as? FrameLayout ?: return@let
-                    val window = host.panelParams ?: return@let
-                    window.x = clampCoordToScreen(window.x, width, host.screenW)
-                    window.y = clampCoordToScreen(window.y, height, host.screenH)
-                    window.width = width
-                    window.height = height
-                    root.layoutParams = window
-                    // 缩放过程中颜色与透明度未变，跳过 Drawable 重建，仅原地更新布局参数与边距
-                    host.layoutControlChildrenForResize(root, width, height)
-                    host.markPanelLayoutDirty()
-                    host.scheduleLayoutFlush()
-                }
-                host.notifyPanelResized(widthDp, extraDp)
+                host.scheduleResize(width, extraDp)
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID &&

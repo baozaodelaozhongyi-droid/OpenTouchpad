@@ -1,5 +1,6 @@
 package io.github.opentouchpad.service
 
+import android.animation.ValueAnimator
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.PixelFormat
@@ -40,8 +41,17 @@ internal class TouchRingOverlayController(
     private var touchRingParams: WindowManager.LayoutParams? = null
     private var touchRingNeedsRaise: Boolean = false
 
-    private val removeIdleTouchRingRunnable = Runnable {
-        removeIfIdle()
+    private val removeIdleTouchRingRunnable = Runnable { removeIfIdle() }
+
+    private fun scheduleIdleRemoval() {
+        handler.removeCallbacks(removeIdleTouchRingRunnable)
+        handler.postDelayed(removeIdleTouchRingRunnable, TOUCH_RING_IDLE_REMOVE_DELAY_MS)
+    }
+
+    private fun canShow(): Boolean {
+        if (isEnabled() && ValueAnimator.areAnimatorsEnabled()) return true
+        if (touchRing != null) remove()
+        return false
     }
 
     private fun applyCutoutMode(lp: WindowManager.LayoutParams) {
@@ -53,7 +63,7 @@ internal class TouchRingOverlayController(
     }
 
     /** 常驻的反馈圆环窗口（透明、不可触摸，空闲时自动隐藏并超时回收），只移动位置，不反复 add/remove。 */
-    fun ensureTouchRing(): TouchRingView? {
+    private fun ensureTouchRing(): TouchRingView? {
         val wm = windowManagerProvider() ?: return null
         touchRing?.let { v ->
             touchRingParams?.let { lp ->
@@ -81,10 +91,7 @@ internal class TouchRingOverlayController(
             maxRadius = radius
             strokeWidthPx = stroke
             conservePower = isConservePower()
-            onIdleListener = {
-                handler.removeCallbacks(removeIdleTouchRingRunnable)
-                handler.postDelayed(removeIdleTouchRingRunnable, TOUCH_RING_IDLE_REMOVE_DELAY_MS)
-            }
+            onIdleListener = ::scheduleIdleRemoval
         }
         val lp = WindowManager.LayoutParams(
             size,
@@ -125,6 +132,7 @@ internal class TouchRingOverlayController(
     }
 
     fun move(x: Float, y: Float, immediate: Boolean = false) {
+        if (!canShow()) return
         handler.removeCallbacks(removeIdleTouchRingRunnable)
         val v = ensureTouchRing() ?: return
         val lp = touchRingParams ?: return
@@ -152,15 +160,13 @@ internal class TouchRingOverlayController(
      * [holdMs] < 250 视为点击，否则圆环保持展开直到按住结束。
      */
     fun show(x: Float, y: Float, holdMs: Long = 0L) {
-        if (!isEnabled()) return
-        handler.removeCallbacks(removeIdleTouchRingRunnable)
         move(x, y, immediate = true)
         val v = touchRing ?: return
         if (holdMs >= 250) v.press(holdMs) else v.tap()
     }
 
     fun pressUntilRelease() {
-        touchRing?.pressUntilRelease()
+        if (canShow()) touchRing?.pressUntilRelease()
     }
 
     fun release() {
@@ -168,7 +174,9 @@ internal class TouchRingOverlayController(
     }
 
     fun clear() {
-        touchRing?.clear()
+        onClearLayoutDirty()
+        val ring = touchRing ?: return
+        if (ring.isIdle) scheduleIdleRemoval() else ring.clear()
     }
 
     fun markNeedsRaise() {
@@ -193,9 +201,8 @@ internal class TouchRingOverlayController(
     }
 
     fun removeIfIdle() {
-        if (touchRing?.isIdle == true && !isBusy()) {
-            remove()
-        }
+        if (touchRing?.isIdle != true) return
+        if (isBusy()) scheduleIdleRemoval() else remove()
     }
 
     fun cancelIdleRemoval() {

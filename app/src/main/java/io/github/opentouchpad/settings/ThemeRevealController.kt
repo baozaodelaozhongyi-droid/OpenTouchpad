@@ -132,8 +132,10 @@ internal class ThemeRevealController(
         }
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-            if (radius <= 0f) return false
-            if (radius < maxRadius && maxRadius > 0f) {
+            // 只在按下时决定手势归属。之后即使圆形边界移动，也要把 UP/CANCEL 传给原控件。
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (radius <= 0f) return false
+                if (radius >= maxRadius) return super.dispatchTouchEvent(ev)
                 val dx = ev.x - cx
                 val dy = ev.y - cy
                 if ((dx * dx + dy * dy) > (radius * radius)) {

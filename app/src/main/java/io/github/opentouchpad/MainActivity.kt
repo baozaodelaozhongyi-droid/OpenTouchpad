@@ -606,6 +606,7 @@ class MainActivity : Activity() {
             context = this,
             prefs = prefs,
             bindings = bindings,
+            activeBindings = ::allActiveBindings,
             theme = theme,
             isDark = isDark,
             colors = colors,
@@ -629,13 +630,11 @@ class MainActivity : Activity() {
         col.addView(hero(scope) { keepAliveController.openAccessibilitySettings() })
 
         val uiCardControllers = bindings.cardControllers
-        var uiExpandAllBtn: TextView? = null
         fun updateExpandAllText() {
-            val allExpanded = uiCardControllers.isNotEmpty() && uiCardControllers.all { it.isExpanded() }
-            uiExpandAllBtn?.text = getString(if (allExpanded) R.string.collapse_all else R.string.expand_all)
+            allActiveBindings().forEach { it.updateExpandAllText() }
         }
 
-        col.addView(categoriesBar(scope, uiCardControllers) { uiExpandAllBtn = it })
+        col.addView(categoriesBar(scope, uiCardControllers) { bindings.expandAllButton = it })
         col.addView(buildAppearanceCard(scope, padSettingsHost, ::updateExpandAllText))
         col.addView(buildPadCard(scope, padSettingsHost, ::updateExpandAllText))
         col.addView(buildButtonsCard(scope, padSettingsHost, ::updateExpandAllText))
@@ -646,7 +645,7 @@ class MainActivity : Activity() {
         col.addView(buildAboutCard(scope, systemSettingsHost, ::updateExpandAllText))
 
         SettingsUiKit.markCardDefaultsInitialized()
-        updateExpandAllText()
+        bindings.updateExpandAllText()
         col.addView(settingsFooterView(scope, footerVersionText()))
 
         val scrollView = SettingsScrollView(this, scope.dp(16)).apply {

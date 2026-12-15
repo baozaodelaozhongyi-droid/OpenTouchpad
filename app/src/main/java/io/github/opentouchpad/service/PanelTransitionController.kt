@@ -58,6 +58,7 @@ internal class PanelTransitionController(
 
     var enteringWithTransition: Boolean = false
 
+    private var enteringView: View? = null
     private val runningOutgoing = mutableListOf<View>()
 
     val hasRunningOutgoing: Boolean
@@ -65,6 +66,7 @@ internal class PanelTransitionController(
 
     /** 把当前面板/悬浮球从状态里摘出来（窗口暂不移除），供退场动画使用。 */
     fun detachPanelForTransition(): Outgoing? {
+        cancelEntrance(settle = false)
         host.onBeforeDetachPanelForTransition()
         val v = host.currentPanel ?: return null
         val lp = host.currentPanelParams ?: return null
@@ -98,6 +100,7 @@ internal class PanelTransitionController(
 
     /** 当前所有退场中的窗口立即移除（服务销毁、息屏、重建时调用）。 */
     fun cancelTransitions(immediate: Boolean = false) {
+        cancelEntrance()
         val wm = host.windowManager
         runningOutgoing.toList().forEach { v ->
             v.animate().setListener(null).cancel()
@@ -149,7 +152,9 @@ internal class PanelTransitionController(
         } else outCx to outCy
         o.view.pivotX = (toward.first - o.lp.x).coerceIn(0f, outW.toFloat())
         o.view.pivotY = (toward.second - o.lp.y).coerceIn(0f, outH.toFloat())
+        o.view.animate().setListener(null).cancel()
         o.view.animate()
+            .setStartDelay(0L)
             .scaleX(if (collapsing) 0.2f else 0.6f)
             .scaleY(if (collapsing) 0.2f else 0.6f)
             .alpha(0f)
@@ -167,96 +172,63 @@ internal class PanelTransitionController(
             .start()
 
         if (incoming == null || inLp == null) return
-        incoming.alpha = 0f
-        incoming.scaleX = if (collapsing) 0.4f else 0.2f
-        incoming.scaleY = incoming.scaleX
-        incoming.post {
-            if (host.currentPanel !== incoming) {
-                return@post
-            }
-            if (!ValueAnimator.areAnimatorsEnabled()) {
-                incoming.scaleX = 1f
-                incoming.scaleY = 1f
-                incoming.alpha = targetAlpha
-                return@post
-            }
-            // 新窗口从旧窗口中心方向长出来
-            incoming.pivotX = (outCx - inLp.x).coerceIn(0f, incoming.width.toFloat())
-            incoming.pivotY = (outCy - inLp.y).coerceIn(0f, incoming.height.toFloat())
-            incoming.animate()
-                .scaleX(1f).scaleY(1f).alpha(targetAlpha)
-                .setStartDelay(if (collapsing) 120L else 40L)
-                .setDuration(if (collapsing) 200L else 260L)
-                .setInterpolator(if (collapsing) OVERSHOOT_160 else TRANSITION_INTERPOLATOR)
-                .setListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (host.currentPanel === incoming) {
-                            incoming.scaleX = 1f
-                            incoming.scaleY = 1f
-                            incoming.alpha = targetAlpha
-                        }
-                    }
-
-                    override fun onAnimationCancel(animation: Animator) {
-                        if (host.currentPanel === incoming) {
-                            incoming.scaleX = 1f
-                            incoming.scaleY = 1f
-                            incoming.alpha = targetAlpha
-                        }
-                    }
-                })
-                .start()
-        }
+        startEntrance(incoming, incomingIsBall, outCx - inLp.x, outCy - inLp.y)
     }
 
-    /**
-     * 无退场窗口时的纯入场过渡动画（例如启用「收起面板时隐藏悬浮球」后，
-     * 软键盘收起自动还原或用户手动重新展开触控板）。
-     */
+    /** 无退场窗时从中心展开。 */
     fun playEntrance() {
         val incoming = host.currentPanel ?: return
-        val incomingIsBall = host.isMiniBall(incoming)
-        val targetAlpha = resolveBallRestAlphaForTransition(incomingIsBall, host.ballRestingAlpha())
+        startEntrance(incoming, host.isMiniBall(incoming))
+    }
+
+    // 入场完成后释放根视图的动画器，避免菜单和下次退场继承监听器、延迟或插值器。
+    private fun settleEntrance(view: View) {
+        enteringView = null
+        view.animate().setListener(null).setStartDelay(0L).setInterpolator(null)
+        if (view !== host.currentPanel) return
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.alpha = resolveBallRestAlphaForTransition(host.isMiniBall(view), host.ballRestingAlpha())
+    }
+
+    fun cancelEntrance(settle: Boolean = true) {
+        val view = enteringView ?: return
+        enteringView = null
+        view.animate().setListener(null).setStartDelay(0L).cancel()
+        if (settle) settleEntrance(view)
+    }
+
+    private fun startEntrance(view: View, ball: Boolean, fromX: Float? = null, fromY: Float? = null) {
+        enteringView = view
         if (!ValueAnimator.areAnimatorsEnabled()) {
-            incoming.alpha = targetAlpha
-            incoming.scaleX = 1f
-            incoming.scaleY = 1f
+            settleEntrance(view)
             return
         }
-        incoming.alpha = 0f
-        incoming.scaleX = if (incomingIsBall) 0.4f else 0.72f
-        incoming.scaleY = incoming.scaleX
-        incoming.post {
-            if (host.currentPanel !== incoming) {
-                return@post
-            }
+        val paired = fromX != null
+        view.alpha = 0f
+        view.scaleX = when {
+            ball -> 0.4f
+            paired -> 0.2f
+            else -> 0.72f
+        }
+        view.scaleY = view.scaleX
+        view.post {
+            if (enteringView !== view || host.currentPanel !== view) return@post
             if (!ValueAnimator.areAnimatorsEnabled()) {
-                incoming.scaleX = 1f
-                incoming.scaleY = 1f
-                incoming.alpha = targetAlpha
+                settleEntrance(view)
                 return@post
             }
-            incoming.pivotX = incoming.width / 2f
-            incoming.pivotY = incoming.height / 2f
-            incoming.animate()
-                .scaleX(1f).scaleY(1f).alpha(targetAlpha)
-                .setDuration(if (incomingIsBall) 200L else 240L)
-                .setInterpolator(if (incomingIsBall) OVERSHOOT_160 else TRANSITION_INTERPOLATOR)
+            view.pivotX = fromX?.coerceIn(0f, view.width.toFloat()) ?: view.width / 2f
+            view.pivotY = fromY?.coerceIn(0f, view.height.toFloat()) ?: view.height / 2f
+            view.animate()
+                .scaleX(1f).scaleY(1f)
+                .alpha(resolveBallRestAlphaForTransition(ball, host.ballRestingAlpha()))
+                .setStartDelay(if (!paired) 0L else if (ball) 120L else 40L)
+                .setDuration(if (ball) 200L else if (paired) 260L else 240L)
+                .setInterpolator(if (ball) OVERSHOOT_160 else TRANSITION_INTERPOLATOR)
                 .setListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
-                        if (host.currentPanel === incoming) {
-                            incoming.scaleX = 1f
-                            incoming.scaleY = 1f
-                            incoming.alpha = targetAlpha
-                        }
-                    }
-
-                    override fun onAnimationCancel(animation: Animator) {
-                        if (host.currentPanel === incoming) {
-                            incoming.scaleX = 1f
-                            incoming.scaleY = 1f
-                            incoming.alpha = targetAlpha
-                        }
+                        if (enteringView === view) settleEntrance(view)
                     }
                 })
                 .start()

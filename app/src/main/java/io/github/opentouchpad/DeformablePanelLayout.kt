@@ -3,9 +3,20 @@ package io.github.opentouchpad
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import kotlin.math.abs
+
+/** 全透明阶段吞掉整笔触摸，避免显现后把半笔手势交给控件或下层应用。 */
+internal open class PanelWindowLayout(context: Context) : FrameLayout(context) {
+    private var ignoreGesture = false
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) ignoreGesture = alpha <= 0f
+        return ignoreGesture || super.dispatchTouchEvent(ev)
+    }
+}
 
 /**
  * 支持整板方向形变的悬浮触控板根容器：
@@ -14,7 +25,7 @@ import kotlin.math.abs
  * 形变期间自动为静态按键子视图启用临时硬件纹理层以减少每帧矢量/贝塞尔路径重光栅化，
  * 静止时自动释放图层并零开销直通绘制。
  */
-internal class DeformablePanelLayout(context: Context) : FrameLayout(context) {
+internal class DeformablePanelLayout(context: Context) : PanelWindowLayout(context) {
 
     private val deformMatrix = Matrix()
     private val appliedValues = FloatArray(9)

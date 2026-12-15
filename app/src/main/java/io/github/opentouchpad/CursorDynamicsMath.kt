@@ -446,6 +446,10 @@ internal class MutableCursorDynamicsState(
         shakeDeg = 0f
     }
 
+    /** 非零的运动目标还要等输入过期，长按/拖拽的静态缩放则允许停帧。 */
+    fun canStopFrames(scaleTarget: Float, bank: Float, pushX: Float, pushY: Float): Boolean =
+        bank == 0f && pushX == 0f && pushY == 0f && isSettled(scaleTarget, 0f, 0f, 0f)
+
     fun isSettled(
         targetScale: Float,
         targetBankDeg: Float,

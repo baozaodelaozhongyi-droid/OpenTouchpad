@@ -55,7 +55,7 @@ android {
     }
 
     testOptions {
-        animationsDisabled = true
+        animationsDisabled = !providers.gradleProperty("enableMotionTests").orNull.toBoolean()
         managedDevices {
             localDevices {
                 create("pixel6Api35") {

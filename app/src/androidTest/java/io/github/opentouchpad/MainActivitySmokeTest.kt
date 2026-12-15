@@ -282,6 +282,42 @@ class MainActivitySmokeTest {
     }
 
     @Test
+    fun cardChangesSurviveThemeCommitAndImmediateReversal() {
+        Prefs(targetContext).themeMode = ThemeMode.LIGHT
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            scenario.onActivity { activity ->
+                val previous = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                val host = previous.parent as ViewGroup
+                activity.requireTag<View>("theme_mode_dark").performClick()
+                assertEquals(2, host.childCount)
+                previous.findViewWithTag<View>("card_header_cursor").performClick()
+            }
+            assertTrue(waitForCondition(scenario) { activity ->
+                val current = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                val content = current.findViewWithTag<View>("card_content_cursor")
+                (current.parent as ViewGroup).childCount == 1 &&
+                    current.parent !is io.github.opentouchpad.settings.ThemeRevealController.RevealLayout &&
+                    content.visibility == View.VISIBLE && content.alpha == 1f &&
+                    content.layoutParams.height == ViewGroup.LayoutParams.WRAP_CONTENT
+            })
+            scenario.onActivity { activity ->
+                val current = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                val host = current.parent as ViewGroup
+                activity.requireTag<View>("theme_mode_light").performClick()
+                val reveal = host.getChildAt(1)
+                reveal.findViewWithTag<View>("card_header_cursor").performClick()
+                reveal.findViewWithTag<View>("theme_mode_dark").performClick()
+            }
+            assertTrue(waitForCondition(scenario) { activity ->
+                val current = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                (current.parent as ViewGroup).childCount == 1 &&
+                    current.findViewWithTag<View>("card_content_cursor").visibility == View.GONE
+            })
+        }
+    }
+
+    @Test
     fun rapidThemeSwitchingWithRevealCompletesCleanly() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitForIdle()
