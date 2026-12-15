@@ -119,6 +119,7 @@ internal interface FloatingBallHost {
     fun onBallAttached(ballView: View, lp: WindowManager.LayoutParams)
     fun onBallHidden()
     fun updateBallWindow(view: View, params: WindowManager.LayoutParams)
+    fun onBallWindowConfigurationChanged() = Unit
 }
 
 internal enum class FloatingBallAttachResult {
@@ -575,7 +576,7 @@ internal class FloatingBallController(
 
     // ───────────────────────── 窗口构建与外观更新 ─────────────────────────
 
-    private fun ballLayoutParams(size: Int): WindowManager.LayoutParams {
+    private fun ballLayoutParams(size: Int, landscape: Boolean): WindowManager.LayoutParams {
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -588,16 +589,19 @@ internal class FloatingBallController(
         lp.gravity = Gravity.TOP or Gravity.START
         lp.windowAnimations = 0
         applyCutoutMode(lp)
-        val land = host.isLandscape()
-        val position = host.resolveBallPos(land, size)
+        val rawPosition = host.resolveBallPos(landscape, size)
             ?: PanelPosition(host.screenW - size - host.dpToPx(18), host.screenH / 2 - size / 2)
+        val position = clampFloatingBallPosition(rawPosition.x, rawPosition.y, size, host.screenW, host.screenH)
         lp.x = position.x
         lp.y = position.y
         return lp
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun attachMiniDot(enteringWithTransition: Boolean): FloatingBallAttachResult {
+    fun attachMiniDot(
+        enteringWithTransition: Boolean,
+        landscape: Boolean = host.isLandscape(),
+    ): FloatingBallAttachResult {
         if (host.hideFloatingBall) {
             host.onBallHidden()
             return FloatingBallAttachResult.HIDDEN_BY_PREF
@@ -678,6 +682,7 @@ internal class FloatingBallController(
         val dot = PanelWindowLayout(context).apply {
             clipChildren = false
             clipToPadding = false
+            onWindowConfigChanged = { host.onBallWindowConfigurationChanged() }
             addView(hubContainer, hubLp)
             alpha = restingAlpha()
             isClickable = true
@@ -698,9 +703,10 @@ internal class FloatingBallController(
             }
             contentDescription = context.getString(R.string.floating_ball_content_description)
         }
-        val lp = ballLayoutParams(size)
+        val lp = ballLayoutParams(size, landscape)
         if (enteringWithTransition) dot.alpha = 0f
         if (runCatching { wm.addView(dot, lp) }.isFailure) {
+            dot.onWindowConfigChanged = null
             ballRingDrawable = null
             ballDiscDrawable = null
             ballLayerDrawable = null
@@ -714,7 +720,6 @@ internal class FloatingBallController(
         ballAnchorX = lp.x
         ballAnchorY = lp.y
         host.onBallAttached(dot, lp)
-        keepInBounds()
         return FloatingBallAttachResult.ATTACHED
     }
 
@@ -1285,6 +1290,7 @@ internal class FloatingBallController(
     }
 
     fun onPanelRemoved() {
+        (ballView as? PanelWindowLayout)?.onWindowConfigChanged = null
         ballHubContainer?.animate()?.cancel()
         ballBgView?.animate()?.cancel()
         ballIconView?.animate()?.cancel()

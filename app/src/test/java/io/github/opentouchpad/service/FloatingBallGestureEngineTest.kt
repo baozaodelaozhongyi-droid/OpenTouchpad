@@ -155,9 +155,13 @@ class FloatingBallGestureEngineTest {
             ballScheduledLongPressMs = schedule.longHeavyPressMs
         }
 
+        var onSyncScreenBounds: (() -> Unit)? = null
+
         override fun currentFrameSizePx(): Int = frameSizePx
         override fun dpToPx(dp: Int): Int = (dp * density).toInt()
-        override fun syncScreenBoundsIfChanged(rebuildNow: Boolean) {}
+        override fun syncScreenBoundsIfChanged(rebuildNow: Boolean) {
+            onSyncScreenBounds?.invoke()
+        }
         override fun flushPendingBoundsRebuild() {
             events += "flushPendingBoundsRebuild"
         }
@@ -1010,5 +1014,61 @@ class FloatingBallGestureEngineTest {
         val countBefore = h.host.performedActions.size
         h.scheduler.advanceBy(5_000L)
         assertEquals(countBefore, h.host.performedActions.size)
+    }
+
+    @Test
+    fun touchDownClampsStaleLandscapeAnchorToLivePortraitBoundsBeforeDrag() {
+        // Gesture mode: ball previously placed at landscape X=2100 on 2400x1080, screen wakes in portrait 1080x2400
+        val h = Harness()
+        h.host.screenW = 2400
+        h.host.screenH = 1080
+        h.host.frameSizePx = 120
+        h.host.anchorX = 2100
+        h.host.anchorY = 400
+        h.host.windowX = 2100
+        h.host.windowY = 400
+        h.host.onSyncScreenBounds = {
+            h.host.screenW = 1080
+            h.host.screenH = 2400
+        }
+
+        h.engine.onTouchDown(0, 960f, 460f, h.clock.nowMs)
+        // Anchor is immediately clamped to portrait maxX = 1080 - 120 = 960 instead of staying at stale 2100
+        assertEquals(960, h.host.anchorX)
+        assertEquals(400, h.host.anchorY)
+        assertEquals(960, h.host.windowX)
+
+        // Hold to enter drag mode, then drag left and down past old landscape height (1080)
+        h.scheduler.advanceBy(450L)
+        assertTrue(h.engine.isDragging)
+        h.engine.onTouchMove(0, 760f, 1860f, 1_000_000_000L)
+        assertEquals(760, h.host.windowX)
+        assertEquals(1800, h.host.windowY)
+        h.engine.onTouchUp(760f, 1860f, h.clock.nowMs + 50L)
+        assertEquals(760, h.host.anchorX)
+        assertEquals(1800, h.host.anchorY)
+
+        // Simple mode also clamps stale landscape start coords on touchDown
+        val simple = Harness()
+        simple.host.ballGesturesEnabled = false
+        simple.host.screenW = 2400
+        simple.host.screenH = 1080
+        simple.host.frameSizePx = 120
+        simple.host.anchorX = 2100
+        simple.host.anchorY = 400
+        simple.host.windowX = 2100
+        simple.host.windowY = 400
+        simple.host.onSyncScreenBounds = {
+            simple.host.screenW = 1080
+            simple.host.screenH = 2400
+        }
+
+        simple.engine.onTouchDown(0, 960f, 460f, simple.clock.nowMs)
+        simple.engine.onTouchMove(0, 760f, 1860f, 1_000_000_000L)
+        assertEquals(760, simple.host.windowX)
+        assertEquals(1800, simple.host.windowY)
+        simple.engine.onTouchUp(760f, 1860f, simple.clock.nowMs + 50L)
+        assertEquals(760, simple.host.anchorX)
+        assertEquals(1800, simple.host.anchorY)
     }
 }

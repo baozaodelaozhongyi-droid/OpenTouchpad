@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.view.MotionEvent
@@ -11,6 +12,12 @@ import kotlin.math.abs
 /** 全透明阶段吞掉整笔触摸，避免显现后把半笔手势交给控件或下层应用。 */
 internal open class PanelWindowLayout(context: Context) : FrameLayout(context) {
     private var ignoreGesture = false
+    var onWindowConfigChanged: (() -> Unit)? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        onWindowConfigChanged?.invoke()
+    }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val action = ev.actionMasked

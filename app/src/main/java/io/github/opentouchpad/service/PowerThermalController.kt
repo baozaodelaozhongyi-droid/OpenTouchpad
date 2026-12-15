@@ -44,6 +44,7 @@ internal class PowerThermalController(
     private val onScreenOff: () -> Unit,
     private val onScreenOn: () -> Unit,
     private val onConservePowerChanged: (conserve: Boolean) -> Unit,
+    private val onUserPresent: () -> Unit = {},
 ) {
     var isScreenOff: Boolean = false
         private set
@@ -65,6 +66,7 @@ internal class PowerThermalController(
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> onScreenTurnedOff()
                 Intent.ACTION_SCREEN_ON -> onScreenTurnedOn()
+                Intent.ACTION_USER_PRESENT -> onUserUnlocked()
                 PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> refreshMode()
             }
         }
@@ -81,6 +83,7 @@ internal class PowerThermalController(
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
                     addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -113,6 +116,13 @@ internal class PowerThermalController(
         registerThermalListenerIfNeeded()
         refreshMode()
         onScreenOn()
+    }
+
+    fun onUserUnlocked() {
+        if (isScreenOff) {
+            onScreenTurnedOn()
+        }
+        onUserPresent()
     }
 
     fun onScreenTurnedOff() {

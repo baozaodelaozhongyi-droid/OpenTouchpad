@@ -1457,4 +1457,312 @@ class GestureReliabilityMathTest {
         assertFalse(shouldShowCursorOverlay(minimized = false, autoHiddenInLandscape = true))
         assertFalse(shouldShowCursorOverlay(minimized = true, autoHiddenInLandscape = true))
     }
+
+    @Test
+    fun resolveDisplayMetricsPrefersLiveDisplayOverStaleServiceConfigAfterScreenOff() {
+        // 1. Stale landscape WindowMetrics + stale landscape Configuration after wake while live Display is portrait
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2400,
+                metricsHeight = 1080,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 2. Both WindowMetrics and Display already portrait, only service Configuration.orientation is stale landscape
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 3. Normal landscape phone
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2400, height = 1080, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 2400,
+                metricsHeight = 1080,
+                displayWidth = 2400,
+                displayHeight = 1080,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 4. Config change where WindowMetrics already updated to portrait while Display lags 1 frame
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 2400,
+                displayHeight = 1080,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 5. Config change where both WindowMetrics and Display lag 1 frame behind portrait config on non-square phone
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2400,
+                metricsHeight = 1080,
+                displayWidth = 2400,
+                displayHeight = 1080,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 6. Unfolded foldable / near-square inner screen preserves exact dimensions and OEM config orientation
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2208, height = 1768, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2208,
+                metricsHeight = 1768,
+                displayWidth = 2208,
+                displayHeight = 1768,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2208, height = 1768, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2208,
+                metricsHeight = 1768,
+                displayWidth = 2208,
+                displayHeight = 1768,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2208, height = 1768, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 2208,
+                metricsHeight = 1768,
+                displayWidth = 2208,
+                displayHeight = 1768,
+                configOrientation = ORIENTATION_UNDEFINED_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 7. Fallbacks when only one source is available or screen is square
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 0,
+                metricsHeight = 0,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 0,
+                displayHeight = 0,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1800, height = 1800, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 1800,
+                metricsHeight = 1800,
+                displayWidth = 1800,
+                displayHeight = 1800,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 8. Legacy API 26-29 path swaps on config change lag but trusts live Display outside config change
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2400, height = 1080, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = false,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = false,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 0,
+                displayHeight = 0,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = false,
+            ),
+        )
+    }
+
+    @Test
+    fun shouldRebuildPanelForDisplayStateDetectsRotationBoundsAndOrientationDesync() {
+        // Perfectly synchronized portrait state -> no rebuild
+        assertFalse(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+                attachedWindowRotation = 0,
+                isBallWindowOutOfBounds = false,
+            ),
+        )
+        // Screen size mismatch
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 2400,
+                lastPanelScreenH = 1080,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Orientation flag mismatch alone
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1800,
+                screenH = 1800,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1800,
+                lastPanelScreenH = 1800,
+                lastPanelLandscape = true,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Display rotation changed (e.g., 0 <-> 2 or 1 -> 0)
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 1,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Attached window's display rotation disagrees with live display rotation
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+                attachedWindowRotation = 1,
+            ),
+        )
+        // Auto-hide state mismatch
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = true,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Ball window out of portrait bounds (e.g. stale landscape X=2100 on 1080-wide screen)
+        assertTrue(isOverlayBallOutOfBounds(x = 2100, y = 400, ballSize = 180, screenW = 1080, screenH = 2400))
+        assertFalse(isOverlayBallOutOfBounds(x = 900, y = 1800, ballSize = 180, screenW = 1080, screenH = 2400))
+        assertFalse(isOverlayBallOutOfBounds(x = 900, y = 1800, ballSize = 0, screenW = 1080, screenH = 2400))
+        assertFalse(isOverlayBallOutOfBounds(x = 900, y = 1800, ballSize = 180, screenW = 0, screenH = 2400))
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+                isBallWindowOutOfBounds = true,
+            ),
+        )
+        // Wake settle schedule is non-empty and monotonically increasing
+        assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS.size >= 2)
+        assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS[0] > 0L)
+        assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS[1] > WAKE_BOUNDS_SETTLE_DELAYS_MS[0])
+    }
 }

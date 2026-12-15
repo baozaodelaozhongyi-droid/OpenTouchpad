@@ -499,8 +499,16 @@ internal class FloatingBallGestureEngine(
         ballMoved = false
         ballFromX = rawX
         ballFromY = rawY
-        ballDragStartX = host.resolveFallbackAnchorX()
-        ballDragStartY = host.resolveFallbackAnchorY()
+        val rawStartX = host.resolveFallbackAnchorX()
+        val rawStartY = host.resolveFallbackAnchorY()
+        val size = host.currentFrameSizePx()
+        if (host.screenW > 0 && host.screenH > 0) {
+            ballDragStartX = clampCoordToScreen(rawStartX, size, host.screenW)
+            ballDragStartY = clampCoordToScreen(rawStartY, size, host.screenH)
+        } else {
+            ballDragStartX = rawStartX
+            ballDragStartY = rawStartY
+        }
     }
 
     private fun handleSimpleTouchMove(rawX: Float, rawY: Float) {
@@ -605,10 +613,14 @@ internal class FloatingBallGestureEngine(
             host.anchorX = host.resolveFallbackAnchorX()
             host.anchorY = host.resolveFallbackAnchorY()
         }
+        val ballSize = host.currentFrameSizePx()
+        if (host.screenW > 0 && host.screenH > 0) {
+            host.anchorX = clampCoordToScreen(host.anchorX, ballSize, host.screenW)
+            host.anchorY = clampCoordToScreen(host.anchorY, ballSize, host.screenH)
+        }
         host.snapWindowToAnchorImmediately()
 
         val density = host.density
-        val ballSize = host.currentFrameSizePx()
         val swipeThreshold = maxOf(16f * density, ballSize * 0.4f)
         val cancelThreshold = resolveBallCancelThreshold(swipeThreshold, 8f * density)
         val minGapPx = BALL_LONG_SWIPE_MIN_GAP_DP * density
