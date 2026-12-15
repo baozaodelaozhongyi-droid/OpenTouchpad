@@ -349,6 +349,7 @@
     <string name="slot_bottom_indexed">Bottom %d</string>
     <string name="slot_left_indexed">Left %d</string>
     <string name="slot_right_indexed">Right %d</string>
+    <string name="drag_exit_unreachable">Finish dragging first. The drag lock button is unreachable from that page.</string>
     <string name="need_move_key_pages">Keep at least one "Move Touchpad" handle reachable from Page 1, or turn on "Lock Panel Position" to remove all move handles.</string>
     <string name="action_picker_target_stale">Button layout changed; action edit was cancelled</string>
     <string name="panel_position_locked_toast">Panel position is locked (unlock in Settings to move)</string>

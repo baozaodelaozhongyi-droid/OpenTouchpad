@@ -81,12 +81,23 @@ internal fun reachableButtonPages(pages: List<List<PadAction>>): List<Int> {
     return out
 }
 
-internal fun hasDragLockOnReachablePages(pages: List<List<PadAction>>): Boolean =
-    reachableButtonPages(pages).any { PadAction.DRAG_LOCK in pages[it] }
-
-/** 可达页上有「拖拽锁定」键，或开启了触控板二阶长按拖拽，才能结束拖拽锁定。 */
-internal fun canFinishDragLock(pages: List<List<PadAction>>, padDragLockGestureEnabled: Boolean): Boolean =
-    canFinishDragLock(hasDragLockOnReachablePages(pages), padDragLockGestureEnabled)
+/** During a drag only explicit NEXT_PAGE links can lead to a drop button. */
+internal fun canFinishDragLock(
+    pages: List<List<PadAction>>,
+    padDragLockGestureEnabled: Boolean,
+    startPage: Int = 0,
+): Boolean {
+    if (padDragLockGestureEnabled) return true
+    if (startPage !in pages.indices) return false
+    var page = startPage
+    do {
+        val actions = pages[page]
+        if (PadAction.DRAG_LOCK in actions) return true
+        if (PadAction.NEXT_PAGE !in actions) return false
+        page = (page + 1) % pages.size
+    } while (page != startPage)
+    return false
+}
 
 /**
  * 移动键守卫（纯函数）：

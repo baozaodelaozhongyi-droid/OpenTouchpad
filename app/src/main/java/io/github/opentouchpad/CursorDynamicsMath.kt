@@ -103,7 +103,12 @@ internal class MutablePointerBallisticsState {
         minMultiplier: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER,
         maxMultiplier: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER,
         thresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC,
+        accelerationEnabled: Boolean = true,
     ): Float {
+        if (!accelerationEnabled) {
+            multiplier = 1f
+            smoothedSpeedDpPerSec = 0f
+        }
         if (!dxPx.isFinite() || !dyPx.isFinite()) return multiplier
         if (lastEventTimeNs == 0L) {
             lastEventTimeNs = eventTimeNs
@@ -131,7 +136,11 @@ internal class MutablePointerBallisticsState {
         val dtSec = (rawDtNs / 1_000_000_000f).coerceAtLeast(0.0015f)
         val rawVxDp = (pendingDxPx / safeDensity) / dtSec
         val rawVyDp = (pendingDyPx / safeDensity) / dtSec
-        val rawScalarSpeedDp = (kotlin.math.hypot(pendingDxPx, pendingDyPx) / safeDensity) / dtSec
+        val rawScalarSpeedDp = if (accelerationEnabled) {
+            (kotlin.math.hypot(pendingDxPx, pendingDyPx) / safeDensity) / dtSec
+        } else {
+            0f
+        }
         pendingDxPx = 0f
         pendingDyPx = 0f
         lastEventTimeNs = eventTimeNs
@@ -148,6 +157,8 @@ internal class MutablePointerBallisticsState {
         val vecAlpha = computeVrrEmaAlpha(clampedDtSec, 0.028f)
         smoothedVxDpPerSec += (rawVxDp - smoothedVxDpPerSec) * vecAlpha
         smoothedVyDpPerSec += (rawVyDp - smoothedVyDpPerSec) * vecAlpha
+
+        if (!accelerationEnabled) return 1f
 
         // 无符号标量速率恒 >= 0，手指来回折返或画圈时不会正负抵消掉回 0 速造成急刹
         val speedAlpha = computeVrrEmaAlpha(clampedDtSec, 0.022f)

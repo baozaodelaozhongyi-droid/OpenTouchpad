@@ -433,4 +433,22 @@ class CursorDynamicsMathTest {
         tracker.reset()
         assertEquals(CURSOR_EDGE_RIGHT, tracker.onCursorMoved(maxX, 500f, maxX, maxY, density, nowMs = 3010L))
     }
+
+    @Test
+    fun disabledGainPreservesBankVelocityAndClearsScalarHistory() {
+        val state = MutablePointerBallisticsState()
+        val reference = MutablePointerBallisticsState()
+        for (i in 0..10) {
+            val t = 1_000_000_000L + i * 8_000_000L
+            val enabled = i < 4 || i > 8
+            val gain = state.onMove(12f, 4f, t, 2f, accelerationEnabled = enabled)
+            reference.onMove(12f, 4f, t, 2f)
+            assertEquals(reference.smoothedVxDpPerSec, state.smoothedVxDpPerSec, 0.001f)
+            if (!enabled) {
+                assertEquals(0f, state.smoothedSpeedDpPerSec, 0f)
+                assertEquals(1f, gain, 0f)
+            }
+        }
+        assertTrue(state.multiplier > 1f)
+    }
 }

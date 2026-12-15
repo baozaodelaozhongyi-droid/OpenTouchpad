@@ -731,6 +731,68 @@ internal class FloatingBallGestureEngine(
         return true
     }
 
+    private fun swipeDirectionAt(dx: Float, dy: Float, dist: Float): SwipeDirection {
+        val lockedDir = ballSwipeTracker.activeDirection
+        val cancelOnReturn = bindings.ballSwipeCancelOnReturn
+        val cancelOnOtherDir = bindings.ballSwipeCancelOnOtherDirection
+        return if (lockedDir != null &&
+            (cancelOnOtherDir || (!cancelOnReturn && dist <= ballSwipeTracker.cancelThresholdPx))
+        ) {
+            lockedDir
+        } else {
+            resolveBallSwipeDirection(
+                dx = dx,
+                dy = dy,
+                diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
+                trackMode = bindings.ballSwipeTrackMode,
+                smartSectorsEnabled = bindings.ballSwipeSmartSectors,
+                activeDirectionMask = bindings.ballActiveDirectionMask,
+                cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
+                currentLockedOrActiveDir = lockedDir,
+            )
+        }
+    }
+
+    // MOVE and UP must use identical cancellation and hysteresis rules.
+    private fun advanceSwipe(
+        dx: Float,
+        dy: Float,
+        effectiveDist: Float,
+        dir: SwipeDirection,
+        hasLongAct: Boolean,
+    ): BallSwipeTransition {
+        val lockedDir = ballSwipeTracker.activeDirection
+        val cancelOnOtherDir = bindings.ballSwipeCancelOnOtherDirection
+        val cancelProbeDir = if (cancelOnOtherDir && lockedDir != null) {
+            resolveBallSwipeDirection(
+                dx = dx,
+                dy = dy,
+                diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
+                trackMode = BallSwipeTrackMode.MAGNETIC,
+                smartSectorsEnabled = false,
+                activeDirectionMask = BALL_ALL_DIR_MASK,
+                cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
+                currentLockedOrActiveDir = lockedDir,
+            )
+        } else {
+            dir
+        }
+        val allowDistanceLong = shouldAllowBallLongSwipeDistance(bindings.ballLongSwipeMode)
+        val cancelTurnThreshold = maxOf(ballSwipeTracker.swipeThresholdPx * 1.25f, 30f * host.density)
+        return ballSwipeTracker.updateMove(
+            distPx = effectiveDist,
+            direction = dir,
+            hasLongAction = hasLongAct,
+            allowDistanceLong = allowDistanceLong,
+            dx = dx,
+            dy = dy,
+            rawDirection = cancelProbeDir,
+            cancelOnDirectionChange = cancelOnOtherDir,
+            cancelTurnThresholdPx = cancelTurnThreshold,
+            cancelOnReturn = bindings.ballSwipeCancelOnReturn,
+        )
+    }
+
     fun onTouchMove(pointerId: Int, rawX: Float, rawY: Float, eventTimeNs: Long): Boolean {
         if (host.isPassThroughActive) {
             return ballTouchDown
@@ -870,56 +932,11 @@ internal class FloatingBallGestureEngine(
             }
 
             val size = host.currentFrameSizePx()
-            val lockedDir = ballSwipeTracker.activeDirection
-            val cancelOnReturn = bindings.ballSwipeCancelOnReturn
-            val cancelOnOtherDir = bindings.ballSwipeCancelOnOtherDirection
-            val dir = if (lockedDir != null &&
-                (cancelOnOtherDir || (!cancelOnReturn && dist <= ballSwipeTracker.cancelThresholdPx))
-            ) {
-                lockedDir
-            } else {
-                resolveBallSwipeDirection(
-                    dx = dx,
-                    dy = dy,
-                    diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
-                    trackMode = bindings.ballSwipeTrackMode,
-                    smartSectorsEnabled = bindings.ballSwipeSmartSectors,
-                    activeDirectionMask = bindings.ballActiveDirectionMask,
-                    cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
-                    currentLockedOrActiveDir = lockedDir,
-                )
-            }
-            val cancelProbeDir = if (cancelOnOtherDir && lockedDir != null) {
-                resolveBallSwipeDirection(
-                    dx = dx,
-                    dy = dy,
-                    diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
-                    trackMode = BallSwipeTrackMode.MAGNETIC,
-                    smartSectorsEnabled = false,
-                    activeDirectionMask = BALL_ALL_DIR_MASK,
-                    cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
-                    currentLockedOrActiveDir = lockedDir,
-                )
-            } else {
-                dir
-            }
-            val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, bindings.ballSwipeTrackMode)
+            val dir = swipeDirectionAt(dx, dy, dist)
+            val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, ballSwipeTracker.activeDirection, bindings.ballSwipeTrackMode)
             val longAct = bindings.resolveBallLongSwipeAction(dir)
             val hasLongAct = longAct != PadAction.NONE
-            val allowDistanceLong = shouldAllowBallLongSwipeDistance(bindings.ballLongSwipeMode)
-            val cancelTurnThreshold = maxOf(swipeThreshold * 1.25f, 30f * density)
-            val transition = ballSwipeTracker.updateMove(
-                distPx = effectiveDist,
-                direction = dir,
-                hasLongAction = hasLongAct,
-                allowDistanceLong = allowDistanceLong,
-                dx = dx,
-                dy = dy,
-                rawDirection = cancelProbeDir,
-                cancelOnDirectionChange = cancelOnOtherDir,
-                cancelTurnThresholdPx = cancelTurnThreshold,
-                cancelOnReturn = cancelOnReturn,
-            )
+            val transition = advanceSwipe(dx, dy, effectiveDist, dir, hasLongAct)
             when (transition) {
                 BallSwipeTransition.ENTERED_SHORT,
                 BallSwipeTransition.DIRECTION_CHANGED_IN_SHORT -> {
@@ -1109,6 +1126,9 @@ internal class FloatingBallGestureEngine(
             host.flushPendingBoundsRebuild()
             return
         }
+        if (host.isRadialDragSession) {
+            host.updateRadialDragHover(releaseRawX, releaseRawY)
+        }
         if (
             host.finishRadialDragSessionOnRelease(
                 onSessionConsumed = {
@@ -1133,9 +1153,17 @@ internal class FloatingBallGestureEngine(
         }
         val dx = releaseRawX - ballFromX
         val dy = releaseRawY - ballFromY
-        val lockedDir = ballSwipeTracker.activeDirection
-        val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, lockedDir, bindings.ballSwipeTrackMode)
+        val effectiveDist = resolveBallEffectiveSwipeDistPx(dx, dy, ballSwipeTracker.activeDirection, bindings.ballSwipeTrackMode)
         val swipeThreshold = ballSwipeTracker.swipeThresholdPx
+        if (ballSwipeTracker.hasArmedSwipe && !isDraggingBall && !ballLongPressTriggered &&
+            !ballHeavyPressArmed && !ballHeavyPressCancelled
+        ) {
+            val dir = swipeDirectionAt(dx, dy, hypot(dx, dy))
+            val hasLong = bindings.resolveBallLongSwipeAction(dir) != PadAction.NONE
+            advanceSwipe(dx, dy, effectiveDist, dir, hasLong)
+            if (ballSwipeTracker.isCancelled) host.hapticCancel()
+        }
+        val lockedDir = ballSwipeTracker.activeDirection
 
         if (isDraggingBall) {
             isDraggingBall = false
@@ -1187,16 +1215,7 @@ internal class FloatingBallGestureEngine(
             scheduler.removeCallbacks(ballSingleTapRunnable)
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
-            val dir = lockedDir ?: resolveBallSwipeDirection(
-                dx = dx,
-                dy = dy,
-                diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
-                trackMode = bindings.ballSwipeTrackMode,
-                smartSectorsEnabled = bindings.ballSwipeSmartSectors,
-                activeDirectionMask = bindings.ballActiveDirectionMask,
-                cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
-                currentLockedOrActiveDir = null,
-            )
+            val dir = lockedDir ?: swipeDirectionAt(dx, dy, effectiveDist)
             val longAct = bindings.resolveBallLongSwipeAction(dir)
             ballSwipeTracker.reset()
             host.snapBackToAnchor()
@@ -1219,16 +1238,7 @@ internal class FloatingBallGestureEngine(
                 host.flushPendingBoundsRebuild()
                 return
             }
-            val dir = lockedDir ?: resolveBallSwipeDirection(
-                dx = dx,
-                dy = dy,
-                diagonalEnabled = bindings.ballDiagonalSwipesEnabled,
-                trackMode = bindings.ballSwipeTrackMode,
-                smartSectorsEnabled = bindings.ballSwipeSmartSectors,
-                activeDirectionMask = bindings.ballActiveDirectionMask,
-                cardinalSectorDeg = bindings.ballSwipeCardinalSectorDeg,
-                currentLockedOrActiveDir = null,
-            )
+            val dir = lockedDir ?: swipeDirectionAt(dx, dy, effectiveDist)
             val longAct = bindings.resolveBallLongSwipeAction(dir)
             val promoteLong = shouldPromoteBallSwipeToLongOnRelease(
                 mode = bindings.ballLongSwipeMode,

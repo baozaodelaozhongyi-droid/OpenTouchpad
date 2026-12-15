@@ -846,7 +846,8 @@ class FloatingBallGestureEngineTest {
 
         // UP delegates to finishRadialDragSessionOnRelease
         h.host.finishRadialResetsUnbound = true
-        h.engine.onTouchUp(620f, 900f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(500f to 1000f, h.host.radialHovers.last())
         assertTrue("finishRadialDragSessionOnRelease" in h.host.events)
         assertFalse(h.engine.isLongPressTriggered)
         assertFalse(h.engine.isTouchDown)
@@ -1070,5 +1071,28 @@ class FloatingBallGestureEngineTest {
         simple.engine.onTouchUp(760f, 1860f, simple.clock.nowMs + 50L)
         assertEquals(760, simple.host.anchorX)
         assertEquals(1800, simple.host.anchorY)
+    }
+
+    @Test
+    fun releaseAloneCanCancelTurnOrRetractWithoutStartingRepeat() {
+        fun release(y: Float, endX: Float, endY: Float, cancel: Boolean = true): List<PadAction> {
+            val h = Harness()
+            h.host.ballSwipeCancelOnReturn = cancel
+            h.host.ballSwipeCancelOnOtherDirection = true
+            h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+            h.host.longSwipeActions[SwipeDirection.UP] = PadAction.RECENTS
+            h.host.longSwipeDistanceDp[SwipeDirection.UP] = 72
+            h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+            h.engine.onTouchMove(0, 500f, y, 1_000_000_000L)
+            h.engine.onPointerUp(0, endX, endY, h.clock.nowMs + 20L)
+            h.scheduler.advanceBy(1000L)
+            return h.host.performedActions
+        }
+        assertTrue(release(920f, 500f, 995f).isEmpty())
+        assertTrue(release(800f, 500f, 995f).isEmpty())
+        assertTrue(release(920f, 620f, 1000f).isEmpty())
+        assertEquals(listOf(PadAction.HOME), release(920f, 500f, 995f, cancel = false))
+        assertEquals(listOf(PadAction.HOME), release(800f, 500f, 930f))
+        assertEquals(listOf(PadAction.RECENTS), release(920f, 500f, 800f))
     }
 }

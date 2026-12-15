@@ -637,4 +637,18 @@ class CustomButtonLayoutTest {
         assertFalse(canFinishDragLock(listOf(p0NoNextLock, p1, p2NoMove), padDragLockGestureEnabled = false))
         assertTrue(canFinishDragLock(listOf(p0, p1, p2NoMove), padDragLockGestureEnabled = false))
     }
+
+    @Test
+    fun dragExitMustBeReachableFromTargetPageIncludingWrapAround() {
+        val first = listOf(PadAction.DRAG_LOCK, PadAction.NEXT_PAGE)
+        val last = listOf(PadAction.HOME)
+        val pages = listOf(first, last)
+        assertTrue(canFinishDragLock(pages, false, 0))
+        assertFalse(canFinishDragLock(pages, false, 1))
+        assertTrue(canFinishDragLock(pages, true, 1))
+        assertTrue(canFinishDragLock(listOf(first, last + PadAction.NEXT_PAGE), false, 1))
+        assertTrue(canFinishDragLock(listOf(first, last + PadAction.DRAG_LOCK), false, 1))
+        val loop = List(4) { listOf(PadAction.NEXT_PAGE) }
+        assertFalse(canFinishDragLock(loop, false, 3))
+    }
 }

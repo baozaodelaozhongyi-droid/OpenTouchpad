@@ -349,6 +349,7 @@
     <string name="slot_bottom_indexed">下 %d</string>
     <string name="slot_left_indexed">左 %d</string>
     <string name="slot_right_indexed">右 %d</string>
+    <string name="drag_exit_unreachable">请先结束拖拽，目标页无法返回拖拽锁定键。</string>
     <string name="need_move_key_pages">必须至少保留一个从第 1 页可达的「移动触控板」按键。请先在其他可达页设置移动键，或开启「锁定面板位置」。</string>
     <string name="action_picker_target_stale">按键布局已变更，本次动作修改已取消</string>
     <string name="panel_position_locked_toast">面板位置已锁定（可在设置中解锁后移动）</string>

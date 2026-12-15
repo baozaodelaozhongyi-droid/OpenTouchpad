@@ -293,11 +293,15 @@ internal class TouchpadGestureEngine(
         if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
         if (pointerId != padActivePointerId) return
 
-        val slop = host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
-        val density = host.density
         if (prefs.pressFeedback) {
             feedback.onPadPressMove(rawX, rawY, localX, localY)
         }
+        applyMotion(rawX, rawY, eventTimeNs)
+    }
+
+    private fun applyMotion(rawX: Float, rawY: Float, eventTimeNs: Long) {
+        val slop = host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
+        val density = host.density
         val dx = rawX - lastRawX
         val dy = rawY - lastRawY
         lastRawX = rawX
@@ -318,12 +322,9 @@ internal class TouchpadGestureEngine(
             minMultiplier = prefs.pointerAccelMinMul,
             maxMultiplier = prefs.pointerAccelMaxMul,
             thresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec,
+            accelerationEnabled = prefs.pointerAccelEnabled,
         )
-        val effectiveGain = if (prefs.pointerAccelEnabled) {
-            prefs.sensitivity * accel
-        } else {
-            prefs.sensitivity
-        }
+        val effectiveGain = prefs.sensitivity * accel
         val stepX = dx * effectiveGain
         val stepY = dy * effectiveGain
         val rawNextX = host.cursorX + stepX
@@ -361,12 +362,12 @@ internal class TouchpadGestureEngine(
         drag.appendDragTrailPoint(nextX, nextY)
     }
 
-    fun onPointerUp(pointerId: Int, eventTimeNs: Long) {
+    fun onPointerUp(pointerId: Int, eventTimeNs: Long, rawX: Float = lastRawX, rawY: Float = lastRawY) {
         if (host.isPassThroughActive || padTouchIgnored) return
         if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
         if (pointerId != padActivePointerId) return
         // 主指抬起而副指/掌缘仍在屏上：立即按主指完结本次触摸，并忽略残余副指直至全部抬起，防止光标瞬移或误拖
-        finishTouchUp(eventTimeNs)
+        finishTouchUp(eventTimeNs, rawX, rawY)
         padTouchIgnored = true
         padActivePointerId = INVALID_POINTER_ID
     }
@@ -384,7 +385,7 @@ internal class TouchpadGestureEngine(
         padTouchIgnored = true
     }
 
-    fun onTouchUp(eventTimeNs: Long) {
+    fun onTouchUp(eventTimeNs: Long, rawX: Float = lastRawX, rawY: Float = lastRawY) {
         if (host.isPassThroughActive) {
             cancelTouchState()
             host.onFlushCancelledTapsIfIdle()
@@ -399,7 +400,7 @@ internal class TouchpadGestureEngine(
             host.onFlushPendingBoundsRebuild()
             return
         }
-        finishTouchUp(eventTimeNs)
+        finishTouchUp(eventTimeNs, rawX, rawY)
     }
 
     fun onTouchCancel() {
@@ -505,7 +506,11 @@ internal class TouchpadGestureEngine(
         }
     }
 
-    private fun finishTouchUp(eventTimeNs: Long) {
+    private fun finishTouchUp(eventTimeNs: Long, rawX: Float, rawY: Float) {
+        // UP may carry the final segment. A stationary release must not refresh velocity.
+        if (padFingerDown && rawX.isFinite() && rawY.isFinite() && (rawX != lastRawX || rawY != lastRawY)) {
+            applyMotion(rawX, rawY, eventTimeNs)
+        }
         val eventTimeMs = eventTimeNs / 1_000_000L
         val wasDown = padFingerDown
         val wasCustomSwipeArmed = customSwipeArmed

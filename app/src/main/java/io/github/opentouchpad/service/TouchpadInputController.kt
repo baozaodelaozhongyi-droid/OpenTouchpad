@@ -83,12 +83,14 @@ internal class TouchpadInputController(
                 val actionIndex = e.actionIndex
                 touchpadGesture.onPointerUp(
                     pointerId = e.getPointerId(actionIndex),
+                    rawX = eventRawX(e, actionIndex),
+                    rawY = eventRawY(e, actionIndex),
                     eventTimeNs = motionEventTimeNs(e),
                 )
             }
 
             MotionEvent.ACTION_UP -> {
-                touchpadGesture.onTouchUp(motionEventTimeNs(e))
+                touchpadGesture.onTouchUp(motionEventTimeNs(e), e.rawX, e.rawY)
             }
 
             MotionEvent.ACTION_CANCEL -> {

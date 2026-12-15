@@ -823,4 +823,54 @@ class TouchpadGestureEngineTest {
         assertEquals(false, armedAtRelease)
         assertFalse(engine.isCustomSwipeArmed)
     }
+
+    @Test
+    fun releaseCoordinatesCountOnlyForActivePointerAndOnlyOnce() {
+        val clock = FakeClock()
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(FakeScheduler(clock), clock)
+        val start = host.cursorX
+        downInsidePad(engine, clock)
+        engine.onTouchMove(0, 308f, 1500f, 208f, 200f, clock.nowNs)
+        engine.onPointerUp(1, clock.nowNs, 800f, 900f)
+        assertEquals(start + 8f, host.cursorX, 0.01f)
+        engine.onPointerUp(0, clock.nowNs, 324f, 1500f)
+        engine.onTouchUp(clock.nowNs, 800f, 900f)
+        assertEquals(start + 24f, host.cursorX, 0.01f)
+        assertEquals(0, host.tapClickCount)
+
+        downInsidePad(engine, clock)
+        engine.onTouchUp(clock.nowNs, 320f, 1500f)
+        assertEquals(start + 44f, host.cursorX, 0.01f)
+        assertEquals(0, host.tapClickCount)
+
+        host.dragging = true
+        host.padDragLockGestureEnabled = true
+        downInsidePad(engine, clock)
+        engine.onTouchUp(clock.nowNs, 320f, 1500f)
+        assertTrue(host.dragging)
+    }
+
+    @Test
+    fun releaseIncludesLastSwipeSegmentWithoutReanimatingPausedSwipe() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        clock.nowMs += 25L
+        engine.onTouchUp(clock.nowNs, 340f, 1500f)
+        val swipe = host.customSwipes.single()
+        assertEquals(40f, swipe.endX - swipe.startX, 0.01f)
+        assertTrue(swipe.vx > 0f)
+
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        clock.nowMs += 25L
+        engine.onTouchMove(0, 340f, 1500f, 240f, 200f, clock.nowNs)
+        clock.nowMs += 100L
+        engine.onTouchUp(clock.nowNs, 340f, 1500f)
+        assertEquals(0f, host.customSwipes.last().vx, 0f)
+    }
 }

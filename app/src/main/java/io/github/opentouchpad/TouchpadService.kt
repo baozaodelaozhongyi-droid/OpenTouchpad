@@ -126,7 +126,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
         onPadDragLockPrefsChanged = {
             if (this::prefs.isInitialized && gestureDispatch.dragging) {
-                if (!canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled)) {
+                if (!canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled, activePage)) {
                     gestureDispatch.cancelDrag()
                 } else if (!touchpadGesture.isFingerDown) {
                     gestureDispatch.refreshDragTimeout()
@@ -2000,7 +2000,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         // 拖拽锁定进行中，但当前面板与手势均无法结束拖拽（既没有「拖拽锁定」键，也关闭了触控板二阶拖拽手势）：
         // 再也没法落位结束，直接取消拖拽（不注入手势）。
         if (gestureDispatch.dragging &&
-            !canFinishDragLock(pages, hotPrefs.padDragLockGestureEnabled)
+            !canFinishDragLock(pages, hotPrefs.padDragLockGestureEnabled, activePage)
         ) {
             gestureDispatch.cancelDrag()
         }
@@ -2434,8 +2434,18 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             schedulePageAutoReturn()
             return
         }
+        if (!canSwitchToPage(0)) return
         activePage = 0
         (panel as? FrameLayout)?.let { refreshPageButtons(it, animate = true) }
+    }
+
+    private fun canSwitchToPage(target: Int): Boolean {
+        if (!gestureDispatch.dragging || canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled, target)) {
+            return true
+        }
+        hapticReject()
+        toast(getString(R.string.drag_exit_unreachable))
+        return false
     }
 
     private fun switchToNextButtonPage() {
@@ -2444,7 +2454,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!isFullPanelVisible()) return
         val pageCount = prefs.buttonPageCount
         if (pageCount <= 1) return
-        activePage = nextButtonPage(activePage, pageCount)
+        val target = nextButtonPage(activePage, pageCount)
+        if (!canSwitchToPage(target)) return
+        activePage = target
         refreshPageButtons(root, animate = true)
     }
 
@@ -2457,7 +2469,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (pageCount <= 1) return
         val target = page.coerceIn(0, pageCount - 1)
         cancelPageAutoReturn()
-        if (activePage == target) return
+        if (activePage == target || !canSwitchToPage(target)) return
         activePage = target
         refreshPageButtons(root, animate = animate)
     }
@@ -2663,7 +2675,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     val updatedPages = result.updatedPages ?: return@build
                     val commitPage = result.targetPage
                     prefs.setButtonPage(commitPage, updatedPages[commitPage])
-                    if (gestureDispatch.dragging && !canFinishDragLock(updatedPages, hotPrefs.padDragLockGestureEnabled)) {
+                    if (gestureDispatch.dragging && !canFinishDragLock(updatedPages, hotPrefs.padDragLockGestureEnabled, activePage)) {
                         gestureDispatch.cancelDrag()
                     }
                     // 各页共享同一外框几何：仅当当前显示页仍为捕获的目标页时原地刷新，绝不以当前页覆盖别页
