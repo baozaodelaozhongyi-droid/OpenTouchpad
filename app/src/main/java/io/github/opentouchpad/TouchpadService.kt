@@ -83,7 +83,6 @@ import io.github.opentouchpad.service.eventRawY
 import io.github.opentouchpad.service.isPointerUpCanceled
 import io.github.opentouchpad.service.TouchpadInputController
 import io.github.opentouchpad.service.TouchpadInputHost
-import io.github.opentouchpad.service.resolveOverlayDimensionPx
 import io.github.opentouchpad.service.shouldAnimatePanelEntrance
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -292,7 +291,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         refreshPanelScreenLocation = { refreshPanelScreenLocation() },
         collectCandidatePoints = { collectPinholeCandidatePoints() },
         isAnyPointInsidePanel = { points -> gestureDispatch.isAnyPointInsidePanel(points) },
-        collectContentRects = { out -> collectPanelContentRects(out) },
     )
 
     private val touchRingOverlay: TouchRingOverlayController = TouchRingOverlayController(
@@ -955,7 +953,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     /** 当前显示的键位页（0 起）。面板收起再展开 / 配置变更重建时归零。 */
     private var activePage = 0
     private var lastAppliedPageConfig: CustomLayoutConfig? = null
-    private var lastControlLayout: ControlLayout? = null
     private var pageReturnScheduled = false
     private val pageReturnRunnable: Runnable = Runnable {
         pageReturnScheduled = false
@@ -1001,6 +998,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             panel = panel,
             panelParams = panelParams,
             padFingerDown = touchpadGesture.isFingerDown,
+            cursorX = cursorX,
+            cursorY = cursorY,
+            hasExtraPoints = touchpadGesture.isCustomSwipeArmed || gestureDispatch.hasPinholePoints,
             panelLocationOnScreen = panelLocationOnScreen,
         )
     }
@@ -2141,7 +2141,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val layout = computeControlLayoutFor(
             width, height, density, spacing, count, customConfig, buttons, grid.metrics,
         )
-        lastControlLayout = layout
         padControlRect = layout.pad
         padCornerRadius = layout.button * 0.42f
 
@@ -2178,7 +2177,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             style = p?.let { buttonStyle(it, dark, buttons) },
         )
         root.requestLayout()
-        if (scheduleRegion && (prefs.customLayoutEnabled || PadAction.NONE in buttons)) scheduleTouchableRegionUpdate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val shaped = prefs.customLayoutEnabled || PadAction.NONE in buttons
+            val changed = pinholeRegion.updateContentRects { out ->
+                if (shaped) collectPanelContentRects(out, layout, width, height, (spacing + 1) / 2) else 0
+            }
+            if (scheduleRegion && changed) scheduleTouchableRegionUpdate()
+        }
     }
 
     // ───────────────────────── 外观 ─────────────────────────
@@ -2691,14 +2696,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
      * 实际可见子区域矩形（面板局部坐标：触控板 + 各可见按键，向外各扩半个间距以覆盖按键间缝隙），
      * 供 API 33+ 非矩形可触摸区域使用。预设布局且无空槽位时返回 0（整块面板可触摸，保持旧行为）。
      */
-    private fun collectPanelContentRects(out: IntArray): Int {
-        val layout = lastControlLayout ?: return 0
-        if (!isFullPanelVisible()) return 0
-        val buttons = currentPageButtons()
-        if (!prefs.customLayoutEnabled && PadAction.NONE !in buttons) return 0
-        val panelW = resolveOverlayDimensionPx(panelParams?.width ?: 0, panel?.width ?: 0).takeIf { it > 0 } ?: return 0
-        val panelH = resolveOverlayDimensionPx(panelParams?.height ?: 0, panel?.height ?: 0).takeIf { it > 0 } ?: return 0
-        val inflate = (spacingPx() + 1) / 2
+    private fun collectPanelContentRects(
+        out: IntArray,
+        layout: ControlLayout,
+        panelW: Int,
+        panelH: Int,
+        inflate: Int,
+    ): Int {
         var n = 0
         val capacity = out.size / 4
         for (i in -1 until actionViews.size) {

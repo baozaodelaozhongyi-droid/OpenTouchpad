@@ -19,6 +19,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
+internal fun postDecorativeFrame(callback: Choreographer.FrameCallback, lastStepNs: Long, intervalNs: Long) {
+    val delayMs = if (intervalNs > 0L) decorativeFrameDelayMs(lastStepNs, System.nanoTime(), intervalNs) else 0L
+    Choreographer.getInstance().postFrameCallbackDelayed(callback, delayMs)
+}
+
 internal object Api35FrameRate {
     fun voteNoPreference(view: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -145,6 +150,8 @@ class TouchRingView(context: Context) : View(context) {
             )
             if (frameLoopActive) {
                 Api35FrameRate.voteDecorative(this, value)
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                scheduleNextFrame(currentIntervalNs(lastFrameNanos))
             }
         }
 
@@ -199,16 +206,40 @@ class TouchRingView(context: Context) : View(context) {
 
     private var frameLoopActive = false
     private var lastFrameNanos = 0L
+    private var lastActivityNs = 0L
+    private var slowHoldPending = false
+
+    private fun scheduleNextFrame(intervalNs: Long) {
+        slowHoldPending = intervalNs > decorativeFrameIntervalNs
+        postDecorativeFrame(frameCallback, lastFrameNanos, intervalNs)
+    }
+
+    private fun currentIntervalNs(frameTimeNs: Long): Long = ringFrameIntervalNs(
+        decorativeFrameIntervalNs, holdState == HoldState.HOLDING, lastActivityNs, frameTimeNs,
+    )
+
+    /** 只在离开低帧率稳态时换掉待执行的回调，移动期间不反复取消/重排。 */
+    private fun markActivity() {
+        lastActivityNs = System.nanoTime()
+        if (slowHoldPending) {
+            slowHoldPending = false
+            val choreographer = Choreographer.getInstance()
+            choreographer.removeFrameCallback(frameCallback)
+            choreographer.postFrameCallback(frameCallback)
+        }
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!frameLoopActive) return
+            slowHoldPending = false
             if (!ValueAnimator.areAnimatorsEnabled()) {
                 clear()
                 return
             }
-            if (lastFrameNanos > 0L && !shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, decorativeFrameIntervalNs)) {
-                Choreographer.getInstance().postFrameCallback(this)
+            val intervalNs = currentIntervalNs(frameTimeNanos)
+            if (!shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, intervalNs)) {
+                scheduleNextFrame(intervalNs)
                 return
             }
             val deltaMs = if (lastFrameNanos == 0L) {
@@ -226,7 +257,7 @@ class TouchRingView(context: Context) : View(context) {
                 onIdleListener?.invoke()
             } else {
                 invalidate()
-                Choreographer.getInstance().postFrameCallback(this)
+                scheduleNextFrame(currentIntervalNs(frameTimeNanos))
             }
         }
     }
@@ -275,6 +306,7 @@ class TouchRingView(context: Context) : View(context) {
             clear()
             return
         }
+        markActivity()
         ensureVisible()
         Api35FrameRate.voteDecorative(this, conservePower)
         if (!frameLoopActive) {
@@ -286,6 +318,7 @@ class TouchRingView(context: Context) : View(context) {
     }
 
     private fun stopFrameLoop() {
+        slowHoldPending = false
         if (frameLoopActive) {
             frameLoopActive = false
             Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -376,8 +409,9 @@ class TouchRingView(context: Context) : View(context) {
      * 长按旋转光环始终居中跟随光标。
      */
     fun offsetParticles(dx: Float, dy: Float) {
-        if (activeWaveCount == 0 && activeSparkCount == 0) return
         if (dx == 0f && dy == 0f) return
+        if (holdState == HoldState.HOLDING || holdState == HoldState.EXPANDING) markActivity()
+        if (activeWaveCount == 0 && activeSparkCount == 0) return
         for (w in waves) {
             if (w.active) {
                 w.ox += dx

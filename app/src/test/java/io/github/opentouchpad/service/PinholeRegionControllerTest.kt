@@ -34,6 +34,8 @@ class PinholeRegionControllerTest {
             tasks.removeAll { it.runnable === r }
         }
 
+        fun postCount(): Long = nextSeq
+
         fun pendingCount(): Int = tasks.size
 
         fun advanceBy(deltaMs: Long) {
@@ -69,6 +71,11 @@ class PinholeRegionControllerTest {
         val panelLoc = intArrayOf(100, 200)
         var candidatePoints: FloatArray = floatArrayOf()
         var contentRects: IntArray = intArrayOf()
+            set(value) {
+                field = value
+                state.updateContentRects(value, value.size / 4)
+            }
+        var collectCount = 0
         var insidePanelPredicate: (FloatArray) -> Boolean = { true }
         var clearPendingCount = 0
         var trailingCommitCount = 0
@@ -86,13 +93,11 @@ class PinholeRegionControllerTest {
                 onClearPendingRegionUpdate = { clearPendingCount++ },
                 onTrailingCommit = { trailingCommitCount++ },
                 refreshPanelScreenLocation = { refreshLocCount++ },
-                collectCandidatePoints = { state.appendPoints(0, candidatePoints) },
-                isAnyPointInsidePanel = { insidePanelPredicate(it) },
-                collectContentRects = { out ->
-                    val rectCount = contentRects.size / 4
-                    System.arraycopy(contentRects, 0, out, 0, rectCount * 4)
-                    rectCount
+                collectCandidatePoints = {
+                    collectCount++
+                    state.appendPoints(0, candidatePoints)
                 },
+                isAnyPointInsidePanel = { insidePanelPredicate(it) },
             )
         }
 
@@ -111,12 +116,15 @@ class PinholeRegionControllerTest {
                 paramX = paramX,
                 paramY = paramY,
                 padFingerDown = padFingerDown,
+                cursorX = candidatePoints.getOrNull(0) ?: Float.NaN,
+                cursorY = candidatePoints.getOrNull(1) ?: Float.NaN,
+                hasExtraPoints = candidatePoints.size > 2,
                 panelLocationOnScreen = panelLoc,
                 clearRegion = {
                     clearRegionCount++
                     applySucceeds
                 },
-                applyRegion = { w, h, _, cCount, pRects, pCount ->
+                applyRegion = { w, h, cCount, pRects, pCount ->
                     if (applySucceeds) {
                         applied += AppliedSnapshot(
                             panelW = w,
@@ -222,6 +230,90 @@ class PinholeRegionControllerTest {
         h.flush(force = true, padFingerDown = true)
         assertEquals(3, h.applied.size)
         assertFalse(h.state.isTrailingCommitScheduled)
+    }
+
+    @Test
+    fun throttlingSkipsLocationAndPointCollectionAndKeepsOriginalDeadline() {
+        val h = Harness()
+        h.candidatePoints = floatArrayOf(200f, 350f, 400f, 450f)
+        h.flush(padFingerDown = true)
+        for (ms in 1 until CURSOR_PINHOLE_MOVE_INTERVAL_MS.toInt()) {
+            h.scheduler.advanceBy(1L)
+            h.candidatePoints[0] += 1f
+            h.flush(padFingerDown = true)
+        }
+        assertEquals(1, h.refreshLocCount)
+        assertEquals(1, h.collectCount)
+        assertEquals(1L, h.scheduler.postCount())
+        assertEquals(0, h.trailingCommitCount)
+        h.scheduler.advanceBy(1L)
+        assertEquals(1, h.trailingCommitCount)
+        h.flush(force = true, padFingerDown = true)
+        assertEquals(2, h.applied.size)
+        assertEquals(144, h.applied.last().pinholeRects.first())
+    }
+
+    @Test
+    fun exitRestoresStaticPanelOnceAndCancelsTrailingWorkEvenDuringThrottle() {
+        val h = Harness()
+        h.contentRects = intArrayOf(0, 0, 500, 400)
+        h.candidatePoints = floatArrayOf(20f, 20f)
+        h.flush(padFingerDown = true)
+        assertEquals(0, h.applied.single().pinholeCount)
+        h.candidatePoints = floatArrayOf(200f, 350f)
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.applied.last().pinholeCount)
+        h.candidatePoints[0] += 10f
+        h.flush(padFingerDown = true)
+        assertTrue(h.state.isTrailingCommitScheduled)
+        h.candidatePoints[0] = 20f
+        repeat(120) { h.flush(padFingerDown = true) }
+        assertEquals(0, h.collectCount)
+        assertEquals(0, h.scheduler.pendingCount())
+        assertEquals(3, h.applied.size)
+        assertEquals(0, h.applied.last().pinholeCount)
+        assertEquals(1, h.applied.last().contentCount)
+        h.contentRects = intArrayOf()
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.clearRegionCount)
+    }
+
+    @Test
+    fun outsideCursorStillHonorsActualOriginMarginAndQueuedStarts() {
+        val h = Harness()
+        h.panelLoc[0] = 50
+        h.candidatePoints = floatArrayOf(48f, 300f)
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.applied.single().pinholeCount)
+        h.candidatePoints = floatArrayOf(10f, 300f, 200f, 300f)
+        h.flush(padFingerDown = true)
+        assertEquals(2, h.applied.last().pinholeCount)
+        h.candidatePoints = floatArrayOf(10f, 300f)
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.clearRegionCount)
+        assertFalse(h.state.isTrailingCommitScheduled)
+    }
+
+    @Test
+    fun layoutChangesBypassThrottleAndRetryFailureAndReattachment() {
+        val h = Harness()
+        h.candidatePoints = floatArrayOf(250f, 350f)
+        h.flush(padFingerDown = true)
+        h.contentRects = intArrayOf(0, 0, 500, 400)
+        h.applySucceeds = false
+        h.flush(padFingerDown = true)
+        assertFalse(h.state.isTrailingCommitScheduled)
+        h.applySucceeds = true
+        h.flush(padFingerDown = true)
+        assertEquals(2, h.applied.size)
+        assertFalse(h.state.updateContentRects(h.contentRects, 1))
+        h.flush(panelW = 700, padFingerDown = true)
+        assertEquals(700, h.applied.last().panelW)
+        h.state.reset()
+        h.candidatePoints = floatArrayOf(10f, 10f)
+        h.flush()
+        assertEquals(1, h.applied.last().contentCount)
+        assertEquals(0, h.applied.last().pinholeCount)
     }
 
     @Test

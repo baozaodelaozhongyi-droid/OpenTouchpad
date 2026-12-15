@@ -372,6 +372,9 @@ internal class GestureDispatchController(
         engine.onPanelReattached()
     }
 
+    val hasPinholePoints: Boolean
+        get() = (dragging && dragTrail.isNotEmpty()) || engine.activeGestureStartPoints != null || engine.queueSize > 0
+
     fun collectPinholePointsInto(pinhole: PinholeRegionController, startIndex: Int): Int {
         var count = startIndex
         if (dragging && dragTrail.isNotEmpty()) {

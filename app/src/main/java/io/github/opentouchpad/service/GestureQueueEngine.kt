@@ -192,9 +192,9 @@ internal class GestureQueueEngine<G>(
         activeGestureItem?.let { active ->
             count = sink.appendPoints(count, active.startPoints)
         }
-        for (queued in gestureQueue) {
+        for (i in gestureQueue.indices) {
             if (sink.isPointScratchFull(count)) break
-            count = sink.appendPoints(count, queued.startPoints)
+            count = sink.appendPoints(count, gestureQueue[i].startPoints)
         }
         return count
     }

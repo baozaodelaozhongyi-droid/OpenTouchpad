@@ -1096,6 +1096,46 @@ class GestureReliabilityMathTest {
     }
 
     @Test
+    fun onlyStillHoldsSlowDownAndMovementRestartsTheDelay() {
+        val start = 1_000_000_000L
+        for (normal in listOf(0L, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS)) {
+            assertEquals(normal, ringFrameIntervalNs(normal, true, start, start + 399_999_999L))
+            assertEquals(STILL_HOLD_INTERVAL_NS, ringFrameIntervalNs(normal, true, start, start + 400_000_000L))
+            assertEquals(normal, ringFrameIntervalNs(normal, false, start, start + 500_000_000L))
+            assertEquals(normal, ringFrameIntervalNs(normal, true, start + 450_000_000L, start + 500_000_000L))
+        }
+    }
+
+    @Test
+    fun delayedPostsSkipIntermediateVsyncsAndAccountForLateFrames() {
+        val start = 1_000_000_000L
+        assertEquals(0L, decorativeFrameDelayMs(0L, start, STILL_HOLD_INTERVAL_NS))
+        assertEquals(0L, decorativeFrameDelayMs(start, start, 0L))
+        assertEquals(0L, decorativeFrameDelayMs(start, start + 40_000_000L, STILL_HOLD_INTERVAL_NS))
+        assertEquals(8L, decorativeFrameDelayMs(start, start + 4_000_000L, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS))
+
+        // Simulate one second, counting every callback including those too early to step.
+        fun callbacks(hz: Int, interval: Long): Int {
+            var lastStep = start
+            var due = start + decorativeFrameDelayMs(start, start, interval) * 1_000_000L
+            var count = 0
+            for (i in 1..hz) {
+                val now = start + i * 1_000_000_000L / hz
+                if (now < due) continue
+                count++
+                if (shouldStepPacedFrame(now, lastStep, interval)) lastStep = now
+                due = now + decorativeFrameDelayMs(lastStep, now, interval) * 1_000_000L
+            }
+            return count
+        }
+        assertEquals(120, callbacks(120, 0L))
+        assertEquals(60, callbacks(120, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS))
+        for (hz in listOf(60, 90, 120, 144)) {
+            assertTrue("refresh=$hz", callbacks(hz, STILL_HOLD_INTERVAL_NS) in 24..30)
+        }
+    }
+
+    @Test
     fun decorativePacingKeepsUniformIntervalsAcrossRefreshRates() {
         for ((hz, stride) in listOf(60 to 1, 90 to 2, 120 to 2, 144 to 3, 165 to 3)) {
             var last = 1_000_000_000L

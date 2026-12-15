@@ -86,6 +86,8 @@ class CursorArrowView(context: Context) : View(context) {
             )
             if (frameLoopActive) {
                 Api35FrameRate.voteDecorative(this, value)
+                Choreographer.getInstance().removeFrameCallback(dynamicsFrameCallback)
+                postDecorativeFrame(dynamicsFrameCallback, lastFrameNanos, decorativeFrameIntervalNs)
             }
         }
 
@@ -178,7 +180,7 @@ class CursorArrowView(context: Context) : View(context) {
                 return
             }
             if (lastFrameNanos > 0L && !shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, decorativeFrameIntervalNs)) {
-                Choreographer.getInstance().postFrameCallback(this)
+                postDecorativeFrame(this, lastFrameNanos, decorativeFrameIntervalNs)
                 return
             }
 
@@ -228,7 +230,7 @@ class CursorArrowView(context: Context) : View(context) {
                     }
                 }
             } else {
-                Choreographer.getInstance().postFrameCallback(this)
+                postDecorativeFrame(this, lastFrameNanos, decorativeFrameIntervalNs)
             }
         }
     }

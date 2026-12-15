@@ -1268,6 +1268,28 @@ internal fun resolveDecorativeFrameIntervalNs(mode: PowerThermalMode): Long = wh
     PowerThermalMode.CONSERVE -> DECORATIVE_FRAME_INTERVAL_CONSERVE_NS
 }
 
+private const val HOLD_STILL_DELAY_NS = 400_000_000L
+// 预留 VSync 抖动余量，60/90/120/144 Hz 下分别每 2/3/4/5 帧旋转一次。
+internal const val STILL_HOLD_INTERVAL_NS = 31_000_000L
+
+internal fun ringFrameIntervalNs(
+    normalIntervalNs: Long,
+    holding: Boolean,
+    lastActivityNs: Long,
+    frameTimeNs: Long,
+): Long = if (holding && frameTimeNs - lastActivityNs >= HOLD_STILL_DELAY_NS) {
+    maxOf(normalIntervalNs, STILL_HOLD_INTERVAL_NS)
+} else {
+    normalIntervalNs
+}
+
+/** Choreographer 在延时到期后的 VSync 才回调，提前少许挂帧，并扣除本帧已耗时间。 */
+internal fun decorativeFrameDelayMs(lastStepNs: Long, nowNs: Long, intervalNs: Long): Long {
+    if (intervalNs <= 0L || lastStepNs <= 0L) return 0L
+    val elapsedNs = (nowNs - lastStepNs).coerceAtLeast(0L)
+    return ((intervalNs - elapsedNs - 3_000_000L) / 1_000_000L).coerceAtLeast(0L)
+}
+
 internal fun shouldStepPacedFrame(
     nowNs: Long,
     lastStepNs: Long,
