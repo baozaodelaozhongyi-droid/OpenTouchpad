@@ -1,0 +1,105 @@
+package io.github.opentouchpad
+
+import android.accessibilityservice.GestureDescription
+import android.graphics.PathMeasure
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.service.GestureClock
+import io.github.opentouchpad.service.GestureExecutor
+import io.github.opentouchpad.service.GestureQueueEngine
+import io.github.opentouchpad.service.GestureQueueHost
+import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
+import io.github.opentouchpad.service.pinch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class CursorPinchTest : GestureQueueHost, GestureExecutor<GestureDescription> {
+    override val isCleanedUp = false
+    override val isApi33FullPanelVisible = false
+    override val hasPanelWindow = false
+    override val isPanelFlagNotTouchable = false
+    override val pinholeLastCommitUptimeMs = 0L
+    override fun isUserTouchingOverlay() = false
+    override fun isAnyPointInsidePanel(points: FloatArray) = false
+    override fun flushPinholeRegionNow(force: Boolean) = Unit
+    override fun scheduleTouchableRegionUpdate() = Unit
+    override fun areStartPointsCoveredByPinhole(startPoints: FloatArray) = false
+    override fun setOverlayTouchable(touchable: Boolean) = Unit
+    override fun flushPendingBoundsRebuild() = Unit
+    override fun onGestureCancelledWhileNotTouching() { blocked++ }
+
+    private var blocked = 0
+    private val gestures = mutableListOf<GestureDescription>()
+    private lateinit var complete: () -> Unit
+    private lateinit var cancel: () -> Unit
+    private val queue = GestureQueueEngine(
+        this, this, HandlerGestureDispatchScheduler(Handler(Looper.getMainLooper())), GestureClock { SystemClock.uptimeMillis() },
+    )
+
+    override fun dispatch(gesture: GestureDescription, onCompleted: () -> Unit, onCancelled: () -> Unit): Boolean {
+        gestures += gesture
+        complete = onCompleted
+        cancel = onCancelled
+        return true
+    }
+
+    @Test
+    fun tapUsesSimultaneousStrokesAndHoldContinuesOnlyUntilInterrupted() {
+        val plan = planCursorPinch(200f, 400f, 800, 1200, 2f, true)!!
+        queue.pinch(plan)
+        val tap = gestures.single()
+        assertEquals(2, tap.strokeCount)
+        for ((i, finger) in listOf(plan.first, plan.second).withIndex()) {
+            val stroke = tap.getStroke(i)
+            assertFalse(stroke.willContinue())
+            assertEquals(0L, stroke.startTime)
+            assertEquals(tap.getStroke(0).duration, stroke.duration)
+            val path = PathMeasure(stroke.path, false)
+            val point = FloatArray(2)
+            assertTrue(path.getPosTan(0f, point, null))
+            assertEquals(finger.startY, point[1], 0.01f)
+            assertTrue(path.getPosTan(path.length, point, null))
+            assertEquals(finger.endY, point[1], 0.01f)
+        }
+        complete()
+        assertFalse(queue.isBusy)
+
+        queue.pinch(plan) { true }
+        assertTrue(gestures.last().getStroke(0).willContinue())
+        complete()
+        val second = gestures.last()
+        assertEquals(4, second.strokeCount)
+        for (i in 0..1) {
+            assertFalse(second.getStroke(i).willContinue())
+            assertTrue(second.getStroke(i + 2).willContinue())
+            assertTrue(second.getStroke(i + 2).startTime > second.getStroke(i).duration)
+        }
+        cancel()
+        complete() // stale callback cannot restart the hold
+        assertEquals(3, gestures.size)
+        assertEquals(0, blocked)
+        assertFalse(queue.isBusy)
+    }
+
+    @Test
+    fun releaseFinishesOnlyTheExistingPairAndDoesNotQueueAnotherHold() {
+        var held = true
+        val plan = planCursorPinch(250f, 300f, 600, 800, 2f, false)!!
+        queue.pinch(plan) { held }
+        queue.pinch(plan) { true }
+        assertEquals(0, queue.queueSize)
+        held = false
+        complete()
+        assertEquals(2, gestures.last().strokeCount)
+        assertFalse(gestures.last().getStroke(0).willContinue())
+        complete()
+        assertEquals(2, gestures.size)
+        assertFalse(queue.isBusy)
+    }
+}

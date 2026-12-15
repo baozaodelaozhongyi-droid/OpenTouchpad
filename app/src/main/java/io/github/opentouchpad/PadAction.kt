@@ -14,6 +14,8 @@ enum class PadAction(
     CLICK("click", "●"),
     LONG_PRESS("longpress", "◎"),
     DRAG_LOCK("drag", "✥"),
+    ZOOM_IN("zoomin", "⊕"),
+    ZOOM_OUT("zoomout", "⊖"),
 
     SCROLL_UP("scrollup", "↑"),
     SCROLL_DOWN("scrolldown", "↓"),
@@ -73,6 +75,8 @@ enum class PadAction(
     QUICK_TOOLS("quicktools", "✦"),
     NONE("none", "·"),
     ;
+
+    val isZoom: Boolean get() = this == ZOOM_IN || this == ZOOM_OUT
 
     companion object {
         private val BY_ID: Map<String, PadAction> = entries.associateBy { it.id }

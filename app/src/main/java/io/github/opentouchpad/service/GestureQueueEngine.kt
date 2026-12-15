@@ -49,6 +49,7 @@ internal class QueuedGesture<G>(
     val expectedMs: Long = 500L,
     val keepPassThroughAfterComplete: Boolean = false,
     val isContinuation: Boolean = false,
+    val cancelOnUserInput: Boolean = false,
     val isShortTap: Boolean = false,
     val isCoalescedReplay: Boolean = false,
     val tapX: Float = 0f,
@@ -247,6 +248,7 @@ internal class GestureQueueEngine<G>(
         startPoints: FloatArray,
         expectedMs: Long = 500L,
         keepPassThroughAfterComplete: Boolean = false,
+        cancelOnUserInput: Boolean = false,
         onCancel: (() -> Unit)? = null,
         onComplete: (() -> Unit)? = null,
     ) {
@@ -258,6 +260,7 @@ internal class GestureQueueEngine<G>(
                 expectedMs = expectedMs,
                 keepPassThroughAfterComplete = keepPassThroughAfterComplete,
                 isContinuation = true,
+                cancelOnUserInput = cancelOnUserInput,
                 onCancel = onCancel,
                 onComplete = onComplete,
             ),
@@ -290,7 +293,7 @@ internal class GestureQueueEngine<G>(
     private fun handleGestureCancelled(item: QueuedGesture<G>) {
         runCatching { item.onCancel?.invoke() }
         recordCancelledTapIfNeeded(item)
-        if (!host.isCleanedUp && !host.isUserTouchingOverlay()) {
+        if (!item.cancelOnUserInput && !host.isCleanedUp && !host.isUserTouchingOverlay()) {
             host.onGestureCancelledWhileNotTouching()
         }
     }

@@ -37,6 +37,7 @@ internal enum class PageReturnPolicy {
 /** 音量、滚动、翻页、滑动这类适合连按 / 连续调节的动作。 */
 internal fun isContinuousPageAction(action: PadAction): Boolean = when (action) {
     PadAction.VOLUME_UP, PadAction.VOLUME_DOWN,
+    PadAction.ZOOM_IN, PadAction.ZOOM_OUT,
     PadAction.SCROLL_UP, PadAction.SCROLL_DOWN, PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT,
     PadAction.PAGE_UP, PadAction.PAGE_DOWN, PadAction.PAGE_LEFT, PadAction.PAGE_RIGHT,
     PadAction.SWIPE_UP, PadAction.SWIPE_DOWN, PadAction.SWIPE_LEFT, PadAction.SWIPE_RIGHT,

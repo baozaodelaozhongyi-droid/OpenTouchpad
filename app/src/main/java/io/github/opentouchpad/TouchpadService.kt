@@ -695,6 +695,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun dpToPx(dp: Int): Int = dp(dp)
             override fun tapAtCursor() = gestureDispatch.tapAt(cursorX, cursorY)
             override fun longPressAtCursor() = gestureDispatch.longPressAt(cursorX, cursorY)
+            override fun pinchAtCursor(zoomIn: Boolean) = gestureDispatch.pinchAtCursor(zoomIn)
             override fun toggleDragLock() {
                 if (landscapeAutoHidden) return
                 if (gestureDispatch.dragging) gestureDispatch.endDrag() else gestureDispatch.startDrag()
@@ -2263,6 +2264,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             },
             scheduler = HandlerGestureDispatchScheduler(main),
             slopPx = slop,
+            onZoomHold = if (action.isZoom) { canContinue ->
+                haptic(button)
+                gestureDispatch.pinchAtCursor(action == PadAction.ZOOM_IN) {
+                    if (canContinue()) {
+                        onPanelButtonActionPerformed(action)
+                        true
+                    } else false
+                }
+            } else null,
         )
 
         button.setTag(R.id.tag_action_button_retire, Runnable { engine.retire() })
@@ -2282,6 +2292,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             if (engine.retired || !isActiveActionButton(v)) {
                 engine.resetState(releaseVisual = false)
                 return@setOnTouchListener false
+            }
+            // 首次注入会给按键发送 CANCEL，此后由系统的双指续接结果判断是否松手。
+            if (action.isZoom && engine.longPressFired && event.actionMasked == MotionEvent.ACTION_CANCEL &&
+                gestureDispatch.isDispatching && !gestureDispatch.hasPendingPassThrough
+            ) {
+                engine.onZoomInjectionCancel()
+                return@setOnTouchListener true
             }
             if (gestureDispatch.isPassThroughActive) {
                 return@setOnTouchListener engine.onPassThroughTouchEvent(

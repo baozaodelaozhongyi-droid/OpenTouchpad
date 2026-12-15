@@ -99,10 +99,10 @@ class ActionButtonInteractionEngineTest {
         }
     }
 
-    private class Harness {
+    private class Harness(onZoomHold: ((() -> Boolean) -> Unit)? = null) {
         val scheduler = FakeScheduler()
         val host = FakeButtonHost()
-        val engine = ActionButtonInteractionEngine(host, scheduler, slopPx = 12f).also { host.engine = it }
+        val engine = ActionButtonInteractionEngine(host, scheduler, slopPx = 12f, onZoomHold = onZoomHold).also { host.engine = it }
     }
 
     @Test
@@ -257,5 +257,54 @@ class ActionButtonInteractionEngineTest {
             assertEquals(0, host.longPressCount)
             assertEquals(0, host.executeActionCount)
         }
+    }
+
+    @Test
+    fun zoomTapClicksOnceAndHoldTakesPriorityOverCustomization() {
+        val holds = mutableListOf<() -> Boolean>()
+        val h = Harness { holds += it }
+        h.host.longPressCustomizeHoldMs = 200L
+        fun down() = h.engine.onTouchDown(0, 120f, 120f, 100, 100, 60, 60)
+        down()
+        h.scheduler.advanceBy(ActionButtonInteractionEngine.ZOOM_HOLD_MS - 1)
+        h.engine.onTouchUp(120f, 120f)
+        assertEquals(1, h.host.executeActionCount)
+        assertTrue(holds.isEmpty())
+
+        down()
+        h.scheduler.advanceBy(1000)
+        assertEquals(1, holds.size)
+        assertTrue(holds.single()())
+        assertEquals(0, h.host.longPressCount)
+        assertEquals(0, h.host.downCount)
+        h.engine.onTouchUp(120f, 120f)
+        assertFalse(holds.single()())
+        assertEquals(1, h.host.executeActionCount)
+
+        h.host.isLongPressCustomizeEnabled = false
+        down()
+        h.scheduler.advanceBy(500)
+        h.engine.onZoomInjectionCancel()
+        assertTrue(holds.last()())
+        assertFalse(holds.first()())
+        h.engine.retire()
+        assertFalse(holds.last()())
+    }
+
+    @Test
+    fun zoomCancelsOnExitBeforeHoldAndReleaseDuringPassThrough() {
+        val holds = mutableListOf<() -> Boolean>()
+        val h = Harness { holds += it }
+        h.engine.onTouchDown(0, 120f, 120f, 100, 100, 60, 60)
+        h.engine.onTouchMove(240f, 240f)
+        h.scheduler.advanceBy(1000)
+        assertTrue(holds.isEmpty())
+        h.engine.onTouchCancel()
+        h.engine.onTouchDown(1, 120f, 120f, 100, 100, 60, 60)
+        h.scheduler.advanceBy(500)
+        h.host.isPassThroughActive = true
+        assertTrue(h.engine.onPassThroughTouchEvent(true, false, false))
+        assertFalse(holds.single()())
+        assertEquals(0, h.host.executeActionCount)
     }
 }

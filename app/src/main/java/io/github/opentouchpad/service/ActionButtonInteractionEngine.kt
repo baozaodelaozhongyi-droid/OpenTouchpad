@@ -41,9 +41,11 @@ internal class ActionButtonInteractionEngine(
     private val host: ActionButtonInteractionHost,
     private val scheduler: GestureDispatchScheduler,
     private val slopPx: Float,
+    private val onZoomHold: ((canContinue: () -> Boolean) -> Unit)? = null,
 ) {
     companion object {
         const val INVALID_POINTER_ID = -1
+        const val ZOOM_HOLD_MS = 350L
     }
 
     var isDown: Boolean = false
@@ -87,7 +89,11 @@ internal class ActionButtonInteractionEngine(
             host.presses.unregister(this)
             host.onPressedVisualChanged(false)
             host.onApplyPressReleaseVisual()
-            host.onLongPressTriggered()
+            if (onZoomHold != null) {
+                onZoomHold.invoke { longPressGen == expectedGen && !retired && host.isButtonActive }
+            } else {
+                host.onLongPressTriggered()
+            }
         }
         pendingLongPressRunnable = task
         scheduler.postDelayed(task, holdMs.coerceAtLeast(0L))
@@ -117,7 +123,7 @@ internal class ActionButtonInteractionEngine(
 
     fun onPassThroughTouchEvent(isUpOrCancel: Boolean, isMove: Boolean, isPressed: Boolean): Boolean {
         if (isUpOrCancel) {
-            if (isDown || isPressed) {
+            if (isDown || isPressed || (onZoomHold != null && longPressFired)) {
                 resetState(releaseVisual = true)
                 host.onAfterTouchEnded()
                 return true
@@ -149,7 +155,9 @@ internal class ActionButtonInteractionEngine(
         host.presses.register(this)
         longPressFired = false
         host.onPressedVisualChanged(true)
-        if (host.isLongPressCustomizeEnabled) {
+        if (onZoomHold != null) {
+            scheduleLongPressTimer(ZOOM_HOLD_MS)
+        } else if (host.isLongPressCustomizeEnabled) {
             scheduleLongPressTimer(host.longPressCustomizeHoldMs)
         }
         return true
@@ -165,7 +173,7 @@ internal class ActionButtonInteractionEngine(
             btnScreenLeft, btnScreenTop, btnWidth, btnHeight,
             slopPx,
         )
-        if (!inside || hypot(dx, dy) > slopPx * 2f) {
+        if (!inside || (onZoomHold == null && hypot(dx, dy) > slopPx * 2f)) {
             cancelLongPressTimer()
             if (!inside) {
                 host.onPressedVisualChanged(false)
@@ -197,6 +205,12 @@ internal class ActionButtonInteractionEngine(
                 host.onPerformClick()
             }
         }
+        host.onAfterTouchEnded()
+    }
+
+    /** 注入接管时按钮已释放，保留当前长按代数供系统续接，后续新按压或退役会使其失效。 */
+    fun onZoomInjectionCancel() {
+        longPressFired = false
         host.onAfterTouchEnded()
     }
 

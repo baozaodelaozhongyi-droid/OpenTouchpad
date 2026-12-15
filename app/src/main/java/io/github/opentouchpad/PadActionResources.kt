@@ -8,6 +8,8 @@ internal val PadAction.labelRes: Int
         PadAction.CLICK -> R.string.act_click
         PadAction.LONG_PRESS -> R.string.act_long_press
         PadAction.DRAG_LOCK -> R.string.act_drag_lock
+        PadAction.ZOOM_IN -> R.string.act_zoom_in
+        PadAction.ZOOM_OUT -> R.string.act_zoom_out
         PadAction.SCROLL_UP -> R.string.act_scroll_up
         PadAction.SCROLL_DOWN -> R.string.act_scroll_down
         PadAction.SCROLL_LEFT -> R.string.act_scroll_left
@@ -61,6 +63,8 @@ internal val PadAction.iconRes: Int
         PadAction.CLICK -> R.drawable.ic_lu_mouse_pointer_click
         PadAction.LONG_PRESS -> R.drawable.ic_lu_pointer
         PadAction.DRAG_LOCK -> R.drawable.ic_lu_hand
+        PadAction.ZOOM_IN -> R.drawable.ic_zoom_in
+        PadAction.ZOOM_OUT -> R.drawable.ic_zoom_out
         PadAction.SCROLL_UP -> R.drawable.ic_lu_chevron_up
         PadAction.SCROLL_DOWN -> R.drawable.ic_lu_chevron_down
         PadAction.SCROLL_LEFT -> R.drawable.ic_lu_chevron_left

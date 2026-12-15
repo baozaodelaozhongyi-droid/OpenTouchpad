@@ -27,6 +27,8 @@
     <string name="act_click">Tap</string>
     <string name="act_long_press">Long Press</string>
     <string name="act_drag_lock">Drag Lock</string>
+    <string name="act_zoom_in">Pinch to Zoom In</string>
+    <string name="act_zoom_out">Pinch to Zoom Out</string>
     <string name="act_scroll_up">Scroll Up</string>
     <string name="act_scroll_down">Scroll Down</string>
     <string name="act_scroll_left">Scroll Left</string>
@@ -151,7 +153,7 @@
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>
     <string name="btn_github">Source Code Repository (GitHub)</string>
-    <string name="btn_edit_buttons">Tap a slot below to configure action (or long-press buttons on the floating panel)</string>
+    <string name="btn_edit_buttons">Tap a slot to assign an action. Hold a zoom button on the panel to keep zooming at the cursor.</string>
 
     <string name="screenshot_needs_p">Screenshot capture requires Android 9 (API 28) or newer</string>
     <string name="lock_screen_needs_p">Lock screen requires Android 9 (API 28) or newer</string>
@@ -329,7 +331,7 @@
     <string name="set_pad_dead_zone">Edge Palm/Touch Rejection Band</string>
     <string name="pad_dead_zone_hint">Touch events starting within this perimeter margin are rejected to prevent accidental touches when reaching for adjacent buttons. Set to 0 to disable.</string>
     <string name="switch_long_press_customize">Long-Press Button to Customize Action</string>
-    <string name="switch_long_press_customize_hint">When enabled, long-pressing any button on the floating panel opens the action picker to reassign its function.</string>
+    <string name="switch_long_press_customize_hint">Hold a button on the panel to change its action. Zoom buttons use a hold for continuous zoom at the cursor. Reassign them in the button editor.</string>
     <string name="set_button_layout_mode">Button Layout Scheme</string>
     <string name="btn_mode_4">4-Button Scheme</string>
     <string name="btn_mode_8">8-Button Scheme</string>
@@ -381,7 +383,7 @@
     <string name="button_page_count_plural_fmt">%d Pages</string>
     <string name="button_page_tab_fmt">Page %d</string>
     <string name="switch_button_page_auto_return">Auto-Return to Page 1</string>
-    <string name="switch_button_page_auto_return_hint">One-tap actions snap back immediately; continuous actions (scroll, swipe, volume) return after 1.5s of inactivity.</string>
+    <string name="switch_button_page_auto_return_hint">Single actions return immediately. Scrolling, swiping, zooming and volume changes return after 1.5 seconds of inactivity.</string>
     <string name="button_page_repaired_toast">Added a reachable Move handle / Next Page key to keep the panel movable</string>
     <string name="custom_slot_map_hint">Tap a capsule to select &amp; resize, tap again to assign action; drag dividers between capsules or corner seams to resize &amp; claim corners.</string>
     <string name="custom_selected_slot_fmt">%1$s · %2$s</string>

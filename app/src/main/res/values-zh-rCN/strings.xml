@@ -27,6 +27,8 @@
     <string name="act_click">单击</string>
     <string name="act_long_press">原地长按</string>
     <string name="act_drag_lock">拖拽锁定</string>
+    <string name="act_zoom_in">双指放大</string>
+    <string name="act_zoom_out">双指缩小</string>
     <string name="act_scroll_up">向上滚动</string>
     <string name="act_scroll_down">向下滚动</string>
     <string name="act_scroll_left">向左滚动</string>
@@ -151,7 +153,7 @@
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
     <string name="btn_github">开源代码仓库 (GitHub)</string>
-    <string name="btn_edit_buttons">点击按键槽位配置动作（亦可在悬浮面板上长按直接更改）</string>
+    <string name="btn_edit_buttons">点击槽位配置动作。面板上的双指放大、缩小键可长按，围绕光标连续缩放。</string>
 
     <string name="screenshot_needs_p">系统截屏功能需要 Android 9 (API 28) 及以上系统版本支持</string>
     <string name="lock_screen_needs_p">锁屏功能需要 Android 9 (API 28) 及以上系统版本支持</string>
@@ -329,7 +331,7 @@
     <string name="set_pad_dead_zone">触控板边缘防误触死区</string>
     <string name="pad_dead_zone_hint">触控板四周边缘的防误触缓冲区。起始落在此区域内的触摸事件将被直接忽略，以避免操作相邻按键时产生误触。设为 0 表示关闭防误触保护。</string>
     <string name="switch_long_press_customize">长按按键自定义功能</string>
-    <string name="switch_long_press_customize_hint">开启后，长按触控板面板上的任意按键即可直接弹出功能选择菜单重新配置。</string>
+    <string name="switch_long_press_customize_hint">开启后，长按普通功能键可更改动作。缩放键长按时会围绕光标连续缩放，请在设置中更改这两个键的动作。</string>
     <string name="set_button_layout_mode">按键布局方案</string>
     <string name="btn_mode_4">4 键布局</string>
     <string name="btn_mode_8">8 键布局</string>
@@ -381,7 +383,7 @@
     <string name="button_page_count_plural_fmt">%d 页</string>
     <string name="button_page_tab_fmt">第 %d 页</string>
     <string name="switch_button_page_auto_return">执行后自动返回第 1 页</string>
-    <string name="switch_button_page_auto_return_hint">在副页点击单次功能后立即切回第 1 页；连按滚动 / 翻屏 / 音量键将在停止操作 1.5 秒后自动回首页。</string>
+    <string name="switch_button_page_auto_return_hint">在副页点击单次功能后立即回到第 1 页。滚动、翻屏、缩放和音量键在停止操作 1.5 秒后返回。</string>
     <string name="button_page_repaired_toast">已自动补全可达的「移动触控板」与翻页键</string>
     <string name="custom_slot_map_hint">单击选中胶囊调宽或再点一次更换动作；拖动胶囊间手柄可挤占调宽（空槽位可极小压缩），拖动或轻点角落手柄可互挤占角。</string>
     <string name="custom_selected_slot_fmt">%1$s · %2$s</string>

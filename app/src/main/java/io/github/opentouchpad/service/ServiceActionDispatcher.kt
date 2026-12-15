@@ -30,6 +30,7 @@ internal interface ServiceActionHost {
     fun tapAtCursor()
     fun longPressAtCursor()
     fun toggleDragLock()
+    fun pinchAtCursor(zoomIn: Boolean)
     fun swipeBy(dx: Float, dy: Float, durationMs: Long)
     fun dispatchPageTurnGesture(
         gesture: GestureDescription,
@@ -70,6 +71,7 @@ internal class ServiceActionDispatcher(
             PadAction.CLICK -> host.tapAtCursor()
             PadAction.LONG_PRESS -> host.longPressAtCursor()
             PadAction.DRAG_LOCK -> host.toggleDragLock()
+            PadAction.ZOOM_IN, PadAction.ZOOM_OUT -> host.pinchAtCursor(action == PadAction.ZOOM_IN)
 
             PadAction.SCROLL_UP -> host.swipeBy(0f, -host.dpToPx(host.scrollDistanceDp).toFloat(), 150)
             PadAction.SCROLL_DOWN -> host.swipeBy(0f, host.dpToPx(host.scrollDistanceDp).toFloat(), 150)

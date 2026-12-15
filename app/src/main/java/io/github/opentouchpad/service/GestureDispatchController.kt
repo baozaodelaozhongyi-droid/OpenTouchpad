@@ -17,6 +17,7 @@ import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCoalescedTapStartTimeMs
 import io.github.opentouchpad.computeCoalescedTapTotalDurationMs
 import io.github.opentouchpad.isPointInsidePanelBounds
+import io.github.opentouchpad.planCursorPinch
 import io.github.opentouchpad.planCustomSwipe
 import io.github.opentouchpad.planDragLockGesture
 import io.github.opentouchpad.resolveDragLockTimeoutMs
@@ -573,6 +574,13 @@ internal class GestureDispatchController(
             expectedMs = plan.durationMs,
         )
         host.hapticRelease()
+    }
+
+    fun pinchAtCursor(zoomIn: Boolean, canContinue: (() -> Boolean)? = null) {
+        val plan = planCursorPinch(
+            host.cursorX, host.cursorY, host.screenW, host.screenH, host.density, zoomIn,
+        ) ?: return
+        engine.pinch(plan, canContinue)
     }
 
     fun swipeBy(dx: Float, dy: Float, ms: Long) {
