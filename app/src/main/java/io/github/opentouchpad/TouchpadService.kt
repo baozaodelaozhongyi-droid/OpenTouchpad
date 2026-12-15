@@ -39,6 +39,9 @@ import io.github.opentouchpad.service.ActionButtonInteractionHost
 import io.github.opentouchpad.service.ActiveButtonPresses
 import io.github.opentouchpad.service.BallHintPillController
 import io.github.opentouchpad.service.BallHintPillHost
+import io.github.opentouchpad.service.DisplayStateSyncEngine
+import io.github.opentouchpad.service.DisplayStateSyncHost
+import io.github.opentouchpad.service.DisplaySyncSnapshot
 import io.github.opentouchpad.service.FloatingBallAttachResult
 import io.github.opentouchpad.service.FloatingBallController
 import io.github.opentouchpad.service.FloatingBallHost
@@ -347,8 +350,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun flushPendingBoundsRebuild() = this@TouchpadService.flushPendingBoundsRebuild()
             override fun requestPanelRebuildForTouchRecovery() {
                 if (cleanedUp || !::wm.isInitialized || !::prefs.isInitialized || panel == null) return
-                pendingBoundsRebuild = true
-                flushPendingBoundsRebuild()
+                displayStateSync.requestPanelRebuild()
             }
             override fun onEnterPassThrough() = handleEnterPassThrough()
             override fun onDragStateChanged() = refreshDragButtons()
@@ -758,92 +760,64 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private var lastPanelDark = false
     private var lastPanelDensity = 0f
     private val activePresses = ActiveButtonPresses()
-    private var pendingBoundsRebuild = false
     private var pendingKeyboardMinimizeSync = false
     private var lastObservedImeVisible = false
     private var awaitImeBaselineOnNextSync = false
-    private var deferredBoundsCheckPending = false
-    private var wakeBoundsSettleStep = 0
-    private val deferredBoundsCheckRunnable = Runnable {
-        deferredBoundsCheckPending = false
-        if (cleanedUp || powerThermal.isScreenOff) {
-            pendingBoundsRebuild = true
-            return@Runnable
-        }
-        val rebuildNow = !shouldDeferRebuildNow()
-        syncScreenBoundsIfChanged(rebuildNow = rebuildNow)
-        if (rebuildNow) {
-            flushPendingBoundsRebuild()
-        }
-    }
-    private val wakeBoundsSettleRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (cleanedUp || powerThermal.isScreenOff) {
-                wakeBoundsSettleStep = 0
-                return
-            }
-            val rebuildNow = !shouldDeferRebuildNow()
-            syncScreenBoundsIfChanged(rebuildNow = rebuildNow)
-            if (rebuildNow) {
-                flushPendingBoundsRebuild()
-            }
-            val nextStep = wakeBoundsSettleStep + 1
-            if (nextStep < WAKE_BOUNDS_SETTLE_DELAYS_MS.size) {
-                wakeBoundsSettleStep = nextStep
-                val deltaMs = (WAKE_BOUNDS_SETTLE_DELAYS_MS[nextStep] - WAKE_BOUNDS_SETTLE_DELAYS_MS[nextStep - 1])
-                    .coerceAtLeast(16L)
-                main.postDelayed(this, deltaMs)
-            } else {
-                wakeBoundsSettleStep = 0
-            }
-        }
-    }
-    private val flushBoundsRebuildRunnable = Runnable {
-        if (cleanedUp || shouldDeferRebuildNow() || powerThermal.isScreenOff) return@Runnable
-        if (pendingBoundsRebuild) {
-            pendingBoundsRebuild = false
-            pendingKeyboardMinimizeSync = false
-            refreshScreenMetrics()
-            cursorX = clampGestureCoord(cursorX, screenW)
-            cursorY = clampGestureCoord(cursorY, screenH)
-            touchpadGesture.syncEdgeHapticPosition(cursorX, cursorY)
-            buildPanel(landscape = screenLandscape)
-            syncCursorSizeForCurrentDensity()
-            updateCursor(immediate = true)
-            syncAccessibilityEventSubscription()
-            syncKeyboardMinimize(animate = false)
-        } else if (pendingKeyboardMinimizeSync) {
-            pendingKeyboardMinimizeSync = false
-            syncKeyboardMinimize(animate = true)
-        }
-    }
 
-    private fun scheduleDeferredBoundsCheck(delayMs: Long) {
-        if (cleanedUp || powerThermal.isScreenOff) {
-            pendingBoundsRebuild = true
-            return
-        }
-        main.removeCallbacks(deferredBoundsCheckRunnable)
-        deferredBoundsCheckPending = true
-        main.postDelayed(deferredBoundsCheckRunnable, delayMs)
-    }
+    private val displayStateSync: DisplayStateSyncEngine = DisplayStateSyncEngine(
+        host = object : DisplayStateSyncHost {
+            override val isReady: Boolean
+                get() = ::wm.isInitialized && ::prefs.isInitialized
+            override val isDestroyed: Boolean
+                get() = cleanedUp
+            override val isScreenOff: Boolean
+                get() = powerThermal.isScreenOff
+            override val isInteracting: Boolean
+                get() = shouldDeferRebuildNow()
+            override val hasPendingKeyboardMinimizeSync: Boolean
+                get() = pendingKeyboardMinimizeSync
 
-    private fun scheduleWakeBoundsSettleChecks() {
-        if (cleanedUp || powerThermal.isScreenOff || WAKE_BOUNDS_SETTLE_DELAYS_MS.isEmpty()) return
-        main.removeCallbacks(wakeBoundsSettleRunnable)
-        wakeBoundsSettleStep = 0
-        main.postDelayed(wakeBoundsSettleRunnable, WAKE_BOUNDS_SETTLE_DELAYS_MS[0])
-    }
+            override fun refreshDisplayMetrics(): DisplaySyncSnapshot = captureDisplaySyncSnapshot(config = null)
 
-    private fun cancelDeferredBoundsChecks(preservePendingOnDeferred: Boolean = false) {
-        if (preservePendingOnDeferred && deferredBoundsCheckPending) {
-            pendingBoundsRebuild = true
-        }
-        deferredBoundsCheckPending = false
-        wakeBoundsSettleStep = 0
-        main.removeCallbacks(deferredBoundsCheckRunnable)
-        main.removeCallbacks(wakeBoundsSettleRunnable)
-    }
+            override fun onMetricsChanged(screenW: Int, screenH: Int) {
+                cursorX = clampGestureCoord(cursorX, screenW)
+                cursorY = clampGestureCoord(cursorY, screenH)
+                touchpadGesture.syncEdgeHapticPosition(cursorX, cursorY)
+            }
+
+            override fun onRebuildPanelForSync(landscape: Boolean, syncKeyboardAfter: Boolean) {
+                if (syncKeyboardAfter) {
+                    pendingKeyboardMinimizeSync = false
+                }
+                buildPanel(landscape = landscape)
+                syncCursorSizeForCurrentDensity()
+                updateCursor(immediate = true)
+                syncAccessibilityEventSubscription()
+                if (syncKeyboardAfter) {
+                    syncKeyboardMinimize(animate = false)
+                }
+            }
+
+            override fun onDeferRotationVisibility(landscape: Boolean) {
+                syncLandscapeVisibility(landscape)
+                syncCursorSizeForCurrentDensity()
+                updateCursor(immediate = true)
+                syncAccessibilityEventSubscription()
+            }
+
+            override fun onRelayoutAttachedBallOnWake() = relayoutAttachedBallWindowOnWake()
+
+            override fun onFlushKeyboardMinimizeSync() {
+                pendingKeyboardMinimizeSync = false
+                syncKeyboardMinimize(animate = true)
+            }
+
+            override fun onInteractionIdle() {
+                windowRecovery.onInteractionIdle()
+            }
+        },
+        scheduler = HandlerGestureDispatchScheduler(main),
+    )
 
     private fun shouldDeferRebuildNow(): Boolean = shouldDeferPanelRebuild(
         padFingerDown = touchpadGesture.isFingerDown,
@@ -878,40 +852,20 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
     }
 
-    private fun onOverlayWindowConfigurationChanged() {
-        if (cleanedUp || !::wm.isInitialized || !::prefs.isInitialized) return
-        if (powerThermal.isScreenOff) {
-            pendingBoundsRebuild = true
-            return
-        }
-        val rebuildNow = !shouldDeferRebuildNow()
-        syncScreenBoundsIfChanged(rebuildNow = rebuildNow)
-        scheduleDeferredBoundsCheck(CONFIG_BOUNDS_SETTLE_DELAY_MS)
-    }
-
-    /**
-     * 惰性同步屏幕尺寸：替代常驻 DisplayListener，彻底消除 LTPO 屏幕每次 120↔90↔60↔30↔10↔1Hz
-     * 自动换档时唤醒服务主线程；在 ACTION_DOWN 传 rebuildNow = false 仅更新边界不毁窗，
-     * 待手势与派发彻底结束后再异步安全重建，杜绝手势中途或 ACTION_UP 同步撕毁接收触摸的窗口。
-     */
-    private fun syncScreenBoundsIfChanged(rebuildNow: Boolean) {
-        syncScreenBoundsAndCheckRebuild(rebuildNow)
-    }
-
-    private fun syncScreenBoundsAndCheckRebuild(rebuildNow: Boolean): Boolean {
-        if (!::wm.isInitialized || !::prefs.isInitialized) return false
+    private fun captureDisplaySyncSnapshot(config: Configuration?): DisplaySyncSnapshot {
         val oldW = screenW
         val oldH = screenH
         val oldLand = screenLandscape
         val oldRot = screenDisplayRotation
-        refreshScreenMetrics()
+        refreshScreenMetrics(config)
         val metricsChanged = screenW != oldW || screenH != oldH ||
             screenLandscape != oldLand || screenDisplayRotation != oldRot
-        val panelDesynced = shouldRebuildPanelForDisplayState(
+        return DisplaySyncSnapshot(
             screenW = screenW,
             screenH = screenH,
             isLandscape = screenLandscape,
             displayRotation = screenDisplayRotation,
+            metricsChanged = metricsChanged,
             lastPanelScreenW = lastPanelScreenW,
             lastPanelScreenH = lastPanelScreenH,
             lastPanelLandscape = lastPanelLandscape,
@@ -921,34 +875,23 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             attachedWindowRotation = attachedPanelWindowRotation(),
             isBallWindowOutOfBounds = isAttachedBallOutOfBounds(),
         )
-        if (metricsChanged) {
-            cursorX = clampGestureCoord(cursorX, screenW)
-            cursorY = clampGestureCoord(cursorY, screenH)
-            touchpadGesture.syncEdgeHapticPosition(cursorX, cursorY)
-        }
-        if (metricsChanged || panelDesynced) {
-            if (rebuildNow && !shouldDeferRebuildNow() && !powerThermal.isScreenOff) {
-                pendingBoundsRebuild = false
-                main.removeCallbacks(flushBoundsRebuildRunnable)
-                buildPanel(landscape = screenLandscape)
-                syncCursorSizeForCurrentDensity()
-                updateCursor(immediate = true)
-                syncAccessibilityEventSubscription()
-                return true
-            } else {
-                pendingBoundsRebuild = true
-            }
-        }
-        return false
+    }
+
+    private fun onOverlayWindowConfigurationChanged() {
+        displayStateSync.onOverlayWindowConfigurationChanged()
+    }
+
+    /**
+     * 惰性同步屏幕尺寸：替代常驻 DisplayListener，彻底消除 LTPO 屏幕每次 120↔90↔60↔30↔10↔1Hz
+     * 自动换档时唤醒服务主线程；在 ACTION_DOWN 传 rebuildNow = false 仅更新边界不毁窗，
+     * 待手势与派发彻底结束后再异步安全重建，杜绝手势中途或 ACTION_UP 同步撕毁接收触摸的窗口。
+     */
+    private fun syncScreenBoundsIfChanged(rebuildNow: Boolean) {
+        displayStateSync.syncBoundsIfChanged(rebuildNow)
     }
 
     private fun flushPendingBoundsRebuild() {
-        if (shouldDeferRebuildNow()) return
-        windowRecovery.onInteractionIdle()
-        if (!pendingBoundsRebuild && !pendingKeyboardMinimizeSync) return
-        main.removeCallbacks(flushBoundsRebuildRunnable)
-        // 异步投递至下一轮消息循环：确保当前 ACTION_UP 完成 finishInputEvent 且已入队的穿透手势先完成，不中途毁窗
-        main.post(flushBoundsRebuildRunnable)
+        displayStateSync.flushPendingRebuild()
     }
 
     private var activeDialog: AlertDialog? = null
@@ -1139,13 +1082,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         radialMenu.destroy()
         rotationGuard.destroy()
         cancelPendingLayouts()
-        cancelDeferredBoundsChecks(preservePendingOnDeferred = false)
-        main.removeCallbacks(flushBoundsRebuildRunnable)
+        displayStateSync.destroy()
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
-        pendingBoundsRebuild = false
         pendingKeyboardMinimizeSync = false
         lastObservedImeVisible = false
         awaitImeBaselineOnNextSync = false
@@ -1188,17 +1129,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun onScreenTurnedOn() {
-        val rebuilt = syncScreenBoundsAndCheckRebuild(rebuildNow = true)
+        displayStateSync.onScreenOn()
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
-        val hadPendingRebuild = pendingBoundsRebuild
-        flushPendingBoundsRebuild()
-        if (!rebuilt && !hadPendingRebuild) {
-            // 息屏过渡期若 WMS 缓存了旧方向或输入坐标变换，亮屏时补一次轻量 relayout 同步窗口框架
-            relayoutAttachedBallWindowOnWake()
-        }
         windowRecovery.recoverMissingOnResume()
-        scheduleWakeBoundsSettleChecks()
         if (this::prefs.isInitialized && shouldSubscribeAccessibilityWindowEvents(
                 screenOff = false,
                 minimizeOnKeyboard = prefs.minimizeOnKeyboard,
@@ -1214,14 +1148,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun onUserPresent() {
         if (cleanedUp || powerThermal.isScreenOff) return
-        val rebuilt = syncScreenBoundsAndCheckRebuild(rebuildNow = true)
-        val hadPendingRebuild = pendingBoundsRebuild
-        flushPendingBoundsRebuild()
-        if (!rebuilt && !hadPendingRebuild) {
-            relayoutAttachedBallWindowOnWake()
-        }
+        displayStateSync.onUserPresent()
         windowRecovery.recoverMissingOnResume()
-        scheduleDeferredBoundsCheck(UNLOCK_BOUNDS_SETTLE_DELAY_MS)
     }
 
     private fun onScreenTurnedOff() {
@@ -1235,8 +1163,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (wasSubPage && isFullPanelVisible()) {
             (panel as? FrameLayout)?.let { refreshPageButtons(it, animate = false) }
         }
-        cancelDeferredBoundsChecks(preservePendingOnDeferred = true)
-        main.removeCallbacks(flushBoundsRebuildRunnable)
+        displayStateSync.onScreenOff()
         touchpadBg.cancelPendingUpsample()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
@@ -1347,8 +1274,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         windowRecovery.cancelAll()
         val hadPendingPanelLayout = layoutBatcher.hasPendingPanel()
         cancelPendingLayouts()
-        cancelDeferredBoundsChecks(preservePendingOnDeferred = true)
-        main.removeCallbacks(flushBoundsRebuildRunnable)
+        displayStateSync.onInterrupt()
         actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
@@ -1482,7 +1408,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun rebuildPanelForRotation(landscape: Boolean) {
         if (shouldDeferRebuildNow()) {
-            pendingBoundsRebuild = true
+            displayStateSync.markPendingBoundsRebuild()
             syncLandscapeVisibility(landscape)
         } else {
             buildPanel(landscape = landscape)
@@ -1491,43 +1417,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        cancelDeferredBoundsChecks(preservePendingOnDeferred = false)
         invalidateCachedServiceTheme()
         cachedScaledTouchSlopPx = runCatching { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
             .getOrDefault(cachedScaledTouchSlopPx)
-        if (powerThermal.isScreenOff) {
-            // 息屏/AOD/锁屏过渡期的瞬态方向变更绝不重建悬浮窗或改写坐标，待亮屏按实时 Display 校正
-            pendingBoundsRebuild = true
-            return
-        }
-        refreshScreenMetrics(newConfig)
-        cursorX = clampGestureCoord(cursorX, screenW)
-        cursorY = clampGestureCoord(cursorY, screenH)
-        val newLand = screenLandscape
-        val newDark = isDarkTheme()
-        val newDensity = resources.displayMetrics.density
-        val visualChanged = shouldRebuildPanelForDisplayState(
-            screenW = screenW,
-            screenH = screenH,
-            isLandscape = newLand,
-            displayRotation = screenDisplayRotation,
-            lastPanelScreenW = lastPanelScreenW,
-            lastPanelScreenH = lastPanelScreenH,
-            lastPanelLandscape = lastPanelLandscape,
-            lastPanelDisplayRotation = lastPanelDisplayRotation,
-            landscapeAutoHidden = landscapeAutoHidden,
-            expectedAutoHidden = isAutoHiddenInLandscape(newLand),
-            attachedWindowRotation = attachedPanelWindowRotation(),
-            isBallWindowOutOfBounds = isAttachedBallOutOfBounds(),
-        ) || newDark != lastPanelDark || abs(newDensity - lastPanelDensity) > 0.01f
-        if (visualChanged) {
-            rebuildPanelForRotation(newLand)
-            syncCursorSizeForCurrentDensity()
-            updateCursor(immediate = true)
-            syncAccessibilityEventSubscription()
-        }
-        // 部分定制系统在 onConfigurationChanged 瞬间窗口/显示边界滞后 1 帧，120ms 后静默兜底校验一次
-        scheduleDeferredBoundsCheck(CONFIG_BOUNDS_SETTLE_DELAY_MS)
+        displayStateSync.onConfigurationChanged(
+            refreshWithNewConfig = { captureDisplaySyncSnapshot(newConfig) },
+            extraVisualChanged = {
+                isDarkTheme() != lastPanelDark || abs(resources.displayMetrics.density - lastPanelDensity) > 0.01f
+            },
+        )
     }
 
     /** 设置界面改完之后调用：重建所有视图。 */
@@ -1884,8 +1782,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!fromRecovery) {
             windowRecovery.onBeginAttempt(OverlayRecoveryTarget.PANEL, fromRecovery = false)
         }
-        pendingBoundsRebuild = false
-        main.removeCallbacks(flushBoundsRebuildRunnable)
+        displayStateSync.onPanelRebuildStarted()
         lastPanelScreenW = screenW
         lastPanelScreenH = screenH
         lastPanelLandscape = landscape

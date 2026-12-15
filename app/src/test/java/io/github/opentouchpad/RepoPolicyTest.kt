@@ -662,6 +662,7 @@ class RepoPolicyTest {
             "app/src/main/java/io/github/opentouchpad/service/TouchpadGestureEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/OverlayWindowRecoveryEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/ActionButtonInteractionEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/DisplayStateSyncEngine.kt",
         )
         val androidImportRegex = Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE)
         val resourceRegex = Regex("""\bR\.|\.(labelRes|iconRes)\b""")
@@ -851,5 +852,58 @@ class RepoPolicyTest {
         assertFalse(body.contains("removeCallbacksAndMessages(null)"))
         assertFalse(body.contains("cancelPageAutoReturn()"))
         assertTrue(body.contains("activePresses.cancelAll()"))
+    }
+
+    @Test
+    fun floatingBallScreenOffOrientationGuardsStayIntact() {
+        val root = repoRoot()
+
+        val serviceSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText(),
+        )
+        val configChangedBody = extractMethodBody(serviceSrc, "override fun onConfigurationChanged(")
+        assertTrue(
+            "TouchpadService.onConfigurationChanged must delegate through displayStateSync.onConfigurationChanged",
+            configChangedBody.contains("displayStateSync.onConfigurationChanged("),
+        )
+        assertFalse(
+            "TouchpadService.onConfigurationChanged must not bypass screen-off guard with direct buildPanel/rebuildPanelForRotation calls",
+            configChangedBody.contains("buildPanel(") || configChangedBody.contains("rebuildPanelForRotation("),
+        )
+        val refreshBody = extractMethodBody(serviceSrc, "private fun refreshScreenMetrics(")
+        assertTrue(
+            "refreshScreenMetrics must consult live DisplayManager via resolveServiceDisplay() and resolveDisplayMetrics()",
+            refreshBody.contains("resolveServiceDisplay()") && refreshBody.contains("resolveDisplayMetrics("),
+        )
+
+        val syncEngineSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/service/DisplayStateSyncEngine.kt").readText(),
+        )
+        val engineConfigBody = extractMethodBody(syncEngineSrc, "fun onConfigurationChanged(")
+        val screenOffGuardIdx = engineConfigBody.indexOf("if (host.isScreenOff)")
+        val refreshIdx = engineConfigBody.indexOf("refreshWithNewConfig()")
+        assertTrue(
+            "DisplayStateSyncEngine.onConfigurationChanged must short-circuit when screen is off before rebuilding",
+            screenOffGuardIdx in 0 until refreshIdx,
+        )
+
+        val ballSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/service/FloatingBallController.kt").readText(),
+        )
+        val attachBody = extractMethodBody(ballSrc, "fun attachMiniDot(")
+        assertFalse(
+            "FloatingBallController.attachMiniDot must not persist transient bounds via keepInBounds() or setBallPos()",
+            attachBody.contains("keepInBounds(") || attachBody.contains("setBallPos("),
+        )
+
+        val powerSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/service/PowerThermalController.kt").readText(),
+        )
+        assertTrue(
+            "PowerThermalController must register ACTION_SCREEN_OFF, ACTION_SCREEN_ON, and ACTION_USER_PRESENT",
+            powerSrc.contains("Intent.ACTION_SCREEN_OFF") &&
+                powerSrc.contains("Intent.ACTION_SCREEN_ON") &&
+                powerSrc.contains("Intent.ACTION_USER_PRESENT"),
+        )
     }
 }

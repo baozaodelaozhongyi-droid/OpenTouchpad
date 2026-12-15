@@ -114,6 +114,7 @@ kover {
                     "io.github.opentouchpad.service.PinholeRegionState*",
                     "io.github.opentouchpad.service.OverlayWindowRecoveryEngine*",
                     "io.github.opentouchpad.service.ActionButtonInteractionEngine*",
+                    "io.github.opentouchpad.service.DisplayStateSyncEngine*",
                 )
             }
         }

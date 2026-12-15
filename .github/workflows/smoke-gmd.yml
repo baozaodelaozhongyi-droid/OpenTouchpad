@@ -11,6 +11,8 @@ on:
     branches: [ main ]
     paths:
       - 'app/src/main/java/io/github/opentouchpad/MainActivity.kt'
+      - 'app/src/main/java/io/github/opentouchpad/TouchpadService.kt'
+      - 'app/src/main/java/io/github/opentouchpad/GestureReliabilityMath.kt'
       - 'app/src/main/java/io/github/opentouchpad/Prefs.kt'
       - 'app/src/main/java/io/github/opentouchpad/ButtonPageStore.kt'
       - 'app/src/main/java/io/github/opentouchpad/CustomBackgroundManager.kt'
@@ -29,6 +31,8 @@ on:
   pull_request:
     paths:
       - 'app/src/main/java/io/github/opentouchpad/MainActivity.kt'
+      - 'app/src/main/java/io/github/opentouchpad/TouchpadService.kt'
+      - 'app/src/main/java/io/github/opentouchpad/GestureReliabilityMath.kt'
       - 'app/src/main/java/io/github/opentouchpad/Prefs.kt'
       - 'app/src/main/java/io/github/opentouchpad/ButtonPageStore.kt'
       - 'app/src/main/java/io/github/opentouchpad/CustomBackgroundManager.kt'
