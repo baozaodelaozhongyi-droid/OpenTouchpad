@@ -1,5 +1,19 @@
 package io.github.opentouchpad
 
+internal val PINCH_DURATION_MS = 120..500
+internal val PINCH_GAP_MS = 16..800
+internal const val DEFAULT_PINCH_DURATION_MS = 260
+internal const val DEFAULT_PINCH_GAP_MS = 32
+
+internal class PinchTiming(durationMs: Int = DEFAULT_PINCH_DURATION_MS, gapMs: Int = DEFAULT_PINCH_GAP_MS) {
+    val duration = durationMs.coerceIn(PINCH_DURATION_MS).toLong()
+    val gap = gapMs.coerceIn(PINCH_GAP_MS).toLong()
+    val lift = minOf(16L, gap / 2)
+    val perSecond = 1000.0 / (duration + gap)
+    // 沿用约 9 秒的保护时限，调慢速度也不会让丢失抬手事件的影响延长。
+    val maxPairs = ((9000L + gap - lift) / (duration + gap)).toInt()
+}
+
 internal data class PinchPlan(val first: ScreenStroke, val second: ScreenStroke) {
     val startPoints = floatArrayOf(first.startX, first.startY, second.startX, second.startY)
     val checkPoints = startPoints + floatArrayOf(first.endX, first.endY, second.endX, second.endY)

@@ -127,6 +127,9 @@
     <string name="pad_drag_lock_extra_hold_hint">一阶长按触发后继续原地按住进入拖拽锁定所需的额外时长；一阶触发后直接滑动仍执行自定义滑动。</string>
     <string name="set_drag_lock_timeout">拖拽锁定无操作自动取消</string>
     <string name="drag_lock_timeout_hint">拖拽锁定期间抬手后若超过设定时长无任何触控板操作，将自动取消锁定以防误卡在拖拽模式；设为「已关闭」则永不超时。</string>
+    <string name="set_pinch_duration">单次缩放时长</string>
+    <string name="set_pinch_gap">连续缩放间隔</string>
+    <string name="pinch_speed_hint">按住时预计每秒缩放 %1$.1f 次。单次时长对点按和长按都生效，间隔仅用于长按连发。</string>
     <string name="set_scroll_distance">单次滚动模拟距离</string>
     <string name="scroll_distance_hint">控制面板滚动按键（↑ / ↓ / ← / →）单次点击时在屏幕上模拟滚动的距离。</string>
     <string name="set_button_spacing">按键间距</string>

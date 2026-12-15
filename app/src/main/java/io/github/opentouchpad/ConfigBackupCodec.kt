@@ -212,6 +212,8 @@ object ConfigBackupCodec {
         put("ballRadialSlotCount", BALL_RADIAL_SLOT_MIN..BALL_RADIAL_SLOT_MAX)
         put("buttonPageCount", BUTTON_PAGE_MIN..BUTTON_PAGE_MAX)
         put("longPressMs", LONG_PRESS_MIN_MS..LONG_PRESS_MAX_MS)
+        put("pinchDurationMs", PINCH_DURATION_MS)
+        put("pinchGapMs", PINCH_GAP_MS)
         put("cursorHoldMs", CURSOR_HOLD_MIN_MS..CURSOR_HOLD_MAX_MS)
         put("dragLockHoldMs", DRAG_LOCK_HOLD_MIN_MS..DRAG_LOCK_HOLD_MAX_MS)
         put("padDragLockExtraHoldMs", PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS..PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS)

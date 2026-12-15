@@ -19,6 +19,9 @@ import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS
 import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS
 import io.github.opentouchpad.PAD_EDGE_DEAD_ZONE_MAX_DP
 import io.github.opentouchpad.PANEL_MIN_WIDTH_DP
+import io.github.opentouchpad.PINCH_DURATION_MS
+import io.github.opentouchpad.PINCH_GAP_MS
+import io.github.opentouchpad.PinchTiming
 import io.github.opentouchpad.R
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MAX_PERCENT
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MIN_PERCENT
@@ -473,6 +476,11 @@ internal fun buildButtonsCard(
         var customEditorRow: View? = null
         var autoReturnRow: View? = null
         var holdSlider: View? = null
+        val pinchSpeed = hintText(scope, "")
+        fun updatePinchSpeed(duration: Int = prefs.pinchDurationMs, gap: Int = prefs.pinchGapMs) {
+            pinchSpeed.text = scope.getString(R.string.pinch_speed_hint, PinchTiming(duration, gap).perSecond)
+        }
+        updatePinchSpeed()
         var refreshCustomEditorUi: (() -> Unit)? = null
         var refreshLayoutModeDesc: (() -> Unit)? = null
         var refreshPageTabsUi: (() -> Unit)? = null
@@ -624,6 +632,36 @@ internal fun buildButtonsCard(
                 format = { "${it * DRAG_LOCK_HOLD_STEP_MS} ms" },
                 onChange = { prefs.dragLockHoldMs = it * DRAG_LOCK_HOLD_STEP_MS },
             ),
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_pinch_duration),
+                min = PINCH_DURATION_MS.first,
+                max = PINCH_DURATION_MS.last,
+                value = prefs.pinchDurationMs,
+                unit = "ms",
+                onPreview = { updatePinchSpeed(duration = it) },
+                onChange = {
+                    prefs.pinchDurationMs = it
+                    updatePinchSpeed()
+                },
+            ),
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_pinch_gap),
+                min = PINCH_GAP_MS.first,
+                max = PINCH_GAP_MS.last,
+                value = prefs.pinchGapMs,
+                unit = "ms",
+                onPreview = { updatePinchSpeed(gap = it) },
+                onChange = {
+                    prefs.pinchGapMs = it
+                    updatePinchSpeed()
+                },
+            ),
+            FrameLayout(ctx).apply {
+                setPadding(scope.dp(16), 0, scope.dp(16), scope.dp(10))
+                addView(pinchSpeed)
+            },
             slider(
                 scope = scope,
                 title = scope.getString(R.string.set_scroll_distance),

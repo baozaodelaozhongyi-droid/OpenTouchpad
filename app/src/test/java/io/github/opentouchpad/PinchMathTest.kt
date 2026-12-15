@@ -8,6 +8,23 @@ import org.junit.Test
 
 class PinchMathTest {
     @Test
+    fun timingKeepsDefaultsAndBoundsEachHold() {
+        val original = PinchTiming()
+        assertEquals(260L, original.duration)
+        assertEquals(32L, original.gap)
+        assertEquals(30, original.maxPairs)
+        assertEquals(5.0, PinchTiming(160, 40).perSecond, 0.0001)
+        for (timing in listOf(original, PinchTiming(0, -100), PinchTiming(9999, 9999))) {
+            assertTrue(timing.duration.toInt() in PINCH_DURATION_MS)
+            assertTrue(timing.gap.toInt() in PINCH_GAP_MS)
+            assertTrue(timing.lift in 1L until timing.gap)
+            assertTrue(timing.maxPairs > 1)
+            val total = timing.maxPairs * (timing.duration + timing.gap) - timing.gap + timing.lift
+            assertTrue(total <= 9000L)
+        }
+    }
+
+    @Test
     fun oppositeDirectionsReverseBothFingersAndPreserveTheCursor() {
         for ((x, y) in listOf(249f to 410f, 1f to 500f, 300f to 0f, 599f to 390f, 254f to 999f)) {
             val zoom = planCursorPinch(x, y, 600, 1000, 2f, true)!!

@@ -338,6 +338,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val isFullPanelVisible: Boolean get() = this@TouchpadService.isFullPanelVisible()
             override val isTouchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs
+            override val pinchTiming: PinchTiming get() = PinchTiming(prefs.pinchDurationMs, prefs.pinchGapMs)
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
             override val dragLockTimeoutMs: Int get() = hotPrefs.dragLockTimeoutMs
 

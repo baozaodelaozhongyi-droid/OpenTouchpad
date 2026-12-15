@@ -116,6 +116,8 @@ class ConfigBackupCodecTest {
             "buttons_p1_12" to "click,longpress,back,home,recents,volup,voldown,screenshot,none,none,none,nextpage",
             "buttonsCustom_p0" to "movepanel,click,back,home,recents,volup,voldown,nextpage",
             "longPressMs" to 750,
+            "pinchDurationMs" to 180,
+            "pinchGapMs" to 72,
             "cursorHoldMs" to 1100,
             "dragLockHoldMs" to 450,
             "padDragLockGestureEnabled" to false,

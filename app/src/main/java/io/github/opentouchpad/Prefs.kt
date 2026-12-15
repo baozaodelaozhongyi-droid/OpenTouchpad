@@ -1048,6 +1048,14 @@ class Prefs private constructor(
         get() = resolveButtonCustomizeHoldMs(sp.getInt("buttonCustomizeHoldMs", BUTTON_CUSTOMIZE_HOLD_DEFAULT_MS))
         set(v) = sp.edit().putInt("buttonCustomizeHoldMs", resolveButtonCustomizeHoldMs(v)).apply()
 
+    var pinchDurationMs: Int
+        get() = sp.getInt("pinchDurationMs", DEFAULT_PINCH_DURATION_MS).coerceIn(PINCH_DURATION_MS)
+        set(v) = sp.edit().putInt("pinchDurationMs", v.coerceIn(PINCH_DURATION_MS)).apply()
+
+    var pinchGapMs: Int
+        get() = sp.getInt("pinchGapMs", DEFAULT_PINCH_GAP_MS).coerceIn(PINCH_GAP_MS)
+        set(v) = sp.edit().putInt("pinchGapMs", v.coerceIn(PINCH_GAP_MS)).apply()
+
     // ── 手感 ──
     var longPressMs: Int
         get() = sp.getInt("longPressMs", 600)

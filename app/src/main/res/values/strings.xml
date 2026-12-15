@@ -127,6 +127,9 @@
     <string name="pad_drag_lock_extra_hold_hint">Extra hold time after Stage 1 long-press before locking Drag Lock; sliding after Stage 1 still triggers Custom Swipe.</string>
     <string name="set_drag_lock_timeout">Drag Lock Auto-Cancel Timeout</string>
     <string name="drag_lock_timeout_hint">Automatically cancels Drag Lock if there is no touchpad activity for this duration after lifting your finger. Set to Disabled to keep locked indefinitely.</string>
+    <string name="set_pinch_duration">Pinch duration</string>
+    <string name="set_pinch_gap">Pause between pinches</string>
+    <string name="pinch_speed_hint">About %1$.1f pinches per second while held. Duration also applies to taps. The pause only applies while held.</string>
     <string name="set_scroll_distance">Scroll Step Distance</string>
     <string name="scroll_distance_hint">Controls simulated scroll distance per click for panel scroll buttons (↑ / ↓ / ← / →).</string>
     <string name="set_button_spacing">Button Spacing</string>

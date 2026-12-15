@@ -52,8 +52,10 @@ class CursorPinchTest : GestureQueueHost, GestureExecutor<GestureDescription> {
     @Test
     fun tapUsesSimultaneousStrokesAndHoldContinuesOnlyUntilInterrupted() {
         val plan = planCursorPinch(200f, 400f, 800, 1200, 2f, true)!!
-        queue.pinch(plan)
+        val timing = PinchTiming(180, 96)
+        queue.pinch(plan, timing)
         val tap = gestures.single()
+        assertEquals(180L, tap.getStroke(0).duration)
         assertEquals(2, tap.strokeCount)
         for ((i, finger) in listOf(plan.first, plan.second).withIndex()) {
             val stroke = tap.getStroke(i)
@@ -70,7 +72,7 @@ class CursorPinchTest : GestureQueueHost, GestureExecutor<GestureDescription> {
         complete()
         assertFalse(queue.isBusy)
 
-        queue.pinch(plan) { true }
+        queue.pinch(plan, timing) { true }
         assertTrue(gestures.last().getStroke(0).willContinue())
         complete()
         val second = gestures.last()
@@ -78,6 +80,8 @@ class CursorPinchTest : GestureQueueHost, GestureExecutor<GestureDescription> {
         for (i in 0..1) {
             assertFalse(second.getStroke(i).willContinue())
             assertTrue(second.getStroke(i + 2).willContinue())
+            assertEquals(96L, second.getStroke(i + 2).startTime)
+            assertEquals(180L, second.getStroke(i + 2).duration)
             assertTrue(second.getStroke(i + 2).startTime > second.getStroke(i).duration)
         }
         cancel()

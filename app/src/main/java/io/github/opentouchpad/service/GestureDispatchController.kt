@@ -11,6 +11,7 @@ import android.view.WindowManager
 import io.github.opentouchpad.CUSTOM_SWIPE_MIN_DISTANCE_DP
 import io.github.opentouchpad.MAX_COALESCED_TAPS
 import io.github.opentouchpad.TAP_STROKE_DURATION_MS
+import io.github.opentouchpad.PinchTiming
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.appendTrailPoint
 import io.github.opentouchpad.clampGestureCoord
@@ -35,6 +36,7 @@ internal interface GestureDispatchHost {
     val panelLocationOnScreen: IntArray
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
+    val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
     val dragLockTimeoutMs: Int
@@ -580,7 +582,7 @@ internal class GestureDispatchController(
         val plan = planCursorPinch(
             host.cursorX, host.cursorY, host.screenW, host.screenH, host.density, zoomIn,
         ) ?: return
-        engine.pinch(plan, canContinue)
+        engine.pinch(plan, host.pinchTiming, canContinue)
     }
 
     fun swipeBy(dx: Float, dy: Float, ms: Long) {
