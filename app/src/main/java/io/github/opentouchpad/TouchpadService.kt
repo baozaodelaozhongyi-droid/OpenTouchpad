@@ -74,6 +74,7 @@ import io.github.opentouchpad.service.eventRawX
 import io.github.opentouchpad.service.eventRawY
 import io.github.opentouchpad.service.TouchpadInputController
 import io.github.opentouchpad.service.TouchpadInputHost
+import io.github.opentouchpad.service.resolveOverlayDimensionPx
 import io.github.opentouchpad.service.shouldAnimatePanelEntrance
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -1075,12 +1076,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         pinholeRegion.cancelTrailingCommit()
         pendingKeyboardMinimizeSync = false
         awaitImeBaselineOnNextSync = false
+        val hadPendingPanelLayout = layoutBatcher.hasPendingPanel()
         cancelPendingLayouts()
         activePresses.cancelAll()
         panelDragDeform.onScreenOff()
         padArea?.let { PressFeedback.cancel(it) }
         actionViews.forEach { PressFeedback.cancel(it) }
-        floatingBall.onSuspension()
+        floatingBall.onSuspension(hadPendingPanelLayout)
         (cursorView as? CursorArrowView)?.resetDynamics()
         // 息屏时清空挂起/未完结的手势派发，防止系统息屏吞掉 GestureResultCallback 导致亮屏后永久死锁或卡在不可触摸态
         gestureDispatch.resetState(clearQueue = true)
@@ -1177,6 +1179,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     override fun onInterrupt() {
         windowRecovery.cancelAll()
+        val hadPendingPanelLayout = layoutBatcher.hasPendingPanel()
         cancelPendingLayouts()
         main.removeCallbacks(deferredBoundsCheckRunnable)
         main.removeCallbacks(flushBoundsRebuildRunnable)
@@ -1185,7 +1188,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         pinholeRegion.cancelTrailingCommit()
         // IME visibility and scheduled page return belong to the panel, not this input.
         activePresses.cancelAll()
-        floatingBall.onSuspension()
+        floatingBall.onSuspension(hadPendingPanelLayout)
         panelDragDeform.onInterrupt()
         touchpadGesture.onInterrupt()
         actionViews.forEach { PressFeedback.cancel(it) }
@@ -2439,8 +2442,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!isFullPanelVisible()) return 0
         val buttons = currentPageButtons()
         if (!prefs.customLayoutEnabled && PadAction.NONE !in buttons) return 0
-        val panelW = panel?.width?.takeIf { it > 0 } ?: panelParams?.width ?: return 0
-        val panelH = panel?.height?.takeIf { it > 0 } ?: panelParams?.height ?: return 0
+        val panelW = resolveOverlayDimensionPx(panelParams?.width ?: 0, panel?.width ?: 0).takeIf { it > 0 } ?: return 0
+        val panelH = resolveOverlayDimensionPx(panelParams?.height ?: 0, panel?.height ?: 0).takeIf { it > 0 } ?: return 0
         val inflate = (spacingPx() + 1) / 2
         var n = 0
         val capacity = out.size / 4

@@ -68,7 +68,7 @@ class TouchpadGestureEngineTest {
         val vy: Float,
     )
 
-    private class FakeTouchpadGestureHost :
+    private open class FakeTouchpadGestureHost :
         TouchpadGestureHost, TouchpadGesturePrefs, TouchpadFeedback, TouchpadDrag {
         override var screenW: Int = 1080
         override var screenH: Int = 2400
@@ -798,5 +798,29 @@ class TouchpadGestureEngineTest {
         engine.resetEdgeHaptics()
         engine.resetPointerTrackers()
         assertFalse(engine.isFingerDown)
+    }
+
+    @Test
+    fun cancelTouchStateClearsCustomSwipeArmedBeforeReleasingTouchRing() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        var armedAtRelease: Boolean? = null
+        lateinit var engine: TouchpadGestureEngine
+        val host = object : FakeTouchpadGestureHost() {
+            override fun onTouchRingRelease() {
+                super.onTouchRingRelease()
+                armedAtRelease = engine.isCustomSwipeArmed
+            }
+        }
+        engine = host.engine(scheduler, clock)
+
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(500L)
+        assertTrue(engine.isCustomSwipeArmed)
+
+        engine.cancelTouchState()
+        assertEquals(1, host.touchRingReleaseCount)
+        assertEquals(false, armedAtRelease)
+        assertFalse(engine.isCustomSwipeArmed)
     }
 }

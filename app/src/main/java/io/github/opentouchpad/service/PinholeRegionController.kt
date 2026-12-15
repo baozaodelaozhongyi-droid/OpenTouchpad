@@ -22,6 +22,10 @@ private object Api33TouchableRegion {
     }.getOrDefault(false)
 }
 
+/** 优先采用已提交给 WindowManager 的目标尺寸，避免缩放合帧当帧仍按旧 View 宽高裁切触摸区域。 */
+internal fun resolveOverlayDimensionPx(paramSize: Int, viewSize: Int): Int =
+    if (paramSize > 0) paramSize else viewSize
+
 /**
  * 纯 JVM 可测的针孔可触摸区域状态与去重/限频核心：
  * - 使用零分配基本类型数组（`FloatArray` / `IntArray`）维护点位缓冲、已提交针孔矩形与可见内容矩形；
@@ -306,8 +310,8 @@ internal class PinholeRegionController(
         val p = panel ?: return
         val lp = panelParams ?: return
         if (!p.isAttachedToWindow) return
-        val w = if (p.width > 0) p.width else lp.width
-        val h = if (p.height > 0) p.height else lp.height
+        val w = resolveOverlayDimensionPx(lp.width, p.width)
+        val h = resolveOverlayDimensionPx(lp.height, p.height)
         state.flushGeometryNow(
             force = force,
             panelW = w,
@@ -357,8 +361,8 @@ internal class PinholeRegionController(
     ): Boolean {
         val p = panel ?: return false
         val lp = panelParams ?: return false
-        val w = if (p.width > 0) p.width else lp.width
-        val h = if (p.height > 0) p.height else lp.height
+        val w = resolveOverlayDimensionPx(lp.width, p.width)
+        val h = resolveOverlayDimensionPx(lp.height, p.height)
         return state.areStartPointsCovered(
             panelW = w,
             panelH = h,

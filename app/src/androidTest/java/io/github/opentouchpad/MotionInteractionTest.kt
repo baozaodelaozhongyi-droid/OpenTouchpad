@@ -44,9 +44,22 @@ class MotionInteractionTest {
             assertTrue(send(root, MotionEvent.ACTION_MOVE))
             assertTrue(send(root, MotionEvent.ACTION_UP))
             assertTrue(actions.isEmpty())
+            // After terminal UP/CANCEL, ignoreGesture resets so non-DOWN events are not swallowed.
+            assertTrue(send(root, MotionEvent.ACTION_OUTSIDE))
+            assertEquals(listOf(MotionEvent.ACTION_OUTSIDE), actions)
+            actions.clear()
+            root.alpha = 0f
+            assertTrue(send(root, MotionEvent.ACTION_DOWN))
+            root.alpha = 1f
+            assertTrue(send(root, MotionEvent.ACTION_CANCEL))
+            assertTrue(actions.isEmpty())
+            assertTrue(send(root, MotionEvent.ACTION_OUTSIDE))
             assertTrue(send(root, MotionEvent.ACTION_DOWN))
             assertTrue(send(root, MotionEvent.ACTION_UP))
-            assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), actions)
+            assertEquals(
+                listOf(MotionEvent.ACTION_OUTSIDE, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP),
+                actions,
+            )
         }
     }
 

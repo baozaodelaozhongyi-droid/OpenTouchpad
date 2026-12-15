@@ -2,13 +2,23 @@ name: GMD Smoke Tests
 
 on:
   workflow_dispatch:
+    inputs:
+      enable_motion_tests:
+        description: 'Run GMD smoke tests with real animators enabled'
+        type: boolean
+        default: true
   push:
     branches: [ main ]
     paths:
       - 'app/src/main/java/io/github/opentouchpad/MainActivity.kt'
       - 'app/src/main/java/io/github/opentouchpad/Prefs.kt'
+      - 'app/src/main/java/io/github/opentouchpad/ButtonPageStore.kt'
+      - 'app/src/main/java/io/github/opentouchpad/CustomBackgroundManager.kt'
       - 'app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt'
+      - 'app/src/main/java/io/github/opentouchpad/DeformablePanelLayout.kt'
+      - 'app/src/main/java/io/github/opentouchpad/TouchRingView.kt'
       - 'app/src/main/java/io/github/opentouchpad/settings/**'
+      - 'app/src/main/java/io/github/opentouchpad/service/**'
       - 'app/src/main/java/io/github/opentouchpad/ActionPicker.kt'
       - 'app/src/main/java/io/github/opentouchpad/ThemePalette.kt'
       - 'app/src/main/AndroidManifest.xml'
@@ -20,8 +30,13 @@ on:
     paths:
       - 'app/src/main/java/io/github/opentouchpad/MainActivity.kt'
       - 'app/src/main/java/io/github/opentouchpad/Prefs.kt'
+      - 'app/src/main/java/io/github/opentouchpad/ButtonPageStore.kt'
+      - 'app/src/main/java/io/github/opentouchpad/CustomBackgroundManager.kt'
       - 'app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt'
+      - 'app/src/main/java/io/github/opentouchpad/DeformablePanelLayout.kt'
+      - 'app/src/main/java/io/github/opentouchpad/TouchRingView.kt'
       - 'app/src/main/java/io/github/opentouchpad/settings/**'
+      - 'app/src/main/java/io/github/opentouchpad/service/**'
       - 'app/src/main/java/io/github/opentouchpad/ActionPicker.kt'
       - 'app/src/main/java/io/github/opentouchpad/ThemePalette.kt'
       - 'app/src/main/AndroidManifest.xml'
@@ -70,7 +85,7 @@ jobs:
       - name: Run GMD Smoke Tests (Pixel 6 API 35 aosp-atd)
         run: |
           ./gradlew --no-daemon pixel6Api35DebugAndroidTest \
-            -PenableMotionTests=${{ github.event_name == 'workflow_dispatch' }} \
+            -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             --stacktrace
 

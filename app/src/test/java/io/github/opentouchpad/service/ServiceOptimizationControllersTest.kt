@@ -849,4 +849,142 @@ class ServiceOptimizationControllersTest {
         assertEquals(0, currentFlags and flagMask)
         assertEquals(2, successCalls)
     }
+
+    @Test
+    fun touchRingIdleControllerStopsScreenOffTimersAndReclaimsAfterBusyReleaseWithoutPolling() {
+        val scheduler = FakeDispatchScheduler()
+        var attached = true
+        var idle = false
+        var busy = true
+        var clearCount = 0
+        var releaseCount = 0
+        var removeCount = 0
+
+        lateinit var controller: TouchRingIdleController
+        controller = TouchRingIdleController(
+            scheduler = scheduler,
+            isRingAttached = { attached },
+            isRingIdle = { idle },
+            isBusy = { busy },
+            onClearRing = {
+                clearCount++
+                val wasActive = !idle
+                idle = true
+                if (wasActive) controller.onRingBecameIdle()
+            },
+            onReleaseRing = { releaseCount++ },
+            onRemoveRing = {
+                removeCount++
+                attached = false
+                idle = true
+                controller.cancelIdleRemoval()
+            },
+            idleRemoveDelayMs = 10_000L,
+        )
+
+        // 1. Active ring finishes burst during drag-lock (busy = true): must NOT busy-poll every 10s
+        idle = true
+        controller.onRingBecameIdle()
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(60_000L)
+        assertEquals(0, removeCount)
+        assertTrue(attached)
+
+        // 2. Active ring on screen-off while dragging: clears animation and leaves ZERO pending timers
+        idle = false
+        controller.onScreenOff(isDragging = true)
+        assertEquals(1, clearCount)
+        assertTrue(idle)
+        assertEquals(0, removeCount)
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(60_000L)
+        assertEquals(0, removeCount)
+        assertEquals(0, scheduler.pendingCount())
+
+        // 3. When drag-lock later ends (busy = false) and release() runs on already-idle ring, schedules 10s cleanup
+        busy = false
+        controller.release()
+        assertEquals(1, releaseCount)
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(9_999L)
+        assertEquals(0, removeCount)
+        scheduler.advanceBy(1L)
+        assertEquals(1, removeCount)
+        assertFalse(attached)
+        assertEquals(0, scheduler.pendingCount())
+
+        // 4. Active ring on screen-off when NOT dragging removes immediately with zero timers left
+        attached = true
+        idle = false
+        controller.onScreenOff(isDragging = false)
+        assertEquals(2, removeCount)
+        assertFalse(attached)
+        assertEquals(0, scheduler.pendingCount())
+
+        // 5. clear() on active ring while not busy schedules single 10s removal; while busy leaves zero timers
+        attached = true
+        idle = false
+        busy = false
+        controller.clear()
+        assertEquals(2, clearCount)
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(10_000L)
+        assertEquals(3, removeCount)
+        assertFalse(attached)
+
+        attached = true
+        idle = false
+        busy = true
+        controller.clear()
+        assertEquals(3, clearCount)
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test
+    fun ballSuspensionResubmitRequiresPendingLayoutAndUnchangedCoordinates() {
+        // Idle ball (even in simple mode) has no pending layout -> zero redundant IPC
+        assertFalse(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = false,
+                isPanelThisBall = true,
+                prevX = 100,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+        // Pending layout flushed already because suspension moved lp.x/y -> no duplicate IPC
+        assertFalse(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = true,
+                isPanelThisBall = true,
+                prevX = 120,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+        // Pending layout dropped before flush and suspension kept lp.x/y at target -> must resubmit once
+        assertTrue(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = true,
+                isPanelThisBall = true,
+                prevX = 100,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+        // Non-ball panel never resubmits ball layout
+        assertFalse(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = true,
+                isPanelThisBall = false,
+                prevX = 100,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+    }
 }

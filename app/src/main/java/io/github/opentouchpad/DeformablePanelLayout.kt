@@ -13,8 +13,15 @@ internal open class PanelWindowLayout(context: Context) : FrameLayout(context) {
     private var ignoreGesture = false
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) ignoreGesture = alpha <= 0f
-        return ignoreGesture || super.dispatchTouchEvent(ev)
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) ignoreGesture = alpha <= 0f
+        if (ignoreGesture) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                ignoreGesture = false
+            }
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
     }
 }
 

@@ -488,8 +488,8 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(dragLockStage2Runnable)
         resetPointerTrackers()
         feedback.onCursorTouchUp()
-        if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         customSwipeArmed = false
+        if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         if (drag.dragging) {
             drag.refreshDragTimeout()
         }

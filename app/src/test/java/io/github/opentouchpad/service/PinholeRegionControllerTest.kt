@@ -330,4 +330,14 @@ class PinholeRegionControllerTest {
         h.scheduler.advanceBy(1_000L)
         assertEquals(0, h.trailingCommitCount)
     }
+
+    @Test
+    fun resolveOverlayDimensionPrefersTargetWindowParamsOverStaleViewSize() {
+        // During frame-coalesced resize, WindowManager.LayoutParams holds the new size before View layout runs
+        assertEquals(920, resolveOverlayDimensionPx(paramSize = 920, viewSize = 720))
+        // Non-positive params (WRAP_CONTENT / MATCH_PARENT / unset) fall back to measured view size
+        assertEquals(720, resolveOverlayDimensionPx(paramSize = -2, viewSize = 720))
+        assertEquals(720, resolveOverlayDimensionPx(paramSize = 0, viewSize = 720))
+        assertEquals(0, resolveOverlayDimensionPx(paramSize = 0, viewSize = 0))
+    }
 }

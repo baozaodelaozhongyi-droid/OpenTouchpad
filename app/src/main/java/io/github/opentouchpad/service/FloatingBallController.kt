@@ -41,6 +41,20 @@ import io.github.opentouchpad.resolveDynamicAccentColor
 import io.github.opentouchpad.resolveFloatingBallColor
 import kotlin.math.roundToInt
 
+internal fun shouldResubmitBallLayoutAfterSuspension(
+    hadPendingPanelLayout: Boolean,
+    isPanelThisBall: Boolean,
+    prevX: Int?,
+    prevY: Int?,
+    currentX: Int?,
+    currentY: Int?,
+): Boolean = hadPendingPanelLayout &&
+    isPanelThisBall &&
+    prevX != null &&
+    prevY != null &&
+    currentX == prevX &&
+    currentY == prevY
+
 internal interface BallRadialMenu {
     val isOpen: Boolean
     val isBoundToBall: Boolean
@@ -1291,14 +1305,26 @@ internal class FloatingBallController(
         gestureEngine.onPanelRemoved()
     }
 
-    fun onSuspension() {
-        // 服务先取消了合帧任务，即使 LayoutParams 已落位，窗口也可能还停在上一帧。
+    fun onSuspension(hadPendingPanelLayout: Boolean = false) {
         val params = host.panelParams
-        val resubmit = host.isPanelThisBall && params != null &&
-            (gestureEngine.isDragging || !hotPrefs.ballGesturesEnabled ||
-                (params.x == ballAnchorX && params.y == ballAnchorY && ballSnapAnimator != null))
+        val prevX = params?.x
+        val prevY = params?.y
         gestureEngine.onSuspension()
-        if (resubmit && params != null && params === host.panelParams) updateBallWindowLayoutNow(params)
+        val currentParams = host.panelParams
+        // 若合帧任务被提前取消且 suspension 未改变 lp.x/y（因而未主动提交窗口），补提交一次落位。
+        if (params != null &&
+            currentParams === params &&
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = hadPendingPanelLayout,
+                isPanelThisBall = host.isPanelThisBall,
+                prevX = prevX,
+                prevY = prevY,
+                currentX = currentParams.x,
+                currentY = currentParams.y,
+            )
+        ) {
+            updateBallWindowLayoutNow(currentParams)
+        }
     }
 
     fun destroy() {
