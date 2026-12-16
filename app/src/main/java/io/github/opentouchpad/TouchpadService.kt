@@ -3055,6 +3055,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal fun padAreaForTest(): View? = padArea
+    internal fun floatingBallForTest(): View? = floatingBall.ballView
 }
 
 internal data class ServiceOverlaySnapshotForTest(

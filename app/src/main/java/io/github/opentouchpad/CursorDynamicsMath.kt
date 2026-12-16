@@ -84,6 +84,7 @@ internal class MutablePointerFilter {
         private set
     var dy = 0f
         private set
+    private var responseSpeed = 0f
     var speed = 0f
         private set
 
@@ -96,6 +97,7 @@ internal class MutablePointerFilter {
         dx = 0f
         dy = 0f
         speed = 0f
+        responseSpeed = 0f
     }
 
     fun step(rawDx: Float, rawDy: Float, elapsedNs: Long, density: Float) {
@@ -105,6 +107,7 @@ internal class MutablePointerFilter {
             // A new correction after a pause must not inherit the last sweep.
             vx = 0f
             vy = 0f
+            responseSpeed = 0f
         }
         val travel = kotlin.math.hypot(rawDx, rawDy)
         // Some drivers send the peel as one last MOVE. Keep an isolated jump
@@ -118,36 +121,65 @@ internal class MutablePointerFilter {
         vy += (rawDy / (scale * dt) - vy) * a
         speed = kotlin.math.hypot(vx, vy)
 
-        residualX += rawDx
-        residualY += rawDy
         if (suspect) {
+            residualX += rawDx
+            residualY += rawDy
             dx = 0f
             dy = 0f
             return
         }
-        // A decisive first packet or fast reversal must not wait for the estimator.
-        val fast = smoothRamp(travel, maxOf(6f, 3f * scale), maxOf(10f, 6f * scale))
-        speed = maxOf(speed, fast * travel / (scale * dt))
-        val response = maxOf(fast, smoothRamp(speed, 24f, 125f))
-        val alpha = computeVrrEmaAlpha(dt, 0.030f * (1f - response))
-        dx = residualX * alpha
-        dy = residualY * alpha
-        residualX -= dx
-        residualY -= dy
+
+        // Open early and continuously. Hold the envelope over a direction change
+        // so crossing zero in the signed estimator doesn't close the filter.
+        responseSpeed = maxOf(speed, responseSpeed * (1f - 0.5f * a))
+        val ratio = responseSpeed / 45f
+        val squared = ratio * ratio
+        val tau = 0.030f / (1f + squared * squared)
+        val alpha = computeVrrEmaAlpha(dt, tau)
+        // A fast packet may pass straight through, but old tracking error still
+        // drains over time. It never contributes to the gain speed estimate.
+        val release = if (tau < 0.012f) computeVrrEmaAlpha(dt, 0.012f) else alpha
+        dx = rawDx * alpha + residualX * release
+        dy = rawDy * alpha + residualY * release
+        residualX += rawDx - dx
+        residualY += rawDy - dy
     }
 }
 
-/** Cap slow drag gain without multiplying an already low user setting twice. */
-internal fun dragPrecisionMultiplier(accel: Float, speedDpPerSec: Float): Float {
-    val slow = minOf(accel, 0.35f)
-    return slow + (accel - slow) * smoothRamp(speedDpPerSec, 24f, 145f)
+/**
+ * Each contribution to output velocity is v * (1 - 1/sqrt(1 + (v/k)^2)).
+ * Its derivative 1 - (1 + (v/k)^2)^(-3/2) increases smoothly from zero to one.
+ * Adding nonnegative multiples keeps marginal sensitivity monotone, even where
+ * the two transitions overlap. Unit gain is approached asymptotically with
+ * acceleration off. Catching up at a finite speed would require overshooting.
+ */
+internal fun dragPrecisionMultiplier(
+    speedDpPerSec: Float,
+    accelerationEnabled: Boolean = false,
+    minMultiplier: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER,
+    maxMultiplier: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER,
+    thresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC,
+): Float {
+    val v = if (speedDpPerSec.isFinite()) speedDpPerSec.coerceAtLeast(0f) else 0f
+    val floor = if (accelerationEnabled && minMultiplier.isFinite()) {
+        minMultiplier.coerceIn(POINTER_ACCEL_MIN_PERCENT_MIN / 100f, 0.35f)
+    } else 0.35f
+    val base = floor + (1f - floor) * dragGainRise(v / 60f)
+    if (!accelerationEnabled) return base
+    val ceiling = if (maxMultiplier.isFinite()) maxMultiplier.coerceIn(1f, 2.5f) else POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
+    val threshold = if (thresholdDpPerSec.isFinite()) {
+        thresholdDpPerSec.coerceIn(60f, 400f)
+    } else POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+    return base + (ceiling - 1f) * dragGainRise(v / (1.75f * threshold))
 }
+
+private fun dragGainRise(ratio: Float): Float = 1f - 1f / kotlin.math.sqrt(1f + ratio * ratio)
 
 /**
  * VRR / 高触控采样率自适应指针弹道状态（全基本类型原地更新，热路径零分配）：
- * - 首包播种时间戳并将初始倍率置为 `1.0f`，避免落指首帧跳变或滞后；
+ * - 首包播种时间戳，普通指针从 `1.0f` 起步，精细拖动从低速倍率起步；
  * - `< 1.5ms` 合包/粘包先累积位移，避免极短 dt 放大瞬时速度噪声；
- * - 使用**无符号标量速率**（`hypot(pendingDxPx, pendingDyPx)`）做 VRR 自适应 EMA 滤波驱动动态倍率，
+ * - 使用**无符号标量速率**（合包前逐段累加路径长度）做 VRR 自适应 EMA 滤波驱动动态倍率，
  *   消除折返或画圈时有符号分量正负抵消掉回 0 速引发的急刹缺陷；
  * - 有符号速度向量 `smoothedVxDpPerSec / smoothedVyDpPerSec` 独立维护，仅供光标顺风微摆使用。
  */
@@ -164,6 +196,7 @@ internal class MutablePointerBallisticsState {
         private set
     var smoothedSpeedDpPerSec: Float = 0f
         private set
+    private var pendingTravelPx = 0f
     private var windowSpeed = 0f
     var multiplier: Float = 1f
         private set
@@ -172,6 +205,7 @@ internal class MutablePointerBallisticsState {
         lastEventTimeNs = 0L
         pendingDxPx = 0f
         pendingDyPx = 0f
+        pendingTravelPx = 0f
         smoothedVxDpPerSec = 0f
         smoothedVyDpPerSec = 0f
         smoothedSpeedDpPerSec = 0f
@@ -188,8 +222,11 @@ internal class MutablePointerBallisticsState {
         maxMultiplier: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER,
         thresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC,
         accelerationEnabled: Boolean = true,
+        precision: Boolean = false,
     ): Float {
-        if (!accelerationEnabled) {
+        val trackSpeed = accelerationEnabled || precision
+        if (!trackSpeed) {
+            pendingTravelPx = 0f
             multiplier = 1f
             windowSpeed = 0f
             smoothedSpeedDpPerSec = 0f
@@ -202,7 +239,7 @@ internal class MutablePointerBallisticsState {
             smoothedVxDpPerSec = 0f
             smoothedVyDpPerSec = 0f
             smoothedSpeedDpPerSec = 0f
-            multiplier = 1f
+            multiplier = if (precision) dragPrecisionMultiplier(0f, accelerationEnabled, minMultiplier) else 1f
             return multiplier
         }
         val rawDtNs = eventTimeNs - lastEventTimeNs
@@ -210,14 +247,19 @@ internal class MutablePointerBallisticsState {
             lastEventTimeNs = eventTimeNs
             pendingDxPx = 0f
             pendingDyPx = 0f
+            pendingTravelPx = 0f
             return multiplier
         }
         if (rawDtNs >= POINTER_PAUSE_NS) {
+            pendingDxPx = 0f
+            pendingDyPx = 0f
+            pendingTravelPx = 0f
             smoothedVxDpPerSec = 0f
             smoothedVyDpPerSec = 0f
             windowSpeed = 0f
             smoothedSpeedDpPerSec = 0f
         }
+        if (trackSpeed) pendingTravelPx += kotlin.math.hypot(dxPx, dyPx)
         pendingDxPx += dxPx
         pendingDyPx += dyPx
         if (rawDtNs < 1_500_000L) {
@@ -227,11 +269,8 @@ internal class MutablePointerBallisticsState {
         val dtSec = (rawDtNs / 1_000_000_000f).coerceAtLeast(0.0015f)
         val rawVxDp = (pendingDxPx / safeDensity) / dtSec
         val rawVyDp = (pendingDyPx / safeDensity) / dtSec
-        val rawScalarSpeedDp = if (accelerationEnabled) {
-            (kotlin.math.hypot(pendingDxPx, pendingDyPx) / safeDensity) / dtSec
-        } else {
-            0f
-        }
+        val rawScalarSpeedDp = pendingTravelPx / safeDensity / dtSec
+        pendingTravelPx = 0f
         pendingDxPx = 0f
         pendingDyPx = 0f
         lastEventTimeNs = eventTimeNs
@@ -249,20 +288,18 @@ internal class MutablePointerBallisticsState {
         smoothedVxDpPerSec += (rawVxDp - smoothedVxDpPerSec) * vecAlpha
         smoothedVyDpPerSec += (rawVyDp - smoothedVyDpPerSec) * vecAlpha
 
-        if (!accelerationEnabled) return 1f
+        if (!trackSpeed) return 1f
 
-        // 无符号标量速率恒 >= 0，手指来回折返或画圈时不会正负抵消掉回 0 速造成急刹
-        // Two time-based stages spread a quantized step over several reports.
-        // Shorten the second stage for sustained fast motion, including reversals.
+        // Cascade two time-based averages over raw path speed. Fixed time
+        // constants in precision mode avoid changing the response mid-ramp.
         windowSpeed += (rawScalarSpeedDp - windowSpeed) * computeVrrEmaAlpha(clampedDtSec, 0.020f)
-        val tau = 0.032f - 0.024f * smoothRamp(windowSpeed, 40f, 180f)
+        val tau = if (precision) 0.016f else 0.032f - 0.024f * smoothRamp(windowSpeed, 40f, 180f)
         smoothedSpeedDpPerSec += (windowSpeed - smoothedSpeedDpPerSec) * computeVrrEmaAlpha(clampedDtSec, tau)
-        multiplier = computePointerAccelerationMultiplier(
-            fingerSpeedDpPerSec = smoothedSpeedDpPerSec,
-            minMultiplier = minMultiplier,
-            maxMultiplier = maxMultiplier,
-            thresholdDpPerSec = thresholdDpPerSec,
-        )
+        multiplier = if (precision) {
+            dragPrecisionMultiplier(smoothedSpeedDpPerSec, accelerationEnabled, minMultiplier, maxMultiplier, thresholdDpPerSec)
+        } else {
+            computePointerAccelerationMultiplier(smoothedSpeedDpPerSec, minMultiplier, maxMultiplier, thresholdDpPerSec)
+        }
         return multiplier
     }
 }

@@ -494,7 +494,8 @@ class CursorDynamicsMathTest {
         f.step(-32f, 20f, 8_000_000L, 3f)
         assertEquals(-32f, f.dx, 0f)
         assertEquals(20f, f.dy, 0f)
-        assertTrue(f.speed > 1000f)
+        // This is the signed jitter estimator, independent from gain.
+        assertTrue(f.speed in 20f..60f)
         f.step(0f, 0f, 0L, 3f)
         assertTrue(f.speed.isFinite())
     }
@@ -514,15 +515,108 @@ class CursorDynamicsMathTest {
             state.reset()
             assertEquals(0f, state.smoothedSpeedDpPerSec, 0f)
         }
-        assertEquals(0.25f, dragPrecisionMultiplier(0.25f, 0f), 0f)
-        assertEquals(0.35f, dragPrecisionMultiplier(1f, 24f), 0f)
+        assertEquals(0.25f, dragPrecisionMultiplier(0f, true, 0.25f), 0f)
+        assertEquals(0.35f, dragPrecisionMultiplier(0f), 0f)
+        assertTrue(dragPrecisionMultiplier(10f) < 0.36f)
+        assertTrue(dragPrecisionMultiplier(1500f) > 0.97f)
+    }
+
+    @Test
+    fun dragOutputHasSmoothIncreasingMarginalSensitivityAcrossBothTransitions() {
+        for (enabled in listOf(false, true)) {
+            for (threshold in listOf(60f, 160f, 400f)) {
+                for (max in listOf(1f, 1.45f, 2.5f)) {
+                    val ceiling = if (enabled) max else 1f
+                    var previousGain = if (enabled) 0.25f else 0.35f
+                    var previousOutput = 0f
+                    var previousSlope = previousGain
+                    // Check the derivative of output speed, including the old
+                    // 110 dp/s peak and the 145..160 dp/s plateau.
+                    for (v in 2..2000 step 2) {
+                        val gain = dragPrecisionMultiplier(v.toFloat(), enabled, 0.25f, max, threshold)
+                        val output = v * gain
+                        val slope = (output - previousOutput) / 2f
+                        assertTrue(gain in previousGain..ceiling)
+                        assertTrue("slope fell at $v: $previousSlope -> $slope", slope >= previousSlope - 0.001f)
+                        assertTrue(slope <= ceiling + 0.001f)
+                        assertTrue(slope - previousSlope < 0.065f)
+                        previousGain = gain
+                        previousSlope = slope
+                        previousOutput = output
+                    }
+                }
+            }
+        }
+        assertEquals(0.35f, dragPrecisionMultiplier(Float.NaN, true, Float.NaN), 0f)
+        assertEquals(2.5f, dragPrecisionMultiplier(Float.MAX_VALUE, true, 0f, 9f), 0.0001f)
+        assertEquals(dragPrecisionMultiplier(160f, true), dragPrecisionMultiplier(160f, true, 1f, Float.NaN, Float.NaN), 0f)
+        assertEquals(dragPrecisionMultiplier(110f), dragPrecisionMultiplier(110f, false, 0.25f, 2.5f, 60f), 0f)
+    }
+
+    @Test
+    fun rawDragSpeedFollowsPathLengthAcrossCurvesReversalsAndPauses() {
+        for (enabled in listOf(false, true)) {
+            for (hz in listOf(60, 120, 240)) {
+                val state = MutablePointerBallisticsState()
+                var time = 1L
+                val dt = 1_000_000_000L / hz
+                val step = 240f / hz
+                fun move(x: Float, y: Float) =
+                    state.onMove(x, y, time, 2f, accelerationEnabled = enabled, precision = true)
+                assertEquals(0.35f, move(0f, 0f), 0f)
+                repeat(hz / 2) {
+                    time += dt
+                    move(step, 0f)
+                }
+                repeat(20) { i ->
+                    time += dt
+                    val gain = when (i % 4) {
+                        0 -> move(-step, 0f)
+                        1 -> move(step, 0f)
+                        2 -> move(0f, -step)
+                        else -> move(0f, step)
+                    }
+                    assertEquals(120f, state.smoothedSpeedDpPerSec, 0.01f)
+                    assertEquals(dragPrecisionMultiplier(120f, enabled), gain, 0.0001f)
+                }
+                time += 100_000_000L
+                assertTrue(move(1f, 0f) in 0.35f..0.36f)
+                assertTrue(state.smoothedSpeedDpPerSec <= 5f)
+            }
+        }
+    }
+
+    @Test
+    fun precisionCoalescesUnsignedTravelAndDoesNotSpikeAtOldFastPacketBoundary() {
+        val state = MutablePointerBallisticsState()
+        fun sample(x: Float, ns: Long) =
+            state.onMove(x, 0f, ns, 2f, accelerationEnabled = false, precision = true)
+        sample(0f, 1L)
+        assertEquals(0.35f, sample(1f, 800_001L), 0f)
+        sample(-1f, 2_000_001L)
+        assertEquals(0f, state.smoothedVxDpPerSec, 0f)
+        assertTrue(state.smoothedSpeedDpPerSec > 5f)
+        state.reset()
+        sample(0f, 1L)
+        // Equal speed across uneven reports, crossing the old 3..6dp trigger.
+        var time = 1L
         var previous = 0.35f
-        for (speed in 0..180) {
-            val gain = dragPrecisionMultiplier(1.6f, speed.toFloat())
-            assertTrue(gain >= previous && gain - previous < 0.02f)
+        repeat(40) { i ->
+            val ms = if (i % 2 == 0) 20 else 8
+            time += ms * 1_000_000L
+            val gain = sample(0.6f * ms, time)
+            assertTrue(gain >= previous - 0.00001f)
+            assertTrue(gain <= dragPrecisionMultiplier(300f) + 0.00001f)
             previous = gain
         }
-        assertEquals(1.6f, previous, 0.0001f)
+        assertEquals(300f, state.smoothedSpeedDpPerSec, 0.001f)
+
+        val filter = MutablePointerFilter()
+        filter.step(1f, 0f, 4_000_000L, 2f)
+        val stored = 1f - filter.dx
+        filter.step(12f, 0f, 8_000_000L, 2f)
+        assertTrue(filter.dx > 11f && filter.dx < 12f + stored * 0.55f)
+        assertTrue(filter.speed < 200f)
     }
 
     @Test

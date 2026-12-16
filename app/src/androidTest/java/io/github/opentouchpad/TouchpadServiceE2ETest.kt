@@ -271,6 +271,50 @@ class TouchpadServiceE2ETest {
     }
 
     @Test
+    fun delayedBallTapExpandsPanelWhenBothPressTimersAreAlreadyOverdue() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballActionSingleTap = PadAction.MINIMIZE
+            ballActionDoubleTap = PadAction.NONE
+            ballActionHeavyPress = PadAction.MOVE_BALL
+            ballActionLongPress = PadAction.QUICK_TOOLS
+            ballHeavyPressMs = 200
+            ballLongPressMs = 500
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitUntil { snapshotOnMain(service).floatingBallAttached })
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val down = SystemClock.uptimeMillis() - 800L
+            fun dispatch(action: Int, elapsed: Long) {
+                val event = MotionEvent.obtain(
+                    down, down + elapsed, action,
+                    loc[0] + ball.width / 2f, loc[1] + ball.height / 2f, 0,
+                )
+                try {
+                    event.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    ball.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+            // A backdated DOWN enqueues both overdue timers on the real main
+            // Looper before UP, without blocking the emulator's UI thread.
+            dispatch(MotionEvent.ACTION_DOWN, 0L)
+            ball.post { dispatch(MotionEvent.ACTION_UP, 90L) }
+        }
+        assertTrue("Short hardware tap should expand the ball", waitUntil {
+            val snap = snapshotOnMain(service)
+            snap.isFullPanelVisible && !snap.floatingBallAttached && snap.cursorVisible
+        })
+        assertFalse(Prefs(targetContext).minimized)
+    }
+
+    @Test
     fun touchpadSwipeMovesCursorAndToggleMinimizeSwitchesToFloatingBallAndBack() {
         val service = enableAccessibilityService()
         assertTrue(

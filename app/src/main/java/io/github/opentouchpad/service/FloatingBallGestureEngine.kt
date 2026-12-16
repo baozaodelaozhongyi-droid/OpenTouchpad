@@ -211,6 +211,8 @@ internal class FloatingBallGestureEngine(
 ) {
     companion object {
         const val INVALID_POINTER_ID = -1
+        private const val LATE_TIMER_MS = 8L
+        private const val INPUT_YIELD_MS = 16L
         const val BALL_RING_ALPHA_REST = 0x40
         const val BALL_RING_ALPHA_STAGE1 = 0x78
         const val BALL_RING_ALPHA_STAGE2 = 0x90
@@ -222,6 +224,15 @@ internal class FloatingBallGestureEngine(
     private val ballDeformOut = FloatArray(5)
 
     // 手势状态与坐标记录
+    private var touchGeneration = 0L
+    private var downEventTimeMs = 0L
+    private var gestureMode = true
+    private var heavyDelayMs = 0L
+    private var longDelayMs = 0L
+    private var heavyAction = PadAction.NONE
+    private var longAction = PadAction.NONE
+    private var singleAction = PadAction.NONE
+    private var doubleAction = PadAction.NONE
     private var ballTouchDown = false
     private var ballActivePointerId = INVALID_POINTER_ID
     private var isDraggingBall = false
@@ -273,42 +284,80 @@ internal class FloatingBallGestureEngine(
 
     // ───────────────────────── 定时 Runnable ─────────────────────────
 
-    private val ballSingleTapRunnable = Runnable {
-        if (isWaitingForBallDoubleTap) {
-            isWaitingForBallDoubleTap = false
-            val act = bindings.ballActionSingleTap
-            if (act != PadAction.NONE) {
-                host.performAction(act, withHaptic = false)
+    // Handler deadlines and input events share the uptime timebase, but not
+    // a queue. A late callback can run before an older UP, MOVE or second DOWN.
+    // Put it back in the future so input can drain. An on-time callback fires
+    // immediately. Identity also rejects a removed callback already dequeued
+    // during a previous touch, even if the pointer ID has since been reused.
+    private inner class InputDeadline(private val fire: () -> Unit) {
+        private var pending: Runnable? = null
+
+        fun cancel() {
+            val old = pending ?: return
+            pending = null
+            scheduler.removeCallbacks(old)
+        }
+
+        fun schedule(deadlineMs: Long) {
+            cancel()
+            // Probe one frame early. A stall ending exactly at the deadline
+            // looks "on time" if we only ever post for the deadline itself.
+            val probe = deadlineMs - INPUT_YIELD_MS
+            val callback = object : Runnable {
+                private var expected = probe
+                private var due = deadlineMs
+
+                override fun run() {
+                    if (pending !== this) return
+                    val now = clock.uptimeMillis()
+                    if (now >= due && now - expected >= LATE_TIMER_MS) due = now + INPUT_YIELD_MS
+                    if (now < due) {
+                        expected = due
+                        scheduler.postDelayed(this, due - now)
+                        return
+                    }
+                    pending = null
+                    fire()
+                }
             }
-            host.flushPendingBoundsRebuild()
+            pending = callback
+            scheduler.postDelayed(callback, (probe - clock.uptimeMillis()).coerceAtLeast(0L))
         }
     }
 
-    private val ballHeavyPressRunnable: Runnable = Runnable {
-        if (ballMoved ||
-            !ballTouchDown ||
-            host.isPassThroughActive ||
-            isDraggingBall ||
-            ballLongPressTriggered ||
-            ballHeavyPressCancelled
-        ) {
-            return@Runnable
-        }
-        val act = bindings.ballActionHeavyPress
-        if (act == PadAction.NONE) return@Runnable
+    private val singleTimer = InputDeadline(::commitPendingSingle)
+    private val heavyTimer = InputDeadline(::onHeavyDeadline)
+    private val longTimer = InputDeadline(::triggerLongPress)
+
+    private fun commitPendingSingle() {
+        if (!isWaitingForBallDoubleTap) return
         isWaitingForBallDoubleTap = false
-        ballDoubleTapArmed = false
-        scheduler.removeCallbacks(ballSingleTapRunnable)
-        if (shouldStartBallDragImmediatelyOnHeavyPress(act, bindings.ballScheduledLongPressMs)) {
-            scheduler.removeCallbacks(ballLongPressRunnable)
+        if (!host.isPassThroughActive && singleAction != PadAction.NONE) {
+            host.performAction(singleAction, withHaptic = false)
+        }
+        host.flushPendingBoundsRebuild()
+    }
+
+    private fun canPress(): Boolean =
+        ballTouchDown && !ballMoved && !ballDoubleTapArmed && !isDraggingBall &&
+            !ballLongPressTriggered && !ballHeavyPressCancelled && !host.isPassThroughActive &&
+            !host.isRadialDragSession
+
+    private fun onHeavyDeadline() {
+        if (!canPress() || heavyAction == PadAction.NONE) return
+        // If both deadlines matured during one stall, show only stage two.
+        if (longDelayMs > 0L && clock.uptimeMillis() - downEventTimeMs >= longDelayMs) return
+        val act = heavyAction
+        if (shouldStartBallDragImmediatelyOnHeavyPress(act, longDelayMs)) {
+            longTimer.cancel()
             ballHeavyPressArmed = false
             ballLongPressTriggered = true
             host.hapticLongPress()
             enterDragMode(ballFromX, ballFromY)
-            return@Runnable
+            return
         }
-        if (shouldShowBallRadialOnHeavyPressTimeout(act, bindings.ballActionLongPress)) {
-            scheduler.removeCallbacks(ballLongPressRunnable)
+        if (shouldShowBallRadialOnHeavyPressTimeout(act, longAction)) {
+            longTimer.cancel()
             ballHeavyPressArmed = false
             ballLongPressTriggered = true
             host.haptic()
@@ -317,7 +366,7 @@ internal class FloatingBallGestureEngine(
             visuals.setIconAction(act)
             val startDrag = resolveBallRadialDragStart(bindings.ballRadialInteractionMode)
             host.showRadialForAction(dragSession = startDrag, action = act)
-            return@Runnable
+            return
         }
         ballHeavyPressArmed = true
         host.haptic()
@@ -327,15 +376,11 @@ internal class FloatingBallGestureEngine(
         visuals.animateHeavyPressArmed(act)
     }
 
-    private val ballLongPressRunnable: Runnable = Runnable {
-        if (ballMoved || !ballTouchDown || host.isPassThroughActive || ballHeavyPressCancelled) return@Runnable
-        scheduler.removeCallbacks(ballHeavyPressRunnable)
+    private fun triggerLongPress() {
+        if (!canPress() || longAction == PadAction.NONE) return
+        val act = longAction
+        heavyTimer.cancel()
         ballHeavyPressArmed = false
-        val act = bindings.ballActionLongPress
-        if (act == PadAction.NONE) return@Runnable
-        isWaitingForBallDoubleTap = false
-        ballDoubleTapArmed = false
-        scheduler.removeCallbacks(ballSingleTapRunnable)
         ballLongPressTriggered = true
         host.hapticLongPress()
         if (act == PadAction.MOVE_BALL) {
@@ -370,8 +415,10 @@ internal class FloatingBallGestureEngine(
         val longAct = bindings.resolveBallLongSwipeAction(dir)
         if (!bindings.isBallLongSwipeRepeatEffective(dir, longAct)) return@Runnable
         ballLongSwipeRepeatFired = true
+        val generation = touchGeneration
         host.hapticEdgeTick()
         host.performAction(longAct, withHaptic = false)
+        if (generation != touchGeneration || !ballTouchDown) return@Runnable
         val intervalMs = resolveBallLongSwipeRepeatIntervalMs(bindings.ballLongSwipeRepeatIntervalMs)
         scheduler.postDelayed(ballLongSwipeRepeatRunnable, intervalMs)
     }
@@ -405,11 +452,12 @@ internal class FloatingBallGestureEngine(
     // ───────────────────────── 内部辅助 ─────────────────────────
 
     private fun cancelAllTimers() {
-        scheduler.removeCallbacks(ballHeavyPressRunnable)
-        scheduler.removeCallbacks(ballLongPressRunnable)
+        touchGeneration++
+        heavyTimer.cancel()
+        longTimer.cancel()
         scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
         scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
-        scheduler.removeCallbacks(ballSingleTapRunnable)
+        singleTimer.cancel()
     }
 
     private fun isHoldUpgradeAllowed(dir: SwipeDirection, ballSizePx: Int, density: Float): Boolean {
@@ -449,7 +497,9 @@ internal class FloatingBallGestureEngine(
         scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
         if (bindings.isBallLongSwipeRepeatEffective(dir, longAct)) {
             ballLongSwipeRepeatFired = true
+            val generation = touchGeneration
             host.performAction(longAct, withHaptic = false)
+            if (generation != touchGeneration || !ballTouchDown) return
             val intervalMs = resolveBallLongSwipeRepeatIntervalMs(bindings.ballLongSwipeRepeatIntervalMs)
             scheduler.postDelayed(ballLongSwipeRepeatRunnable, resolveBallLongSwipeRepeatInitialDelayMs(intervalMs))
         } else {
@@ -579,22 +629,47 @@ internal class FloatingBallGestureEngine(
 
     fun onTouchDown(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
         if (host.isPassThroughActive) return false
+        val down = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
+        cancelAllTimers()
+        val generation = touchGeneration
+        // Decide using hardware times before any window update can block or
+        // replace this panel. A missed first-tap timeout still owns its action.
+        gestureMode = bindings.ballGesturesEnabled
+        val sameTapBindings = singleAction == bindings.ballActionSingleTap && doubleAction == bindings.ballActionDoubleTap
+        val second = gestureMode && sameTapBindings && isBallSecondTapDownWithinWindow(
+            isWaitingForDoubleTap = isWaitingForBallDoubleTap,
+            lastTapUpMs = lastBallTapTime,
+            secondTapDownMs = down,
+            timeoutMs = resolveBallDoubleTapTimeoutMs(singleAction),
+            graceMs = BALL_DOUBLE_TAP_GRACE_MS,
+        )
+        if (gestureMode && !second) commitPendingSingle()
+        if (generation != touchGeneration || host.isPassThroughActive) return false
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = second
+        downEventTimeMs = down
+        singleAction = bindings.ballActionSingleTap
+        doubleAction = bindings.ballActionDoubleTap
+        heavyAction = bindings.ballActionHeavyPress
+        longAction = bindings.ballActionLongPress
+        heavyDelayMs = bindings.ballScheduledHeavyPressMs
+        longDelayMs = bindings.ballScheduledLongPressMs
+        ballLongSwipeRepeatFired = false
+        ballLongPressTriggered = false
+        ballHeavyPressArmed = false
+        ballHeavyPressCancelled = false
+        isDraggingBall = false
+        ballSwipeTracker.reset()
         host.syncScreenBoundsIfChanged(rebuildNow = false)
-        if (!bindings.ballGesturesEnabled) {
+        if (generation != touchGeneration || host.isPassThroughActive) return false
+        if (!gestureMode) {
             handleSimpleTouchDown(pointerId, rawX, rawY)
             return true
         }
 
         ballTouchDown = true
         ballActivePointerId = pointerId
-        scheduler.removeCallbacks(ballHeavyPressRunnable)
-        scheduler.removeCallbacks(ballLongPressRunnable)
-        scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
-        scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
-        ballLongSwipeRepeatFired = false
         host.cancelSnapAnimator()
-        ballHeavyPressArmed = false
-        ballHeavyPressCancelled = false
         ballLongSwipeScaleBoost = 1f
         ballSwipeVisualPulled = false
         ballCancelledOffsetX = 0f
@@ -619,6 +694,7 @@ internal class FloatingBallGestureEngine(
             host.anchorY = clampCoordToScreen(host.anchorY, ballSize, host.screenH)
         }
         host.snapWindowToAnchorImmediately()
+        if (generation != touchGeneration || !ballTouchDown) return false
 
         val density = host.density
         val swipeThreshold = maxOf(16f * density, ballSize * 0.4f)
@@ -693,9 +769,7 @@ internal class FloatingBallGestureEngine(
             retractDownRightPx = retractDownRightPx,
         )
 
-        isDraggingBall = false
         ballDragHoverSettled = true
-        ballLongPressTriggered = false
         ballMoved = false
         ballFromX = rawX
         ballFromY = rawY
@@ -708,25 +782,11 @@ internal class FloatingBallGestureEngine(
         ballDragStartX = host.anchorX
         ballDragStartY = host.anchorY
 
-        // 在第二次 ACTION_DOWN 就锁定双击资格并取消第一次单击超时，使用硬件事件时间戳免疫主线程调度抖动
-        val downNow = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
-        val timeoutMs = resolveBallDoubleTapTimeoutMs(bindings.ballActionSingleTap)
-        ballDoubleTapArmed = isBallSecondTapDownWithinWindow(
-            isWaitingForDoubleTap = isWaitingForBallDoubleTap,
-            lastTapUpMs = lastBallTapTime,
-            secondTapDownMs = downNow,
-            timeoutMs = timeoutMs,
-            graceMs = BALL_DOUBLE_TAP_GRACE_MS,
-        )
-        if (isWaitingForBallDoubleTap) {
-            scheduler.removeCallbacks(ballSingleTapRunnable)
-            isWaitingForBallDoubleTap = false
+        if (shouldScheduleBallHeavyPress(heavyDelayMs, ballDoubleTapArmed)) {
+            heavyTimer.schedule(down + heavyDelayMs)
         }
-        if (shouldScheduleBallHeavyPress(bindings.ballScheduledHeavyPressMs, ballDoubleTapArmed)) {
-            scheduler.postDelayed(ballHeavyPressRunnable, bindings.ballScheduledHeavyPressMs)
-        }
-        if (bindings.ballScheduledLongPressMs > 0L) {
-            scheduler.postDelayed(ballLongPressRunnable, bindings.ballScheduledLongPressMs)
+        if (!ballDoubleTapArmed && longDelayMs > 0L) {
+            longTimer.schedule(down + longDelayMs)
         }
         return true
     }
@@ -799,7 +859,7 @@ internal class FloatingBallGestureEngine(
         }
         if (!ballTouchDown) return true
         if (ballActivePointerId != INVALID_POINTER_ID && pointerId != ballActivePointerId) return true
-        if (!bindings.ballGesturesEnabled) {
+        if (!gestureMode) {
             handleSimpleTouchMove(rawX, rawY)
             return true
         }
@@ -813,11 +873,17 @@ internal class FloatingBallGestureEngine(
         lastBallSwipeDy = dy
         val dist = hypot(dx, dy)
         val density = host.density
-        val rawSlop = resolveBallTapSlopPx(host.scaledTouchSlopPx, 10f * density)
         val swipeThreshold = ballSwipeTracker.swipeThresholdPx
-        val slop = resolveBallEffectiveSlopPx(rawSlop, swipeThreshold)
+        val slop = pressSlop()
+        // A queued pre-deadline MOVE must still be able to cancel both stages
+        // at normal touch slop, including MOVE_BALL and radial bindings.
+        val dwell = eventTimeNs / 1_000_000L - downEventTimeMs
+        if (dwell in 0L until heavyDelayMs && dist > slop && ballHeavyPressArmed) {
+            disarmHeavyPress()
+        }
 
         if (isDraggingBall) {
+            if (dist > slop) ballMoved = true
             val size = host.currentFrameSizePx()
             val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, host.screenW)
             val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, host.screenH)
@@ -885,20 +951,20 @@ internal class FloatingBallGestureEngine(
             // 变向打断锁存态：柔和低张力跟手直至抬手，不再未松手抢弹回中心
             updateCancelledSwipeVisualFollow(dx, dy, eventTimeNs)
         } else if (ballHeavyPressArmed) {
-            if (bindings.ballActionHeavyPress == PadAction.MOVE_BALL) {
+            if (heavyAction == PadAction.MOVE_BALL) {
                 if (dist > slop) {
                     ballHeavyPressArmed = false
                     ballMoved = true
-                    scheduler.removeCallbacks(ballLongPressRunnable)
+                    longTimer.cancel()
                     enterDragMode(rawX, rawY)
                     val size = host.currentFrameSizePx()
                     val cx = clampCoordToScreen(ballDragStartX + dx.roundToInt(), size, host.screenW)
                     val cy = clampCoordToScreen(ballDragStartY + dy.roundToInt(), size, host.screenH)
                     host.moveWindowBatched(cx, cy)
                 }
-            } else if (isBallRadialMenuAction(bindings.ballActionHeavyPress)) {
+            } else if (isBallRadialMenuAction(heavyAction)) {
                 if (dist > slop) {
-                    scheduler.removeCallbacks(ballLongPressRunnable)
+                    longTimer.cancel()
                     ballHeavyPressArmed = false
                     ballMoved = true
                     ballLongPressTriggered = true
@@ -906,19 +972,23 @@ internal class FloatingBallGestureEngine(
                     val startDrag = resolveBallRadialDragStart(bindings.ballRadialInteractionMode)
                     host.showRadialForAction(
                         dragSession = startDrag,
-                        action = bindings.ballActionHeavyPress,
+                        action = heavyAction,
                     )
                     if (startDrag) {
                         host.updateRadialDragHover(rawX, rawY)
                     }
                 }
             } else {
+                // The wider release tolerance protects an already armed action.
+                // Crossing ordinary slop still ends the charge for stage two.
+                if (dist > slop && !ballMoved) {
+                    ballMoved = true
+                    longTimer.cancel()
+                }
                 val armedSlop = resolveBallArmedPressCancelSlopPx(slop, 18f * density)
                 if (dist > armedSlop) {
                     ballHeavyPressArmed = false
                     ballHeavyPressCancelled = true
-                    ballMoved = true
-                    scheduler.removeCallbacks(ballLongPressRunnable)
                     host.hapticCancel()
                     hints.showCancelledHint()
                     visuals.resetDeformation(animated = true, duration = 140L)
@@ -927,8 +997,8 @@ internal class FloatingBallGestureEngine(
         } else {
             if (shouldCancelBallLongPress(dist, slop) && !ballMoved) {
                 ballMoved = true
-                scheduler.removeCallbacks(ballHeavyPressRunnable)
-                scheduler.removeCallbacks(ballLongPressRunnable)
+                heavyTimer.cancel()
+                longTimer.cancel()
             }
 
             val size = host.currentFrameSizePx()
@@ -1035,7 +1105,7 @@ internal class FloatingBallGestureEngine(
 
     fun onPointerUp(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
         if (host.isPassThroughActive) return false
-        if (!bindings.ballGesturesEnabled) {
+        if (!gestureMode) {
             handleSimplePointerUp(pointerId)
             return true
         }
@@ -1065,7 +1135,7 @@ internal class FloatingBallGestureEngine(
             }
             return false
         }
-        if (!bindings.ballGesturesEnabled) {
+        if (!gestureMode) {
             handleSimpleTouchUp()
             return true
         }
@@ -1092,7 +1162,7 @@ internal class FloatingBallGestureEngine(
             }
             return false
         }
-        if (!bindings.ballGesturesEnabled) {
+        if (!gestureMode) {
             handleSimpleTouchCancel()
             return true
         }
@@ -1102,30 +1172,68 @@ internal class FloatingBallGestureEngine(
         return true
     }
 
+    private fun pressSlop(): Float = resolveBallEffectiveSlopPx(
+        resolveBallTapSlopPx(host.scaledTouchSlopPx, 10f * host.density),
+        ballSwipeTracker.swipeThresholdPx,
+    )
+
+    private fun disarmHeavyPress() {
+        ballHeavyPressArmed = false
+        hints.hideHintPill(animated = false)
+        visuals.resetIconToDefault()
+        visuals.setRingHighlight(BALL_RING_ALPHA_REST)
+    }
+
+    // UP may win the race with either deadline, or may describe an earlier
+    // instant than the timer we just processed. Classify by hardware dwell.
+    private fun reconcilePressOnRelease(x: Float, y: Float, upMs: Long) {
+        val dwell = (upMs - downEventTimeMs).coerceAtLeast(0L)
+        val heavyDue = heavyDelayMs > 0L && dwell >= heavyDelayMs
+        val longDue = longDelayMs > 0L && dwell >= longDelayMs
+        val distance = hypot(x - ballFromX, y - ballFromY)
+        val slop = pressSlop()
+        // Immediate MOVE_BALL is reversible until the finger actually drags.
+        val dragDue = if (longDelayMs > 0L) longDue else heavyDue
+        if (isDraggingBall && !ballMoved && distance <= slop && !dragDue) {
+            isDraggingBall = false
+            ballLongPressTriggered = false
+            visuals.animateExitDragModeOnCancel()
+        }
+        if (ballHeavyPressArmed && !heavyDue) disarmHeavyPress()
+        if (distance > slop) {
+            if (ballHeavyPressArmed && distance > resolveBallArmedPressCancelSlopPx(slop, 18f * host.density)) {
+                disarmHeavyPress()
+                ballHeavyPressCancelled = true
+            }
+            return
+        }
+        if (!canPress()) return
+        if (longDue) {
+            triggerLongPress()
+        } else if (heavyDue && heavyAction != PadAction.NONE) {
+            // The finger is already up. Use the existing release path without
+            // starting a drag session or replaying the arm animation.
+            ballHeavyPressArmed = true
+        }
+    }
+
     private fun finishTouchUp(releaseRawX: Float, releaseRawY: Float, eventTimeMs: Long) {
-        scheduler.removeCallbacks(ballHeavyPressRunnable)
-        scheduler.removeCallbacks(ballLongPressRunnable)
+        if (!ballTouchDown) return
+        val generation = touchGeneration
+        heavyTimer.cancel()
+        longTimer.cancel()
         scheduler.removeCallbacks(ballLongSwipeHoldRunnable)
         scheduler.removeCallbacks(ballLongSwipeRepeatRunnable)
         val repeatFiredBeforeRelease = ballLongSwipeRepeatFired
         ballLongSwipeRepeatFired = false
-        val wasDown = ballTouchDown
+        val upMs = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
+        reconcilePressOnRelease(releaseRawX, releaseRawY, upMs)
+        if (generation != touchGeneration) return
         ballTouchDown = false
         ballActivePointerId = INVALID_POINTER_ID
         host.flushPendingLayoutsNow()
+        if (generation != touchGeneration) return
         hints.hideHintPillIfNotCancelled(animated = true, durationMs = 120L)
-        if (!wasDown) {
-            ballHeavyPressArmed = false
-            ballHeavyPressCancelled = false
-            ballDoubleTapArmed = false
-            if (!host.isRadialBoundToBall) {
-                visuals.resetIconToDefault()
-                visuals.setRingHighlight(BALL_RING_ALPHA_REST)
-            }
-            host.flushCancelledTapsIfIdle()
-            host.flushPendingBoundsRebuild()
-            return
-        }
         if (host.isRadialDragSession) {
             host.updateRadialDragHover(releaseRawX, releaseRawY)
         }
@@ -1189,30 +1297,31 @@ internal class FloatingBallGestureEngine(
         } else if (ballHeavyPressCancelled) {
             ballHeavyPressCancelled = false
             ballHeavyPressArmed = false
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
             host.snapBackToAnchor()
         } else if (ballHeavyPressArmed) {
             ballHeavyPressArmed = false
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
-            val act = bindings.ballActionHeavyPress
+            val act = heavyAction
             host.snapBackToAnchor()
+            if (generation != touchGeneration) return
             if (act != PadAction.NONE && act != PadAction.MOVE_BALL) {
                 if (act != PadAction.DRAG_LOCK) host.hapticRelease()
                 host.performAction(act, withHaptic = false)
             }
         } else if (ballSwipeTracker.isCancelled) {
             // 用户拖回中心或滑向其他方向打断手势：不触发滑动动作，也不触发点击，平滑复位
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
             ballSwipeTracker.reset()
             host.snapBackToAnchor()
         } else if (ballSwipeTracker.stage == BallSwipeStage.LONG) {
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
             val dir = lockedDir ?: swipeDirectionAt(dx, dy, effectiveDist)
@@ -1226,7 +1335,7 @@ internal class FloatingBallGestureEngine(
                 host.performAction(longAct, withHaptic = false)
             }
         } else if (ballSwipeTracker.hasArmedSwipe || effectiveDist >= swipeThreshold) {
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             ballDoubleTapArmed = false
 
@@ -1266,11 +1375,11 @@ internal class FloatingBallGestureEngine(
         ) {
             // 第二次点击抬起（已锁定双击且未达到滑动阈值）：立即震动并触发双击动作
             ballDoubleTapArmed = false
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             visuals.onClickPerformed()
             host.snapBackToAnchor()
-            val doubleAction = bindings.ballActionDoubleTap
+            if (generation != touchGeneration) return
             if (doubleAction != PadAction.NONE) {
                 if (doubleAction != PadAction.DRAG_LOCK) host.haptic()
                 host.performAction(doubleAction, withHaptic = false)
@@ -1286,8 +1395,7 @@ internal class FloatingBallGestureEngine(
             ballDoubleTapArmed = false
             visuals.onClickPerformed()
             host.snapBackToAnchor()
-            val doubleAction = bindings.ballActionDoubleTap
-            val singleAction = bindings.ballActionSingleTap
+            if (generation != touchGeneration) return
             if (doubleAction == PadAction.NONE) {
                 // 未开启双击功能：单击完全零延迟，立即震动并触发动作
                 if (singleAction != PadAction.NONE) {
@@ -1300,15 +1408,14 @@ internal class FloatingBallGestureEngine(
                     host.haptic()
                 }
                 val timeoutMs = resolveBallDoubleTapTimeoutMs(singleAction)
-                lastBallTapTime = eventTimeMs.takeIf { it > 0L } ?: clock.uptimeMillis()
+                lastBallTapTime = upMs
                 isWaitingForBallDoubleTap = true
-                scheduler.removeCallbacks(ballSingleTapRunnable)
-                scheduler.postDelayed(ballSingleTapRunnable, timeoutMs)
+                singleTimer.schedule(lastBallTapTime + timeoutMs)
             }
         } else {
             // 兜底：平滑复位
             ballDoubleTapArmed = false
-            scheduler.removeCallbacks(ballSingleTapRunnable)
+            singleTimer.cancel()
             isWaitingForBallDoubleTap = false
             host.snapBackToAnchor()
         }
@@ -1355,6 +1462,15 @@ internal class FloatingBallGestureEngine(
     }
 
     fun onRadialNonDragSessionOpened() {
+        cancelAllTimers()
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+        ballLongSwipeRepeatFired = false
+        ballSwipeTracker.reset()
+        isDraggingBall = false
+        ballMoved = false
+        ballActivePointerId = INVALID_POINTER_ID
+        visuals.setPressedVisual(false)
         ballTouchDown = false
         ballLongPressTriggered = false
         ballHeavyPressArmed = false
@@ -1363,6 +1479,8 @@ internal class FloatingBallGestureEngine(
 
     fun onEnterPassThrough() {
         cancelAllTimers()
+        isDraggingBall = false
+        ballLongPressTriggered = false
         ballLongSwipeRepeatFired = false
         visuals.setPressedVisual(false)
         if (shouldResetBallStateOnEnterPassThrough(
@@ -1409,7 +1527,7 @@ internal class FloatingBallGestureEngine(
     }
 
     fun onSuspension() {
-        val relocating = isDraggingBall || (!bindings.ballGesturesEnabled && ballTouchDown && ballMoved)
+        val relocating = isDraggingBall || (!gestureMode && ballTouchDown && ballMoved)
         cancelAllTimers()
         ballLongSwipeRepeatFired = false
         ballTouchDown = false

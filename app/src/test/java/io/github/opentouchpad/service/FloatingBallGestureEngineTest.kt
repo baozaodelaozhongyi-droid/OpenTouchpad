@@ -49,6 +49,7 @@ class FloatingBallGestureEngineTest {
         }
 
         fun pendingCount(): Int = tasks.size
+        fun callbacks(): List<Runnable> = tasks.map { it.runnable }
 
         fun advanceBy(deltaMs: Long) {
             val targetMs = clock.nowMs + deltaMs.coerceAtLeast(0L)
@@ -172,7 +173,9 @@ class FloatingBallGestureEngineTest {
         override fun currentWindowY(): Int? = windowY
         override fun resolveFallbackAnchorX(): Int = windowX ?: anchorX
         override fun resolveFallbackAnchorY(): Int = windowY ?: anchorY
+        var onSnap: (() -> Unit)? = null
         override fun snapWindowToAnchorImmediately() {
+            onSnap?.invoke()
             windowX = anchorX
             windowY = anchorY
         }
@@ -426,20 +429,271 @@ class FloatingBallGestureEngineTest {
 
         // Simulate late eventTime beyond timeout + grace BEFORE scheduler ran singleTapRunnable
         val lateDownTime = firstUpTime + timeoutMs + BALL_DOUBLE_TAP_GRACE_MS + 50L
+        h.clock.nowMs = lateDownTime
         h.engine.onTouchDown(0, 500f, 1000f, lateDownTime)
         assertFalse(h.engine.isDoubleTapArmed)
         assertFalse(h.engine.isWaitingForDoubleTap)
+        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
 
-        h.engine.onTouchUp(500f, 1000f, lateDownTime + 25L)
-        // Treated as fresh single tap waiting for double tap, NOT double tap
-        assertTrue(h.host.performedActions.isEmpty())
+        h.clock.nowMs += 25L
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
         assertTrue(h.engine.isWaitingForDoubleTap)
         assertFalse(h.engine.isDoubleTapArmed)
-
         h.scheduler.advanceBy(timeoutMs)
-        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+        assertEquals(listOf(PadAction.BACK, PadAction.BACK), h.host.performedActions)
         assertFalse(h.engine.isWaitingForDoubleTap)
         assertFalse(h.engine.isDoubleTapArmed)
+    }
+
+    @Test
+    fun overdueDeadlinesYieldToShortHardwareTapBeforeAnyPressSideEffect() {
+        for ((heavy, long) in listOf(
+            PadAction.HOME to PadAction.RECENTS,
+            PadAction.MOVE_BALL to PadAction.NONE,
+            PadAction.QUICK_TOOLS to PadAction.NONE,
+            PadAction.NONE to PadAction.MOVE_BALL,
+            PadAction.NONE to PadAction.QUICK_TOOLS,
+            PadAction.NONE to PadAction.HOME,
+        )) {
+            val h = Harness()
+            h.host.ballActionDoubleTap = PadAction.NONE
+            h.host.configurePressSchedule(heavy, long, heavyMs = 150, longMs = 200)
+            val down = h.clock.nowMs
+            h.engine.onTouchDown(3, 500f, 1000f, down)
+            // Jump uptime, then run Handler work *before* queued input.
+            h.clock.nowMs += 700L
+            h.scheduler.advanceBy(0L)
+            assertTrue(h.scheduler.pendingCount() > 0)
+            assertFalse(h.engine.isHeavyPressArmed)
+            assertFalse(h.engine.isDragging)
+            assertFalse(h.engine.isLongPressTriggered)
+            assertEquals(0, h.host.hapticCount)
+            assertEquals(0, h.host.hapticLongPressCount)
+            assertTrue(h.host.radialShows.isEmpty())
+            h.engine.onPointerUp(4, 520f, 1000f, down + 100L)
+            assertTrue(h.engine.isTouchDown)
+            h.engine.onPointerUp(3, 504f, 1003f, down + 140L)
+            h.engine.onTouchUp(525f, 1000f, down + 720L)
+            h.scheduler.advanceBy(1_000L)
+            assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+            assertEquals(1, h.host.clickCount)
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+    }
+
+    @Test
+    fun stallEndingExactlyAtDeadlineStillLetsInputDrain() {
+        val h = Harness()
+        h.host.ballActionDoubleTap = PadAction.NONE
+        h.host.configurePressSchedule(PadAction.NONE, PadAction.RECENTS, longMs = 200)
+        val down = h.clock.nowMs
+        h.engine.onTouchDown(0, 500f, 1000f, down)
+        h.clock.nowMs += 200L
+        h.scheduler.advanceBy(0L)
+        assertFalse(h.engine.isLongPressTriggered)
+        h.engine.onTouchUp(500f, 1000f, down + 80L)
+        h.scheduler.advanceBy(1000L)
+        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+    }
+
+    @Test
+    fun releaseUsesHardwareDwellEvenAfterTimerArmedOrEnteredDrag() {
+        for (heavy in listOf(PadAction.HOME, PadAction.MOVE_BALL, PadAction.NONE)) {
+            val h = Harness()
+            h.host.ballActionDoubleTap = PadAction.NONE
+            val long = if (heavy == PadAction.NONE) PadAction.MOVE_BALL else PadAction.NONE
+            h.host.configurePressSchedule(heavy, long, heavyMs = 150, longMs = 200)
+            val down = h.clock.nowMs
+            h.engine.onTouchDown(0, 500f, 1000f, down)
+            h.scheduler.advanceBy(240L)
+            assertTrue(h.engine.isHeavyPressArmed || h.engine.isDragging)
+            h.engine.onTouchUp(502f, 1002f, down + 120L)
+            assertFalse(h.engine.isDragging)
+            assertFalse(h.engine.isHeavyPressArmed)
+            assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+            assertEquals(0, h.host.hapticReleaseCount)
+        }
+    }
+
+    @Test
+    fun genuinePressSurvivesStallWithOrWithoutUpWinningTheRace() {
+        for (dwell in listOf(199L, 200L, 549L, 550L)) {
+            val h = Harness()
+            h.host.ballActionDoubleTap = PadAction.NONE
+            h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS, heavyMs = 200, longMs = 550)
+            val down = h.clock.nowMs
+            h.engine.onTouchDown(0, 500f, 1000f, down)
+            h.clock.nowMs += 750L
+            h.scheduler.advanceBy(0L)
+            h.engine.onTouchUp(500f, 1000f, down + dwell)
+            h.scheduler.advanceBy(1000L)
+            val expected = when {
+                dwell < 200L -> PadAction.BACK
+                dwell < 550L -> PadAction.HOME
+                else -> PadAction.RECENTS
+            }
+            assertEquals(listOf(expected), h.host.performedActions)
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.clock.nowMs += 800L
+        h.scheduler.advanceBy(0L)
+        assertTrue(h.host.performedActions.isEmpty())
+        h.scheduler.advanceBy(16L)
+        assertEquals(listOf(PadAction.RECENTS), h.host.performedActions)
+        assertEquals(0, h.host.hapticCount)
+        assertEquals(1, h.host.hapticLongPressCount)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(1, h.host.performedActions.size)
+    }
+
+    @Test
+    fun secondDownWinsOverLateSingleAndSuppressesBothPressStages() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        val down = h.clock.nowMs
+        h.engine.onTouchDown(0, 500f, 1000f, down)
+        h.engine.onTouchUp(500f, 1000f, down + 60L)
+        val firstTimer = h.scheduler.callbacks().single()
+        h.clock.nowMs += 700L
+        h.scheduler.advanceBy(0L)
+        h.engine.onTouchDown(0, 500f, 1000f, down + 150L)
+        assertTrue(h.engine.isDoubleTapArmed)
+        assertEquals(0, h.scheduler.pendingCount())
+        firstTimer.run()
+        h.scheduler.advanceBy(1_000L)
+        assertTrue(h.host.performedActions.isEmpty())
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isLongPressTriggered)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.MINIMIZE), h.host.performedActions)
+    }
+
+    @Test
+    fun removedTimerCannotFireAgainstReusedPointerOrLaterWaitingSingle() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        val obsolete = h.scheduler.callbacks()
+        assertEquals(2, obsolete.size)
+        h.engine.onTouchCancel()
+        h.clock.nowMs += 1000L
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        obsolete.forEach { it.run() }
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isLongPressTriggered)
+        assertEquals(2, h.scheduler.pendingCount())
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        val oldSingle = h.scheduler.callbacks().single()
+        h.engine.onRadialNonDragSessionOpened()
+        assertFalse(h.engine.isWaitingForDoubleTap)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.clock.nowMs += 1000L
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        oldSingle.run()
+        assertTrue(h.engine.isWaitingForDoubleTap)
+        assertEquals(1, h.scheduler.pendingCount())
+        h.scheduler.advanceBy(resolveBallDoubleTapTimeoutMs(PadAction.BACK))
+        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+    }
+
+    @Test
+    fun overdueMoveBeyondSlopAndRadialHandoffInvalidatePressDeadlines() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.MOVE_BALL, PadAction.HOME)
+        val down = h.clock.nowMs
+        h.engine.onTouchDown(0, 500f, 1000f, down)
+        h.scheduler.advanceBy(h.host.ballScheduledHeavyPressMs)
+        assertTrue(h.engine.isHeavyPressArmed)
+        h.engine.onTouchMove(0, 525f, 1000f, (down + 110L) * 1_000_000L)
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isDragging)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.engine.onTouchCancel()
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.clock.nowMs += 800L
+        h.scheduler.advanceBy(0L)
+        h.engine.onRadialNonDragSessionOpened()
+        assertEquals(FloatingBallGestureEngine.INVALID_POINTER_ID, h.engine.activePointerId)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(1_000L)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun armedReleaseToleranceDoesNotExtendTheLongPressCharge() {
+        for (endX in listOf(500f, 560f)) {
+            val h = Harness()
+            h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+            h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+            h.scheduler.advanceBy(h.host.ballScheduledHeavyPressMs)
+            // Beyond normal slop (20), inside armed cancellation slop (36).
+            h.engine.onTouchMove(0, 526f, 1000f, h.clock.nowMs * 1_000_000L)
+            assertTrue(h.engine.isHeavyPressArmed)
+            assertEquals(0, h.scheduler.pendingCount())
+            h.scheduler.advanceBy(1000L)
+            h.engine.onTouchUp(endX, 1000f, h.clock.nowMs)
+            val expected = if (endX == 500f) listOf(PadAction.HOME) else emptyList()
+            assertEquals(expected, h.host.performedActions)
+        }
+    }
+
+    @Test
+    fun changedTapBindingsCannotConsumeAnEarlierPendingTap() {
+        val h = Harness()
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        h.host.ballActionSingleTap = PadAction.HOME
+        h.host.ballActionDoubleTap = PadAction.NONE
+        h.clock.nowMs += 100L
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.BACK, PadAction.HOME), h.host.performedActions)
+        assertEquals(0, h.scheduler.pendingCount())
+    }
+
+    @Test
+    fun windowWorkCannotExtendDeadlinesOrResurrectRemovedPanel() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS, heavyMs = 200)
+        h.host.onSyncScreenBounds = { h.clock.nowMs += 100L }
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(99L)
+        assertFalse(h.engine.isHeavyPressArmed)
+        h.scheduler.advanceBy(1L)
+        assertTrue(h.engine.isHeavyPressArmed)
+        // A preference update cannot swap the action under an armed finger.
+        h.host.configurePressSchedule(PadAction.RECENTS, PadAction.NONE)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.HOME), h.host.performedActions)
+
+        h.host.onSnap = { h.engine.onPanelRemoved() }
+        assertFalse(h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs))
+        assertFalse(h.engine.isTouchDown)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.host.onSnap = null
+        h.host.onSyncScreenBounds = { h.engine.onSuspension() }
+        assertFalse(h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs))
+        assertEquals(0, h.scheduler.pendingCount())
+    }
+
+    @Test
+    fun replacementSimpleTouchCancelsEveryPriorDeadline() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.host.ballGesturesEnabled = false
+        h.engine.onTouchDown(1, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(1_000L)
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isLongPressTriggered)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.MINIMIZE), h.host.performedActions)
     }
 
     // ───────────────────────── 2. Heavy Press (Stage 1) & Long Press (Stage 2) ─────────────────────────

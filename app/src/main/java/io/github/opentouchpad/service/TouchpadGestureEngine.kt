@@ -10,7 +10,6 @@ import io.github.opentouchpad.PadTouchOutcome
 import io.github.opentouchpad.SwipeVelocityTracker
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCursorEdgePushAmount
-import io.github.opentouchpad.dragPrecisionMultiplier
 import io.github.opentouchpad.insideTouchArea
 import io.github.opentouchpad.resolveDragLockPadUpOutcome
 import io.github.opentouchpad.resolvePadTouchOutcome
@@ -336,6 +335,8 @@ internal class TouchpadGestureEngine(
             if (dx == 0f && dy == 0f) return
             // Small UP-only shifts are usually finger peel. Retain a coherent fast
             // tail and large, UP-only flicks even when the driver omitted MOVE.
+            // Signed motion is evidence of a flick. Unsigned gain speed can
+            // stay high during stationary back-and-forth sensor noise.
             val followsFlick = moved && dt in 0L..32_000_000L &&
                 pointerFilter.speed >= 145f && dx * lastDx + dy * lastDy > 0f && beyondFlingSlop()
             if (!followsFlick && maxOf(abs(dx), abs(dy)) <= maxOf(6f, 3f * density)) return
@@ -376,17 +377,19 @@ internal class TouchpadGestureEngine(
                 dx *= fraction
                 dy *= fraction
             }
-            pointerBallistics.onMove(0f, 0f, originTimeNs, density)
+            pointerBallistics.onMove(
+                0f, 0f, originTimeNs, density,
+                minMultiplier = prefs.pointerAccelMinMul,
+                accelerationEnabled = prefs.pointerAccelEnabled,
+                precision = precision,
+            )
         }
         lastMotionNs = eventTimeNs
         lastDx = dx
         lastDy = dy
-        pointerFilter.step(dx, dy, dt, density)
-        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, precision)
-    }
-
-    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, precision: Boolean) {
-        val accel = pointerBallistics.onMove(
+        // Measure raw travel once. Position smoothing and its pending error
+        // must never feed back into precision gain or pointer acceleration.
+        val gain = pointerBallistics.onMove(
             dxPx = dx,
             dyPx = dy,
             eventTimeNs = eventTimeNs,
@@ -395,8 +398,13 @@ internal class TouchpadGestureEngine(
             maxMultiplier = prefs.pointerAccelMaxMul,
             thresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec,
             accelerationEnabled = prefs.pointerAccelEnabled,
+            precision = precision,
         )
-        val gain = if (precision) dragPrecisionMultiplier(accel, pointerFilter.speed) else accel
+        pointerFilter.step(dx, dy, dt, density)
+        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, gain)
+    }
+
+    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float) {
         val effectiveGain = prefs.sensitivity * gain
         val stepX = dx * effectiveGain
         val stepY = dy * effectiveGain

@@ -3,6 +3,7 @@ package io.github.opentouchpad.service
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+import io.github.opentouchpad.dragPrecisionMultiplier
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -647,7 +648,7 @@ class TouchpadGestureEngineTest {
         assertEquals(500f, swipe.startX, 0.01f)
         assertEquals(1200f, swipe.startY, 0.01f)
         assertEquals(500f, swipe.endX, 0.01f)
-        assertEquals(1000f, swipe.endY, 0.01f)
+        assertEquals(1007.50f, swipe.endY, 0.05f)
         assertTrue("Expected strong negative Y fling velocity, got ${swipe.vy}", swipe.vy < -500f)
         assertEquals(1, host.touchRingReleaseCount)
         assertFalse(engine.isCustomSwipeArmed)
@@ -857,7 +858,7 @@ class TouchpadGestureEngineTest {
         clock.nowMs += 25L
         engine.onTouchUp(clock.nowNs, 340f, 1500f)
         val swipe = host.customSwipes.single()
-        assertEquals(40f, swipe.endX - swipe.startX, 0.01f)
+        assertEquals(36.57f, swipe.endX - swipe.startX, 0.05f)
         assertTrue(swipe.vx > 0f)
 
         downInsidePad(engine, clock)
@@ -965,6 +966,43 @@ class TouchpadGestureEngineTest {
     }
 
     @Test
+    fun bothDragModesKeepSteadyGainThroughReversalWithAndWithoutAcceleration() {
+        for (locked in listOf(false, true)) {
+            for (enabled in listOf(false, true)) {
+                val clock = FakeClock()
+                val scheduler = FakeScheduler(clock)
+                val host = FakeTouchpadGestureHost().apply {
+                    sensitivity = 1f
+                    pointerAccelEnabled = enabled
+                    dragging = locked
+                    padDragLockGestureEnabled = false
+                }
+                val engine = host.engine(scheduler, clock)
+                downInsidePad(engine, clock)
+                if (!locked) scheduler.advanceBy(host.longPressMs.toLong())
+                var rawX = 300f
+                fun step(delta: Float): Float {
+                    val before = host.cursorX
+                    rawX += delta
+                    scheduler.advanceBy(10L)
+                    engine.onTouchMove(0, rawX, 1500f, 200f, 200f, clock.nowNs)
+                    return host.cursorX - before
+                }
+                repeat(40) { step(4f) }
+                val expected = 4f * dragPrecisionMultiplier(200f, enabled)
+                assertEquals(expected, step(4f), 0.002f)
+                repeat(10) { assertEquals(-expected, step(-4f), 0.002f) }
+                engine.onTouchUp(clock.nowNs)
+                if (locked) {
+                    assertEquals(host.cursorX, host.dragTrailPoints.last().first, 0f)
+                } else {
+                    assertEquals(host.cursorX, host.customSwipes.single().endX, 0f)
+                }
+            }
+        }
+    }
+
+    @Test
     fun slowReleaseRejectsPeelButFastReleaseKeepsAlignedTail() {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
@@ -988,7 +1026,7 @@ class TouchpadGestureEngineTest {
         scheduler.advanceBy(5L)
         engine.onTouchUp(clock.nowNs, 335f, 1500f)
         val flick = host.customSwipes.last()
-        assertEquals(35f, flick.endX - flick.startX, 0.01f)
+        assertEquals(31.08f, flick.endX - flick.startX, 0.05f)
         assertTrue(flick.vx > 500f)
     }
 

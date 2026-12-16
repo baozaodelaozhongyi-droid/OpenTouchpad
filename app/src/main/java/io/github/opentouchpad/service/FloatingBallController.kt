@@ -686,7 +686,19 @@ internal class FloatingBallController(
             addView(hubContainer, hubLp)
             alpha = restingAlpha()
             isClickable = true
+            var streamDownTime = -1L
             setOnTouchListener { v, e ->
+                if (ballView !== v || !host.isPanelThisBall) return@setOnTouchListener false
+                // Pointer IDs can be reused. Only the owning window and input
+                // stream may move or release this contact. Use eventTime on
+                // ACTION_DOWN for dwell (a split stream can have older downTime).
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    streamDownTime = e.downTime
+                } else if (!gestureEngine.isTouchDown ||
+                    (e.actionMasked != MotionEvent.ACTION_CANCEL && e.downTime != streamDownTime)
+                ) {
+                    return@setOnTouchListener true
+                }
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         if (!host.isPassThroughActive) {
@@ -699,7 +711,12 @@ internal class FloatingBallController(
                         bg.isPressed = false
                     }
                 }
-                handleTouch(e)
+                val handled = handleTouch(e)
+                if (!handled && e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    v.isPressed = false
+                    bg.isPressed = false
+                }
+                handled
             }
             contentDescription = context.getString(R.string.floating_ball_content_description)
         }
@@ -1246,7 +1263,7 @@ internal class FloatingBallController(
                     0
                 }
                 if (ptrIdx < 0) {
-                    true
+                    gestureEngine.onTouchCancel()
                 } else {
                     gestureEngine.onTouchMove(
                         pointerId = e.getPointerId(ptrIdx),
@@ -1268,16 +1285,16 @@ internal class FloatingBallController(
         }
         MotionEvent.ACTION_UP -> {
             val activeId = gestureEngine.activePointerId
-            val ptrIdx = if (activeId != FloatingBallGestureEngine.INVALID_POINTER_ID) {
-                e.findPointerIndex(activeId).coerceAtLeast(0)
+            val index = e.findPointerIndex(activeId)
+            if (index < 0) {
+                gestureEngine.onTouchCancel()
             } else {
-                0
+                gestureEngine.onTouchUp(
+                    rawX = eventRawX(e, index),
+                    rawY = eventRawY(e, index),
+                    eventTimeMs = e.eventTime,
+                )
             }
-            gestureEngine.onTouchUp(
-                rawX = eventRawX(e, ptrIdx),
-                rawY = eventRawY(e, ptrIdx),
-                eventTimeMs = e.eventTime,
-            )
         }
         MotionEvent.ACTION_CANCEL -> gestureEngine.onTouchCancel()
         else -> !host.isPassThroughActive
