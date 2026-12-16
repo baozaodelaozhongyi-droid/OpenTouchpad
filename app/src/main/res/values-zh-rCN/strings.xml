@@ -113,9 +113,9 @@
     <string name="set_cursor_color">光标颜色</string>
     <string name="set_sensitivity">光标移动灵敏度</string>
     <string name="switch_pointer_accel">动态指针倍率</string>
-    <string name="switch_pointer_accel_hint">根据手指滑动快慢平滑缩放灵敏度；关闭时保持纯粹 1:1 线性移动</string>
+    <string name="switch_pointer_accel_hint">根据手指滑动速度调整光标速度。即使关闭，慢速拖动时也会自动降低灵敏度，方便微调。</string>
     <string name="set_pointer_accel_min">慢移最低倍率</string>
-    <string name="set_pointer_accel_min_hint">设为 1.00× 时关闭慢移减速区，仅保留快滑提速</string>
+    <string name="set_pointer_accel_min_hint">慢移时，0.25× 适合精细定位，1.00× 保持常速。</string>
     <string name="set_pointer_accel_max">快滑最高倍率</string>
     <string name="set_pointer_accel_max_hint">快速拨动触控板时的最高灵敏度放大倍数</string>
     <string name="set_pointer_accel_threshold">提速触发速度</string>
@@ -403,7 +403,7 @@
     <string name="custom_corner_claim_fmt">占%s</string>
     <string name="custom_corner_release_fmt">让%s</string>
     <string name="switch_touch_ring">光标点击光弧特效</string>
-    <string name="switch_touch_ring_hint">在光标执行点击、长按或拖拽手势时，在屏幕落点显示旋转渐变光弧与三角火花反馈。</string>
+    <string name="switch_touch_ring_hint">点击和长按时显示光环，精细拖动时用小圆圈标记起点。</string>
     <string name="set_touch_ring_color">点击特效颜色</string>
     <string name="set_button_customize_hold">长按按键触发菜单时长</string>
     <string name="button_customize_hold_hint">长按面板按键达到设定时长后触发动作选择菜单，支持设置 200ms 至 3000ms 以避免误触。</string>

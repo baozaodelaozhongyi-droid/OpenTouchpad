@@ -397,7 +397,7 @@ internal fun clampCoordToScreen(coord: Int, viewSize: Int, screenSize: Int): Int
 }
 
 internal fun cursorViewOriginCoord(cursorCoord: Float, sizePx: Float): Int =
-    (cursorCoord - cursorHotspotOffset(sizePx)).roundToInt()
+    cursorCoord.roundToInt() - cursorHotspotOffset(sizePx).toInt()
 
 /** 热路径零分配版本：[out][0] = normX, [out][1] = normY。 */
 internal fun resolvePadNormalizedCoordsInto(

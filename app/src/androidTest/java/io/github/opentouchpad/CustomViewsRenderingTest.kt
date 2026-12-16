@@ -154,6 +154,56 @@ class CustomViewsRenderingTest {
     }
 
     @Test
+    fun pinpointAndAnchorRemainPixelAlignedWithoutDecorativeMotion() {
+        instrumentation.runOnMainSync {
+            val cursor = CursorArrowView(targetContext).apply {
+                pointerColor = Color.WHITE
+                dynamicsEnabled = false
+            }
+            layoutView(cursor, 96, 96)
+            val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            val ring = TouchRingView(targetContext).apply { maxRadius = 32f }
+            layoutView(ring, 96, 96)
+            val canvas = Canvas(bitmap)
+            val h = cursorHotspotOffset(96f).toInt()
+            try {
+                cursor.onPadTouchDown(1L, 500L)
+                cursor.onLongPressLatched()
+                cursor.draw(canvas)
+                assertEquals(Color.BLACK, bitmap.getPixel(h, h))
+                assertTrue(Color.red(bitmap.getPixel(h + 1, h)) > 0)
+                cursor.setDragArmed(true)
+                cursor.onPadTouchUp()
+                bitmap.eraseColor(Color.TRANSPARENT)
+                cursor.draw(canvas)
+                assertEquals(Color.BLACK, bitmap.getPixel(h, h))
+                cursor.setDragArmed(false)
+                bitmap.eraseColor(Color.TRANSPARENT)
+                cursor.draw(canvas)
+                assertTrue(bitmap.getPixel(h, h) != Color.BLACK)
+
+                ring.pressUntilRelease()
+                ring.aimAt(5f, 0f)
+                bitmap.eraseColor(Color.TRANSPARENT)
+                ring.draw(canvas)
+                assertTrue(hasVisiblePixel(bitmap, step = 1))
+                assertEquals(0, Color.alpha(bitmap.getPixel(53, 48)))
+                ring.aimAt(40f, 0f)
+                bitmap.eraseColor(Color.TRANSPARENT)
+                ring.draw(canvas)
+                assertFalse(hasVisiblePixel(bitmap, step = 1))
+                ring.release()
+                assertTrue(ring.isIdle)
+                assertEquals(View.GONE, ring.visibility)
+            } finally {
+                ring.clear()
+                cursor.releaseCachedBitmap()
+                bitmap.recycle()
+            }
+        }
+    }
+
+    @Test
     fun touchRingViewDrawsTapHoldAndClearsToIdle() {
         instrumentation.runOnMainSync {
             var idleCallbacks = 0

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.view.WindowManager
 import android.view.MotionEvent
+import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.eventRawX
 import io.github.opentouchpad.service.eventRawY
 import io.github.opentouchpad.service.motionEventTimeNs
@@ -102,6 +103,19 @@ class MainActivitySmokeTest {
             v.performClick()
         }
         waitForIdle()
+    }
+
+    @Test
+    fun precisionFloorSurvivesPreferencesAndHotRefresh() {
+        val prefs = Prefs(targetContext)
+        val cache = HotPrefsCache()
+        prefs.pointerAccelEnabled = true
+        for (value in listOf(10, 25, 35, 50, 100, 110)) {
+            prefs.pointerAccelMinPercent = value
+            cache.refreshPointer(prefs)
+            assertEquals(value.coerceIn(25, 100), prefs.pointerAccelMinPercent)
+            assertEquals(value.coerceIn(25, 100) / 100f, cache.pointerAccelMinMul, 0f)
+        }
     }
 
     @Test

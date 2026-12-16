@@ -10,6 +10,18 @@ import org.junit.Test
 class ConfigBackupCodecTest {
 
     @Test
+    fun slowGainRoundTripsNewAndLegacyValuesInSchemaOne() {
+        for (percent in listOf(-1, 25, 30, 49, 50, 75, 100, 101)) {
+            val key = "pointerAccelMinPercent"
+            val json = ConfigBackupCodec.encode(mapOf(key to percent), appVersion = "test")
+            val snapshot = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+            assertEquals(1, snapshot.schemaVersion)
+            assertEquals(percent.coerceIn(25, 100), snapshot.settings[key])
+        }
+        assertFalse(ConfigBackupCodec.sanitizeEntries(emptyMap()).containsKey("pointerAccelMinPercent"))
+    }
+
+    @Test
     fun roundTripPreservesAllPortableValueTypesAndComplexLayouts() {
         val customP0 = CustomLayoutConfig(
             topCount = 2,

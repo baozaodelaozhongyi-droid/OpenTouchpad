@@ -140,17 +140,17 @@ class Prefs private constructor(
         get() = sp.getFloat("sensitivity", 1.4f)
         set(v) = sp.edit().putFloat("sensitivity", v).apply()
 
-    /** 动态指针倍率开关；默认关闭以保持纯粹 1:1 线性跟手。 */
+    /** 动态指针倍率开关；默认关闭。拖动微调独立生效。 */
     var pointerAccelEnabled: Boolean
         get() = sp.getBoolean("pointerAccelEnabled", false)
         set(v) = sp.edit().putBoolean("pointerAccelEnabled", v).apply()
 
-    /** 慢移最低倍率（百分比，50..100 对应 0.50×..1.00×）；默认 100（1.00×，关闭慢移减速区）。 */
+    /** 慢移最低倍率（百分比，25..100 对应 0.25×..1.00×）；默认 100（1.00×，关闭慢移减速区）。 */
     var pointerAccelMinPercent: Int
         get() = sp.getInt("pointerAccelMinPercent", POINTER_ACCEL_MIN_PERCENT_DEFAULT)
-            .coerceIn(POINTER_ACCEL_MIN_PERCENT_MIN, POINTER_ACCEL_MIN_PERCENT_MAX)
+            .coerceIn(pointerMinPercentRange)
         set(v) = sp.edit()
-            .putInt("pointerAccelMinPercent", v.coerceIn(POINTER_ACCEL_MIN_PERCENT_MIN, POINTER_ACCEL_MIN_PERCENT_MAX))
+            .putInt("pointerAccelMinPercent", v.coerceIn(pointerMinPercentRange))
             .apply()
 
     /** 快滑最高倍率（百分比，100..250 对应 1.00×..2.50×）；默认 145（1.45×）。 */

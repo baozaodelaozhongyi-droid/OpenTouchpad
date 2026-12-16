@@ -179,7 +179,7 @@ object ConfigBackupCodec {
         put("settingsBgScrimPercent", SETTINGS_BG_SCRIM_MIN_PERCENT..SETTINGS_BG_SCRIM_MAX_PERCENT)
         put("touchpadBgFocusXPercent", 0..100)
         put("touchpadBgFocusYPercent", 0..100)
-        put("pointerAccelMinPercent", POINTER_ACCEL_MIN_PERCENT_MIN..POINTER_ACCEL_MIN_PERCENT_MAX)
+        put("pointerAccelMinPercent", pointerMinPercentRange)
         put("pointerAccelMaxPercent", POINTER_ACCEL_MAX_PERCENT_MIN..POINTER_ACCEL_MAX_PERCENT_MAX)
         put(
             "pointerAccelThresholdDpPerSec",

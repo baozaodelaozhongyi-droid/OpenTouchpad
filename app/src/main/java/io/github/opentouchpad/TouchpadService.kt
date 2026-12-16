@@ -1769,6 +1769,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun hideCursor() {
+        touchRingOverlay.removeGuide()
         (cursorView as? CursorArrowView)?.resetDynamics()
         cursorView?.visibility = View.GONE
         (cursorView as? CursorArrowView)?.releaseCachedBitmap()
@@ -1902,7 +1903,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         actionViews.forEach { retireActionButtonViewState(it) }
         touchpadGesture.onPanelRemoved()
-        // 拖拽锁定状态（以及跟随光标的圆环）跨面板重建保留，不在这里结束
+        // Keep the logical lock across rebuilds. Its guide can be recreated
+        // from the saved trail on the next movement.
+        touchRingOverlay.removeGuide()
         panel?.let { v ->
             (v as? PanelWindowLayout)?.onWindowConfigChanged = null
             v.animate().setListener(null).cancel()

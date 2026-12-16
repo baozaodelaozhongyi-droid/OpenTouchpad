@@ -146,6 +146,13 @@ class ServiceOptimizationControllersTest {
     fun hotPrefsCacheDefaultsAndResolversMatchContract() {
         val cache = HotPrefsCache()
         assertTrue(cache.padDragLockGestureEnabled)
+        assertFalse(cache.pointerAccelEnabled)
+        assertEquals(1f, cache.pointerAccelMinMul, 0f)
+        assertEquals(0.25f, pointerMinMultiplier(0), 0f)
+        assertEquals(0.25f, pointerMinMultiplier(25), 0f)
+        assertEquals(0.45f, pointerMinMultiplier(45), 0f)
+        assertEquals(0.5f, pointerMinMultiplier(50), 0f)
+        assertEquals(1f, pointerMinMultiplier(101), 0f)
         assertTrue(cache.ballSwipeCancelOnReturn)
         assertTrue(cache.ballSwipeCancelOnOtherDirection)
         assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, cache.padDragLockExtraHoldMs)

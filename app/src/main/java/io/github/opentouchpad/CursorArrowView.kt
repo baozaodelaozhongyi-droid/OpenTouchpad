@@ -33,6 +33,7 @@ class CursorArrowView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
+    private val pinpoint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pointer = Path()
     private val dstRect = Rect()
 
@@ -45,6 +46,10 @@ class CursorArrowView(context: Context) : View(context) {
     private var padFingerDown = false
     private var padMoved = false
     private var longPressArmed = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
     private var dragArmed = false
     private var padDownTimeNs = 0L
     private var longPressDurationMs = 600L
@@ -290,7 +295,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     fun onLongPressLatched() {
-        if (!padFingerDown) return
+        // The gesture engine owns the latch even with decorative motion disabled.
         cancelScheduledChargeStart()
         val wasCharging = !padMoved && !dragArmed && !longPressArmed
         longPressArmed = true
@@ -300,6 +305,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     fun setDragArmed(armed: Boolean, triggerPop: Boolean = false) {
+        if (dragArmed != armed) invalidate()
         dragArmed = armed
         if (armed) {
             cancelScheduledChargeStart()
@@ -438,12 +444,27 @@ class CursorArrowView(context: Context) : View(context) {
         if (w <= 0 || h <= 0) return
         val bmp = ensureCachedBitmap(w, h) ?: return
         dstRect.set(0, 0, w, h)
+        val hx = cursorHotspotOffset(min(w, h).toFloat())
         if (!dynamicsEnabled || dynamics.isIdentity) {
             canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
-            return
+        } else {
+            drawTransformed(canvas, bmp, hx)
         }
-        val viewSize = min(w, h).toFloat()
-        val hx = cursorHotspotOffset(viewSize)
+        if (longPressArmed || dragArmed) {
+            // Draw after restoring the canvas. The centre pixel never banks, scales,
+            // or inherits the rounded path effect of the decorative arrow.
+            val c = hx + 0.5f
+            val radius = (resources.displayMetrics.density * 0.95f).coerceIn(1.5f, min(hx, 4f))
+            pinpoint.color = Color.BLACK
+            canvas.drawCircle(c, c, radius + 0.5f, pinpoint)
+            pinpoint.color = Color.WHITE
+            canvas.drawCircle(c, c, radius - 0.5f, pinpoint)
+            pinpoint.color = Color.BLACK
+            canvas.drawRect(hx, hx, hx + 1f, hx + 1f, pinpoint)
+        }
+    }
+
+    private fun drawTransformed(canvas: Canvas, bmp: Bitmap, hx: Float) {
         val angle = dynamics.renderAngleDeg
         val sx = dynamics.renderScaleX
         val sy = dynamics.renderScaleY

@@ -168,8 +168,7 @@ internal class TouchpadInputController(
         host.cursor?.onPadTouchUp()
     }
 
-    override fun onTouchRingPress() = touchRingOverlay.pressUntilRelease()
-    override fun onTouchRingMove(x: Float, y: Float, immediate: Boolean) =
-        touchRingOverlay.move(x, y, immediate = immediate)
+    override fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float) =
+        touchRingOverlay.previewDrag(startX, startY, x, y)
     override fun onTouchRingRelease() = touchRingOverlay.release()
 }

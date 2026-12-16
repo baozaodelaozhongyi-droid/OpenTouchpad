@@ -968,4 +968,41 @@ class GestureQueueEngineTest {
         assertEquals(flagMask, windowFlags and flagMask)
         assertEquals("Exhausted touchable restore must request a single panel rebuild", 1, rebuildRequests)
     }
+
+    @Test
+    fun releaseContinuationStaysAheadOfQueuedTapAndCannotRestartAfterCancel() {
+        for (cancelMove in listOf(true, false)) {
+            val h = newHarness()
+            val start = floatArrayOf(500f, 900f)
+            h.host.insidePanelPredicate = { true }
+            h.engine.dispatch("down", start, start, expectedMs = 1L, keepPassThroughAfterComplete = true) {
+                h.engine.dispatchFront("move", start, start, expectedMs = 3250L, keepPassThroughAfterComplete = true) {
+                    h.engine.dispatchFront("settle", start, start, expectedMs = 96L)
+                }
+            }
+            h.engine.dispatch("tap", start, start)
+            h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            h.executor.completeLast()
+            val move = h.executor.dispatched.last()
+            assertEquals("move", move.gesture)
+            h.scheduler.advanceBy(3000L)
+            assertTrue(h.engine.isDispatching)
+            if (cancelMove) {
+                move.onCancelled()
+                move.onCompleted()
+                h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+                assertEquals(listOf("down", "move", "tap"), h.executor.dispatched.map { it.gesture })
+            } else {
+                move.onCompleted()
+                assertTrue(h.engine.isPassThroughActive)
+                assertEquals("settle", h.executor.dispatched.last().gesture)
+                h.executor.completeLast()
+                assertEquals(listOf("down", "move", "settle", "tap"), h.executor.dispatched.map { it.gesture })
+            }
+            h.executor.completeLast()
+            h.scheduler.advanceBy(GestureQueueEngine.RESTORE_TOUCH_DELAY_MS)
+            assertFalse(h.engine.isBusy)
+            assertFalse(h.engine.isPassThroughActive)
+        }
+    }
 }

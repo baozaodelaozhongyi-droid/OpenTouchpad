@@ -105,9 +105,9 @@ class CursorDynamicsMathTest {
         assertEquals(1.00f, computePointerAccelerationMultiplier(Float.MAX_VALUE, 0.80f, 1.00f, 120f), 0.0001f)
 
         // 3. Out-of-range parameter clamping
-        // min clamped to [0.50, 1.00], max clamped to [1.00, 2.50], threshold clamped to [60, 400]
-        assertEquals(0.50f, computePointerAccelerationMultiplier(0f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
-        assertEquals(0.50f, computePointerAccelerationMultiplier(15f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
+        // min clamped to [0.25, 1.00], max clamped to [1.00, 2.50], threshold clamped to [60, 400]
+        assertEquals(0.25f, computePointerAccelerationMultiplier(0f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
+        assertEquals(0.25f, computePointerAccelerationMultiplier(15f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
         assertEquals(1.00f, computePointerAccelerationMultiplier(60f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
         assertEquals(2.50f, computePointerAccelerationMultiplier(Float.MAX_VALUE, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
         assertEquals(1.00f, computePointerAccelerationMultiplier(400f, minMultiplier = 1.50f, maxMultiplier = 0.50f, thresholdDpPerSec = 999f), 0.0001f)
@@ -450,5 +450,109 @@ class CursorDynamicsMathTest {
             }
         }
         assertTrue(state.multiplier > 1f)
+    }
+
+    @Test
+    fun filterRejectsAlternatingNoiseAndConservesFractionalTravelAcrossRates() {
+        for (hz in listOf(60, 120, 240)) {
+            val filter = MutablePointerFilter()
+            val dt = 1_000_000_000L / hz
+            var x = 0f
+            var raw = 0f
+            repeat(hz) { i ->
+                val next = if (i % 2 == 0) 1.5f else -1.5f
+                filter.step(next - raw, 0f, dt, 2f)
+                raw = next
+                x += filter.dx
+                assertTrue("jitter at $hz Hz: $x", kotlin.math.abs(x) < 0.7f)
+            }
+            filter.reset()
+            assertEquals(0f, filter.dx, 0f)
+            assertEquals(0f, filter.speed, 0f)
+            var y = 0f
+            repeat(hz) {
+                filter.step(0f, 12f / hz, dt, 2f)
+                assertTrue(filter.dy > 0f)
+                y += filter.dy
+            }
+            assertTrue(y in 11.5f..12f)
+            filter.step(0f, 0f, 500_000_000L, 2f)
+            assertEquals(12f, y + filter.dy, 0.001f)
+            assertEquals(0f, filter.dx, 0f)
+        }
+    }
+
+    @Test
+    fun filterFollowsFastReversalsAndResetsPendingMotion() {
+        val f = MutablePointerFilter()
+        f.step(1f, 0f, 4_000_000L, 3f)
+        assertTrue(f.dx in 0f..0.2f)
+        f.reset()
+        f.step(32f, -20f, 8_000_000L, 3f)
+        assertEquals(32f, f.dx, 0f)
+        assertEquals(-20f, f.dy, 0f)
+        f.step(-32f, 20f, 8_000_000L, 3f)
+        assertEquals(-32f, f.dx, 0f)
+        assertEquals(20f, f.dy, 0f)
+        assertTrue(f.speed > 1000f)
+        f.step(0f, 0f, 0L, 3f)
+        assertTrue(f.speed.isFinite())
+    }
+
+    @Test
+    fun quantizedSlowStepsStayInSlowZoneAndDragGainBlendsBackToFullSpeed() {
+        for (hz in listOf(60, 120, 240)) {
+            val state = MutablePointerBallisticsState()
+            val dt = 1_000_000_000L / hz
+            state.onMove(0f, 0f, 1L, 2f)
+            repeat(hz) { i ->
+                val step = if (i % (hz / 15) == 0) 1f else 0f
+                val gain = state.onMove(step, 0f, 1L + (i + 1) * dt, 2f, minMultiplier = 0.25f)
+                assertTrue(state.smoothedSpeedDpPerSec <= 18f)
+                assertEquals(0.25f, gain, 0f)
+            }
+            state.reset()
+            assertEquals(0f, state.smoothedSpeedDpPerSec, 0f)
+        }
+        assertEquals(0.25f, dragPrecisionMultiplier(0.25f, 0f), 0f)
+        assertEquals(0.35f, dragPrecisionMultiplier(1f, 24f), 0f)
+        var previous = 0.35f
+        for (speed in 0..180) {
+            val gain = dragPrecisionMultiplier(1.6f, speed.toFloat())
+            assertTrue(gain >= previous && gain - previous < 0.02f)
+            previous = gain
+        }
+        assertEquals(1.6f, previous, 0.0001f)
+    }
+
+    @Test
+    fun isolatedCentroidSpikeIsDeferredWithoutDiscardingRealDisplacement() {
+        val filter = MutablePointerFilter()
+        filter.step(0f, 0f, 40_000_000L, 2f)
+        filter.step(4f, 0f, 16_000_000L, 2f)
+        assertEquals(0f, filter.dx, 0f)
+        filter.step(-4f, 0f, 16_000_000L, 2f)
+        assertEquals(0f, filter.dx, 0f)
+        filter.step(0f, 0f, 200_000_000L, 2f)
+        filter.step(0f, 5f, 8_000_000L, 2f)
+        assertEquals(0f, filter.dy, 0f)
+        filter.step(0f, 5f, 8_000_000L, 2f)
+        val reported = filter.dy
+        assertTrue(reported > 0f)
+        filter.step(0f, 0f, 500_000_000L, 2f)
+        assertEquals(10f, reported + filter.dy, 0.001f)
+    }
+
+    @Test
+    fun firstCorrectionAfterPauseDoesNotInheritFastGain() {
+        val filter = MutablePointerFilter()
+        val state = MutablePointerBallisticsState()
+        state.onMove(0f, 0f, 1L, 2f)
+        filter.step(120f, 0f, 8_000_000L, 2f)
+        assertTrue(state.onMove(filter.dx, 0f, 8_000_001L, 2f) > 1f)
+        filter.step(1f, 0f, 90_000_000L, 2f)
+        val gain = state.onMove(filter.dx, 0f, 98_000_001L, 2f, minMultiplier = 0.25f)
+        assertEquals(0.25f, gain, 0f)
+        assertTrue(filter.speed < 6f)
     }
 }

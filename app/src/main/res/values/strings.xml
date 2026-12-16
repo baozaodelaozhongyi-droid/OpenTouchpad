@@ -113,9 +113,9 @@
     <string name="set_cursor_color">Cursor Color</string>
     <string name="set_sensitivity">Cursor Sensitivity</string>
     <string name="switch_pointer_accel">Dynamic Pointer Multiplier</string>
-    <string name="switch_pointer_accel_hint">Smoothly scales cursor speed with finger velocity; keeps pure 1:1 linear motion when off</string>
+    <string name="switch_pointer_accel_hint">Adjust cursor speed to finger speed. Slow drags always use finer control, even with this off.</string>
     <string name="set_pointer_accel_min">Slow-Move Min Multiplier</string>
-    <string name="set_pointer_accel_min_hint">Set to 1.00× to disable slow-down zone and only boost fast flicks</string>
+    <string name="set_pointer_accel_min_hint">Choose 0.25× for fine positioning or 1.00× for normal speed when moving slowly.</string>
     <string name="set_pointer_accel_max">Fast-Flick Max Multiplier</string>
     <string name="set_pointer_accel_max_hint">Maximum sensitivity multiplier during rapid thumb flicks</string>
     <string name="set_pointer_accel_threshold">Boost Trigger Speed</string>
@@ -403,7 +403,7 @@
     <string name="custom_corner_claim_fmt">Claim %s</string>
     <string name="custom_corner_release_fmt">Yield %s</string>
     <string name="switch_touch_ring">Cursor Click Spark Effect</string>
-    <string name="switch_touch_ring_hint">Displays rotating luminous arcs and triangle sparks at cursor coordinates during clicks, long presses, and drags.</string>
+    <string name="switch_touch_ring_hint">Show a ring for taps and holds. A small guide marks the starting point during fine drags.</string>
     <string name="set_touch_ring_color">Click Effect Color</string>
     <string name="set_button_customize_hold">Button Long-Press Trigger Duration</string>
     <string name="button_customize_hold_hint">Hold duration required on a panel button to trigger the action assignment menu (200ms to 3000ms to prevent accidental triggers).</string>

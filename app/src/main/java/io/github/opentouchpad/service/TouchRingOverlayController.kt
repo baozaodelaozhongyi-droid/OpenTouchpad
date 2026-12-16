@@ -127,8 +127,8 @@ internal class TouchRingOverlayController(
         idleRemoveDelayMs = TOUCH_RING_IDLE_REMOVE_DELAY_MS,
     )
 
-    private fun canShow(): Boolean {
-        if (isEnabled() && ValueAnimator.areAnimatorsEnabled()) return true
+    private fun canShow(staticGuide: Boolean): Boolean {
+        if (isEnabled() && (staticGuide || ValueAnimator.areAnimatorsEnabled())) return true
         if (touchRing != null) remove()
         return false
     }
@@ -210,26 +210,22 @@ internal class TouchRingOverlayController(
         return false
     }
 
-    fun move(x: Float, y: Float, immediate: Boolean = false) {
-        if (!canShow()) return
+    private fun move(x: Float, y: Float, staticGuide: Boolean = false) {
+        if (!canShow(staticGuide)) return
         idleController.cancelIdleRemoval()
         val v = ensureTouchRing() ?: return
         val lp = touchRingParams ?: return
-        val nx = (x - lp.width / 2f).roundToInt()
-        val ny = (y - lp.height / 2f).roundToInt()
+        val nx = x.roundToInt() - lp.width / 2
+        val ny = y.roundToInt() - lp.height / 2
         if (lp.x == nx && lp.y == ny) return
         val oldX = lp.x
         val oldY = lp.y
         lp.x = nx
         lp.y = ny
         v.offsetParticles((oldX - nx).toFloat(), (oldY - ny).toFloat())
-        if (immediate) {
-            onClearLayoutDirty()
-            val wm = windowManagerProvider()
-            if (wm != null && !updateRingLayoutOrRecover(wm, v, lp)) {
-                onMarkLayoutDirty()
-            }
-        } else {
+        onClearLayoutDirty()
+        val wm = windowManagerProvider()
+        if (wm != null && !updateRingLayoutOrRecover(wm, v, lp)) {
             onMarkLayoutDirty()
         }
     }
@@ -239,13 +235,21 @@ internal class TouchRingOverlayController(
      * [holdMs] < 250 视为点击，否则圆环保持展开直到按住结束。
      */
     fun show(x: Float, y: Float, holdMs: Long = 0L) {
-        move(x, y, immediate = true)
+        move(x, y)
         val v = touchRing ?: return
         if (holdMs >= 250) v.press(holdMs) else v.tap()
     }
 
-    fun pressUntilRelease() {
-        if (canShow()) touchRing?.pressUntilRelease()
+    /** Keep the window at the anchor. Aiming needs no WindowManager updates. */
+    fun previewDrag(startX: Float, startY: Float, x: Float, y: Float) {
+        if (touchRing?.aiming != true || touchRingNeedsRaise) {
+            move(startX, startY, staticGuide = true)
+            touchRing?.pressUntilRelease()
+        }
+        touchRing?.aimAt(
+            (x.roundToInt() - startX.roundToInt()).toFloat(),
+            (y.roundToInt() - startY.roundToInt()).toFloat(),
+        )
     }
 
     fun release() {
@@ -290,10 +294,14 @@ internal class TouchRingOverlayController(
         idleController.onScreenOff(isDragging)
     }
 
+    fun removeGuide() {
+        if (touchRing?.aiming == true) remove()
+    }
+
     fun onTrimMemory(level: Int, isFullPanelVisible: Boolean, isBusy: Boolean) {
-        val ringIdle = touchRing?.isIdle == true && !isBusy
-        if (ringIdle && (!isFullPanelVisible || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)) {
-            remove()
+        if (!isFullPanelVisible || level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            val ring = touchRing ?: return
+            if (ring.aiming || (ring.isIdle && !isBusy)) remove()
         }
     }
 

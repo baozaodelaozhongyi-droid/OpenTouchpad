@@ -196,6 +196,81 @@ class TouchpadServiceE2ETest {
     }
 
     @Test
+    fun dragLockInjectsPreviewedPixelsWithAndWithoutInitialHold() {
+        val service = enableAccessibilityService()
+        val prefs = Prefs(targetContext)
+        data class Sample(val action: Int, val x: Float, val y: Float, val time: Long)
+        val result = AtomicReference<List<Sample>?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                content.addView(object : View(activity) {
+                    private val samples = mutableListOf<Sample>()
+                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        samples += Sample(event.actionMasked, event.rawX, event.rawY, event.eventTime)
+                        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            result.set(samples.toList())
+                            samples.clear()
+                        }
+                        return true
+                    }
+                }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue(waitUntil {
+                val ready = AtomicReference(false)
+                instrumentation.runOnMainSync { ready.set((service.padAreaForTest()?.width ?: 0) > 40) }
+                ready.get()
+            })
+            for (hold in listOf(0, 600)) {
+                prefs.dragLockHoldMs = hold
+                instrumentation.waitForIdleSync()
+                val before = snapshotOnMain(service)
+                result.set(null)
+                instrumentation.runOnMainSync {
+                    service.performAction(PadAction.DRAG_LOCK, withHaptic = false)
+                    val pad = requireNotNull(service.padAreaForTest())
+                    val loc = IntArray(2)
+                    pad.getLocationOnScreen(loc)
+                    val x = loc[0] + pad.width / 2f
+                    val y = loc[1] + pad.height / 2f
+                    val down = SystemClock.uptimeMillis()
+                    fun send(action: Int, elapsed: Long, dx: Float) {
+                        val event = MotionEvent.obtain(down, down + elapsed, action, x + dx, y, 0)
+                        try {
+                            event.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                            pad.dispatchTouchEvent(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                    send(MotionEvent.ACTION_DOWN, 0L, 0f)
+                    send(MotionEvent.ACTION_MOVE, 220L, 6f)
+                    send(MotionEvent.ACTION_UP, 236L, 10f)
+                    service.performAction(PadAction.DRAG_LOCK, withHaptic = false)
+                }
+                val preview = snapshotOnMain(service)
+                assertTrue(preview.cursorX - before.cursorX in 1f..5f)
+                assertTrue("No release for hold=$hold", waitUntil { result.get() != null })
+                val samples = requireNotNull(result.get())
+                val first = samples.first()
+                val last = samples.last()
+                assertEquals(MotionEvent.ACTION_DOWN, first.action)
+                assertEquals(MotionEvent.ACTION_UP, last.action)
+                assertEquals(1, samples.count { it.action == MotionEvent.ACTION_DOWN })
+                val move = samples.first { it.action == MotionEvent.ACTION_MOVE }
+                assertTrue("Early movement: $samples", move.time - first.time >= hold)
+                val arrival = samples.last { it.action == MotionEvent.ACTION_MOVE }
+                assertTrue("Missing settle: $samples", last.time - arrival.time >= DRAG_END_SETTLE_MS - 20L)
+                assertEquals(before.cursorX.roundToInt(), first.x.roundToInt())
+                assertEquals(before.cursorY.roundToInt(), first.y.roundToInt())
+                assertEquals(preview.cursorX.roundToInt(), last.x.roundToInt())
+                assertEquals(preview.cursorY.roundToInt(), last.y.roundToInt())
+            }
+        }
+    }
+
+    @Test
     fun touchpadSwipeMovesCursorAndToggleMinimizeSwitchesToFloatingBallAndBack() {
         val service = enableAccessibilityService()
         assertTrue(

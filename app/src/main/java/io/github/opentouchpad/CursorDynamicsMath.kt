@@ -2,9 +2,10 @@ package io.github.opentouchpad
 
 // ───────────────────────── 光标动态增益、物理微动效与边缘触感状态机 ─────────────────────────
 
-internal const val POINTER_ACCEL_MIN_PERCENT_MIN = 50
+internal const val POINTER_ACCEL_MIN_PERCENT_MIN = 25
 internal const val POINTER_ACCEL_MIN_PERCENT_MAX = 100
 internal const val POINTER_ACCEL_MIN_PERCENT_DEFAULT = 100
+internal val pointerMinPercentRange = POINTER_ACCEL_MIN_PERCENT_MIN..POINTER_ACCEL_MIN_PERCENT_MAX
 internal const val POINTER_ACCEL_MAX_PERCENT_MIN = 100
 internal const val POINTER_ACCEL_MAX_PERCENT_MAX = 250
 internal const val POINTER_ACCEL_MAX_PERCENT_DEFAULT = 145
@@ -38,7 +39,7 @@ internal fun computePointerAccelerationMultiplier(
     val safeMax = if (maxMultiplier.isFinite()) maxMultiplier else POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
     val safeThresh = if (thresholdDpPerSec.isFinite()) thresholdDpPerSec else POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
 
-    val minM = safeMin.coerceIn(0.50f, 1.00f)
+    val minM = safeMin.coerceIn(POINTER_ACCEL_MIN_PERCENT_MIN / 100f, 1f)
     val maxM = maxOf(minM, safeMax.coerceIn(1.00f, 2.50f))
     val thresh = safeThresh.coerceIn(60f, 400f)
     val v = fingerSpeedDpPerSec.coerceAtLeast(0f)
@@ -59,6 +60,87 @@ internal fun computePointerAccelerationMultiplier(
     val u2 = u * u
     val ratio = u2 / (1f + u2)
     return (1f + (maxM - 1f) * ratio).coerceIn(1f, maxM)
+}
+
+private const val POINTER_PAUSE_NS = 80_000_000L
+
+internal fun smoothRamp(value: Float, lower: Float, upper: Float): Float {
+    val t = ((value - lower) / (upper - lower)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * A velocity-adaptive position filter in relative coordinates. Estimate speed from
+ * signed displacement over time so alternating sensor noise cannot open the filter.
+ * Keep the unreported fraction in finger pixels, never round or animate it on UP.
+ */
+internal class MutablePointerFilter {
+    private var residualX = 0f
+    private var residualY = 0f
+    private var quietSample = false
+    private var vx = 0f
+    private var vy = 0f
+    var dx = 0f
+        private set
+    var dy = 0f
+        private set
+    var speed = 0f
+        private set
+
+    fun reset() {
+        quietSample = false
+        residualX = 0f
+        residualY = 0f
+        vx = 0f
+        vy = 0f
+        dx = 0f
+        dy = 0f
+        speed = 0f
+    }
+
+    fun step(rawDx: Float, rawDy: Float, elapsedNs: Long, density: Float) {
+        val dt = (elapsedNs / 1_000_000_000f).coerceIn(0.0015f, 0.5f)
+        val scale = density.coerceAtLeast(1f)
+        if (elapsedNs >= POINTER_PAUSE_NS) {
+            // A new correction after a pause must not inherit the last sweep.
+            vx = 0f
+            vy = 0f
+        }
+        val travel = kotlin.math.hypot(rawDx, rawDy)
+        // Some drivers send the peel as one last MOVE. Keep an isolated jump
+        // in the residual for one report. A confirming sample recovers it, UP
+        // discards it, and a return to the previous position cancels it.
+        val suspect = quietSample && speed < 24f && dt <= 0.030f &&
+            travel > 3f && travel <= 6f && travel > 80f * scale * dt
+        quietSample = travel <= 3f || elapsedNs >= POINTER_PAUSE_NS
+        val a = computeVrrEmaAlpha(dt, 0.045f)
+        vx += (rawDx / (scale * dt) - vx) * a
+        vy += (rawDy / (scale * dt) - vy) * a
+        speed = kotlin.math.hypot(vx, vy)
+
+        residualX += rawDx
+        residualY += rawDy
+        if (suspect) {
+            dx = 0f
+            dy = 0f
+            return
+        }
+        // A decisive first packet or fast reversal must not wait for the estimator.
+        val fast = smoothRamp(travel, maxOf(6f, 3f * scale), maxOf(10f, 6f * scale))
+        speed = maxOf(speed, fast * travel / (scale * dt))
+        val response = maxOf(fast, smoothRamp(speed, 24f, 125f))
+        val alpha = computeVrrEmaAlpha(dt, 0.030f * (1f - response))
+        dx = residualX * alpha
+        dy = residualY * alpha
+        residualX -= dx
+        residualY -= dy
+    }
+}
+
+/** Cap slow drag gain without multiplying an already low user setting twice. */
+internal fun dragPrecisionMultiplier(accel: Float, speedDpPerSec: Float): Float {
+    val slow = minOf(accel, 0.35f)
+    return slow + (accel - slow) * smoothRamp(speedDpPerSec, 24f, 145f)
 }
 
 /**
@@ -82,6 +164,7 @@ internal class MutablePointerBallisticsState {
         private set
     var smoothedSpeedDpPerSec: Float = 0f
         private set
+    private var windowSpeed = 0f
     var multiplier: Float = 1f
         private set
 
@@ -92,6 +175,7 @@ internal class MutablePointerBallisticsState {
         smoothedVxDpPerSec = 0f
         smoothedVyDpPerSec = 0f
         smoothedSpeedDpPerSec = 0f
+        windowSpeed = 0f
         multiplier = 1f
     }
 
@@ -107,6 +191,7 @@ internal class MutablePointerBallisticsState {
     ): Float {
         if (!accelerationEnabled) {
             multiplier = 1f
+            windowSpeed = 0f
             smoothedSpeedDpPerSec = 0f
         }
         if (!dxPx.isFinite() || !dyPx.isFinite()) return multiplier
@@ -126,6 +211,12 @@ internal class MutablePointerBallisticsState {
             pendingDxPx = 0f
             pendingDyPx = 0f
             return multiplier
+        }
+        if (rawDtNs >= POINTER_PAUSE_NS) {
+            smoothedVxDpPerSec = 0f
+            smoothedVyDpPerSec = 0f
+            windowSpeed = 0f
+            smoothedSpeedDpPerSec = 0f
         }
         pendingDxPx += dxPx
         pendingDyPx += dyPx
@@ -161,8 +252,11 @@ internal class MutablePointerBallisticsState {
         if (!accelerationEnabled) return 1f
 
         // 无符号标量速率恒 >= 0，手指来回折返或画圈时不会正负抵消掉回 0 速造成急刹
-        val speedAlpha = computeVrrEmaAlpha(clampedDtSec, 0.022f)
-        smoothedSpeedDpPerSec += (rawScalarSpeedDp - smoothedSpeedDpPerSec) * speedAlpha
+        // Two time-based stages spread a quantized step over several reports.
+        // Shorten the second stage for sustained fast motion, including reversals.
+        windowSpeed += (rawScalarSpeedDp - windowSpeed) * computeVrrEmaAlpha(clampedDtSec, 0.020f)
+        val tau = 0.032f - 0.024f * smoothRamp(windowSpeed, 40f, 180f)
+        smoothedSpeedDpPerSec += (windowSpeed - smoothedSpeedDpPerSec) * computeVrrEmaAlpha(clampedDtSec, tau)
         multiplier = computePointerAccelerationMultiplier(
             fingerSpeedDpPerSec = smoothedSpeedDpPerSec,
             minMultiplier = minMultiplier,

@@ -58,7 +58,7 @@ private object Api35FrameRateImpl {
  *      颜色从极浅高光白过渡至强调色柔光，辅以强调色外发光层及径向/旋转速度动态模糊残影；
  *   3. 4 枚旋转三角粒子火花沿随机四象限向外爆裂飞散，按指数摩擦减速并自旋消散，
  *      高速初段沿反速度方向拖出 3 级快门曝光动态模糊残影，减速后自动收拢锐利；
- * - 长按 [press] / [pressUntilRelease]：
+ * - 长按 [press]：
  *   触发初段火花爆发并展开一对持续旋转的渐变光弧光环（带柔和旋转尾迹动态模糊），松手 [release] 时从尾部平滑收束淡出；
  * - 性能与 VRR/LTPO 友好：
  *   固定对象池 + 预烘焙稳态长按光环 + 闭合新月形 Path 填充（零分段 drawArc 风暴），所有粒子与光弧结束后立即停帧并隐藏窗口。
@@ -179,6 +179,11 @@ class TouchRingView(context: Context) : View(context) {
     private var activeWaveCount = 0
     private var activeSparkCount = 0
 
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    internal var aiming = false
+        private set
+    private var aimDx = 0f
+    private var aimDy = 0f
     private var holdState = HoldState.IDLE
     private var holdExpandProg = 0f
     private var holdRetractProg = 0f
@@ -221,7 +226,7 @@ class TouchRingView(context: Context) : View(context) {
 
     /** 当前是否完全静止（无波纹、无粒子、无长按光环），供服务安全回收空闲窗口。 */
     val isIdle: Boolean
-        get() = holdState == HoldState.IDLE && activeWaveCount == 0 && activeSparkCount == 0
+        get() = !aiming && holdState == HoldState.IDLE && activeWaveCount == 0 && activeSparkCount == 0
 
     init {
         background = null
@@ -291,6 +296,7 @@ class TouchRingView(context: Context) : View(context) {
 
     /** 点击：触发中心扩散圆 + 双旋转渐变光弧 + 4 枚旋转三角粒子火花。 */
     fun tap() {
+        if (aiming) clear()
         spawnClickBurst(includeWave = true)
         startFrameLoop()
     }
@@ -300,6 +306,7 @@ class TouchRingView(context: Context) : View(context) {
      * 到达 [holdMs] 后自动从尾部收束淡出。
      */
     fun press(holdMs: Long) {
+        if (aiming) clear()
         removeCallbacks(autoRelease)
         val alreadyHolding = holdState == HoldState.EXPANDING || holdState == HoldState.HOLDING
         if (!alreadyHolding) {
@@ -314,19 +321,28 @@ class TouchRingView(context: Context) : View(context) {
         startFrameLoop()
     }
 
-    /** 展开旋转光弧并保持，直到调用 [release]（用于触控板长按滑动、拖拽锁定等）。 */
+    /** Static aiming guide. Only pointer displacement invalidates it. */
     fun pressUntilRelease() {
-        removeCallbacks(autoRelease)
-        spawnClickBurst(includeWave = false)
-        holdState = HoldState.EXPANDING
-        holdExpandProg = 0.08f
-        holdRetractProg = 0f
-        holdAngle = Random.nextFloat() * TWO_PI
-        startFrameLoop()
+        clear()
+        aiming = true
+        aimDx = 0f
+        aimDy = 0f
+        ensureVisible()
+        invalidate()
+    }
+
+    internal fun aimAt(dx: Float, dy: Float) {
+        if (!aiming || (aimDx == dx && aimDy == dy)) return
+        val r2 = maxRadius * maxRadius
+        val wasVisible = aimDx * aimDx + aimDy * aimDy < r2
+        aimDx = dx
+        aimDy = dy
+        if (wasVisible || dx * dx + dy * dy < r2) invalidate()
     }
 
     /** 松开：长按旋转光弧从尾部平滑收束并淡出。 */
     fun release() {
+        if (aiming) return clear()
         removeCallbacks(autoRelease)
         if (holdState == HoldState.EXPANDING || holdState == HoldState.HOLDING) {
             holdState = HoldState.RETRACTING
@@ -360,6 +376,7 @@ class TouchRingView(context: Context) : View(context) {
     /** 立即清空所有粒子与状态，停帧隐藏。 */
     fun clear() {
         val wasActive = !isIdle
+        aiming = false
         removeCallbacks(autoRelease)
         stopFrameLoop()
         holdState = HoldState.IDLE
@@ -508,6 +525,29 @@ class TouchRingView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
+    private fun drawGuide(canvas: Canvas, ax: Float, ay: Float) {
+        val distance = hypot(aimDx, aimDy)
+        if (distance >= maxRadius) return
+        val opacity = 1f - smoothRamp(distance, maxRadius * 0.65f, maxRadius)
+        val x = ax + aimDx
+        val y = ay + aimDy
+        val radius = (maxRadius * 0.10f).coerceIn(2f, 5f)
+        // Leave the cursor's central pixel unobscured, even for a one-pixel move.
+        canvas.save()
+        canvas.clipOutRect(x - 1.5f, y - 1.5f, x + 1.5f, y + 1.5f)
+        guidePaint.color = 0xFF141413.toInt()
+        guidePaint.strokeWidth = 2.5f
+        guidePaint.alpha = (150 * opacity).toInt()
+        canvas.drawCircle(ax, ay, radius + 1f, guidePaint)
+        if (distance > radius * 2f) canvas.drawLine(ax, ay, x, y, guidePaint)
+        guidePaint.color = accent
+        guidePaint.strokeWidth = 1f
+        guidePaint.alpha = (245 * opacity).toInt()
+        canvas.drawCircle(ax, ay, radius + 1f, guidePaint)
+        if (distance > radius * 2f) canvas.drawLine(ax, ay, x, y, guidePaint)
+        canvas.restore()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (isIdle || maxRadius <= 0f) return
@@ -515,6 +555,7 @@ class TouchRingView(context: Context) : View(context) {
         val h = height
         if (w <= 0 || h <= 0) return
 
+        if (aiming) return drawGuide(canvas, w / 2 + 0.5f, h / 2 + 0.5f)
         val cx = w / 2f
         val cy = h / 2f
         val limit = minOf(w, h) / 2f - 2f

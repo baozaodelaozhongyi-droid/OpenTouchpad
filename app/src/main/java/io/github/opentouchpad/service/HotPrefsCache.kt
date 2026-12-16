@@ -27,9 +27,12 @@ import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.isBallLongSwipeRepeatEffective as isActionLongSwipeRepeatEffective
 import io.github.opentouchpad.resolveBallLongSwipeAction as resolveBallLongSwipeActionForDir
+import io.github.opentouchpad.pointerMinPercentRange
 import io.github.opentouchpad.resolveBallPressSchedule
 import io.github.opentouchpad.resolveBallSwipeAction
 import io.github.opentouchpad.swipeDirectionBit
+
+internal fun pointerMinMultiplier(percent: Int): Float = percent.coerceIn(pointerMinPercentRange) / 100f
 
 internal enum class HotPrefKeyGroup {
     ALL,
@@ -251,7 +254,7 @@ internal class HotPrefsCache(
     fun refreshPointer(prefs: Prefs) {
         sensitivity = prefs.sensitivity
         pointerAccelEnabled = prefs.pointerAccelEnabled
-        pointerAccelMinMul = prefs.pointerAccelMinPercent / 100f
+        pointerAccelMinMul = pointerMinMultiplier(prefs.pointerAccelMinPercent)
         pointerAccelMaxMul = prefs.pointerAccelMaxPercent / 100f
         pointerAccelThresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec.toFloat()
         if (!pointerAccelEnabled) {

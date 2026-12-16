@@ -39,6 +39,7 @@ import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.defaultBallLongSwipeRepeatEnabled
 import io.github.opentouchpad.isBallLongSwipeRepeatEffective
 import io.github.opentouchpad.isBallLongSwipeRepeatableAction
+import io.github.opentouchpad.pointerMinPercentRange
 import io.github.opentouchpad.shouldAllowBallLongSwipeDistance
 import kotlin.math.roundToInt
 
@@ -940,9 +941,9 @@ internal fun buildCursorCard(
             slider(
                 scope = scope,
                 title = scope.getString(R.string.set_pointer_accel_min),
-                min = 10,
-                max = 20,
-                value = (prefs.pointerAccelMinPercent / 5).coerceIn(10, 20),
+                min = pointerMinPercentRange.first / 5,
+                max = pointerMinPercentRange.last / 5,
+                value = prefs.pointerAccelMinPercent / 5,
                 hint = scope.getString(R.string.set_pointer_accel_min_hint),
                 format = { String.format(java.util.Locale.US, "%.2f×", it * 5 / 100f) },
                 onChange = { prefs.pointerAccelMinPercent = it * 5 },

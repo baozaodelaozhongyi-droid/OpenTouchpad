@@ -1,21 +1,25 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CURSOR_EDGE_NONE
-import io.github.opentouchpad.CUSTOM_SWIPE_MIN_DISTANCE_DP
+import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
 import io.github.opentouchpad.CursorEdgeHapticTracker
 import io.github.opentouchpad.DragLockPadUpOutcome
 import io.github.opentouchpad.MutablePointerBallisticsState
+import io.github.opentouchpad.MutablePointerFilter
 import io.github.opentouchpad.PadTouchOutcome
 import io.github.opentouchpad.SwipeVelocityTracker
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCursorEdgePushAmount
+import io.github.opentouchpad.dragPrecisionMultiplier
 import io.github.opentouchpad.insideTouchArea
 import io.github.opentouchpad.resolveDragLockPadUpOutcome
 import io.github.opentouchpad.resolvePadTouchOutcome
 import io.github.opentouchpad.shouldScheduleLongPress
 import io.github.opentouchpad.shouldSchedulePadDragLockStage2
+import io.github.opentouchpad.smoothRamp
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 internal interface TouchpadGesturePrefs {
     val sensitivity: Float
@@ -50,8 +54,7 @@ internal interface TouchpadFeedback {
     fun onCursorLongPressLatched()
     fun onCursorTouchUp()
 
-    fun onTouchRingPress()
-    fun onTouchRingMove(x: Float, y: Float, immediate: Boolean)
+    fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float)
     fun onTouchRingRelease()
 }
 
@@ -119,6 +122,8 @@ internal class TouchpadGestureEngine(
     companion object {
         const val INVALID_POINTER_ID = -1
         private const val PAD_MOVE_SLOP_DP = 6
+        private const val DROP_CONTACT_ROLL_NS = 60_000_000L
+        private const val DROP_TAP_GUARD_NS = 140_000_000L
     }
 
     // 触控板手指与指针状态
@@ -133,7 +138,12 @@ internal class TouchpadGestureEngine(
     private var downRawY = 0f
     private var lastRawX = 0f
     private var lastRawY = 0f
-    private var downTime = 0L
+    private var dropRestX = 0f
+    private var dropRestY = 0f
+    private var originTimeNs = 0L
+    private var lastMotionNs = 0L
+    private var lastDx = 0f
+    private var lastDy = 0f
     private var moved = false
     private var longPressFired = false
 
@@ -145,6 +155,7 @@ internal class TouchpadGestureEngine(
     private var customSwipeEndY = 0f
 
     private val swipeVelocityTracker = SwipeVelocityTracker()
+    private val pointerFilter = MutablePointerFilter()
     private val pointerBallistics = MutablePointerBallisticsState()
     private val edgeHapticTracker = CursorEdgeHapticTracker()
 
@@ -168,6 +179,7 @@ internal class TouchpadGestureEngine(
         ) {
             customSwipeArmed = false
             dragLockTriggeredByPadHold = true
+            rebaseMotion(clock.uptimeMillis() * 1_000_000L)
             feedback.onTouchRingRelease()
             drag.startDrag(armTimeout = false)
         }
@@ -184,11 +196,11 @@ internal class TouchpadGestureEngine(
             customSwipeEndX = cx
             customSwipeEndY = cy
             host.onFlushTouchableRegion(true)
-            swipeVelocityTracker.reset()
-            swipeVelocityTracker.addMovement(clock.uptimeMillis(), cx, cy)
+            val now = clock.uptimeMillis()
+            rebaseMotion(now * 1_000_000L)
+            swipeVelocityTracker.addMovement(now, cx, cy)
             if (prefs.touchRingEnabled) {
-                feedback.onTouchRingMove(cx, cy, immediate = true)
-                feedback.onTouchRingPress()
+                feedback.onSwipePreview(cx, cy, cx, cy)
             }
             feedback.onCursorLongPressLatched()
             host.onHapticLatch()
@@ -199,7 +211,21 @@ internal class TouchpadGestureEngine(
         }
     }
 
+    // Discard finger roll accumulated during the preceding hold, including its velocity.
+    private fun rebaseMotion(timeNs: Long) {
+        downRawX = lastRawX
+        downRawY = lastRawY
+        dropRestX = lastRawX
+        dropRestY = lastRawY
+        originTimeNs = timeNs
+        lastMotionNs = timeNs
+        resetPointerTrackers()
+    }
+
     fun resetPointerTrackers() {
+        pointerFilter.reset()
+        lastDx = 0f
+        lastDy = 0f
         swipeVelocityTracker.reset()
         pointerBallistics.reset()
     }
@@ -232,7 +258,7 @@ internal class TouchpadGestureEngine(
         hasPad: Boolean,
         eventTimeNs: Long,
     ) {
-        if (host.isPassThroughActive) return
+        if (host.isPassThroughActive || !rawX.isFinite() || !rawY.isFinite()) return
         host.onCancelPanelGlide()
         host.onSyncScreenBounds()
         padFingerDown = false
@@ -251,11 +277,9 @@ internal class TouchpadGestureEngine(
         if (prefs.pressFeedback) {
             feedback.onPadPressDown(rawX, rawY, localX, localY)
         }
-        downRawX = rawX
-        downRawY = rawY
         lastRawX = rawX
         lastRawY = rawY
-        downTime = eventTimeNs / 1_000_000L
+        rebaseMotion(eventTimeNs)
         moved = false
         longPressFired = false
         customSwipeArmed = false
@@ -266,7 +290,6 @@ internal class TouchpadGestureEngine(
         customSwipeStartY = cy
         customSwipeEndX = cx
         customSwipeEndY = cy
-        resetPointerTrackers()
         syncEdgeHapticPosition(cx, cy)
         feedback.onCursorTouchDown(eventTimeNs, prefs.longPressMs.toLong())
         scheduler.removeCallbacks(longPressRunnable)
@@ -291,7 +314,7 @@ internal class TouchpadGestureEngine(
     ) {
         if (host.isPassThroughActive || padTouchIgnored) return
         if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
-        if (pointerId != padActivePointerId) return
+        if (pointerId != padActivePointerId || !rawX.isFinite() || !rawY.isFinite()) return
 
         if (prefs.pressFeedback) {
             feedback.onPadPressMove(rawX, rawY, localX, localY)
@@ -299,21 +322,70 @@ internal class TouchpadGestureEngine(
         applyMotion(rawX, rawY, eventTimeNs)
     }
 
-    private fun applyMotion(rawX: Float, rawY: Float, eventTimeNs: Long) {
-        val slop = host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
-        val density = host.density
-        val dx = rawX - lastRawX
-        val dy = rawY - lastRawY
+    private fun beyondFlingSlop(): Boolean =
+        hypot(lastRawX - downRawX, lastRawY - downRawY) > host.dpToPx(PAD_MOVE_SLOP_DP)
+
+    private fun applyMotion(rawX: Float, rawY: Float, eventTimeNs: Long, release: Boolean = false) {
+        if (!rawX.isFinite() || !rawY.isFinite()) return
+        val density = host.density.coerceAtLeast(1f)
+        val precision = customSwipeArmed || drag.dragging
+        var dx = rawX - lastRawX
+        var dy = rawY - lastRawY
+        val dt = eventTimeNs - lastMotionNs
+        if (release) {
+            if (dx == 0f && dy == 0f) return
+            // Small UP-only shifts are usually finger peel. Retain a coherent fast
+            // tail and large, UP-only flicks even when the driver omitted MOVE.
+            val followsFlick = moved && dt in 0L..32_000_000L &&
+                pointerFilter.speed >= 145f && dx * lastDx + dy * lastDy > 0f && beyondFlingSlop()
+            if (!followsFlick && maxOf(abs(dx), abs(dy)) <= maxOf(6f, 3f * density)) return
+        }
         lastRawX = rawX
         lastRawY = rawY
-        if (abs(rawX - downRawX) > slop || abs(rawY - downRawY) > slop) {
-            if (!moved) {
-                moved = true
-                scheduler.removeCallbacks(longPressRunnable)
-                scheduler.removeCallbacks(dragLockStage2Runnable)
-                feedback.onCursorMovedPastSlop()
+        if (!moved) {
+            dx = rawX - downRawX
+            dy = rawY - downRawY
+            val elapsed = eventTimeNs - originTimeNs
+            val dropCandidate = drag.dragging && !dragLockTriggeredByPadHold && prefs.padDragLockGestureEnabled
+            val tapSlop = host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
+            // An already locked pad also accepts drop taps. Protect the first
+            // contact roll, then allow deliberate sub-slop moves on a held pad.
+            if (dropCandidate && maxOf(abs(dx), abs(dy)) <= tapSlop) {
+                if (elapsed < DROP_CONTACT_ROLL_NS) {
+                    dropRestX = rawX
+                    dropRestY = rawY
+                }
+                if (release || elapsed < DROP_TAP_GUARD_NS) return
+                dx = rawX - dropRestX
+                dy = rawY - dropRestY
             }
+            val fineStart = precision && (!dropCandidate || elapsed >= DROP_TAP_GUARD_NS)
+            val slop = if (fineStart) maxOf(1.5f, density) else tapSlop
+            val travel = maxOf(abs(dx), abs(dy))
+            if (travel <= slop) return
+
+            moved = true
+            scheduler.removeCallbacks(longPressRunnable)
+            scheduler.removeCallbacks(dragLockStage2Runnable)
+            feedback.onCursorMovedPastSlop()
+            if (!fineStart) {
+                // Ease out of tap slop for slow starts. Replay the whole displacement
+                // on a sweep, without turning accumulated slop into one fast sample.
+                val speed = travel / density / (elapsed / 1e9f).coerceAtLeast(0.0015f)
+                val fraction = 1f - (slop / travel) * (1f - smoothRamp(speed, 35f, 150f))
+                dx *= fraction
+                dy *= fraction
+            }
+            pointerBallistics.onMove(0f, 0f, originTimeNs, density)
         }
+        lastMotionNs = eventTimeNs
+        lastDx = dx
+        lastDy = dy
+        pointerFilter.step(dx, dy, dt, density)
+        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, precision)
+    }
+
+    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, precision: Boolean) {
         val accel = pointerBallistics.onMove(
             dxPx = dx,
             dyPx = dy,
@@ -324,7 +396,8 @@ internal class TouchpadGestureEngine(
             thresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec,
             accelerationEnabled = prefs.pointerAccelEnabled,
         )
-        val effectiveGain = prefs.sensitivity * accel
+        val gain = if (precision) dragPrecisionMultiplier(accel, pointerFilter.speed) else accel
+        val effectiveGain = prefs.sensitivity * gain
         val stepX = dx * effectiveGain
         val stepY = dy * effectiveGain
         val rawNextX = host.cursorX + stepX
@@ -356,10 +429,10 @@ internal class TouchpadGestureEngine(
             customSwipeEndY = nextY
             swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
             if (prefs.touchRingEnabled) {
-                feedback.onTouchRingMove(nextX, nextY, immediate = false)
+                feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
             }
         }
-        drag.appendDragTrailPoint(nextX, nextY)
+        if (drag.dragging) drag.appendDragTrailPoint(nextX, nextY)
     }
 
     fun onPointerUp(pointerId: Int, eventTimeNs: Long, rawX: Float = lastRawX, rawY: Float = lastRawY) {
@@ -508,9 +581,7 @@ internal class TouchpadGestureEngine(
 
     private fun finishTouchUp(eventTimeNs: Long, rawX: Float, rawY: Float) {
         // UP may carry the final segment. A stationary release must not refresh velocity.
-        if (padFingerDown && rawX.isFinite() && rawY.isFinite() && (rawX != lastRawX || rawY != lastRawY)) {
-            applyMotion(rawX, rawY, eventTimeNs)
-        }
+        if (padFingerDown) applyMotion(rawX, rawY, eventTimeNs, release = true)
         val eventTimeMs = eventTimeNs / 1_000_000L
         val wasDown = padFingerDown
         val wasCustomSwipeArmed = customSwipeArmed
@@ -523,8 +594,10 @@ internal class TouchpadGestureEngine(
         }
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
-        val (vx, vy) = if (customSwipeArmed) {
-            swipeVelocityTracker.computeVelocity(eventTimeMs)
+        // A high sensitivity setting can turn tiny finger travel into a long
+        // cursor vector. Require intent in both finger and screen coordinates.
+        val (vx, vy) = if (customSwipeArmed && beyondFlingSlop()) {
+            swipeVelocityTracker.computeVelocity(eventTimeMs, stopThresholdMs = 50L)
         } else {
             0f to 0f
         }
@@ -542,7 +615,10 @@ internal class TouchpadGestureEngine(
             host.onFlushPendingBoundsRebuild()
             return
         }
-        val distance = hypot(customSwipeEndX - customSwipeStartX, customSwipeEndY - customSwipeStartY)
+        val distance = hypot(
+            (customSwipeEndX.roundToInt() - customSwipeStartX.roundToInt()).toFloat(),
+            (customSwipeEndY.roundToInt() - customSwipeStartY.roundToInt()).toFloat(),
+        )
         if (drag.dragging) {
             // 拖拽锁定期间：本次若开启触控板手势且原地轻点，直接落位结束；否则保持锁定并刷新无操作超时
             customSwipeArmed = false
@@ -563,10 +639,10 @@ internal class TouchpadGestureEngine(
             host.onFlushPendingBoundsRebuild()
             return
         }
-        val minSwipeDist = host.dpToPx(CUSTOM_SWIPE_MIN_DISTANCE_DP).toFloat()
-        val outcome = resolvePadTouchOutcome(longPressFired, moved, distance, minSwipeDist)
-        // 松手即收缩：触控板长按松手时圆环立即收缩，不再在松手后强行多停留
-        if (customSwipeArmed) feedback.onTouchRingRelease()
+        val outcome = resolvePadTouchOutcome(longPressFired, moved, distance, MIN_DRAG_DISTANCE_PX)
+        // Clear the busy flag before the synchronous idle notification from the guide.
+        customSwipeArmed = false
+        if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         when (outcome) {
             PadTouchOutcome.CUSTOM_SWIPE -> host.onCustomSwipe(
                 customSwipeStartX,
@@ -580,7 +656,6 @@ internal class TouchpadGestureEngine(
             PadTouchOutcome.CLICK -> host.onTapClick()
             PadTouchOutcome.MOVE_ONLY -> Unit
         }
-        customSwipeArmed = false
         if ((outcome == PadTouchOutcome.MOVE_ONLY || wasCustomSwipeArmed) &&
             outcome != PadTouchOutcome.CUSTOM_SWIPE &&
             (wasCustomSwipeArmed || host.hasPendingTouchableRegion || host.isTrailingPinholeScheduled)
