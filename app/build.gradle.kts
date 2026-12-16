@@ -56,6 +56,9 @@ android {
 
     testOptions {
         animationsDisabled = !providers.gradleProperty("enableMotionTests").orNull.toBoolean()
+        unitTests.all {
+            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
+        }
         managedDevices {
             localDevices {
                 create("pixel6Api35") {

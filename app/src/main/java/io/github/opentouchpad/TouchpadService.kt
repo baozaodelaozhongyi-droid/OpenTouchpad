@@ -3031,4 +3031,39 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     fun openAccessibilitySettingsFromService() {
         runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
+
+    internal fun snapshotOverlayStateForTest(): ServiceOverlaySnapshotForTest {
+        val currentPanel = panel
+        val currentBall = floatingBall.ballView
+        val currentCursor = cursorView
+        return ServiceOverlaySnapshotForTest(
+            isFullPanelVisible = isFullPanelVisible(),
+            panelAttached = currentPanel?.isAttachedToWindow == true,
+            floatingBallAttached = currentBall != null && currentPanel === currentBall && currentBall.isAttachedToWindow,
+            cursorAttached = currentCursor?.isAttachedToWindow == true,
+            cursorVisible = currentCursor?.visibility == View.VISIBLE,
+            cursorX = cursorX,
+            cursorY = cursorY,
+            screenW = screenW,
+            screenH = screenH,
+            isLandscape = isLandscape(),
+            activePage = activePage,
+        )
+    }
+
+    internal fun padAreaForTest(): View? = padArea
 }
+
+internal data class ServiceOverlaySnapshotForTest(
+    val isFullPanelVisible: Boolean,
+    val panelAttached: Boolean,
+    val floatingBallAttached: Boolean,
+    val cursorAttached: Boolean,
+    val cursorVisible: Boolean,
+    val cursorX: Float,
+    val cursorY: Float,
+    val screenW: Int,
+    val screenH: Int,
+    val isLandscape: Boolean,
+    val activePage: Int,
+)
