@@ -453,7 +453,89 @@ class CursorDynamicsMathTest {
     }
 
     @Test
-    fun filterRejectsAlternatingNoiseAndConservesFractionalTravelAcrossRates() {
+    fun smoothingScalesWithStrengthAndBypassForgetsResidualButTracksFlicks() {
+        val filter = MutablePointerFilter()
+        var previous = 1f
+        for (strength in 2..30 step 2) {
+            filter.reset()
+            filter.step(1f, 0f, 4_000_000L, 2f, strength)
+            assertTrue(filter.dx > 0f && filter.dx < previous)
+            previous = filter.dx
+            filter.step(0f, 0f, 500_000_000L, 2f, strength)
+            assertEquals(1f, previous + filter.dx, 0.0001f)
+        }
+        filter.reset()
+        filter.step(1f, -1f, 4_000_000L, 2f)
+        assertTrue(filter.dx in 0.24f..0.26f)
+        // This would normally be deferred as a possible last MOVE before UP.
+        filter.step(4f, -2f, 8_000_000L, 2f, 0)
+        assertEquals(4f, filter.dx, 0f)
+        assertEquals(-2f, filter.dy, 0f)
+        filter.step(0f, 0f, 16_000_000L, 2f, 14)
+        assertEquals(0f, filter.dx, 0f)
+        assertEquals(0f, filter.dy, 0f)
+        filter.step(30f, 0f, 8_000_000L, 2f, 0)
+        assertTrue(filter.speed > 145f)
+        val signedSpeed = filter.speed
+        filter.clearSmoothing()
+        assertEquals(signedSpeed, filter.speed, 0f)
+    }
+
+    @Test
+    fun lightSmoothingNeverInheritsTheTwelveMillisecondReleaseFloor() {
+        for (strength in listOf(2, 6, 10, 14, 30)) {
+            val filter = MutablePointerFilter()
+            filter.step(1f, 0f, 4_000_000L, 2f, strength)
+            val stored = 1f - filter.dx
+            filter.step(40f, 0f, 4_000_000L, 2f, strength)
+            val release = computeVrrEmaAlpha(0.004f, minOf(strength, 12) / 1000f)
+            assertEquals(40f + stored * release, filter.dx, 0.00001f)
+        }
+    }
+
+    @Test
+    fun dragFloorRespectsLowerPointerMinimumAndKeepsTheSameSmoothShape() {
+        for (percent in 25..95 step 5) {
+            val floor = percent / 100f
+            assertEquals(floor, dragPrecisionMultiplier(0f, precisionFloor = floor), 0f)
+            assertEquals(0.25f, dragPrecisionMultiplier(0f, true, 0.25f, precisionFloor = floor), 0f)
+            for (speed in listOf(10f, 60f, 150f, 400f, 1200f)) {
+                val expected = 1f - (1f - floor) / kotlin.math.sqrt(1f + speed * speed / 3600f)
+                assertEquals(expected, dragPrecisionMultiplier(speed, precisionFloor = floor), 0.00001f)
+            }
+        }
+        assertEquals(0.25f, dragPrecisionMultiplier(0f, precisionFloor = -1f), 0f)
+        assertEquals(0.35f, dragPrecisionMultiplier(0f, precisionFloor = Float.NaN), 0f)
+        assertEquals(1f, dragPrecisionMultiplier(0f, precisionFloor = 1f), 0f)
+        assertEquals(
+            computePointerAccelerationMultiplier(20f, 0.4f),
+            dragPrecisionMultiplier(20f, true, 0.4f, precisionFloor = 1f),
+            0f,
+        )
+    }
+
+    @Test
+    fun disablingDragSlowdownIsIdenticalToNormalBallisticsOnEveryPacket() {
+        for (enabled in listOf(false, true)) {
+            val normal = MutablePointerBallisticsState()
+            val drag = MutablePointerBallisticsState()
+            var now = 1L
+            for ((step, elapsed) in listOf(
+                0f to 0L, 1f to 800_000L, 2f to 16_000_000L, 25f to 8_000_000L,
+                -40f to 4_000_000L, 2f to 150_000_000L,
+            )) {
+                now += elapsed
+                val expected = normal.onMove(step, 0f, now, 2f, 0.5f, 1.8f, 130f, enabled)
+                val actual = drag.onMove(step, 0f, now, 2f, 0.5f, 1.8f, 130f, enabled, true, 1f)
+                assertEquals(expected, actual, 0f)
+                assertEquals(normal.smoothedSpeedDpPerSec, drag.smoothedSpeedDpPerSec, 0f)
+                if (!enabled) assertEquals(1f, actual, 0f)
+            }
+        }
+    }
+
+    @Test
+    fun strongestFilterRejectsAlternatingNoiseAndConservesFractionalTravelAcrossRates() {
         for (hz in listOf(60, 120, 240)) {
             val filter = MutablePointerFilter()
             val dt = 1_000_000_000L / hz
@@ -461,7 +543,7 @@ class CursorDynamicsMathTest {
             var raw = 0f
             repeat(hz) { i ->
                 val next = if (i % 2 == 0) 1.5f else -1.5f
-                filter.step(next - raw, 0f, dt, 2f)
+                filter.step(next - raw, 0f, dt, 2f, strengthMs = 30)
                 raw = next
                 x += filter.dx
                 assertTrue("jitter at $hz Hz: $x", kotlin.math.abs(x) < 0.7f)
@@ -471,12 +553,12 @@ class CursorDynamicsMathTest {
             assertEquals(0f, filter.speed, 0f)
             var y = 0f
             repeat(hz) {
-                filter.step(0f, 12f / hz, dt, 2f)
+                filter.step(0f, 12f / hz, dt, 2f, strengthMs = 30)
                 assertTrue(filter.dy > 0f)
                 y += filter.dy
             }
             assertTrue(y in 11.5f..12f)
-            filter.step(0f, 0f, 500_000_000L, 2f)
+            filter.step(0f, 0f, 500_000_000L, 2f, strengthMs = 30)
             assertEquals(12f, y + filter.dy, 0.001f)
             assertEquals(0f, filter.dx, 0f)
         }
@@ -486,7 +568,7 @@ class CursorDynamicsMathTest {
     fun filterFollowsFastReversalsAndResetsPendingMotion() {
         val f = MutablePointerFilter()
         f.step(1f, 0f, 4_000_000L, 3f)
-        assertTrue(f.dx in 0f..0.2f)
+        assertTrue(f.dx in 0.24f..0.26f)
         f.reset()
         f.step(32f, -20f, 8_000_000L, 3f)
         assertEquals(32f, f.dx, 0f)

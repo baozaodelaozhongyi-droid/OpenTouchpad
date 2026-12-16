@@ -40,6 +40,7 @@ internal interface GestureDispatchHost {
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
+    val dragEndSettleMs: Int
     val dragLockTimeoutMs: Int
 
     fun dpToPx(dp: Int): Int
@@ -528,6 +529,7 @@ internal class GestureDispatchController(
             density = host.density,
             screenWidth = host.screenW,
             screenHeight = host.screenH,
+            settleMs = host.dragEndSettleMs,
         ) ?: return
 
         val checkPoints = floatArrayOf(
@@ -625,6 +627,7 @@ internal class GestureDispatchController(
         val plan = planDragLockGesture(
             dragTrail, host.dragLockHoldMs, MIN_DRAG_DISTANCE_PX, host.screenW, host.screenH,
             aimRadiusPx = host.dpToPx(5).toFloat(),
+            settleMs = host.dragEndSettleMs,
         )
         cancelDrag()
         host.hapticRelease()

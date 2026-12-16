@@ -121,6 +121,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     // 系统级性能优化控制器模块
     private val hotPrefs: HotPrefsCache = HotPrefsCache(
         onPointerAccelDisabled = { touchpadGesture.resetBallistics() },
+        onSmoothingChanged = { touchpadGesture.clearSmoothing() },
         onEdgeHapticsDisabled = { touchpadGesture.resetEdgeHaptics() },
         onPressFeedbackChanged = { enabled -> (cursorView as? CursorArrowView)?.dynamicsEnabled = enabled },
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
@@ -340,6 +341,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs
             override val pinchTiming: PinchTiming get() = PinchTiming(prefs.pinchDurationMs, prefs.pinchGapMs)
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
+            override val dragEndSettleMs: Int get() = hotPrefs.dragEndSettleMs
             override val dragLockTimeoutMs: Int get() = hotPrefs.dragLockTimeoutMs
 
             override fun dpToPx(dp: Int): Int = dp(dp)
@@ -606,7 +608,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onCursorMoved(nextX: Float, nextY: Float) {
                 this@TouchpadService.cursorX = nextX
                 this@TouchpadService.cursorY = nextY
-                updateCursor()
+                // A cancelled preview may restore its anchor during teardown.
+                if (!cleanedUp && !powerThermal.isScreenOff) updateCursor()
             }
             override fun onEdgeHapticTick() = hapticEdgeTick()
             override fun onHapticLatch() = hapticLatch()
@@ -1132,6 +1135,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun onScreenTurnedOn() {
         displayStateSync.onScreenOn()
+        if (isFullPanelVisible()) updateCursor()
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         windowRecovery.recoverMissingOnResume()

@@ -851,6 +851,28 @@ class TouchpadMathTest {
     }
 
     @Test
+    fun settleCanBeDisabledOrExtendedWithoutChangingMovementHoldOrFlick() {
+        val trail = listOf(TrailPoint(50f, 20f), TrailPoint(52f, 20f))
+        for (settle in listOf(-10, 0, 8, 48, 96, 160, 1000)) {
+            val expected = settle.coerceIn(0, 160).toLong()
+            val swipe = planCustomSwipe(50f, 20f, 52f, 20f, 0f, 0f, 1f, 2f, 800, 900, settle)!!
+            assertEquals(expected, swipe.settleDurationMs)
+            assertEquals(52f, swipe.targetX, 0f)
+            assertEquals(100L, swipe.durationMs)
+            val flick = planCustomSwipe(50f, 20f, 200f, 20f, 2000f, 0f, 1f, 2f, 800, 900, settle)!!
+            assertTrue(flick.isInertial)
+            assertEquals(0L, flick.settleDurationMs)
+            for (hold in listOf(0, 600)) {
+                val drag = planDragLockGesture(trail, hold, 1f, 800, 900, settleMs = settle)!!
+                assertEquals(expected, drag.settleDurationMs)
+                assertEquals(hold.toLong(), drag.holdDurationMs)
+                assertEquals(dragMoveDurationMs(2f), drag.moveDurationMs)
+                assertEquals(trail, drag.movePoints)
+            }
+        }
+    }
+
+    @Test
     fun microDragsUseTheVisiblePixelAtEveryDensityAndNeverFling() {
         for (density in listOf(1f, 2.75f, 4f)) {
             for (pixels in 1..5) {

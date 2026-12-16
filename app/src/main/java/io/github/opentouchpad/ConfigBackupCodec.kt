@@ -135,6 +135,7 @@ object ConfigBackupCodec {
     private val BOOLEAN_KEYS: Set<String> = setOf(
         "dynamicColor",
         "pointerAccelEnabled",
+        CursorTuning.DRAG_ONLY_KEY,
         "touchRingEnabled",
         "hideFloatingBall",
         "autoHideLandscape",
@@ -235,6 +236,7 @@ object ConfigBackupCodec {
         addAll(BOOLEAN_KEYS)
         addAll(COLOR_INT_KEYS)
         addAll(BOUNDED_INT_KEYS.keys)
+        addAll(CursorTuning.sliders.keys)
         addAll(BALL_ACTION_KEYS)
         addAll(BALL_RADIAL_SLOT_KEYS)
         addAll(CUSTOM_LAYOUT_KEYS)
@@ -392,6 +394,9 @@ object ConfigBackupCodec {
         }
         if (key in COLOR_INT_KEYS) {
             return asColorInt(raw)
+        }
+        CursorTuning.sliders[key]?.let { slider ->
+            return asClampedInt(raw, slider.range)?.let(slider::normalize)
         }
         BOUNDED_INT_KEYS[key]?.let { range ->
             return asClampedInt(raw, range)

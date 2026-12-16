@@ -2,6 +2,27 @@ package io.github.opentouchpad
 
 // ───────────────────────── 光标动态增益、物理微动效与边缘触感状态机 ─────────────────────────
 
+/** Single source of truth for slider positions, persisted values and portable snapshots. */
+internal object CursorTuning {
+    class Slider(val key: String, val range: IntRange, val step: Int, val default: Int) {
+        // Clamp before rounding so even extreme imported values cannot overflow.
+        fun normalize(value: Int): Int {
+            val offset = value.coerceIn(range) - range.first
+            return range.first + (offset + step / 2) / step * step
+        }
+    }
+
+    val startDeadzone = Slider("cursorStartDeadzoneDp", 0..6, 1, 0)
+    val smoothing = Slider("pointerSmoothingMs", 0..30, 2, 14)
+    const val DRAG_ONLY_KEY = "pointerSmoothingDragOnly"
+    const val DRAG_ONLY_DEFAULT = true
+    val precision = Slider("dragPrecisionPercent", 25..100, 5, 35)
+    val endSettle = Slider("dragEndSettleMs", 0..160, 8, DRAG_END_SETTLE_MS.toInt())
+    val dropGuard = Slider("dragLockDropGuardMs", 0..200, 10, 140)
+    val sliders = listOf(startDeadzone, smoothing, precision, endSettle, dropGuard).associateBy { it.key }
+    val defaultFloor = precision.default / 100f
+}
+
 internal const val POINTER_ACCEL_MIN_PERCENT_MIN = 25
 internal const val POINTER_ACCEL_MIN_PERCENT_MAX = 100
 internal const val POINTER_ACCEL_MIN_PERCENT_DEFAULT = 100
@@ -88,19 +109,29 @@ internal class MutablePointerFilter {
     var speed = 0f
         private set
 
-    fun reset() {
+    fun clearSmoothing() {
         quietSample = false
         residualX = 0f
         residualY = 0f
+        responseSpeed = 0f
+    }
+
+    fun reset() {
+        clearSmoothing()
         vx = 0f
         vy = 0f
         dx = 0f
         dy = 0f
         speed = 0f
-        responseSpeed = 0f
     }
 
-    fun step(rawDx: Float, rawDy: Float, elapsedNs: Long, density: Float) {
+    fun step(
+        rawDx: Float,
+        rawDy: Float,
+        elapsedNs: Long,
+        density: Float,
+        strengthMs: Int = CursorTuning.smoothing.default,
+    ) {
         val dt = (elapsedNs / 1_000_000_000f).coerceIn(0.0015f, 0.5f)
         val scale = density.coerceAtLeast(1f)
         if (elapsedNs >= POINTER_PAUSE_NS) {
@@ -109,17 +140,26 @@ internal class MutablePointerFilter {
             vy = 0f
             responseSpeed = 0f
         }
-        val travel = kotlin.math.hypot(rawDx, rawDy)
-        // Some drivers send the peel as one last MOVE. Keep an isolated jump
-        // in the residual for one report. A confirming sample recovers it, UP
-        // discards it, and a return to the previous position cancels it.
-        val suspect = quietSample && speed < 24f && dt <= 0.030f &&
-            travel > 3f && travel <= 6f && travel > 80f * scale * dt
-        quietSample = travel <= 3f || elapsedNs >= POINTER_PAUSE_NS
+        // Signed velocity is also used to recognize a coherent flick on UP.
+        // Keep that evidence current even when positioning is unsmoothed.
+        val previousSpeed = speed
         val a = computeVrrEmaAlpha(dt, 0.045f)
         vx += (rawDx / (scale * dt) - vx) * a
         vy += (rawDy / (scale * dt) - vy) * a
         speed = kotlin.math.hypot(vx, vy)
+        if (strengthMs <= 0) {
+            clearSmoothing()
+            dx = rawDx
+            dy = rawDy
+            return
+        }
+        val travel = kotlin.math.hypot(rawDx, rawDy)
+        // Some drivers send the peel as one last MOVE. Keep an isolated jump
+        // in the residual for one report. A confirming sample recovers it, UP
+        // discards it, and a return to the previous position cancels it.
+        val suspect = quietSample && previousSpeed < 24f && dt <= 0.030f &&
+            travel > 3f && travel <= 6f && travel > 80f * scale * dt
+        quietSample = travel <= 3f || elapsedNs >= POINTER_PAUSE_NS
 
         if (suspect) {
             residualX += rawDx
@@ -134,11 +174,13 @@ internal class MutablePointerFilter {
         responseSpeed = maxOf(speed, responseSpeed * (1f - 0.5f * a))
         val ratio = responseSpeed / 45f
         val squared = ratio * ratio
-        val tau = 0.030f / (1f + squared * squared)
+        val baseTau = strengthMs.coerceAtMost(CursorTuning.smoothing.range.last) / 1000f
+        val tau = baseTau / (1f + squared * squared)
         val alpha = computeVrrEmaAlpha(dt, tau)
         // A fast packet may pass straight through, but old tracking error still
         // drains over time. It never contributes to the gain speed estimate.
-        val release = if (tau < 0.012f) computeVrrEmaAlpha(dt, 0.012f) else alpha
+        val releaseFloor = minOf(baseTau, 0.012f)
+        val release = if (tau < releaseFloor) computeVrrEmaAlpha(dt, releaseFloor) else alpha
         dx = rawDx * alpha + residualX * release
         dy = rawDy * alpha + residualY * release
         residualX += rawDx - dx
@@ -159,11 +201,17 @@ internal fun dragPrecisionMultiplier(
     minMultiplier: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER,
     maxMultiplier: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER,
     thresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC,
+    precisionFloor: Float = CursorTuning.defaultFloor,
 ): Float {
+    if (precisionFloor >= 1f) {
+        return if (accelerationEnabled) {
+            computePointerAccelerationMultiplier(speedDpPerSec, minMultiplier, maxMultiplier, thresholdDpPerSec)
+        } else 1f
+    }
     val v = if (speedDpPerSec.isFinite()) speedDpPerSec.coerceAtLeast(0f) else 0f
-    val floor = if (accelerationEnabled && minMultiplier.isFinite()) {
-        minMultiplier.coerceIn(POINTER_ACCEL_MIN_PERCENT_MIN / 100f, 0.35f)
-    } else 0.35f
+    val requested = if (precisionFloor.isFinite()) precisionFloor else CursorTuning.defaultFloor
+    val userMin = if (accelerationEnabled && minMultiplier.isFinite()) minMultiplier else 1f
+    val floor = minOf(requested, userMin).coerceAtLeast(POINTER_ACCEL_MIN_PERCENT_MIN / 100f)
     val base = floor + (1f - floor) * dragGainRise(v / 60f)
     if (!accelerationEnabled) return base
     val ceiling = if (maxMultiplier.isFinite()) maxMultiplier.coerceIn(1f, 2.5f) else POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
@@ -223,8 +271,12 @@ internal class MutablePointerBallisticsState {
         thresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC,
         accelerationEnabled: Boolean = true,
         precision: Boolean = false,
+        precisionFloor: Float = CursorTuning.defaultFloor,
     ): Float {
-        val trackSpeed = accelerationEnabled || precision
+        // At 1x use the ordinary pointer's estimator, including its startup
+        // and fast response. Position filtering remains independently tunable.
+        val usePrecision = precision && precisionFloor < 1f
+        val trackSpeed = accelerationEnabled || usePrecision
         if (!trackSpeed) {
             pendingTravelPx = 0f
             multiplier = 1f
@@ -239,7 +291,9 @@ internal class MutablePointerBallisticsState {
             smoothedVxDpPerSec = 0f
             smoothedVyDpPerSec = 0f
             smoothedSpeedDpPerSec = 0f
-            multiplier = if (precision) dragPrecisionMultiplier(0f, accelerationEnabled, minMultiplier) else 1f
+            multiplier = if (usePrecision) {
+                dragPrecisionMultiplier(0f, accelerationEnabled, minMultiplier, precisionFloor = precisionFloor)
+            } else 1f
             return multiplier
         }
         val rawDtNs = eventTimeNs - lastEventTimeNs
@@ -293,10 +347,12 @@ internal class MutablePointerBallisticsState {
         // Cascade two time-based averages over raw path speed. Fixed time
         // constants in precision mode avoid changing the response mid-ramp.
         windowSpeed += (rawScalarSpeedDp - windowSpeed) * computeVrrEmaAlpha(clampedDtSec, 0.020f)
-        val tau = if (precision) 0.016f else 0.032f - 0.024f * smoothRamp(windowSpeed, 40f, 180f)
+        val tau = if (usePrecision) 0.016f else 0.032f - 0.024f * smoothRamp(windowSpeed, 40f, 180f)
         smoothedSpeedDpPerSec += (windowSpeed - smoothedSpeedDpPerSec) * computeVrrEmaAlpha(clampedDtSec, tau)
-        multiplier = if (precision) {
-            dragPrecisionMultiplier(smoothedSpeedDpPerSec, accelerationEnabled, minMultiplier, maxMultiplier, thresholdDpPerSec)
+        multiplier = if (usePrecision) {
+            dragPrecisionMultiplier(
+                smoothedSpeedDpPerSec, accelerationEnabled, minMultiplier, maxMultiplier, thresholdDpPerSec, precisionFloor,
+            )
         } else {
             computePointerAccelerationMultiplier(smoothedSpeedDpPerSec, minMultiplier, maxMultiplier, thresholdDpPerSec)
         }

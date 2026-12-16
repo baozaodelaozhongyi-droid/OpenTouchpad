@@ -222,8 +222,12 @@ class TouchpadServiceE2ETest {
                 instrumentation.runOnMainSync { ready.set((service.padAreaForTest()?.width ?: 0) > 40) }
                 ready.get()
             })
-            for (hold in listOf(0, 600)) {
+            assertEquals(14, prefs.pointerSmoothingMs)
+            assertTrue(prefs.pointerSmoothingDragOnly)
+            assertEquals(96, prefs.dragEndSettleMs)
+            for ((hold, settle) in listOf(0 to 96, 600 to 96, 0 to 0, 600 to 0)) {
                 prefs.dragLockHoldMs = hold
+                if (prefs.dragEndSettleMs != settle) prefs.dragEndSettleMs = settle
                 instrumentation.waitForIdleSync()
                 val before = snapshotOnMain(service)
                 result.set(null)
@@ -251,7 +255,7 @@ class TouchpadServiceE2ETest {
                 }
                 val preview = snapshotOnMain(service)
                 assertTrue(preview.cursorX - before.cursorX in 1f..5f)
-                assertTrue("No release for hold=$hold", waitUntil { result.get() != null })
+                assertTrue("No release for hold=$hold settle=$settle", waitUntil { result.get() != null })
                 val samples = requireNotNull(result.get())
                 val first = samples.first()
                 val last = samples.last()
@@ -261,7 +265,13 @@ class TouchpadServiceE2ETest {
                 val move = samples.first { it.action == MotionEvent.ACTION_MOVE }
                 assertTrue("Early movement: $samples", move.time - first.time >= hold)
                 val arrival = samples.last { it.action == MotionEvent.ACTION_MOVE }
-                assertTrue("Missing settle: $samples", last.time - arrival.time >= DRAG_END_SETTLE_MS - 20L)
+                if (settle > 0) {
+                    assertTrue("Missing settle: $samples", last.time - arrival.time >= settle - 20L)
+                } else {
+                    // At three pixels of travel the last distinct MOVE can be
+                    // one pixel before UP. Allow a sampling interval as well.
+                    assertTrue("Unexpected settle: $samples", last.time - arrival.time < DRAG_END_SETTLE_MS)
+                }
                 assertEquals(before.cursorX.roundToInt(), first.x.roundToInt())
                 assertEquals(before.cursorY.roundToInt(), first.y.roundToInt())
                 assertEquals(preview.cursorX.roundToInt(), last.x.roundToInt())

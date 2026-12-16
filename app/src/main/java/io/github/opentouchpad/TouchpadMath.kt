@@ -77,9 +77,8 @@ internal data class CustomSwipePlan(
     val targetY: Float,
     val durationMs: Long,
     val isInertial: Boolean,
-) {
-    val settleDurationMs: Long get() = if (isInertial) 0L else DRAG_END_SETTLE_MS
-}
+    val settleDurationMs: Long,
+)
 
 internal fun planCustomSwipe(
     startX: Float,
@@ -92,6 +91,7 @@ internal fun planCustomSwipe(
     density: Float,
     screenWidth: Int,
     screenHeight: Int,
+    settleMs: Int = CursorTuning.endSettle.default,
 ): CustomSwipePlan? {
     val dx = endX - startX
     val dy = endY - startY
@@ -118,6 +118,7 @@ internal fun planCustomSwipe(
             targetY = endY,
             durationMs = nonInertialDuration,
             isInertial = false,
+            settleDurationMs = settleMs.coerceIn(CursorTuning.endSettle.range).toLong(),
         )
     }
 
@@ -139,6 +140,7 @@ internal fun planCustomSwipe(
         targetY = targetY,
         durationMs = durationMs,
         isInertial = true,
+        settleDurationMs = 0L,
     )
 }
 
@@ -468,8 +470,8 @@ internal data class DragLockGesturePlan(
     val movePoints: List<TrailPoint>,
     val holdDurationMs: Long,
     val moveDurationMs: Long,
+    val settleDurationMs: Long,
 ) {
-    val settleDurationMs: Long get() = DRAG_END_SETTLE_MS
     val startPoints = floatArrayOf(movePoints.first().x, movePoints.first().y)
     val checkPoints = FloatArray(movePoints.size * 2) { i ->
         val pt = movePoints[i / 2]
@@ -489,6 +491,7 @@ internal fun planDragLockGesture(
     screenWidth: Int,
     screenHeight: Int,
     aimRadiusPx: Float = 4f,
+    settleMs: Int = CursorTuning.endSettle.default,
 ): DragLockGesturePlan? {
     if (rawTrail.size < 2 || screenWidth <= 0 || screenHeight <= 0) return null
     val points = ArrayList<TrailPoint>(rawTrail.size)
@@ -520,6 +523,7 @@ internal fun planDragLockGesture(
         movePoints = points,
         holdDurationMs = resolveDragLockHoldMs(holdMs).toLong(),
         moveDurationMs = dragMoveDurationMs(length),
+        settleDurationMs = settleMs.coerceIn(CursorTuning.endSettle.range).toLong(),
     )
 }
 

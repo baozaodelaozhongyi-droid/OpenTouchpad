@@ -14,6 +14,7 @@ import io.github.opentouchpad.BALL_RADIAL_SLOT_DEFAULT_COUNT
 import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.BallSwipeTrackMode
+import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
@@ -47,6 +48,7 @@ internal enum class HotPrefKeyGroup {
 internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
     key == null -> HotPrefKeyGroup.ALL
     key == "sensitivity" ||
+        key == CursorTuning.DRAG_ONLY_KEY || key in CursorTuning.sliders ||
         key == "pointerAccelEnabled" ||
         key == "pointerAccelMinPercent" ||
         key == "pointerAccelMaxPercent" ||
@@ -73,6 +75,7 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
  */
 internal class HotPrefsCache(
     private val onPointerAccelDisabled: () -> Unit = {},
+    private val onSmoothingChanged: () -> Unit = {},
     private val onEdgeHapticsDisabled: () -> Unit = {},
     private val onPressFeedbackChanged: (Boolean) -> Unit = {},
     private val onBallGestureHintDisabled: () -> Unit = {},
@@ -87,6 +90,19 @@ internal class HotPrefsCache(
     override var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
         private set
     override var pointerAccelThresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+        private set
+
+    override var cursorStartDeadzoneDp: Int = CursorTuning.startDeadzone.default
+        private set
+    override var pointerSmoothingMs: Int = CursorTuning.smoothing.default
+        private set
+    override var pointerSmoothingDragOnly: Boolean = CursorTuning.DRAG_ONLY_DEFAULT
+        private set
+    override var dragPrecisionFloor: Float = CursorTuning.defaultFloor
+        private set
+    override var dragLockDropGuardMs: Int = CursorTuning.dropGuard.default
+        private set
+    var dragEndSettleMs: Int = CursorTuning.endSettle.default
         private set
 
     override var pressFeedback: Boolean = true
@@ -252,12 +268,24 @@ internal class HotPrefsCache(
         private set
 
     fun refreshPointer(prefs: Prefs) {
+        val wasAccelerated = pointerAccelEnabled
         sensitivity = prefs.sensitivity
+        cursorStartDeadzoneDp = prefs.cursorStartDeadzoneDp
+        val strength = prefs.pointerSmoothingMs
+        val dragOnly = prefs.pointerSmoothingDragOnly
+        if (pointerSmoothingMs != strength || pointerSmoothingDragOnly != dragOnly) {
+            pointerSmoothingMs = strength
+            pointerSmoothingDragOnly = dragOnly
+            onSmoothingChanged()
+        }
+        dragPrecisionFloor = prefs.dragPrecisionPercent / 100f
+        dragLockDropGuardMs = prefs.dragLockDropGuardMs
+        dragEndSettleMs = prefs.dragEndSettleMs
         pointerAccelEnabled = prefs.pointerAccelEnabled
         pointerAccelMinMul = pointerMinMultiplier(prefs.pointerAccelMinPercent)
         pointerAccelMaxMul = prefs.pointerAccelMaxPercent / 100f
         pointerAccelThresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec.toFloat()
-        if (!pointerAccelEnabled) {
+        if (wasAccelerated && !pointerAccelEnabled) {
             onPointerAccelDisabled()
         }
     }

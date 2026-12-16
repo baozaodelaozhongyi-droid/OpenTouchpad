@@ -91,6 +91,12 @@ class ServiceOptimizationControllersTest {
             "pointerAccelMinPercent",
             "pointerAccelMaxPercent",
             "pointerAccelThresholdDpPerSec",
+            "cursorStartDeadzoneDp",
+            "pointerSmoothingMs",
+            "pointerSmoothingDragOnly",
+            "dragPrecisionPercent",
+            "dragEndSettleMs",
+            "dragLockDropGuardMs",
         )) {
             assertEquals("key=$k", HotPrefKeyGroup.POINTER, classifyHotPrefKey(k))
         }
@@ -147,6 +153,12 @@ class ServiceOptimizationControllersTest {
         val cache = HotPrefsCache()
         assertTrue(cache.padDragLockGestureEnabled)
         assertFalse(cache.pointerAccelEnabled)
+        assertEquals(0, cache.cursorStartDeadzoneDp)
+        assertEquals(14, cache.pointerSmoothingMs)
+        assertTrue(cache.pointerSmoothingDragOnly)
+        assertEquals(0.35f, cache.dragPrecisionFloor, 0f)
+        assertEquals(96, cache.dragEndSettleMs)
+        assertEquals(140, cache.dragLockDropGuardMs)
         assertEquals(1f, cache.pointerAccelMinMul, 0f)
         assertEquals(0.25f, pointerMinMultiplier(0), 0f)
         assertEquals(0.25f, pointerMinMultiplier(25), 0f)
@@ -555,6 +567,8 @@ class ServiceOptimizationControllersTest {
         // Batch burst (simulating applyPortableSnapshot / resetBallActions): 30+ keys -> 1 posted flush
         listOf(
             "sensitivity", "pointerAccelEnabled", "pointerAccelMaxPercent",
+            "cursorStartDeadzoneDp", "pointerSmoothingMs", "pointerSmoothingDragOnly",
+            "dragPrecisionPercent", "dragEndSettleMs", "dragLockDropGuardMs",
             "haptics", "edgeHaptics", "pressFeedback", "longPressMs",
             "floatingBallSize",
             "ballGesturesEnabled", "ballActionSingleTap", "ballActionSwipeUp", "ballActionLongSwipeUp",

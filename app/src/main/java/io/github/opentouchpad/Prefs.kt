@@ -172,6 +172,37 @@ class Prefs private constructor(
             )
             .apply()
 
+    private fun readTuning(slider: CursorTuning.Slider): Int =
+        slider.normalize(sp.getInt(slider.key, slider.default))
+
+    private fun writeTuning(slider: CursorTuning.Slider, value: Int) {
+        sp.edit().putInt(slider.key, slider.normalize(value)).apply()
+    }
+
+    var cursorStartDeadzoneDp: Int
+        get() = readTuning(CursorTuning.startDeadzone)
+        set(v) = writeTuning(CursorTuning.startDeadzone, v)
+
+    var pointerSmoothingMs: Int
+        get() = readTuning(CursorTuning.smoothing)
+        set(v) = writeTuning(CursorTuning.smoothing, v)
+
+    var pointerSmoothingDragOnly: Boolean
+        get() = sp.getBoolean(CursorTuning.DRAG_ONLY_KEY, CursorTuning.DRAG_ONLY_DEFAULT)
+        set(v) = sp.edit().putBoolean(CursorTuning.DRAG_ONLY_KEY, v).apply()
+
+    var dragPrecisionPercent: Int
+        get() = readTuning(CursorTuning.precision)
+        set(v) = writeTuning(CursorTuning.precision, v)
+
+    var dragEndSettleMs: Int
+        get() = readTuning(CursorTuning.endSettle)
+        set(v) = writeTuning(CursorTuning.endSettle, v)
+
+    var dragLockDropGuardMs: Int
+        get() = readTuning(CursorTuning.dropGuard)
+        set(v) = writeTuning(CursorTuning.dropGuard, v)
+
     var cursorSizeDp: Int
         get() = getLiveInt("cursorSize", 36)
         set(v) = putLiveInt("cursorSize", v)

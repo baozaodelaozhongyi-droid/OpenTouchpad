@@ -19,6 +19,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -103,6 +104,89 @@ class MainActivitySmokeTest {
             v.performClick()
         }
         waitForIdle()
+    }
+
+    @Test
+    fun precisionPreferencesClampRefreshRoundTripAndResetAcrossInstances() {
+        val writer = Prefs(targetContext)
+        val reader = Prefs(targetContext)
+        var clears = 0
+        val cache = HotPrefsCache(onSmoothingChanged = { clears++ })
+        fun assertDefaults() {
+            cache.refreshPointer(reader)
+            assertEquals(0, cache.cursorStartDeadzoneDp)
+            assertEquals(14, cache.pointerSmoothingMs)
+            assertTrue(cache.pointerSmoothingDragOnly)
+            assertEquals(0.35f, cache.dragPrecisionFloor, 0f)
+            assertEquals(96, cache.dragEndSettleMs)
+            assertEquals(140, cache.dragLockDropGuardMs)
+        }
+        assertDefaults()
+        assertEquals(0, clears)
+        writer.cursorStartDeadzoneDp = 9
+        writer.pointerSmoothingMs = -2
+        writer.pointerSmoothingDragOnly = false
+        writer.dragPrecisionPercent = 107
+        writer.dragEndSettleMs = -1
+        writer.dragLockDropGuardMs = 222
+        cache.refreshPointer(reader)
+        assertEquals(6, cache.cursorStartDeadzoneDp)
+        assertEquals(0, cache.pointerSmoothingMs)
+        assertFalse(cache.pointerSmoothingDragOnly)
+        assertEquals(1f, cache.dragPrecisionFloor, 0f)
+        assertEquals(0, cache.dragEndSettleMs)
+        assertEquals(200, cache.dragLockDropGuardMs)
+        assertEquals(1, clears)
+        val snapshot = reader.exportPortableSnapshot()
+        assertEquals(false, snapshot["pointerSmoothingDragOnly"])
+        assertEquals(0, snapshot["dragEndSettleMs"])
+        assertTrue(writer.applyPortableSnapshot(mapOf("sensitivity" to 1.5f)))
+        assertDefaults()
+        assertTrue(writer.applyPortableSnapshot(snapshot))
+        cache.refreshPointer(reader)
+        assertEquals(0, cache.pointerSmoothingMs)
+        assertEquals(0, cache.dragEndSettleMs)
+        assertFalse(cache.pointerSmoothingDragOnly)
+        writer.resetAll()
+        assertDefaults()
+        assertEquals(4, clears)
+    }
+
+    @Test
+    fun cursorPrecisionSlidersUseVisibleStepsAndRememberHiddenScope() {
+        val prefs = Prefs(targetContext)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            clickTag(scenario, "card_header_cursor")
+            scenario.onActivity { activity ->
+                fun seek(key: String): SeekBar {
+                    val row = activity.requireTag<ViewGroup>(key)
+                    return (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<SeekBar>().single()
+                }
+                val scope = activity.requireTag<View>("pointerSmoothingDragOnly")
+                val smoothing = seek("pointerSmoothingMs")
+                assertEquals(7, smoothing.progress)
+                assertEquals(View.VISIBLE, scope.visibility)
+                scope.performClick()
+                assertFalse(prefs.pointerSmoothingDragOnly)
+                smoothing.progress = 0
+                assertEquals(0, prefs.pointerSmoothingMs)
+                assertEquals(View.GONE, scope.visibility)
+                smoothing.progress = 9
+                assertEquals(18, prefs.pointerSmoothingMs)
+                assertEquals(View.VISIBLE, scope.visibility)
+                assertFalse(prefs.pointerSmoothingDragOnly)
+
+                seek("cursorStartDeadzoneDp").progress = 4
+                seek("dragPrecisionPercent").apply { progress = max }
+                seek("dragEndSettleMs").progress = 5
+                seek("dragLockDropGuardMs").progress = 3
+                assertEquals(4, prefs.cursorStartDeadzoneDp)
+                assertEquals(100, prefs.dragPrecisionPercent)
+                assertEquals(40, prefs.dragEndSettleMs)
+                assertEquals(30, prefs.dragLockDropGuardMs)
+            }
+        }
     }
 
     @Test

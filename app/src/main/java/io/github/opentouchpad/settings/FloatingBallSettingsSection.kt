@@ -31,6 +31,7 @@ import io.github.opentouchpad.CURSOR_HOLD_MAX_MS
 import io.github.opentouchpad.CURSOR_HOLD_MIN_MS
 import io.github.opentouchpad.CURSOR_MAX_DP
 import io.github.opentouchpad.CURSOR_MIN_DP
+import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
 import io.github.opentouchpad.PadAction
@@ -993,6 +994,68 @@ internal fun buildCursorCard(
             ).also { bindings.edgeHapticsRow = it }.apply {
                 visibility = if (prefs.haptics) View.VISIBLE else View.GONE
             },
-        )
+        ) + precisionDragRows(scope)
     }
+}
+
+private fun precisionDragRows(scope: SettingsUiScope): List<View> {
+    val prefs = scope.prefs
+    val off = scope.getString(R.string.label_off)
+    val dragOnly = switchRow(
+        scope = scope,
+        title = scope.getString(R.string.switch_smoothing_drag_only),
+        hint = scope.getString(R.string.switch_smoothing_drag_only_hint),
+        checked = prefs.pointerSmoothingDragOnly,
+        viewTag = CursorTuning.DRAG_ONLY_KEY,
+        onChange = { prefs.pointerSmoothingDragOnly = it },
+    ).apply {
+        visibility = if (prefs.pointerSmoothingMs > 0) View.VISIBLE else View.GONE
+    }
+
+    fun control(
+        spec: CursorTuning.Slider,
+        title: Int,
+        hint: Int,
+        value: Int,
+        format: (Int) -> String = { "$it ms" },
+        commit: (Int) -> Unit,
+    ): View = slider(
+        scope = scope,
+        title = scope.getString(title),
+        hint = scope.getString(hint),
+        min = spec.range.first / spec.step,
+        max = spec.range.last / spec.step,
+        value = value / spec.step,
+        offLabel = off,
+        format = { format(it * spec.step) },
+        onChange = { commit(it * spec.step) },
+    ).apply { tag = spec.key }
+
+    return listOf(
+        cardSubHeaderRow(scope, scope.getString(R.string.cursor_group_precision)),
+        control(
+            CursorTuning.startDeadzone, R.string.set_cursor_start_deadzone, R.string.set_cursor_start_deadzone_hint,
+            prefs.cursorStartDeadzoneDp, format = { "$it dp" },
+        ) { prefs.cursorStartDeadzoneDp = it },
+        control(
+            CursorTuning.smoothing, R.string.set_pointer_smoothing, R.string.set_pointer_smoothing_hint,
+            prefs.pointerSmoothingMs,
+        ) {
+            prefs.pointerSmoothingMs = it
+            setCardRowVisibility(dragOnly, it > 0)
+        },
+        dragOnly,
+        control(
+            CursorTuning.precision, R.string.set_drag_precision, R.string.set_drag_precision_hint,
+            prefs.dragPrecisionPercent, format = { String.format(java.util.Locale.US, "%.2f×", it / 100f) },
+        ) { prefs.dragPrecisionPercent = it },
+        control(
+            CursorTuning.endSettle, R.string.set_drag_end_settle, R.string.set_drag_end_settle_hint,
+            prefs.dragEndSettleMs,
+        ) { prefs.dragEndSettleMs = it },
+        control(
+            CursorTuning.dropGuard, R.string.set_drag_drop_guard, R.string.set_drag_drop_guard_hint,
+            prefs.dragLockDropGuardMs,
+        ) { prefs.dragLockDropGuardMs = it },
+    )
 }

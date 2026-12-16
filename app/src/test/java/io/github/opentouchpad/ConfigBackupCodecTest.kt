@@ -22,6 +22,45 @@ class ConfigBackupCodecTest {
     }
 
     @Test
+    fun precisionSettingsClampAndSnapToVisibleStepsWhileOldSnapshotsStaySparse() {
+        val ranges = mapOf(
+            "cursorStartDeadzoneDp" to (0..6),
+            "pointerSmoothingMs" to (0..30 step 2),
+            "dragPrecisionPercent" to (25..100 step 5),
+            "dragEndSettleMs" to (0..160 step 8),
+            "dragLockDropGuardMs" to (0..200 step 10),
+        )
+        for ((key, values) in ranges) {
+            assertTrue(key in ConfigBackupCodec.PORTABLE_KEYS)
+            for (value in values) {
+                val json = ConfigBackupCodec.encode(mapOf(key to value), appVersion = "test")
+                val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+                assertEquals(1, decoded.schemaVersion)
+                assertEquals(value, decoded.settings[key])
+            }
+            for (raw in listOf(Long.MIN_VALUE, Long.MAX_VALUE)) {
+                val json = """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"$key":$raw}}"""
+                val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+                assertEquals(if (raw < 0) values.first else values.last, decoded.settings[key])
+            }
+            assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(key to false)).isEmpty())
+        }
+        val normalized = ConfigBackupCodec.sanitizeEntries(mapOf(
+            "dragEndSettleMs" to 95, "dragPrecisionPercent" to 32, "pointerSmoothingMs" to 15,
+            "dragLockDropGuardMs" to 114, "pointerSmoothingDragOnly" to 1,
+        ))
+        assertEquals(mapOf(
+            "dragEndSettleMs" to 96, "dragPrecisionPercent" to 30,
+            "pointerSmoothingMs" to 16, "dragLockDropGuardMs" to 110,
+        ), normalized)
+        val old = ConfigBackupCodec.decode(
+            """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.5}}""",
+        ) as ConfigImportResult.Success
+        assertEquals(mapOf("sensitivity" to 1.5f), old.settings)
+        assertEquals(0, old.ignoredKeyCount)
+    }
+
+    @Test
     fun roundTripPreservesAllPortableValueTypesAndComplexLayouts() {
         val customP0 = CustomLayoutConfig(
             topCount = 2,
@@ -47,6 +86,12 @@ class ConfigBackupCodecTest {
             "touchpadBgFocusYPercent" to 70,
             "sensitivity" to 2.25f,
             "pointerAccelEnabled" to true,
+            "cursorStartDeadzoneDp" to 3,
+            "pointerSmoothingMs" to 12,
+            "pointerSmoothingDragOnly" to false,
+            "dragPrecisionPercent" to 55,
+            "dragEndSettleMs" to 104,
+            "dragLockDropGuardMs" to 20,
             "pointerAccelMinPercent" to 75,
             "pointerAccelMaxPercent" to 190,
             "pointerAccelThresholdDpPerSec" to 220,
