@@ -736,8 +736,8 @@ class CustomViewsRenderingTest {
                 isDark = isDark,
                 theme = customTheme,
             )
-            assertTrue(monetRadial.itemFill != 0)
-            assertTrue(customRadial.itemFill != 0)
+            assertTrue(monetRadial.buttonNormalFill != 0)
+            assertTrue(customRadial.buttonNormalFill != 0)
         }
     }
 }

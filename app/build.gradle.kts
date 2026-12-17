@@ -156,6 +156,8 @@ kover {
                     "io.github.opentouchpad.AsyncBroadcastFinishGuard*",
                     "io.github.opentouchpad.KeepAliveWatchdogRegistrar*",
                     "io.github.opentouchpad.KeepAliveServiceKt",
+                    "io.github.opentouchpad.TouchpadTileServiceKt",
+                    "io.github.opentouchpad.TouchpadTilePresentation*",
                     "io.github.opentouchpad.BackgroundSlotEpoch*",
                     "io.github.opentouchpad.PadAction*",
                     "io.github.opentouchpad.PadTouchOutcome*",

@@ -239,4 +239,62 @@ class KeepAliveServiceLogicTest {
             ),
         )
     }
+
+    @Test
+    fun touchpadTilePresentationAndClickRoutingCoverAllStates() {
+        val runningExpanded = resolveTouchpadTilePresentation(AccessibilityRunState.RUNNING, minimized = false)
+        assertTrue(runningExpanded.active)
+        assertEquals(R.string.tile_state_running, runningExpanded.subtitleRes)
+
+        val runningMin = resolveTouchpadTilePresentation(AccessibilityRunState.RUNNING, minimized = true)
+        assertFalse(runningMin.active)
+        assertEquals(R.string.tile_state_minimized, runningMin.subtitleRes)
+
+        val zombie = resolveTouchpadTilePresentation(AccessibilityRunState.ZOMBIE, minimized = false)
+        assertFalse(zombie.active)
+        assertEquals(R.string.tile_state_disconnected, zombie.subtitleRes)
+
+        val unknown = resolveTouchpadTilePresentation(AccessibilityRunState.UNKNOWN, minimized = false)
+        assertFalse(unknown.active)
+        assertEquals(R.string.accessibility_state_unknown, unknown.subtitleRes)
+
+        val disabled = resolveTouchpadTilePresentation(AccessibilityRunState.DISABLED, minimized = false)
+        assertFalse(disabled.active)
+        assertEquals(R.string.tile_state_disabled, disabled.subtitleRes)
+
+        var toggles = 0
+        var reconnects = 0
+        var settingsOpens = 0
+        var refreshes = 0
+
+        executeTouchpadTileClick(
+            action = AccessibilityAction.CONNECTED,
+            onToggleMinimize = { toggles++ },
+            onReconnect = { reconnects++ },
+            onOpenSettings = { settingsOpens++ },
+            onRefreshTile = { refreshes++ },
+        )
+        assertEquals(1, toggles)
+        assertEquals(1, refreshes)
+
+        executeTouchpadTileClick(
+            action = AccessibilityAction.RECONNECT,
+            onToggleMinimize = { toggles++ },
+            onReconnect = { reconnects++ },
+            onOpenSettings = { settingsOpens++ },
+            onRefreshTile = { refreshes++ },
+        )
+        assertEquals(1, reconnects)
+        assertEquals(2, refreshes)
+
+        executeTouchpadTileClick(
+            action = AccessibilityAction.OPEN_SETTINGS,
+            onToggleMinimize = { toggles++ },
+            onReconnect = { reconnects++ },
+            onOpenSettings = { settingsOpens++ },
+            onRefreshTile = { refreshes++ },
+        )
+        assertEquals(1, settingsOpens)
+        assertEquals(2, refreshes)
+    }
 }

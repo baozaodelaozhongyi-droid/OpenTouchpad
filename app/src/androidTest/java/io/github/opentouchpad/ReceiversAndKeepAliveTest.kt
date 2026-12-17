@@ -267,6 +267,27 @@ class ReceiversAndKeepAliveTest {
             } finally {
                 corrupt.delete()
             }
+
+            // Direct EXIF orientation & downscale helper checks (used on pre-API-28 / ImageDecoder fallback)
+            val wide = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
+            val rotated = CustomBackgroundManager.applyExifOrientationIfNeeded(wide, jpgFile.absolutePath)
+            assertEquals("90-degree EXIF rotation must swap width and height", 200, rotated.width)
+            assertEquals(400, rotated.height)
+            val scaled = CustomBackgroundManager.downscaleIfExceedsMaxDim(rotated, 200)
+            assertEquals(100, scaled.width)
+            assertEquals(200, scaled.height)
+            val unchanged = CustomBackgroundManager.downscaleIfExceedsMaxDim(scaled, 400)
+            assertTrue(unchanged === scaled)
+            scaled.recycle()
+
+            // Non-rotated file leaves bitmap unchanged
+            val plain = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+            val unrotated = CustomBackgroundManager.applyExifOrientationIfNeeded(plain, missing.absolutePath)
+            assertTrue(unrotated === plain)
+            plain.recycle()
+
+            // Quick Settings tile update request runs safely
+            TouchpadTileService.requestTileUpdate(targetContext)
         } finally {
             jpgFile.delete()
             CustomBackgroundManager.clearTouchpadBg(targetContext)

@@ -272,7 +272,7 @@ object CustomBackgroundManager {
         }
     }
 
-    private fun downscaleIfExceedsMaxDim(bitmap: Bitmap, maxDim: Int): Bitmap {
+    internal fun downscaleIfExceedsMaxDim(bitmap: Bitmap, maxDim: Int): Bitmap {
         val srcW = bitmap.width
         val srcH = bitmap.height
         val maxSrc = maxOf(srcW, srcH)
@@ -290,7 +290,7 @@ object CustomBackgroundManager {
     }
 
     @SuppressLint("ExifInterface")
-    private fun applyExifOrientationIfNeeded(bitmap: Bitmap, filePath: String): Bitmap {
+    internal fun applyExifOrientationIfNeeded(bitmap: Bitmap, filePath: String): Bitmap {
         val degrees = runCatching {
             val exif = android.media.ExifInterface(filePath)
             val orientation = exif.getAttributeInt(

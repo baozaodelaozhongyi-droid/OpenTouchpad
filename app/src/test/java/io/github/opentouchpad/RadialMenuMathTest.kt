@@ -825,16 +825,16 @@ class RadialMenuMathTest {
         assertEquals(6, resolveBallRadialMinGapDp(70))
         assertEquals(8, resolveBallRadialMinGapDp(84))
 
-        // Large centered screen with many items spills into concentric full-circle outer ring (ringIndex > 0)
+        // Centered screen where single-ring neededFullR exceeds maxFullR spills into multi-ring full circles (ringIndex >= 1)
         val multiRing = computeRadialMenuLayout(
-            originX = 1200f,
-            originY = 1200f,
+            originX = 450f,
+            originY = 450f,
             itemCount = 24,
-            radiusPx = 120f,
+            radiusPx = 150f,
             buttonSizePx = 140f,
             minGapPx = 20f,
-            screenW = 2400,
-            screenH = 2400,
+            screenW = 900,
+            screenH = 900,
             edgeMarginPx = 20f,
             topSafeMarginPx = 20f,
             bottomSafeMarginPx = 20f,
@@ -842,7 +842,7 @@ class RadialMenuMathTest {
         )
         assertEquals(24, multiRing.items.size)
         assertTrue(
-            "Expected multi-ring placement on centered large screen",
+            "Expected multi-ring placement on centered screen when single-ring overflows maxFullR",
             multiRing.items.any { it.ringIndex >= 1 },
         )
 

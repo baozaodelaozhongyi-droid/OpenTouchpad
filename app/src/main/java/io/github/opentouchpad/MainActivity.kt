@@ -972,7 +972,17 @@ class MainActivity : Activity() {
         am.appTasks?.forEach { task -> runCatching { task.setExcludeFromRecents(exclude) } }
     }
 
-    private companion object {
+    internal fun dispatchActivityResultForTest(requestCode: Int, resultCode: Int, data: Intent?) {
+        onActivityResult(requestCode, resultCode, data)
+    }
+
+    internal fun keepAliveControllerForTest(): KeepAliveSettingsController = keepAliveController
+
+    internal fun clearSettingsBgForTest() = padSettingsHost.clearSettingsBg()
+
+    internal fun clearTouchpadBgForTest() = padSettingsHost.clearTouchpadBg()
+
+    internal companion object {
         const val KEY_SCROLL_Y = "settings_scroll_y"
         const val REQUEST_CODE_PICK_TOUCHPAD_BG = 1001
         const val REQUEST_CODE_PICK_SETTINGS_BG = 1002

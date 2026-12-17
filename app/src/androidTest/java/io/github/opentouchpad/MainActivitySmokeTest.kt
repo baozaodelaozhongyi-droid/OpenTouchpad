@@ -967,4 +967,259 @@ class MainActivitySmokeTest {
             assertEquals(1.15f, Prefs(targetContext).sensitivity, 0.001f)
         }
     }
+
+    @Test
+    fun customLayoutTemplatesDividerCornerDragAndCustomColorDialogWorkEndToEnd() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // 1. Switch to custom layout and apply all 3 built-in layout templates
+            clickTag(scenario, "btn_layout_custom")
+            assertTrue(Prefs(targetContext).customLayoutEnabled)
+
+            fun findViewByText(root: View, target: String): View? {
+                if (root is TextView && root.text?.toString() == target) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) {
+                        findViewByText(root.getChildAt(i), target)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            fun findViewByContentDesc(root: View, desc: String): View? {
+                if (root.contentDescription?.toString() == desc) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) {
+                        findViewByContentDesc(root.getChildAt(i), desc)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            for (tplRes in listOf(
+                R.string.custom_tpl_right_l,
+                R.string.custom_tpl_bottom_bar,
+                R.string.custom_tpl_balanced,
+            )) {
+                val label = targetContext.getString(tplRes)
+                scenario.onActivity { activity ->
+                    val chip = requireNotNull(findViewByText(activity.window.decorView, label)) {
+                        "Expected custom template chip '$label'"
+                    }
+                    chip.performClick()
+                }
+                waitForIdle()
+            }
+
+            // 2. Drag an edge divider handle in the visual button map
+            val dividerDesc = targetContext.getString(R.string.custom_divider_drag_desc)
+            scenario.onActivity { activity ->
+                val handle = requireNotNull(findViewByContentDesc(activity.window.decorView, dividerDesc)) {
+                    "Expected edge divider drag handle"
+                }
+                val loc = IntArray(2)
+                handle.getLocationOnScreen(loc)
+                val sx = loc[0] + handle.width * 0.5f
+                val sy = loc[1] + handle.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                fun send(action: Int, rx: Float, ry: Float, t: Long) {
+                    val ev = MotionEvent.obtain(down, t, action, rx, ry, 0)
+                    try {
+                        ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                        handle.dispatchTouchEvent(ev)
+                    } finally {
+                        ev.recycle()
+                    }
+                }
+                send(MotionEvent.ACTION_DOWN, sx, sy, down)
+                send(MotionEvent.ACTION_MOVE, sx + 28f, sy + 28f, down + 24L)
+                send(MotionEvent.ACTION_UP, sx + 28f, sy + 28f, down + 48L)
+            }
+            waitForIdle()
+
+            // 3. Tap (cycle owner) AND drag a corner seam handle
+            val seamDesc = targetContext.getString(R.string.custom_corner_seam_desc)
+            scenario.onActivity { activity ->
+                val seam = requireNotNull(findViewByContentDesc(activity.window.decorView, seamDesc)) {
+                    "Expected corner seam handle"
+                }
+                val loc = IntArray(2)
+                seam.getLocationOnScreen(loc)
+                val sx = loc[0] + seam.width * 0.5f
+                val sy = loc[1] + seam.height * 0.5f
+                fun send(action: Int, down: Long, rx: Float, ry: Float, t: Long) {
+                    val ev = MotionEvent.obtain(down, t, action, rx, ry, 0)
+                    try {
+                        ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                        seam.dispatchTouchEvent(ev)
+                    } finally {
+                        ev.recycle()
+                    }
+                }
+                val t1 = SystemClock.uptimeMillis()
+                send(MotionEvent.ACTION_DOWN, t1, sx, sy, t1)
+                send(MotionEvent.ACTION_UP, t1, sx, sy, t1 + 20L)
+
+                val t2 = SystemClock.uptimeMillis() + 50L
+                send(MotionEvent.ACTION_DOWN, t2, sx, sy, t2)
+                send(MotionEvent.ACTION_MOVE, t2, sx + 60f, sy + 60f, t2 + 20L)
+                send(MotionEvent.ACTION_MOVE, t2, sx - 60f, sy - 60f, t2 + 40L)
+                send(MotionEvent.ACTION_UP, t2, sx - 60f, sy - 60f, t2 + 60L)
+            }
+            waitForIdle()
+
+            // 4. Open custom color picker dialog, reject invalid hex, then commit valid hex without '#'
+            clickTag(scenario, "card_header_appearance")
+            assertTrue(
+                waitForCondition(scenario) { activity ->
+                    val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_appearance")
+                    content != null && content.visibility == View.VISIBLE && content.childCount > 0
+                },
+            )
+            val customColorDesc = targetContext.getString(R.string.custom_color_title)
+            scenario.onActivity { activity ->
+                val swatch = requireNotNull(findViewByContentDesc(activity.window.decorView, customColorDesc)) {
+                    "Expected custom color swatch button"
+                }
+                swatch.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val decor = requireNotNull(dialog.window?.decorView)
+                fun findEditText(v: View): android.widget.EditText? {
+                    if (v is android.widget.EditText) return v
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) {
+                            findEditText(v.getChildAt(i))?.let { return it }
+                        }
+                    }
+                    return null
+                }
+                val edit = requireNotNull(findEditText(decor)) { "Expected hex EditText in custom color dialog" }
+                val okBtn = requireNotNull(dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE))
+                edit.setText("not-a-color")
+                okBtn.performClick()
+                assertTrue("Invalid hex should keep custom color dialog open", dialog.isShowing)
+                edit.setText("336699")
+                okBtn.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+        }
+    }
+
+    @Test
+    fun activityResultConfigExportImportBackgroundsAndKeepAliveControllerWorkEndToEnd() {
+        val exportFile = File(targetContext.cacheDir, "e2e_export_cfg.json")
+        val invalidFile = File(targetContext.cacheDir, "e2e_invalid_cfg.json").apply { writeText("{bad json") }
+        val repairedFile = File(targetContext.cacheDir, "e2e_repaired_cfg.json").apply {
+            writeText("""{"format":"opentouchpad-config","schemaVersion":1,"settings":{"buttonCount":4,"panelPositionLocked":false,"buttons_4":"home,back,click,recents"}}""")
+        }
+        val pngFile = File(targetContext.cacheDir, "e2e_pick_bg.png")
+        val bmp = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(50, 80, 110))
+        }
+        try {
+            java.io.FileOutputStream(pngFile).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 90, fos) }
+        } finally {
+            bmp.recycle()
+        }
+
+        try {
+            Prefs(targetContext).sensitivity = 2.35f
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                waitForIdle()
+
+                // 1. Export config via onActivityResult -> verify JSON written to file:// URI
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(exportFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_EXPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                assertTrue(
+                    "Config export should write JSON file",
+                    waitForCondition(scenario, timeoutMs = 5_000L) { exportFile.exists() && exportFile.length() > 20L },
+                )
+
+                // 2. Mutate sensitivity, then re-import exported JSON via onActivityResult
+                Prefs(targetContext).sensitivity = 0.8f
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(exportFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_IMPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                assertTrue(
+                    "Re-importing exported config should restore sensitivity",
+                    waitForCondition(scenario, timeoutMs = 5_000L) {
+                        kotlin.math.abs(Prefs(targetContext).sensitivity - 2.35f) < 0.01f
+                    },
+                )
+
+                // 3. Invalid JSON import shows error cleanly without crash
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(invalidFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_IMPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                waitForIdle()
+
+                // 4. Repaired-only JSON import shows confirmation dialog & cancels cleanly
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(repairedFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_IMPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                assertTrue(waitForCondition(scenario, timeoutMs = 5_000L) { it.activeDialogForTest?.isShowing == true })
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
+
+                // 5. Pick custom settings & touchpad backgrounds via onActivityResult, then clear via host
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(pngFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_PICK_SETTINGS_BG, Activity.RESULT_OK, data)
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_PICK_TOUCHPAD_BG, Activity.RESULT_OK, data)
+                }
+                assertTrue(
+                    "Picked custom backgrounds should save to private storage",
+                    waitForCondition(scenario, timeoutMs = 6_000L) {
+                        CustomBackgroundManager.hasSettingsBg(targetContext) &&
+                            CustomBackgroundManager.hasTouchpadBg(targetContext)
+                    },
+                )
+                scenario.onActivity { activity ->
+                    activity.clearSettingsBgForTest()
+                }
+                assertTrue(
+                    "Clearing settings background should remove file",
+                    waitForCondition(scenario, timeoutMs = 5_000L) { !CustomBackgroundManager.hasSettingsBg(targetContext) },
+                )
+                scenario.onActivity { activity ->
+                    activity.clearTouchpadBgForTest()
+                }
+                assertTrue(
+                    "Clearing touchpad background should remove file",
+                    waitForCondition(scenario, timeoutMs = 5_000L) { !CustomBackgroundManager.hasTouchpadBg(targetContext) },
+                )
+
+                // 6. Exercise KeepAliveSettingsController toggle, permission callback, and force-guard paths
+                scenario.onActivity { activity ->
+                    val ka = activity.keepAliveControllerForTest()
+                    ka.checkAndEnableKeepAliveNotification(false) {}
+                    ka.onRequestPermissionsResult(
+                        io.github.opentouchpad.settings.REQUEST_CODE_POST_NOTIFICATIONS,
+                        intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED),
+                    )
+                    ka.handleForceKeepAliveToggle(false)
+                    ka.handleForceKeepAliveToggle(true) // opens WRITE_SECURE_SETTINGS guidance dialog
+                    ka.syncNotificationPermissionOnResume()
+                    assertTrue(ka.buildKeepAliveSummary().isNotBlank())
+                }
+                assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
+            }
+        } finally {
+            exportFile.delete()
+            invalidFile.delete()
+            repairedFile.delete()
+            pngFile.delete()
+            CustomBackgroundManager.clearSettingsBg(targetContext)
+            CustomBackgroundManager.clearTouchpadBg(targetContext)
+        }
+    }
 }

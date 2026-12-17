@@ -13,6 +13,49 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
 
+internal data class TouchpadTilePresentation(
+    val active: Boolean,
+    val subtitleRes: Int,
+)
+
+internal fun resolveTouchpadTilePresentation(
+    state: AccessibilityRunState,
+    minimized: Boolean,
+): TouchpadTilePresentation {
+    val running = state == AccessibilityRunState.RUNNING
+    val subtitleRes = when {
+        running && !minimized -> R.string.tile_state_running
+        running && minimized -> R.string.tile_state_minimized
+        state == AccessibilityRunState.ZOMBIE -> R.string.tile_state_disconnected
+        state == AccessibilityRunState.UNKNOWN -> R.string.accessibility_state_unknown
+        else -> R.string.tile_state_disabled
+    }
+    return TouchpadTilePresentation(
+        active = running && !minimized,
+        subtitleRes = subtitleRes,
+    )
+}
+
+internal fun executeTouchpadTileClick(
+    action: AccessibilityAction,
+    onToggleMinimize: () -> Unit,
+    onReconnect: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onRefreshTile: () -> Unit,
+) {
+    when (action) {
+        AccessibilityAction.CONNECTED -> {
+            onToggleMinimize()
+            onRefreshTile()
+        }
+        AccessibilityAction.RECONNECT -> {
+            onReconnect()
+            onRefreshTile()
+        }
+        AccessibilityAction.OPEN_SETTINGS -> onOpenSettings()
+    }
+}
+
 /**
  * Quick Settings tile for toggling the touchpad panel or reconnecting the accessibility service
  * in one tap directly from the notification shade.
@@ -29,21 +72,19 @@ class TouchpadTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val appCtx = applicationContext
-        when (AccessibilityKeepAlive.manualAction(appCtx)) {
-            AccessibilityAction.CONNECTED -> {
-                TouchpadService.instance?.toggleMinimize()
-                refreshTile()
-            }
-            AccessibilityAction.RECONNECT -> {
+        executeTouchpadTileClick(
+            action = AccessibilityKeepAlive.manualAction(appCtx),
+            onToggleMinimize = { TouchpadService.instance?.toggleMinimize() },
+            onReconnect = {
                 Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
                 AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
                     mainHandler.postDelayed({ refreshTile() }, 400L)
                 }
                 KeepAliveService.sync(appCtx)
-                refreshTile()
-            }
-            AccessibilityAction.OPEN_SETTINGS -> openAccessibilitySettings()
-        }
+            },
+            onOpenSettings = { openAccessibilitySettings() },
+            onRefreshTile = { refreshTile() },
+        )
     }
 
     // API 34+ uses the PendingIntent overload; the Intent overload is retained strictly for API 26-33.
@@ -69,19 +110,14 @@ class TouchpadTileService : TileService() {
     private fun refreshTile() {
         val tile = qsTile ?: return
         val prefs = Prefs(this)
-        val state = AccessibilityKeepAlive.getRunState(this)
-        val running = state == AccessibilityRunState.RUNNING
-
+        val presentation = resolveTouchpadTilePresentation(
+            state = AccessibilityKeepAlive.getRunState(this),
+            minimized = prefs.minimized,
+        )
         tile.label = getString(R.string.tile_label)
-        tile.state = if (running && !prefs.minimized) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = if (presentation.active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = when {
-                running && !prefs.minimized -> getString(R.string.tile_state_running)
-                running && prefs.minimized -> getString(R.string.tile_state_minimized)
-                state == AccessibilityRunState.ZOMBIE -> getString(R.string.tile_state_disconnected)
-                state == AccessibilityRunState.UNKNOWN -> getString(R.string.accessibility_state_unknown)
-                else -> getString(R.string.tile_state_disabled)
-            }
+            tile.subtitle = getString(presentation.subtitleRes)
         }
         tile.updateTile()
     }
