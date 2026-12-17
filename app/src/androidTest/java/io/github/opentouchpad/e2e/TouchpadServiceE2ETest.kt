@@ -880,6 +880,8 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     PadAction.SCROLL_DOWN,
                     PadAction.BACK,
                     PadAction.HOME,
+                    PadAction.RESIZE_PANEL,
+                    PadAction.DRAG_LOCK,
                 ),
             )
             setButtonPage(
@@ -891,7 +893,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     PadAction.CLICK,
                     PadAction.BACK,
                     PadAction.HOME,
-                    PadAction.RECENTS,
+                    PadAction.ZOOM_IN,
                     PadAction.MINIMIZE,
                 ),
             )
@@ -927,7 +929,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             dispatchScreenTouch(pad, loc, MotionEvent.ACTION_CANCEL, down, down + 20L, cx, cy)
         }
 
-        // 2. Start MOVE_PANEL drag and send ACTION_CANCEL -> exercises PanelDragDeformController.cancelActiveMove
+        // 2. Live MOVE_PANEL drag across Choreographer frames -> exercises doFrame(movingPanel) + commitActiveInteractionIfAny(cancelActiveMove)
         instrumentation.runOnMainSync {
             val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
             val loc = IntArray(2)
@@ -936,15 +938,132 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             val sy = loc[1] + handle.height * 0.5f
             val down = SystemClock.uptimeMillis()
             dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
-            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 16L, sx + 50f, sy + 50f)
-            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_CANCEL, down, down + 32L, sx + 50f, sy + 50f)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 16L, sx + 55f, sy + 35f)
+        }
+        // Sleep across several Choreographer frames so both active-motion & pause-decay branches execute
+        SystemClock.sleep(110L)
+        // Minimizing mid-drag exercises commitActiveInteractionIfAny -> cancelActiveMove
+        instrumentation.runOnMainSync {
+            service.performAction(PadAction.MINIMIZE, withHaptic = false)
+        }
+        assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
+        instrumentation.runOnMainSync {
+            service.performAction(PadAction.MINIMIZE, withHaptic = false)
+        }
+        assertTrue(waitForPadReady(service))
+
+        // 2b. Live RESIZE_PANEL drag interrupted by minimize -> exercises cancelActiveResize
+        instrumentation.runOnMainSync {
+            val resizeHandle = service.actionButtonViewForTest(PadAction.RESIZE_PANEL)
+            if (resizeHandle != null) {
+                val loc = IntArray(2)
+                resizeHandle.getLocationOnScreen(loc)
+                val sx = loc[0] + resizeHandle.width * 0.5f
+                val sy = loc[1] + resizeHandle.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                dispatchScreenTouch(resizeHandle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+                dispatchScreenTouch(resizeHandle, loc, MotionEvent.ACTION_MOVE, down, down + 16L, sx + 30f, sy + 20f)
+                service.performAction(PadAction.MINIMIZE, withHaptic = false)
+            }
+        }
+        if (snapshotOnMain(service).floatingBallAttached) {
+            instrumentation.runOnMainSync { service.performAction(PadAction.MINIMIZE, withHaptic = false) }
+            assertTrue(waitForPadReady(service))
         }
 
-        // 3. Switch to page 1 and click repeatable SCROLL_UP -> schedules timed page auto-return
+        // 2c. Exercise DRAG_LOCK refreshDragButtons, live previewDivider, updateCursorAppearance, updatePanelAppearance,
+        //     updateTouchRingAppearance, cancelKeepAliveNotification, onConfigurationChanged, and 2-pointer ACTION_POINTER_UP on action button
+        instrumentation.runOnMainSync {
+            service.performAction(PadAction.DRAG_LOCK, withHaptic = false)
+            service.performAction(PadAction.DRAG_LOCK, withHaptic = false)
+            service.previewDivider(0, Prefs(targetContext).customLayoutForPage(0))
+            Prefs(targetContext).cursorSizeDp = 34
+            service.updateCursorAppearance(previewHand = true)
+            service.updateCursorAppearance(previewHand = false)
+            service.updatePanelAppearance()
+            service.updateTouchRingAppearance()
+            service.cancelKeepAliveNotification()
+            service.onConfigurationChanged(android.content.res.Configuration(service.resources.configuration))
+
+            val backBtn = requireNotNull(service.actionButtonViewForTest(PadAction.BACK))
+            val loc = IntArray(2)
+            backBtn.getLocationOnScreen(loc)
+            val cx = loc[0] + backBtn.width * 0.5f
+            val cy = loc[1] + backBtn.height * 0.5f
+            val cancelFlag = if (android.os.Build.VERSION.SDK_INT >= 33) MotionEvent.FLAG_CANCELED else 0
+            fun sendBtnPointerUp(downTs: Long, flags: Int) {
+                dispatchScreenTouch(backBtn, loc, MotionEvent.ACTION_DOWN, downTs, downTs, cx, cy)
+                val props = arrayOf(
+                    MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                    MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                )
+                val coords = arrayOf(
+                    MotionEvent.PointerCoords().apply { x = cx; y = cy; pressure = 1f; size = 1f },
+                    MotionEvent.PointerCoords().apply { x = cx + 40f; y = cy; pressure = 1f; size = 1f },
+                )
+                val ev = MotionEvent.obtain(
+                    downTs, downTs + 20L,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2, props, coords, 0, 0, 1f, 1f, 0, 0, 0, flags,
+                )
+                try {
+                    ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    backBtn.dispatchTouchEvent(ev)
+                } finally {
+                    ev.recycle()
+                }
+            }
+            val now = SystemClock.uptimeMillis()
+            sendBtnPointerUp(now, cancelFlag)
+            sendBtnPointerUp(now + 40L, 0)
+        }
+
+        // 3. Switch to page 1: exercise ZOOM_IN hold, repeatable SCROLL_UP auto-return, and ActionPicker dismiss -> resumeAutoReturnAfterPicker
         instrumentation.runOnMainSync {
             service.previewButtonPage(1, animate = false)
         }
         assertTrue(waitUntil { snapshotOnMain(service).activePage == 1 })
+        var zoomDownTs = 0L
+        val zoomLoc = IntArray(2)
+        val zoomCenter = FloatArray(2)
+        instrumentation.runOnMainSync {
+            val zoomBtn = service.actionButtonViewForTest(PadAction.ZOOM_IN)
+            if (zoomBtn != null) {
+                zoomBtn.getLocationOnScreen(zoomLoc)
+                zoomCenter[0] = zoomLoc[0] + zoomBtn.width * 0.5f
+                zoomCenter[1] = zoomLoc[1] + zoomBtn.height * 0.5f
+                zoomDownTs = SystemClock.uptimeMillis()
+                dispatchScreenTouch(zoomBtn, zoomLoc, MotionEvent.ACTION_DOWN, zoomDownTs, zoomDownTs, zoomCenter[0], zoomCenter[1])
+            }
+        }
+        SystemClock.sleep(420L)
+        instrumentation.runOnMainSync {
+            val zoomBtn = service.actionButtonViewForTest(PadAction.ZOOM_IN)
+            if (zoomBtn != null && zoomDownTs > 0L) {
+                dispatchScreenTouch(zoomBtn, zoomLoc, MotionEvent.ACTION_UP, zoomDownTs, SystemClock.uptimeMillis(), zoomCenter[0], zoomCenter[1])
+            }
+        }
+        // Long-press action button on page 1 -> open ActionPicker & dismiss -> covers resumeAutoReturnAfterPicker
+        instrumentation.runOnMainSync {
+            val homeBtn = service.actionButtonViewForTest(PadAction.HOME)
+            if (homeBtn != null) {
+                val loc = IntArray(2)
+                homeBtn.getLocationOnScreen(loc)
+                val cx = loc[0] + homeBtn.width * 0.5f
+                val cy = loc[1] + homeBtn.height * 0.5f
+                val t = SystemClock.uptimeMillis()
+                dispatchScreenTouch(homeBtn, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
+            }
+        }
+        if (waitUntil(timeoutMs = 2_000L) {
+                var shown = false
+                instrumentation.runOnMainSync { shown = service.activeDialogForTest()?.isShowing == true }
+                shown
+            }
+        ) {
+            instrumentation.runOnMainSync { service.activeDialogForTest()?.dismiss() }
+            instrumentation.waitForIdleSync()
+        }
         instrumentation.runOnMainSync {
             val scrollBtn = requireNotNull(service.actionButtonViewForTest(PadAction.SCROLL_UP))
             val loc = IntArray(2)
@@ -985,10 +1104,11 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 service.performAction(PadAction.FLASHLIGHT, withHaptic = false)
                 service.performAction(PadAction.ROTATE_CLOCKWISE, withHaptic = false)
                 service.performAction(PadAction.SETTINGS, withHaptic = false)
-                // Exercise coalesced tap replay & TouchRingOverlay raise-on-reload path
+                // Exercise coalesced tap replay & TouchRingOverlay raise-on-panel-rebuild path (without remove())
                 service.flushCoalescedTapsForTest(floatArrayOf(120f, 120f, 150f, 150f))
                 service.performAction(PadAction.CLICK, withHaptic = false)
-                service.reload()
+                service.performAction(PadAction.MINIMIZE, withHaptic = false)
+                service.performAction(PadAction.MINIMIZE, withHaptic = false)
                 service.performAction(PadAction.CLICK, withHaptic = false)
             }
             instrumentation.waitForIdleSync()

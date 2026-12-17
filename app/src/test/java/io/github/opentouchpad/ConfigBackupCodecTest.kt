@@ -718,7 +718,6 @@ class ConfigBackupCodecTest {
             "touchpadOpacity" to 70.5f,
             "uiAccentColor" to 4294967295.0, // 0xFFFFFFFFL as Double
             "sensitivity" to 2, // Int -> Float
-            "ballSwipeSensitivity" to 1L, // Long -> Float
             "cursorSize" to Double.NaN,
             "floatingBallSize" to Float.POSITIVE_INFINITY,
             "panelWidthDp" to Double.POSITIVE_INFINITY,
@@ -733,7 +732,7 @@ class ConfigBackupCodecTest {
         assertEquals(70, sanitized["touchpadOpacity"])
         assertEquals(0xFFFFFFFF.toInt(), sanitized["uiAccentColor"])
         assertEquals(2.0f, sanitized["sensitivity"] as Float, 0.001f)
-        assertEquals(1.0f, sanitized["ballSwipeSensitivity"] as Float, 0.001f)
+        assertEquals(2.0f, ConfigBackupCodec.sanitizeEntries(mapOf("sensitivity" to 2L))["sensitivity"] as Float, 0.001f)
         assertNull(sanitized["cursorSize"])
         assertNull(sanitized["floatingBallSize"])
         assertNull(sanitized["panelWidthDp"])

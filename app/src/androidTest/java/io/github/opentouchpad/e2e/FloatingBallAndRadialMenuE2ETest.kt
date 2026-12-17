@@ -851,7 +851,40 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             service.dismissRadialMenuForTest(immediate = true)
         }
 
-        // 3. Ball drag mode ACTION_CANCEL & ACTION_POINTER_UP exercises cleanly
+        // 3. Gesture-mode MOVE_BALL drag hover-settle + ACTION_CANCEL -> covers animateDragHoverSettle & animateExitDragModeOnCancel
+        Prefs(targetContext).apply {
+            ballGesturesEnabled = true
+            ballActionHeavyPress = PadAction.MOVE_BALL
+            ballActionLongPress = PadAction.NONE
+            ballHeavyPressMs = 150
+        }
+        instrumentation.runOnMainSync { service.reload() }
+        assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
+        val dragLoc = IntArray(2)
+        val dragCenter = FloatArray(2)
+        var dragDown = 0L
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            ball.getLocationOnScreen(dragLoc)
+            dragCenter[0] = dragLoc[0] + ball.width * 0.5f
+            dragCenter[1] = dragLoc[1] + ball.height * 0.5f
+            dragDown = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, dragLoc, MotionEvent.ACTION_DOWN, dragDown, dragDown, dragCenter[0], dragCenter[1])
+        }
+        SystemClock.sleep(210L)
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            var ts = SystemClock.uptimeMillis()
+            // Fast move, then hold stationary across multiple samples so hover-settle triggers, then cancel
+            dispatchScreenTouch(ball, dragLoc, MotionEvent.ACTION_MOVE, dragDown, ts, dragCenter[0], dragCenter[1] + 70f)
+            repeat(12) {
+                ts += 40L
+                dispatchScreenTouch(ball, dragLoc, MotionEvent.ACTION_MOVE, dragDown, ts, dragCenter[0], dragCenter[1] + 70f)
+            }
+            dispatchScreenTouch(ball, dragLoc, MotionEvent.ACTION_CANCEL, dragDown, ts + 20L, dragCenter[0], dragCenter[1] + 70f)
+        }
+
+        // 4. Simple-mode ACTION_CANCEL & ACTION_POINTER_UP (tap expands panel cleanly)
         Prefs(targetContext).ballGesturesEnabled = false
         instrumentation.runOnMainSync { service.reload() }
         assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
@@ -899,6 +932,9 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
                 pUp.recycle()
             }
         }
-        assertTrue(snapshotOnMain(service).floatingBallAttached)
+        assertTrue(
+            "Simple-mode ACTION_POINTER_UP tap on ball should keep panel overlay attached",
+            waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).panelAttached },
+        )
     }
 }

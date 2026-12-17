@@ -1549,7 +1549,10 @@ class MainActivitySmokeTest {
                 }
             }
 
-            // 8. Toggle Switches in appearance card last (dynamicColor schedules a delayed recreate)
+            // 8. Switch theme mode while custom settings bg is active (covers ThemeRevealController.RevealLayout bg+scrim),
+            //    then toggle Switches in appearance card last (dynamicColor schedules a delayed recreate)
+            clickTag(scenario, "theme_mode_dark")
+            waitForIdle()
             scenario.onActivity { activity ->
                 val container = activity.window.decorView.findViewWithTag<View>("card_content_appearance") ?: return@onActivity
                 val switches = mutableListOf<android.widget.Switch>()

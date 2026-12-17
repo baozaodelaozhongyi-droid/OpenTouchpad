@@ -837,6 +837,28 @@ class CustomViewsRenderingTest {
             } finally {
                 cBmp.recycle()
             }
+
+            val ring = TouchRingView(targetContext).apply {
+                maxRadius = 40f
+                strokeWidthPx = 4f
+                accent = Color.CYAN
+                conservePower = true
+                conservePower = false
+                conservePower = true
+            }
+            ring.measure(
+                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY),
+            )
+            ring.layout(0, 0, 120, 120)
+            ring.tap()
+            val rBmp = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+            try {
+                ring.draw(Canvas(rBmp))
+            } finally {
+                rBmp.recycle()
+            }
+            ring.clear()
         }
     }
 }

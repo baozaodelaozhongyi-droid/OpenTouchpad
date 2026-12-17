@@ -666,6 +666,36 @@ class CustomButtonLayoutTest {
         assertEquals(6, landscape.metrics.gap)
         assertEquals(360, landscape.minHeight)
 
+        // Exercise locate bounds, all-edge withCount/withWeights, adjacentCornersForSlot on all edges, and OPEN drag deadzone
+        assertNull(dense.locate(-1))
+        assertNull(dense.locate(999))
+        val modified = dense
+            .withCount(CustomEdge.BOTTOM, 2)
+            .withCount(CustomEdge.LEFT, 2)
+            .withCount(CustomEdge.RIGHT, 2)
+            .withWeights(CustomEdge.BOTTOM, listOf(1.5f, 0.5f))
+            .withWeights(CustomEdge.LEFT, listOf(0.8f, 1.2f))
+            .withWeights(CustomEdge.RIGHT, listOf(1.2f, 0.8f))
+        assertEquals(listOf(CustomCorner.BOTTOM_LEFT), adjacentCornersForSlot(modified, CustomEdge.BOTTOM, 0))
+        assertEquals(listOf(CustomCorner.BOTTOM_RIGHT), adjacentCornersForSlot(modified, CustomEdge.BOTTOM, 1))
+        assertEquals(listOf(CustomCorner.TOP_LEFT), adjacentCornersForSlot(modified, CustomEdge.LEFT, 0))
+        assertEquals(listOf(CustomCorner.BOTTOM_LEFT), adjacentCornersForSlot(modified, CustomEdge.LEFT, 1))
+        assertEquals(listOf(CustomCorner.TOP_RIGHT), adjacentCornersForSlot(modified, CustomEdge.RIGHT, 0))
+        assertEquals(listOf(CustomCorner.BOTTOM_RIGHT), adjacentCornersForSlot(modified, CustomEdge.RIGHT, 1))
+        assertEquals(emptyList<CustomCorner>(), adjacentCornersForSlot(modified, CustomEdge.TOP, 99))
+        assertEquals(
+            CornerOwner.OPEN,
+            resolveCornerDragOwner(CustomCorner.TOP_LEFT, CornerOwner.OPEN, dx = 1f, dy = 1f, threshold = 20f),
+        )
+        assertEquals(
+            CornerOwner.VERTICAL,
+            resolveCornerDragOwner(CustomCorner.TOP_LEFT, CornerOwner.OPEN, dx = 2f, dy = 40f, threshold = 20f),
+        )
+        assertEquals(
+            CornerOwner.HORIZONTAL,
+            resolveCornerDragOwner(CustomCorner.TOP_LEFT, CornerOwner.OPEN, dx = 40f, dy = 2f, threshold = 20f),
+        )
+
         for (height in listOf(160, 240, 320, 360, 800)) {
             for (count in listOf(4, 8, 12, 16, 18)) {
                 for (configs in listOf(emptyList(), pages)) {
