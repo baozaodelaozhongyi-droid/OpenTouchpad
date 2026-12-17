@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.graphics.PathMeasure
 import android.os.Handler
 import android.os.Looper
@@ -127,7 +128,11 @@ class CursorPinchTest : GestureQueueHost, GestureExecutor<GestureDescription> {
             assertEquals(0L, stroke.startTime)
             assertEquals(timing.lift, stroke.duration)
             val measure = PathMeasure(stroke.path, false)
-            assertTrue(measure.getPosTan(0f, point, null))
+            assertEquals(0f, measure.length, 0.01f)
+            // Single-point moveTo paths have zero length so PathMeasure.getPosTan returns false;
+            // mirror AOSP StrokeDescription's probe line to read the stationary lift coordinate.
+            val probe = Path(stroke.path).apply { lineTo(-1f, -1f) }
+            assertTrue(PathMeasure(probe, false).getPosTan(0f, point, null))
             assertEquals(fingers[i].endX, point[0], 0.01f)
             assertEquals(fingers[i].endY, point[1], 0.01f)
         }
