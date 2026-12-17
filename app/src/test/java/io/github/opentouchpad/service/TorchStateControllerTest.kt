@@ -1,7 +1,9 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.R
+import io.github.opentouchpad.StrictFakeSharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -178,7 +180,14 @@ class TorchStateControllerTest {
         assertEquals(1, platform.unregisterCalls)
 
         // Radial-only flashlight: registers ONLY when radial quick tools open
-        hotPrefs.ballRadialSlotActions = listOf(PadAction.FLASHLIGHT)
+        val radialPrefs = Prefs(StrictFakeSharedPreferences()).apply {
+            ballRadialSlotCount = 4
+            setBallRadialSlotAction(0, PadAction.FLASHLIGHT)
+            setBallRadialSlotAction(1, PadAction.HOME)
+            setBallRadialSlotAction(2, PadAction.BACK)
+            setBallRadialSlotAction(3, PadAction.RECENTS)
+        }
+        hotPrefs.refreshAll(radialPrefs)
         controller.syncSubscription(
             active = true,
             screenOff = false,

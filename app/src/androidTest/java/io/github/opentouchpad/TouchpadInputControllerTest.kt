@@ -12,11 +12,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opentouchpad.service.GestureClock
 import io.github.opentouchpad.service.GestureDispatchScheduler
-import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.TouchRingOverlayController
 import io.github.opentouchpad.service.TouchpadDrag
 import io.github.opentouchpad.service.TouchpadGestureEngine
 import io.github.opentouchpad.service.TouchpadGestureHost
+import io.github.opentouchpad.service.TouchpadGesturePrefs
 import io.github.opentouchpad.service.TouchpadInputController
 import io.github.opentouchpad.service.TouchpadInputHost
 import org.junit.Assert.assertEquals
@@ -33,9 +33,9 @@ class TouchpadInputControllerTest {
 
     private class Harness(
         val pad: View,
-        val panel: View,
-        val cursor: CursorArrowView,
-        val padControlRect: ControlRect,
+        override val panel: View,
+        override val cursor: CursorArrowView,
+        override val padControlRect: ControlRect,
         val panelLocation: IntArray,
         var allowTouchDown: Boolean = true,
     ) : TouchpadInputHost, TouchpadGestureHost, TouchpadDrag {
@@ -116,11 +116,25 @@ class TouchpadInputControllerTest {
             onClearLayoutDirty = {},
         )
         val controller = TouchpadInputController(touchRing, harness)
-        val hotPrefs = HotPrefsCache().apply {
-            sensitivity = 1.5f
-            padEdgeDeadZoneDp = 12
-            pressFeedback = true
-            pointerSmoothingMs = 0
+        val gesturePrefs = object : TouchpadGesturePrefs {
+            override val sensitivity: Float = 1.5f
+            override val cursorStartDeadzoneDp: Int = 0
+            override val pointerSmoothingMs: Int = 0
+            override val pointerSmoothingDragOnly: Boolean = true
+            override val dragPrecisionFloor: Float = 1f
+            override val dragLockDropGuardMs: Int = 0
+            override val pointerAccelEnabled: Boolean = false
+            override val pointerAccelMinMul: Float = 1f
+            override val pointerAccelMaxMul: Float = 1f
+            override val pointerAccelThresholdDpPerSec: Float = 160f
+            override val pressFeedback: Boolean = true
+            override val touchRingEnabled: Boolean = false
+            override val padEdgeDeadZoneDp: Int = 12
+            override val longPressMs: Int = 600
+            override val padDragLockGestureEnabled: Boolean = true
+            override val padDragLockExtraHoldMs: Int = 400
+            override val haptics: Boolean = false
+            override val edgeHaptics: Boolean = false
         }
         val scheduler = object : GestureDispatchScheduler {
             override fun post(r: Runnable) = Unit
@@ -129,7 +143,7 @@ class TouchpadInputControllerTest {
         }
         val engine = TouchpadGestureEngine(
             host = harness,
-            prefs = hotPrefs,
+            prefs = gesturePrefs,
             feedback = controller,
             drag = harness,
             scheduler = scheduler,

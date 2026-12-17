@@ -134,7 +134,7 @@ abstract class ServiceE2ETestBase {
         }
     }
 
-    protected fun snapshotOnMain(service: TouchpadService): ServiceOverlaySnapshotForTest {
+    internal fun snapshotOnMain(service: TouchpadService): ServiceOverlaySnapshotForTest {
         val ref = AtomicReference<ServiceOverlaySnapshotForTest>()
         instrumentation.runOnMainSync {
             ref.set(service.snapshotOverlayStateForTest())

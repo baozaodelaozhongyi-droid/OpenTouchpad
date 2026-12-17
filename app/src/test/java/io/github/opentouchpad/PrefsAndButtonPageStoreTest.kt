@@ -457,8 +457,8 @@ class PrefsAndButtonPageStoreTest {
         assertTrue(prefs.ballLongSwipeRepeatDownRight)
 
         // Global long swipe mode/hold/distance/interval + per-direction inheritance & overrides
-        prefs.ballLongSwipeMode = BallLongSwipeMode.DISTANCE_ONLY
-        assertEquals(BallLongSwipeMode.DISTANCE_ONLY, prefs.ballLongSwipeMode)
+        prefs.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+        assertEquals(BallLongSwipeMode.DISTANCE, prefs.ballLongSwipeMode)
         prefs.ballLongSwipeHoldMs = 500
         prefs.ballLongSwipeDistanceDp = 110
         prefs.ballLongSwipeRepeatIntervalMs = 20
