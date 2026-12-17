@@ -10,9 +10,9 @@ import android.widget.Button
 import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.DEFAULT_PANEL_WIDTH_DP
 import io.github.opentouchpad.DRAG_END_SETTLE_MS
 import io.github.opentouchpad.MainActivity
-import io.github.opentouchpad.PANEL_MIN_WIDTH_DP
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
@@ -364,7 +364,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
 
     @Test
     fun panelResizeDragUpdatesDimensionsAndPersistsInPrefs() {
-        val startWidthDp = PANEL_MIN_WIDTH_DP + 16
+        val startWidthDp = DEFAULT_PANEL_WIDTH_DP
         Prefs(targetContext).apply {
             buttonCount = 8
             setButtonPage(
