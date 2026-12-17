@@ -750,6 +750,19 @@ class MainActivitySmokeTest {
                 waitForCondition(scenario) { it.activeDialogForTest == null },
             )
             assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
+
+            // Both ignored keys AND repaired keys message branch
+            val partialAndRepaired = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"buttonCount":4,"buttons_4":"click,home,back,recents","bogus":true}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, partialAndRepaired.confirmationKind)
+            assertTrue(partialAndRepaired.ignoredKeyCount > 0 && partialAndRepaired.repairedKeys.isNotEmpty())
+            scenario.onActivity { activity ->
+                activity.handleConfigImportResult(partialAndRepaired)
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { it.activeDialogForTest?.dismiss() }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
         }
 
         // 4. Applying decoded round-trip snapshot clears legacy 'buttons' and preserves non-default buttons_4
@@ -1240,6 +1253,29 @@ class MainActivitySmokeTest {
             ballActionLongSwipeDownLeft = PadAction.VOLUME_UP
             ballActionLongSwipeDownRight = PadAction.VOLUME_UP
         }
+        // Pre-save custom touchpad & settings backgrounds so scrim/focus sliders and MainActivity.applySettingsBackground run.
+        val bgPng = java.io.File(targetContext.cacheDir, "sweep_custom_bg.png")
+        val bgBmp = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(40, 75, 120))
+        }
+        try {
+            java.io.FileOutputStream(bgPng).use { fos -> bgBmp.compress(Bitmap.CompressFormat.PNG, 90, fos) }
+        } finally {
+            bgBmp.recycle()
+        }
+        CustomBackgroundManager.saveBackgroundFromUri(
+            targetContext,
+            Uri.fromFile(bgPng),
+            CustomBackgroundManager.getTouchpadBgSaveFile(targetContext),
+            maxDim = 512,
+        )
+        CustomBackgroundManager.saveBackgroundFromUri(
+            targetContext,
+            Uri.fromFile(bgPng),
+            CustomBackgroundManager.getSettingsBgSaveFile(targetContext),
+            maxDim = 512,
+        )
+        try {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitForIdle()
 
@@ -1317,8 +1353,8 @@ class MainActivitySmokeTest {
             }
             assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
 
-            // 2. Sweep all SeekBars across appearance, pad, cursor, ball_gestures (real touch drag triggers onPreview + onChange)
-            for (cardId in listOf("appearance", "pad", "cursor", "ball_gestures")) {
+            // 2. Sweep all SeekBars across appearance, pad, buttons, ball, cursor, ball_gestures (real touch drag triggers onPreview + onChange)
+            for (cardId in listOf("appearance", "pad", "buttons", "ball", "cursor", "ball_gestures")) {
                 scenario.onActivity { activity ->
                     val container = activity.window.decorView.findViewWithTag<View>("card_content_$cardId") ?: return@onActivity
                     val bars = mutableListOf<SeekBar>()
@@ -1347,8 +1383,8 @@ class MainActivitySmokeTest {
                 waitForIdle()
             }
 
-            // 3. Sweep Switches in pad, cursor, ball_gestures (appearance switches run last to avoid delayed recreate mid-test)
-            for (cardId in listOf("pad", "cursor", "ball_gestures")) {
+            // 3. Sweep Switches in pad, buttons, ball, cursor, ball_gestures (appearance switches run last to avoid delayed recreate mid-test)
+            for (cardId in listOf("pad", "buttons", "ball", "cursor", "ball_gestures")) {
                 scenario.onActivity { activity ->
                     val container = activity.window.decorView.findViewWithTag<View>("card_content_$cardId") ?: return@onActivity
                     val switches = mutableListOf<android.widget.Switch>()
@@ -1435,15 +1471,82 @@ class MainActivitySmokeTest {
             }
             waitForIdle()
 
-            // 7. Open usage steps info dialog in About card -> covers showInfoDialog
+            // 7. Open usage steps (About) & vendor keep-alive guide (KeepAlive) info dialogs + exclude-from-recents switch
             scenario.onActivity { activity ->
-                val stepsLabel = activity.getString(R.string.steps_title)
-                findViewByText(activity.window.decorView, stepsLabel)?.let { tv ->
-                    (tv.parent as? View)?.performClick() ?: tv.performClick()
+                val keepAliveCard = activity.window.decorView.findViewWithTag<View>("card_content_keep_alive")
+                if (keepAliveCard != null) {
+                    val exclTitle = findViewByText(keepAliveCard, activity.getString(R.string.switch_exclude_from_recents))
+                    val exclRow = exclTitle?.parent?.parent as? ViewGroup
+                    val exclSwitches = mutableListOf<android.widget.Switch>()
+                    if (exclRow != null) findAllSwitches(exclRow, exclSwitches)
+                    exclSwitches.firstOrNull()?.let { sw ->
+                        val was = sw.isChecked
+                        sw.isChecked = !was
+                        sw.isChecked = was
+                    }
                 }
             }
-            if (waitForCondition(scenario, timeoutMs = 1_500L) { it.activeDialogForTest?.isShowing == true }) {
+            for (btnStrRes in listOf(R.string.btn_setup, R.string.btn_vendor_keep_alive_guide)) {
+                scenario.onActivity { activity ->
+                    val label = activity.getString(btnStrRes)
+                    findViewByText(activity.window.decorView, label)?.let { tv ->
+                        (tv.parent as? View)?.performClick() ?: tv.performClick()
+                    }
+                }
+                assertTrue(
+                    "Info dialog should open for stringRes=$btnStrRes",
+                    waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest?.isShowing == true },
+                )
                 scenario.onActivity { it.activeDialogForTest?.dismiss() }
+                assertTrue(waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest == null })
+            }
+
+            // 7b. Exercise SAF export/import & image picker launchers (both success capture & ActivityNotFoundException fallback)
+            scenario.onActivity { activity ->
+                val capturedRequests = mutableListOf<Int>()
+                activity.startActivityForResultOverrideForTest = { _, code -> capturedRequests += code }
+                try {
+                    activity.requireTag<View>("btn_export_config").performClick()
+                    activity.requireTag<View>("btn_import_config").performClick()
+                    val pickLabel = activity.getString(R.string.btn_pick_image)
+                    for (cardId in listOf("appearance", "pad")) {
+                        val card = activity.window.decorView.findViewWithTag<View>("card_content_$cardId")
+                        if (card != null) {
+                            fun findByDesc(v: View): View? {
+                                if (v.contentDescription?.toString() == pickLabel && v.isClickable) return v
+                                if (v is ViewGroup) {
+                                    for (i in 0 until v.childCount) findByDesc(v.getChildAt(i))?.let { return it }
+                                }
+                                return null
+                            }
+                            findByDesc(card)?.performClick()
+                        }
+                    }
+                    assertTrue(MainActivity.REQUEST_CODE_EXPORT_CONFIG in capturedRequests)
+                    assertTrue(MainActivity.REQUEST_CODE_IMPORT_CONFIG in capturedRequests)
+                    assertTrue(MainActivity.REQUEST_CODE_PICK_SETTINGS_BG in capturedRequests)
+                    assertTrue(MainActivity.REQUEST_CODE_PICK_TOUCHPAD_BG in capturedRequests)
+
+                    // Also exercise exception fallback paths (Photo Picker -> SAF -> error toast)
+                    activity.startActivityForResultOverrideForTest = { _, _ ->
+                        throw android.content.ActivityNotFoundException("test fallback")
+                    }
+                    activity.requireTag<View>("btn_export_config").performClick()
+                    activity.requireTag<View>("btn_import_config").performClick()
+                    val padCard = activity.window.decorView.findViewWithTag<View>("card_content_pad")
+                    if (padCard != null) {
+                        fun findByDesc(v: View): View? {
+                            if (v.contentDescription?.toString() == pickLabel && v.isClickable) return v
+                            if (v is ViewGroup) {
+                                for (i in 0 until v.childCount) findByDesc(v.getChildAt(i))?.let { return it }
+                            }
+                            return null
+                        }
+                        findByDesc(padCard)?.performClick()
+                    }
+                } finally {
+                    activity.startActivityForResultOverrideForTest = null
+                }
             }
 
             // 8. Toggle Switches in appearance card last (dynamicColor schedules a delayed recreate)
@@ -1458,6 +1561,11 @@ class MainActivitySmokeTest {
                 }
             }
             waitForIdle()
+        }
+        } finally {
+            bgPng.delete()
+            CustomBackgroundManager.clearTouchpadBg(targetContext)
+            CustomBackgroundManager.clearSettingsBg(targetContext)
         }
     }
 }

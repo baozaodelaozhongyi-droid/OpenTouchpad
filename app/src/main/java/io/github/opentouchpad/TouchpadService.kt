@@ -3210,6 +3210,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun dismissRadialMenuForTest(immediate: Boolean = false) {
         radialMenu.dismiss(immediate = immediate)
     }
+
+    internal fun flushCoalescedTapsForTest(coords: FloatArray) {
+        gestureDispatch.dispatchCoalescedTapsForTest(coords)
+    }
 }
 
 internal data class ServiceOverlaySnapshotForTest(

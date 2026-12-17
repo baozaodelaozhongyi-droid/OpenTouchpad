@@ -785,4 +785,45 @@ class CursorDynamicsMathTest {
         assertTrue(state.smoothedSpeedDpPerSec <= 6f)
         assertTrue(filter.speed < 6f)
     }
+
+    @Test
+    fun pressAndCursorSpringClampsProtectExtremeVelocitiesAcrossBothBounds() {
+        val pressState = MutablePressSpringState(
+            press = -0.02f,
+            pressVel = -80f,
+            tiltX = -1.05f,
+            tiltVelX = -80f,
+            tiltY = -1.05f,
+            tiltVelY = -80f,
+        )
+        stepPressSpringInPlace(pressState, targetPress = 0f, targetTiltX = -1f, targetTiltY = -1f, dtSec = 0.02f)
+        assertTrue(pressState.press >= -0.04f)
+        assertTrue(pressState.tiltX >= -1.1f && pressState.tiltY >= -1.1f)
+
+        val highPressState = MutablePressSpringState(
+            press = 1.05f,
+            pressVel = 80f,
+            tiltX = 1.05f,
+            tiltVelX = 80f,
+            tiltY = 1.05f,
+            tiltVelY = 80f,
+        )
+        stepPressSpringInPlace(highPressState, targetPress = 1f, targetTiltX = 1f, targetTiltY = 1f, dtSec = 0.02f)
+        assertTrue(highPressState.press <= 1.08f)
+        assertTrue(highPressState.tiltX <= 1.1f && highPressState.tiltY <= 1.1f)
+
+        val lowCursor = MutableCursorDynamicsState().apply {
+            snapTo(CURSOR_DYNAMICS_MIN_SCALE + 0.01f, 0f, 0f, 0f)
+            scaleVel = -80f
+        }
+        stepCursorDynamicsInPlace(lowCursor, targetScale = CURSOR_DYNAMICS_MIN_SCALE, targetBankDeg = 0f, targetSquishX = 0f, targetSquishY = 0f, dtSec = 0.02f)
+        assertTrue(lowCursor.scale >= CURSOR_DYNAMICS_MIN_SCALE)
+
+        val highCursor = MutableCursorDynamicsState().apply {
+            snapTo(CURSOR_DYNAMICS_MAX_SCALE - 0.01f, 0f, 0f, 0f)
+            scaleVel = 80f
+        }
+        stepCursorDynamicsInPlace(highCursor, targetScale = CURSOR_DYNAMICS_MAX_SCALE, targetBankDeg = 0f, targetSquishX = 0f, targetSquishY = 0f, dtSec = 0.02f)
+        assertTrue(highCursor.scale <= CURSOR_DYNAMICS_MAX_SCALE)
+    }
 }

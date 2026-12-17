@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -174,42 +175,8 @@ object CustomBackgroundManager {
             // 2. 降级方案（API < 28 或 ImageDecoder 解码失败时）：
             // 先将输入流单次拷贝到应用内部沙箱临时缓存文件中，再通过本地文件路径安全探测尺寸、解码并应用 EXIF 旋转。
             if (decodedBitmap == null) {
-                val tempCacheFile = File.createTempFile("bg_decode_", ".tmp", context.cacheDir)
-                try {
-                    cr.openInputStream(uri)?.use { input ->
-                        FileOutputStream(tempCacheFile).use { output ->
-                            input.copyTo(output)
-                        }
-                    } ?: return false
-
-                    if (!tempCacheFile.exists() || tempCacheFile.length() == 0L) return false
-
-                    val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(tempCacheFile.absolutePath, boundsOptions)
-                    val srcW = boundsOptions.outWidth
-                    val srcH = boundsOptions.outHeight
-                    if (srcW <= 0 || srcH <= 0) return false
-
-                    var inSample = 1
-                    val maxSrc = maxOf(srcW, srcH)
-                    while (maxSrc / (inSample * 2) >= maxDim) {
-                        inSample *= 2
-                    }
-
-                    val decodeOptions = BitmapFactory.Options().apply {
-                        inSampleSize = inSample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val rawBmp = BitmapFactory.decodeFile(tempCacheFile.absolutePath, decodeOptions)
-                    decodedBitmap = if (rawBmp != null) {
-                        val oriented = applyExifOrientationIfNeeded(rawBmp, tempCacheFile.absolutePath)
-                        downscaleIfExceedsMaxDim(oriented, maxDim)
-                    } else {
-                        null
-                    }
-                } finally {
-                    tempCacheFile.delete()
-                }
+                decodedBitmap = decodeFromTempStreamViaBitmapFactory(cr, uri, context.cacheDir, maxDim)
+                    ?: return false
             }
 
             val bmp = decodedBitmap ?: return false
@@ -269,6 +236,50 @@ object CustomBackgroundManager {
             Log.e(TAG, "Failed to save background from uri: $uri", e)
             decodedBitmap?.recycle()
             return false
+        }
+    }
+
+    internal fun decodeFromTempStreamViaBitmapFactory(
+        cr: ContentResolver,
+        uri: Uri,
+        cacheDir: File,
+        maxDim: Int,
+    ): Bitmap? {
+        val tempCacheFile = File.createTempFile("bg_decode_", ".tmp", cacheDir)
+        try {
+            cr.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempCacheFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+
+            if (!tempCacheFile.exists() || tempCacheFile.length() == 0L) return null
+
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tempCacheFile.absolutePath, boundsOptions)
+            val srcW = boundsOptions.outWidth
+            val srcH = boundsOptions.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var inSample = 1
+            val maxSrc = maxOf(srcW, srcH)
+            while (maxSrc / (inSample * 2) >= maxDim) {
+                inSample *= 2
+            }
+
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val rawBmp = BitmapFactory.decodeFile(tempCacheFile.absolutePath, decodeOptions)
+            return if (rawBmp != null) {
+                val oriented = applyExifOrientationIfNeeded(rawBmp, tempCacheFile.absolutePath)
+                downscaleIfExceedsMaxDim(oriented, maxDim)
+            } else {
+                null
+            }
+        } finally {
+            tempCacheFile.delete()
         }
     }
 

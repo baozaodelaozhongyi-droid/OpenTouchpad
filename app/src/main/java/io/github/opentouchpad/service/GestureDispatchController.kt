@@ -472,6 +472,15 @@ internal class GestureDispatchController(
         }
     }
 
+    internal fun dispatchCoalescedTapsForTest(coords: FloatArray) {
+        val count = minOf(coords.size / 2, coalescedTapCoordsScratch.size / 2)
+        if (count <= 0) return
+        for (i in 0 until count * 2) {
+            coalescedTapCoordsScratch[i] = coords[i]
+        }
+        dispatchCoalescedTaps(count)
+    }
+
     fun tapAt(x: Float, y: Float, ms: Long = TAP_STROKE_DURATION_MS, showFeedbackRing: Boolean = true) {
         val sx = clampGestureCoord(x, host.screenW)
         val sy = clampGestureCoord(y, host.screenH)

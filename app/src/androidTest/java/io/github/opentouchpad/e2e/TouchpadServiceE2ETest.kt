@@ -900,13 +900,14 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
         assertTrue(waitForPadReady(service))
 
         // 1. Fast flick on MOVE_PANEL triggers inertial panel glide + doFrame spring + cancelPanelGlide on pad touch
+        val screenH = snapshotOnMain(service).screenH
         instrumentation.runOnMainSync {
             val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
             val loc = IntArray(2)
             handle.getLocationOnScreen(loc)
             val sx = loc[0] + handle.width * 0.5f
             val sy = loc[1] + handle.height * 0.5f
-            val dy = if (sy > snapshotOnMain(service).screenH * 0.5f) -220f else 220f
+            val dy = if (sy > screenH * 0.5f) -220f else 220f
             val down = SystemClock.uptimeMillis()
             dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
             dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 12L, sx + 40f, sy + dy * 0.4f)
@@ -984,6 +985,11 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 service.performAction(PadAction.FLASHLIGHT, withHaptic = false)
                 service.performAction(PadAction.ROTATE_CLOCKWISE, withHaptic = false)
                 service.performAction(PadAction.SETTINGS, withHaptic = false)
+                // Exercise coalesced tap replay & TouchRingOverlay raise-on-reload path
+                service.flushCoalescedTapsForTest(floatArrayOf(120f, 120f, 150f, 150f))
+                service.performAction(PadAction.CLICK, withHaptic = false)
+                service.reload()
+                service.performAction(PadAction.CLICK, withHaptic = false)
             }
             instrumentation.waitForIdleSync()
             assertTrue("Service overlays must remain healthy after full action sweep", snapshotOnMain(service).panelAttached)

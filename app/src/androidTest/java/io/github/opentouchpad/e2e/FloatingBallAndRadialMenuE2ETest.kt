@@ -2,6 +2,7 @@ package io.github.opentouchpad.e2e
 
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
@@ -715,7 +716,7 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             ballHeavyPressMs = 150
             ballLongPressMs = 340
             ballActionHeavyPress = PadAction.QUICK_TOOLS
-            ballActionLongPress = PadAction.MOVE_BALL
+            ballActionLongPress = PadAction.NONE
             ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
             ballRadialSlotCount = 4
             setBallRadialSlotAction(0, PadAction.VOLUME_UP)
@@ -795,10 +796,62 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             val t2 = t + 60L
             dispatchScreenTouch(item, itemLoc, MotionEvent.ACTION_DOWN, t2, t2, itemLoc[0] + item.width * 0.5f, itemLoc[1] + item.height * 0.5f)
             dispatchScreenTouch(item, itemLoc, MotionEvent.ACTION_CANCEL, t2, t2 + 20L, itemLoc[0] + item.width * 0.5f, itemLoc[1] + item.height * 0.5f)
+
+            // 2b. Multi-pointer ACTION_POINTER_UP on radial item & hub (non-active, canceled, and normal release)
+            fun dispatchTwoPointerUp(
+                target: View,
+                loc: IntArray,
+                downTs: Long,
+                eventTs: Long,
+                upPointerIndex: Int,
+                x0: Float,
+                y0: Float,
+                x1: Float,
+                y1: Float,
+                flags: Int = 0,
+            ) {
+                val props = arrayOf(
+                    MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                    MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                )
+                val coords = arrayOf(
+                    MotionEvent.PointerCoords().apply { x = x0; y = y0; pressure = 1f; size = 1f },
+                    MotionEvent.PointerCoords().apply { x = x1; y = y1; pressure = 1f; size = 1f },
+                )
+                val action = MotionEvent.ACTION_POINTER_UP or (upPointerIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                val ev = MotionEvent.obtain(
+                    downTs, eventTs, action, 2, props, coords, 0, 0, 1f, 1f, 0, 0, 0, flags,
+                )
+                try {
+                    ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    target.dispatchTouchEvent(ev)
+                } finally {
+                    ev.recycle()
+                }
+            }
+            val cancelFlag = if (android.os.Build.VERSION.SDK_INT >= 33) MotionEvent.FLAG_CANCELED else 0
+            val itemCx = itemLoc[0] + item.width * 0.5f
+            val itemCy = itemLoc[1] + item.height * 0.5f
+            val t3 = t2 + 40L
+            dispatchScreenTouch(item, itemLoc, MotionEvent.ACTION_DOWN, t3, t3, itemCx, itemCy)
+            dispatchTwoPointerUp(item, itemLoc, t3, t3 + 10L, 1, itemCx, itemCy, itemCx + 40f, itemCy)
+            dispatchTwoPointerUp(item, itemLoc, t3, t3 + 20L, 0, itemCx, itemCy, itemCx + 40f, itemCy, flags = cancelFlag)
+
+            val hubCx = hubLoc[0] + hub.width * 0.5f
+            val hubCy = hubLoc[1] + hub.height * 0.5f
+            val t4 = t3 + 40L
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_DOWN, t4, t4, hubCx, hubCy)
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_MOVE, t4, t4 + 12L, itemCx, itemCy)
+            dispatchTwoPointerUp(hub, hubLoc, t4, t4 + 24L, 1, itemCx, itemCy, hubCx + 30f, hubCy)
+            dispatchTwoPointerUp(hub, hubLoc, t4, t4 + 36L, 0, itemCx, itemCy, hubCx + 30f, hubCy, flags = cancelFlag)
+
+            val t5 = t4 + 50L
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_DOWN, t5, t5, hubCx, hubCy)
+            dispatchTwoPointerUp(hub, hubLoc, t5, t5 + 16L, 0, hubCx, hubCy, hubCx + 30f, hubCy, flags = 0)
             service.dismissRadialMenuForTest(immediate = true)
         }
 
-        // 3. Ball drag mode ACTION_CANCEL exercises animateExitDragModeOnCancel cleanly
+        // 3. Ball drag mode ACTION_CANCEL & ACTION_POINTER_UP exercises cleanly
         Prefs(targetContext).ballGesturesEnabled = false
         instrumentation.runOnMainSync { service.reload() }
         assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
@@ -812,6 +865,39 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
             dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 20L, cx, cy + 80f)
             dispatchScreenTouch(ball, loc, MotionEvent.ACTION_CANCEL, t, t + 40L, cx, cy + 80f)
+
+            val t2 = t + 80L
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t2, t2, cx, cy)
+            val props = arrayOf(
+                MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER },
+            )
+            val coords = arrayOf(
+                MotionEvent.PointerCoords().apply { x = cx; y = cy; pressure = 1f; size = 1f },
+                MotionEvent.PointerCoords().apply { x = cx + 40f; y = cy; pressure = 1f; size = 1f },
+            )
+            val pUp = MotionEvent.obtain(
+                t2,
+                t2 + 20L,
+                MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                2,
+                props,
+                coords,
+                0,
+                0,
+                1f,
+                1f,
+                0,
+                0,
+                0,
+                0,
+            )
+            try {
+                pUp.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                ball.dispatchTouchEvent(pUp)
+            } finally {
+                pUp.recycle()
+            }
         }
         assertTrue(snapshotOnMain(service).floatingBallAttached)
     }

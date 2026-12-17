@@ -1439,4 +1439,37 @@ class TouchpadGestureEngineTest {
         assertFalse(engine.isTouchIgnored)
         assertEquals("Secondary finger UP after pass-through cancel must NOT click", 1, host.tapClickCount)
     }
+
+    @Test
+    fun touchCancelDuringPassThroughDragAndUpWithoutDownFlushCleanly() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            dragging = true
+            hasPendingTouchableRegion = true
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. onTouchCancel while pass-through is active cancels state and flushes
+        downInsidePad(engine, clock, pointerId = 0)
+        host.isPassThroughActive = true
+        engine.onTouchCancel()
+        assertFalse(engine.isFingerDown)
+        assertTrue(host.flushCancelledTapsCount >= 1)
+        assertTrue(host.flushPendingBoundsRebuildCount >= 1)
+        assertTrue(host.dragRefreshTimeoutCount >= 1)
+        host.isPassThroughActive = false
+
+        // 2. onPanelRemoved while finger down during active drag refreshes drag timeout
+        downInsidePad(engine, clock, pointerId = 1)
+        val beforeRefresh = host.dragRefreshTimeoutCount
+        engine.onPanelRemoved()
+        assertEquals(beforeRefresh + 1, host.dragRefreshTimeoutCount)
+
+        // 3. Orphan onTouchUp when !wasDown still refreshes drag timeout and flushes pending regions/taps
+        val beforeFlush = host.flushTouchableRegionCount
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(beforeRefresh + 2, host.dragRefreshTimeoutCount)
+        assertEquals(beforeFlush + 1, host.flushTouchableRegionCount)
+    }
 }

@@ -297,4 +297,189 @@ class KeepAliveServiceLogicTest {
         assertEquals(1, settingsOpens)
         assertEquals(2, refreshes)
     }
+
+    @Test
+    fun dispatchServiceActionWithFallbackHandlesPromotedRegularFgsSuccessAndFallbackNotify() {
+        var regularCalls = 0
+        var fgsCalls = 0
+        var notifyCalls = 0
+
+        // 1. Already promoted and regular startService succeeds -> no FGS call, no fallback notify
+        assertTrue(
+            dispatchServiceActionWithFallback(
+                isAlreadyPromoted = true,
+                startRegularService = { regularCalls++ },
+                startForegroundService = { fgsCalls++ },
+                notifyFallback = { notifyCalls++ },
+            ),
+        )
+        assertEquals(1, regularCalls)
+        assertEquals(0, fgsCalls)
+        assertEquals(0, notifyCalls)
+
+        // 2. Already promoted but regular startService throws -> falls back to FGS which succeeds
+        assertTrue(
+            dispatchServiceActionWithFallback(
+                isAlreadyPromoted = true,
+                startRegularService = { throw IllegalStateException("background") },
+                startForegroundService = { fgsCalls++ },
+                notifyFallback = { notifyCalls++ },
+            ),
+        )
+        assertEquals(1, fgsCalls)
+        assertEquals(0, notifyCalls)
+
+        // 3. Not promoted and FGS throws SecurityException -> runs notifyFallback and returns false
+        assertFalse(
+            dispatchServiceActionWithFallback(
+                isAlreadyPromoted = false,
+                startRegularService = { regularCalls++ },
+                startForegroundService = { throw SecurityException("fgs blocked") },
+                notifyFallback = { notifyCalls++ },
+            ),
+        )
+        assertEquals(1, notifyCalls)
+    }
+
+    @Test
+    fun scheduleDisconnectedFallbackHealDefersBehindSelfUpdateGuardAndChecksState() {
+        val delayed = mutableListOf<() -> Unit>()
+        val mainPosts = mutableListOf<() -> Unit>()
+        val postGuardCbs = mutableListOf<() -> Unit>()
+        var stillDisconnected = true
+        var selfUpdating = false
+        var healCalls = 0
+
+        // 1. Not self-updating -> heals directly after debounce
+        scheduleDisconnectedFallbackHeal(
+            scheduleDelayed = { delayed += it },
+            postMain = { mainPosts += it },
+            isStillDisconnectedAndGuarded = { stillDisconnected },
+            isSelfUpdating = { selfUpdating },
+            requestPostGuardCheck = { postGuardCbs += it },
+            healNow = { healCalls++ },
+        )
+        delayed.removeAt(0).invoke()
+        assertEquals(1, healCalls)
+
+        // 2. Self-updating -> queues post-guard check -> posts to main -> heals if still disconnected
+        selfUpdating = true
+        scheduleDisconnectedFallbackHeal(
+            scheduleDelayed = { delayed += it },
+            postMain = { mainPosts += it },
+            isStillDisconnectedAndGuarded = { stillDisconnected },
+            isSelfUpdating = { selfUpdating },
+            requestPostGuardCheck = { postGuardCbs += it },
+            healNow = { healCalls++ },
+        )
+        delayed.removeAt(0).invoke()
+        assertEquals(1, healCalls)
+        postGuardCbs.removeAt(0).invoke()
+        mainPosts.removeAt(0).invoke()
+        assertEquals(2, healCalls)
+
+        // 3. Reconnected before post-guard callback runs -> skips heal
+        scheduleDisconnectedFallbackHeal(
+            scheduleDelayed = { delayed += it },
+            postMain = { mainPosts += it },
+            isStillDisconnectedAndGuarded = { stillDisconnected },
+            isSelfUpdating = { selfUpdating },
+            requestPostGuardCheck = { postGuardCbs += it },
+            healNow = { healCalls++ },
+        )
+        delayed.removeAt(0).invoke()
+        stillDisconnected = false
+        postGuardCbs.removeAt(0).invoke()
+        mainPosts.removeAt(0).invoke()
+        assertEquals(2, healCalls)
+    }
+
+    @Test
+    fun executeUnpromotedServiceFallbackCoversStopOnlyRecoveryHealNowExceptionAndTimeout() {
+        val scheduled = mutableListOf<Runnable>()
+        var stopCalls = 0
+        var tileCalls = 0
+        var recoverCalls = 0
+        var healCalls = 0
+
+        // 1. Not eligible (connected action or no permission) -> immediate stopSelf without arming guard
+        executeUnpromotedServiceFallback(
+            forceKeepAccessibility = true,
+            hasPendingRecovery = false,
+            hasWriteSecureSettings = true,
+            isConnectedAction = true,
+            timeoutMs = 1_500L,
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { scheduled -= it },
+            stopSelfAction = { stopCalls++ },
+            requestTileUpdate = { tileCalls++ },
+            recoverPendingSelfRemoval = { recoverCalls++ },
+            healNow = { healCalls++ },
+        )
+        assertEquals(1, stopCalls)
+        assertEquals(0, scheduled.size)
+
+        // 2. Pending recovery succeeds asynchronously -> tile updates and stops once
+        var pendingCb: ((Boolean) -> Unit)? = null
+        executeUnpromotedServiceFallback(
+            forceKeepAccessibility = false,
+            hasPendingRecovery = true,
+            hasWriteSecureSettings = true,
+            isConnectedAction = false,
+            timeoutMs = 1_500L,
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { scheduled -= it },
+            stopSelfAction = { stopCalls++ },
+            requestTileUpdate = { tileCalls++ },
+            recoverPendingSelfRemoval = { cb ->
+                recoverCalls++
+                pendingCb = cb
+            },
+            healNow = { healCalls++ },
+        )
+        assertEquals(1, recoverCalls)
+        assertEquals(1, scheduled.size)
+        pendingCb?.invoke(true)
+        assertEquals(1, tileCalls)
+        assertEquals(2, stopCalls)
+        assertEquals(0, scheduled.size)
+
+        // 3. Normal healNow completes synchronously
+        executeUnpromotedServiceFallback(
+            forceKeepAccessibility = true,
+            hasPendingRecovery = false,
+            hasWriteSecureSettings = true,
+            isConnectedAction = false,
+            timeoutMs = 1_500L,
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { scheduled -= it },
+            stopSelfAction = { stopCalls++ },
+            requestTileUpdate = { tileCalls++ },
+            recoverPendingSelfRemoval = { recoverCalls++ },
+            healNow = { cb ->
+                healCalls++
+                cb(true)
+            },
+        )
+        assertEquals(1, healCalls)
+        assertEquals(2, tileCalls)
+        assertEquals(3, stopCalls)
+
+        // 4. healNow throws -> stopGuard still invokes stopSelf once
+        executeUnpromotedServiceFallback(
+            forceKeepAccessibility = true,
+            hasPendingRecovery = false,
+            hasWriteSecureSettings = true,
+            isConnectedAction = false,
+            timeoutMs = 1_500L,
+            scheduleTimeout = { r, _ -> scheduled += r },
+            cancelTimeout = { scheduled -= it },
+            stopSelfAction = { stopCalls++ },
+            requestTileUpdate = { tileCalls++ },
+            recoverPendingSelfRemoval = { recoverCalls++ },
+            healNow = { throw IllegalStateException("boom") },
+        )
+        assertEquals(4, stopCalls)
+        assertEquals(0, scheduled.size)
+    }
 }

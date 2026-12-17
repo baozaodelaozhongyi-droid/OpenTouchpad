@@ -312,4 +312,87 @@ class OverlayWindowRecoveryEngineTest {
         scheduler.advanceBy(5_000L)
         assertEquals(2, cursorAttempts)
     }
+
+    @Test
+    fun recoveryTimerCoversResumeFailureScreenOffAlreadyAttachedIneligibleAndPostFailureDeferral() {
+        val scheduler = FakeScheduler()
+        val env = MutableEnv(
+            hasPanelWindow = false,
+            hasCursorWindow = false,
+            isFullPanelVisible = true,
+        )
+        var panelResult = false
+        var cursorResult = false
+        var panelCalls = 0
+        var cursorCalls = 0
+        val engine = OverlayWindowRecoveryEngine(
+            scheduler = scheduler,
+            readEnvironment = { env.snapshot() },
+            onRecoverPanel = {
+                panelCalls++
+                if (panelResult) env.hasPanelWindow = true
+                panelResult
+            },
+            onRecoverCursor = {
+                cursorCalls++
+                if (cursorResult) env.hasCursorWindow = true
+                cursorResult
+            },
+            onHideOrphanCursor = {},
+            retryDelaysMs = longArrayOf(100L, 100L),
+        )
+
+        // 1. recoverMissingOnResume failure schedules retries for both panel and cursor
+        engine.recoverMissingOnResume()
+        assertEquals(1, panelCalls)
+        assertEquals(1, cursorCalls)
+        assertTrue(engine.isScheduled(OverlayRecoveryTarget.PANEL))
+        assertTrue(engine.isScheduled(OverlayRecoveryTarget.CURSOR))
+
+        // 2. Screen turns off before timer fires -> timer cancels cleanly
+        env.screenOff = true
+        scheduler.advanceBy(100L)
+        assertFalse(engine.isPending(OverlayRecoveryTarget.PANEL))
+        assertFalse(engine.isPending(OverlayRecoveryTarget.CURSOR))
+        env.screenOff = false
+
+        // 3. Panel attaches before scheduled timer runs -> timer calls onSucceeded cleanly
+        engine.onFailure(OverlayRecoveryTarget.PANEL)
+        env.hasPanelWindow = true
+        scheduler.advanceBy(100L)
+        assertFalse(engine.isPending(OverlayRecoveryTarget.PANEL))
+
+        // 4. Cursor becomes ineligible (minimized=true) while deferred or scheduled -> cancels cleanly
+        env.hasCursorWindow = false
+        env.interacting = true
+        engine.onFailure(OverlayRecoveryTarget.CURSOR)
+        assertTrue(engine.isDeferredUntilIdle(OverlayRecoveryTarget.CURSOR))
+        env.minimized = true
+        env.interacting = false
+        engine.onInteractionIdle()
+        assertFalse(engine.isPending(OverlayRecoveryTarget.CURSOR))
+
+        env.minimized = false
+        engine.onFailure(OverlayRecoveryTarget.CURSOR)
+        env.minimized = true
+        scheduler.advanceBy(100L)
+        assertFalse(engine.isPending(OverlayRecoveryTarget.CURSOR))
+
+        // 5. Post-failure interaction starts during onRecoverCursor -> sets deferredUntilIdle cleanly
+        env.minimized = false
+        val deferEngine = OverlayWindowRecoveryEngine(
+            scheduler = scheduler,
+            readEnvironment = { env.snapshot() },
+            onRecoverPanel = { true },
+            onRecoverCursor = {
+                env.interacting = true
+                false
+            },
+            onHideOrphanCursor = {},
+            retryDelaysMs = longArrayOf(100L, 100L),
+        )
+        deferEngine.onFailure(OverlayRecoveryTarget.CURSOR)
+        scheduler.advanceBy(100L)
+        assertTrue(deferEngine.isDeferredUntilIdle(OverlayRecoveryTarget.CURSOR))
+    }
 }

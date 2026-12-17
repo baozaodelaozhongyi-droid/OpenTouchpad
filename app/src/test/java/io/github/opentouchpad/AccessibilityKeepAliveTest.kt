@@ -972,5 +972,40 @@ class AccessibilityKeepAliveTest {
         }
         assertTrue(coordinator.isCircuitBreakerTripped())
         assertFalse(coordinator.scheduleCooldownRetryIfNeeded { immediateRuns++ })
+
+        // 5. recoverPendingSelfRemoval when service already running -> clears intent and returns true
+        val runningStore = FakeKeepAliveStore(running = true).apply { persistedSelfRemoveIntent = true }
+        val rRunning = mutableListOf<Boolean>()
+        assertTrue(coordinator.recoverPendingSelfRemoval(pkg, cls, runningStore) { rRunning += it })
+        assertEquals(listOf(true), rRunning)
+        assertFalse(runningStore.persistedSelfRemoveIntent)
+
+        // 6. recoverPendingSelfRemoval during cooldown and when circuit breaker trips
+        val cbCoord = AccessibilityKeepAliveCoordinator(scheduler = scheduler, clock = { scheduler.nowMs })
+        val recStore = FakeKeepAliveStore(currentServices = otherA).apply { persistedSelfRemoveIntent = true }
+        assertTrue(cbCoord.recoverPendingSelfRemoval(pkg, cls, recStore))
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+        // Still within 2500ms cooldown -> returns false
+        recStore.persistedSelfRemoveIntent = true
+        recStore.currentServices = otherA
+        val rCooldown = mutableListOf<Boolean>()
+        assertFalse(cbCoord.recoverPendingSelfRemoval(pkg, cls, recStore) { rCooldown += it })
+        assertEquals(listOf(false), rCooldown)
+
+        // Advance past cooldown for attempts 2 and 3, then 4th trips breaker and clears intent
+        repeat(2) {
+            scheduler.advanceBy(3_000L)
+            recStore.persistedSelfRemoveIntent = true
+            recStore.currentServices = otherA
+            assertTrue(cbCoord.recoverPendingSelfRemoval(pkg, cls, recStore))
+        }
+        scheduler.advanceBy(3_000L)
+        recStore.persistedSelfRemoveIntent = true
+        recStore.currentServices = otherA
+        val rTrip = mutableListOf<Boolean>()
+        assertFalse(cbCoord.recoverPendingSelfRemoval(pkg, cls, recStore) { rTrip += it })
+        assertEquals(listOf(false), rTrip)
+        assertFalse(recStore.persistedSelfRemoveIntent)
+        assertEquals(1, recStore.trippedNotifications)
     }
 }

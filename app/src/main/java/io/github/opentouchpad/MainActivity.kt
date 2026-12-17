@@ -817,10 +817,22 @@ class MainActivity : Activity() {
         }
     }
 
+    internal var startActivityForResultOverrideForTest: ((Intent, Int) -> Unit)? = null
+
+    @Suppress("DEPRECATION")
+    private fun launchActivityForResult(intent: Intent, requestCode: Int) {
+        val override = startActivityForResultOverrideForTest
+        if (override != null) {
+            override(intent, requestCode)
+        } else {
+            startActivityForResult(intent, requestCode)
+        }
+    }
+
     private fun launchImagePicker(requestCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }, requestCode)
+                launchActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }, requestCode)
                 return
             } catch (_: Exception) {
                 // 部分定制系统可能未启用 Photo Picker，回退到系统 SAF 文件选择器
@@ -831,7 +843,7 @@ class MainActivity : Activity() {
                 type = "image/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
-            startActivityForResult(intent, requestCode)
+            launchActivityForResult(intent, requestCode)
         } catch (_: Exception) {
             toast(getString(R.string.bg_image_failed))
         }
@@ -844,8 +856,7 @@ class MainActivity : Activity() {
                 type = "application/json"
                 putExtra(Intent.EXTRA_TITLE, "OpenTouchpad-config.json")
             }
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_CODE_EXPORT_CONFIG)
+            launchActivityForResult(intent, REQUEST_CODE_EXPORT_CONFIG)
         } catch (_: Exception) {
             toast(getString(R.string.config_export_failed))
         }
@@ -858,8 +869,7 @@ class MainActivity : Activity() {
                 type = "*/*"
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
             }
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_CODE_IMPORT_CONFIG)
+            launchActivityForResult(intent, REQUEST_CODE_IMPORT_CONFIG)
         } catch (_: Exception) {
             toast(getString(R.string.config_import_failed))
         }

@@ -295,6 +295,18 @@ class ReceiversAndKeepAliveTest {
             }
 
             // Direct EXIF orientation & downscale helper checks (used on pre-API-28 / ImageDecoder fallback)
+            val streamDecoded = CustomBackgroundManager.decodeFromTempStreamViaBitmapFactory(
+                targetContext.contentResolver,
+                Uri.fromFile(jpgFile),
+                targetContext.cacheDir,
+                maxDim = 400,
+            )
+            assertNotNull("Temp-stream BitmapFactory fallback should decode rotated JPEG", streamDecoded)
+            try {
+                assertTrue(maxOf(streamDecoded!!.width, streamDecoded.height) <= 400)
+            } finally {
+                streamDecoded?.recycle()
+            }
             val wide = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
             val rotated = CustomBackgroundManager.applyExifOrientationIfNeeded(wide, jpgFile.absolutePath)
             assertEquals("90-degree EXIF rotation must swap width and height", 200, rotated.width)

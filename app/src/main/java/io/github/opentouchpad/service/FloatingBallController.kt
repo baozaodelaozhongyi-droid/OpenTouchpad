@@ -616,36 +616,8 @@ internal class FloatingBallController(
         val ballSize = (size * 0.86f).roundToInt()
         val halo = (ballSize * 0.06f).roundToInt().coerceAtLeast(host.dpToPx(1))
 
-        // 外圈一道半透明光晕，在深/浅背景上都能看清；内圈是带细描边的实色圆
-        val ring = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor((ballColor and 0x00FFFFFF) or 0x40000000)
-        }
-        ballDiscColors[0] = lightenColor(ballColor, 0.18f)
-        ballDiscColors[1] = ballColor
-        ballDiscColors[2] = darkenColor(ballColor, 0.06f)
-        val disc = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            ballDiscColors,
-        ).apply {
-            shape = GradientDrawable.OVAL
-            setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
-        }
-        val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
-        val layer = LayerDrawable(arrayOf(ring, disc)).apply { setLayerInset(1, halo, halo, halo, halo) }
-        val rippleBg = RippleDrawable(
-            ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5),
-            layer,
-            mask,
-        )
-        ballRingDrawable = ring
-        ballDiscDrawable = disc
-        ballLayerDrawable = layer
-        ballRippleDrawable = rippleBg
-        ballCachedColor = ballColor
+        val rippleBg = buildBallBackgroundDrawables(ballColor, light, halo)
         ballCachedSize = size
-        ballCachedHalo = halo
-        ballCurrentRingAlpha = BALL_RING_ALPHA_REST
         ballDisplayedIconRes = R.drawable.ic_lu_touchpad
 
         val bg = View(context).apply {
@@ -743,6 +715,39 @@ internal class FloatingBallController(
         return FloatingBallAttachResult.ATTACHED
     }
 
+    private fun buildBallBackgroundDrawables(ballColor: Int, light: Boolean, halo: Int): RippleDrawable {
+        // 外圈一道半透明光晕，在深/浅背景上都能看清；内圈是带细描边的实色圆
+        val ring = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor((ballColor and 0x00FFFFFF) or 0x40000000)
+        }
+        ballDiscColors[0] = lightenColor(ballColor, 0.18f)
+        ballDiscColors[1] = ballColor
+        ballDiscColors[2] = darkenColor(ballColor, 0.06f)
+        val disc = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            ballDiscColors,
+        ).apply {
+            shape = GradientDrawable.OVAL
+            setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
+        }
+        val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+        val layer = LayerDrawable(arrayOf(ring, disc)).apply { setLayerInset(1, halo, halo, halo, halo) }
+        val rippleBg = RippleDrawable(
+            ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5),
+            layer,
+            mask,
+        )
+        ballRingDrawable = ring
+        ballDiscDrawable = disc
+        ballLayerDrawable = layer
+        ballRippleDrawable = rippleBg
+        ballCachedColor = ballColor
+        ballCachedHalo = halo
+        ballCurrentRingAlpha = BALL_RING_ALPHA_REST
+        return rippleBg
+    }
+
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
     fun updateAppearance() {
         if (!host.isPrefsReady) return
@@ -797,34 +802,7 @@ internal class FloatingBallController(
                 layer.invalidateSelf()
             }
         } else {
-            val newRing = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor((ballColor and 0x00FFFFFF) or 0x40000000)
-            }
-            ballDiscColors[0] = lightenColor(ballColor, 0.18f)
-            ballDiscColors[1] = ballColor
-            ballDiscColors[2] = darkenColor(ballColor, 0.06f)
-            val newDisc = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                ballDiscColors,
-            ).apply {
-                shape = GradientDrawable.OVAL
-                setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
-            }
-            val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
-            val newLayer = LayerDrawable(arrayOf(newRing, newDisc)).apply { setLayerInset(1, halo, halo, halo, halo) }
-            val newRipple = RippleDrawable(
-                ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5),
-                newLayer,
-                mask,
-            )
-            ballRingDrawable = newRing
-            ballDiscDrawable = newDisc
-            ballLayerDrawable = newLayer
-            ballRippleDrawable = newRipple
-            ballCachedColor = ballColor
-            ballCachedHalo = halo
-            ballCurrentRingAlpha = BALL_RING_ALPHA_REST
+            val newRipple = buildBallBackgroundDrawables(ballColor, light, halo)
             ballBgView?.background = newRipple
             ballIconView?.imageTintList = ColorStateList.valueOf(if (light) 0xFF141413.toInt() else 0xFFFAF9F5.toInt())
         }

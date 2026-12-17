@@ -333,30 +333,84 @@ class SystemIntegrationE2ETest : ServiceE2ETestBase() {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 instrumentation.waitForIdleSync()
 
-                // 3. Exercise KeepAliveSettingsController with WRITE_SECURE_SETTINGS granted
+                // 3. Exercise KeepAliveSettingsController with WRITE_SECURE_SETTINGS granted + dialog action buttons
                 scenario.onActivity { activity ->
                     val ka = activity.keepAliveControllerForTest()
                     ka.checkAndEnableKeepAliveNotification(true) {}
                     ka.handleForceKeepAliveToggle(true)
                     ka.buildKeepAliveSummary()
+                    ka.showWriteSecureSettingsDialog(isDark = false)
                 }
                 assertTrue(
                     "KeepAliveService should promote cleanly when forceKeepAccessibility enabled",
                     waitUntil(timeoutMs = 5_000L) { KeepAliveService.isRunningForTest },
                 )
+                assertTrue(
+                    "WRITE_SECURE_SETTINGS dialog should appear",
+                    waitUntil(timeoutMs = 3_000L) {
+                        var shown = false
+                        scenario.onActivity { shown = it.activeDialogForTest?.isShowing == true }
+                        shown
+                    },
+                )
+                scenario.onActivity { activity ->
+                    val dlg = requireNotNull(activity.activeDialogForTest)
+                    val decor = requireNotNull(dlg.window?.decorView)
+                    fun findTextView(v: android.view.View, label: String): android.widget.TextView? {
+                        if (v is android.widget.TextView && v.text?.toString() == label) return v
+                        if (v is android.view.ViewGroup) {
+                            for (i in 0 until v.childCount) findTextView(v.getChildAt(i), label)?.let { return it }
+                        }
+                        return null
+                    }
+                    findTextView(decor, activity.getString(io.github.opentouchpad.R.string.secure_settings_btn_copy_adb))?.performClick()
+                    findTextView(decor, activity.getString(io.github.opentouchpad.R.string.secure_settings_btn_root_grant))?.performClick()
+                    findTextView(decor, activity.getString(io.github.opentouchpad.R.string.secure_settings_btn_test_reconnect))?.performClick()
+                }
+                SystemClock.sleep(800L)
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
 
                 // Exercise onTaskRemoved on the live KeepAliveService instance
                 instrumentation.runOnMainSync {
                     KeepAliveService.instanceForTest()?.onTaskRemoved(null)
                 }
 
-                // 4. Empty disabled accessibility settings -> ACTION_RECONNECT_ACCESSIBILITY runs reconnect() & heals service
+                // 4. Empty disabled accessibility settings -> exercise triggerManualAccessibilityRepair RECONNECT branch
+                //    plus startAndCheckWatchdog add-only pending recovery fallback & ACTION_RECONNECT_ACCESSIBILITY
                 shell("settings put secure enabled_accessibility_services \"\"")
                 shell("settings put secure accessibility_enabled 0")
                 assertTrue(waitUntil(timeoutMs = 8_000L) { TouchpadService.instance == null })
 
-                // Exercise startAndCheckWatchdog with persisted self-remove intent & forceKeepAccessibility
-                Prefs(targetContext).commitPendingZombieRebindRecoveryMs(System.currentTimeMillis())
+                // Exercise startAndCheckWatchdog when both toggles are OFF but a persisted self-remove intent exists
+                Prefs(targetContext).apply {
+                    keepAliveNotification = false
+                    forceKeepAccessibility = false
+                    commitPendingZombieRebindRecoveryMs(System.currentTimeMillis())
+                }
+                instrumentation.runOnMainSync {
+                    KeepAliveService.startAndCheckWatchdog(targetContext)
+                }
+                assertTrue(
+                    "Pending self-remove add-only recovery should restore TouchpadService",
+                    waitUntil(timeoutMs = 15_000L) {
+                        val svc = TouchpadService.instance ?: return@waitUntil false
+                        snapshotOnMain(svc).panelAttached
+                    },
+                )
+
+                // Disable again, then restore via KeepAliveSettingsController.triggerManualAccessibilityRepair (RECONNECT path)
+                shell("settings put secure enabled_accessibility_services \"\"")
+                shell("settings put secure accessibility_enabled 0")
+                assertTrue(waitUntil(timeoutMs = 8_000L) { TouchpadService.instance == null })
+
+                Prefs(targetContext).apply {
+                    keepAliveNotification = true
+                    forceKeepAccessibility = true
+                    commitPendingZombieRebindRecoveryMs(System.currentTimeMillis())
+                }
+                scenario.onActivity { activity ->
+                    activity.keepAliveControllerForTest().triggerManualAccessibilityRepair()
+                }
                 instrumentation.runOnMainSync {
                     KeepAliveService.startAndCheckWatchdog(targetContext)
                     receiver.onReceive(targetContext, Intent(TouchpadActionReceiver.ACTION_RECONNECT_ACCESSIBILITY))

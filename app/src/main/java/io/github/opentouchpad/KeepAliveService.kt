@@ -1,7 +1,6 @@
 package io.github.opentouchpad
 
 import android.app.AlarmManager
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -163,25 +162,20 @@ class KeepAliveService : Service() {
             if (prefs.keepAliveNotification || prefs.forceKeepAccessibility) {
                 val started = startServiceAction(appCtx, ACTION_A11Y_DISCONNECTED)
                 if (!started && prefs.forceKeepAccessibility && AccessibilityKeepAlive.hasWriteSecureSettings(appCtx)) {
-                    staticMainHandler.postDelayed({
-                        if (Prefs(appCtx).forceKeepAccessibility && TouchpadService.instance == null) {
-                            if (AccessibilityKeepAlive.isSelfUpdating) {
-                                AccessibilityKeepAlive.requestPostGuardCheck {
-                                    staticMainHandler.post {
-                                        if (Prefs(appCtx).forceKeepAccessibility && TouchpadService.instance == null) {
-                                            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
-                                                TouchpadTileService.requestTileUpdate(appCtx)
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
-                                    TouchpadTileService.requestTileUpdate(appCtx)
-                                }
+                    scheduleDisconnectedFallbackHeal(
+                        scheduleDelayed = { block -> staticMainHandler.postDelayed(block, DISCONNECT_DEBOUNCE_MS) },
+                        postMain = { block -> staticMainHandler.post(block) },
+                        isStillDisconnectedAndGuarded = {
+                            Prefs(appCtx).forceKeepAccessibility && TouchpadService.instance == null
+                        },
+                        isSelfUpdating = { AccessibilityKeepAlive.isSelfUpdating },
+                        requestPostGuardCheck = { cb -> AccessibilityKeepAlive.requestPostGuardCheck(cb) },
+                        healNow = {
+                            AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false) {
+                                TouchpadTileService.requestTileUpdate(appCtx)
                             }
-                        }
-                    }, DISCONNECT_DEBOUNCE_MS)
+                        },
+                    )
                 }
             } else {
                 sync(appCtx)
@@ -342,35 +336,23 @@ class KeepAliveService : Service() {
             val intent = Intent(appCtx, KeepAliveService::class.java).apply {
                 this.action = action
             }
-            if (instance?.isForegroundPromoted == true) {
-                val delivered = runCatching { appCtx.startService(intent) }.isSuccess
-                if (delivered) return true
-            }
-            val startedFgs = try {
-                appCtx.startForegroundService(intent)
-                pendingForegroundStart = true
-                true
-            } catch (_: SecurityException) {
-                false
-            } catch (e: Exception) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    e is ForegroundServiceStartNotAllowedException
-                ) {
-                    false
-                } else {
-                    false
-                }
-            }
-            if (!startedFgs) {
-                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                if (nm != null) {
-                    runCatching {
-                        ensureNotificationChannel(appCtx, nm)
-                        nm.notify(NOTIFICATION_ID_KEEPALIVE, buildKeepAliveNotification(appCtx, Prefs(appCtx)))
+            return dispatchServiceActionWithFallback(
+                isAlreadyPromoted = instance?.isForegroundPromoted == true,
+                startRegularService = { appCtx.startService(intent) },
+                startForegroundService = {
+                    appCtx.startForegroundService(intent)
+                    pendingForegroundStart = true
+                },
+                notifyFallback = {
+                    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (nm != null) {
+                        runCatching {
+                            ensureNotificationChannel(appCtx, nm)
+                            nm.notify(NOTIFICATION_ID_KEEPALIVE, buildKeepAliveNotification(appCtx, Prefs(appCtx)))
+                        }
                     }
-                }
-            }
-            return startedFgs
+                },
+            )
         }
     }
 
@@ -485,33 +467,24 @@ class KeepAliveService : Service() {
             if (instance === this) {
                 instance = null
             }
-            val shouldHeal = (prefs.forceKeepAccessibility || hasPendingRecovery) &&
-                AccessibilityKeepAlive.hasWriteSecureSettings(this) &&
-                intent?.action != ACTION_A11Y_CONNECTED
-            if (shouldHeal) {
-                val appCtx = applicationContext
-                val stopGuard = AsyncBroadcastFinishGuard(
-                    finishAction = { stopSelf(startId) },
-                    scheduleTimeout = { r, delay -> mainHandler.postDelayed(r, delay) },
-                    cancelTimeout = { r -> mainHandler.removeCallbacks(r) },
-                    timeoutMs = RECEIVER_FALLBACK_HEAL_TIMEOUT_MS,
-                ).also { it.arm() }
-                val onDone: (Boolean) -> Unit = {
-                    TouchpadTileService.requestTileUpdate(appCtx)
-                    stopGuard.finishOnce()
-                }
-                try {
-                    if (hasPendingRecovery) {
-                        AccessibilityKeepAlive.recoverPendingSelfRemovalIfNeeded(appCtx, onResult = onDone)
-                    } else {
-                        AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false, onResult = onDone)
-                    }
-                } catch (_: Throwable) {
-                    stopGuard.finishOnce()
-                }
-            } else {
-                stopSelf(startId)
-            }
+            val appCtx = applicationContext
+            executeUnpromotedServiceFallback(
+                forceKeepAccessibility = prefs.forceKeepAccessibility,
+                hasPendingRecovery = hasPendingRecovery,
+                hasWriteSecureSettings = AccessibilityKeepAlive.hasWriteSecureSettings(this),
+                isConnectedAction = intent?.action == ACTION_A11Y_CONNECTED,
+                timeoutMs = RECEIVER_FALLBACK_HEAL_TIMEOUT_MS,
+                scheduleTimeout = { r, delay -> mainHandler.postDelayed(r, delay) },
+                cancelTimeout = { r -> mainHandler.removeCallbacks(r) },
+                stopSelfAction = { stopSelf(startId) },
+                requestTileUpdate = { TouchpadTileService.requestTileUpdate(appCtx) },
+                recoverPendingSelfRemoval = { onDone ->
+                    AccessibilityKeepAlive.recoverPendingSelfRemovalIfNeeded(appCtx, onResult = onDone)
+                },
+                healNow = { onDone ->
+                    AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = false, onResult = onDone)
+                },
+            )
             return START_NOT_STICKY
         }
 
@@ -836,5 +809,106 @@ internal class KeepAliveWatchdogRegistrar<O : Any, R : Any>(
             runCatching { unregisterReceiver(rcv) }
         }
         userPresentReceiver = null
+    }
+}
+
+/**
+ * Pure-JVM service action dispatcher with foreground-service fallback notification when
+ * Android 12+ background FGS start restrictions reject `startForegroundService()`.
+ */
+internal fun dispatchServiceActionWithFallback(
+    isAlreadyPromoted: Boolean,
+    startRegularService: () -> Unit,
+    startForegroundService: () -> Unit,
+    notifyFallback: () -> Unit,
+): Boolean {
+    if (isAlreadyPromoted) {
+        val delivered = runCatching { startRegularService() }.isSuccess
+        if (delivered) return true
+    }
+    val startedFgs = try {
+        startForegroundService()
+        true
+    } catch (_: Throwable) {
+        false
+    }
+    if (!startedFgs) {
+        notifyFallback()
+    }
+    return startedFgs
+}
+
+/**
+ * Pure-JVM fallback scheduler when `onAccessibilityDisconnected` cannot launch `KeepAliveService`:
+ * waits out the debounce interval, defers behind an active self-update guard if needed, and then
+ * triggers a one-shot self-heal if still disconnected and guarded.
+ */
+internal fun scheduleDisconnectedFallbackHeal(
+    scheduleDelayed: (() -> Unit) -> Unit,
+    postMain: (() -> Unit) -> Unit,
+    isStillDisconnectedAndGuarded: () -> Boolean,
+    isSelfUpdating: () -> Boolean,
+    requestPostGuardCheck: (() -> Unit) -> Unit,
+    healNow: () -> Unit,
+) {
+    scheduleDelayed {
+        if (isStillDisconnectedAndGuarded()) {
+            if (isSelfUpdating()) {
+                requestPostGuardCheck {
+                    postMain {
+                        if (isStillDisconnectedAndGuarded()) {
+                            healNow()
+                        }
+                    }
+                }
+            } else {
+                healNow()
+            }
+        }
+    }
+}
+
+/**
+ * Pure-JVM unpromoted service fallback coordinator: when foreground promotion fails in
+ * `onStartCommand()`, runs a bounded one-shot heal or add-only recovery before calling `stopSelf`.
+ */
+internal fun executeUnpromotedServiceFallback(
+    forceKeepAccessibility: Boolean,
+    hasPendingRecovery: Boolean,
+    hasWriteSecureSettings: Boolean,
+    isConnectedAction: Boolean,
+    timeoutMs: Long,
+    scheduleTimeout: (Runnable, Long) -> Unit,
+    cancelTimeout: (Runnable) -> Unit,
+    stopSelfAction: () -> Unit,
+    requestTileUpdate: () -> Unit,
+    recoverPendingSelfRemoval: ((Boolean) -> Unit) -> Unit,
+    healNow: ((Boolean) -> Unit) -> Unit,
+) {
+    val shouldHeal = (forceKeepAccessibility || hasPendingRecovery) &&
+        hasWriteSecureSettings &&
+        !isConnectedAction
+    if (!shouldHeal) {
+        stopSelfAction()
+        return
+    }
+    val stopGuard = AsyncBroadcastFinishGuard(
+        finishAction = stopSelfAction,
+        scheduleTimeout = scheduleTimeout,
+        cancelTimeout = cancelTimeout,
+        timeoutMs = timeoutMs,
+    ).also { it.arm() }
+    val onDone: (Boolean) -> Unit = {
+        requestTileUpdate()
+        stopGuard.finishOnce()
+    }
+    try {
+        if (hasPendingRecovery) {
+            recoverPendingSelfRemoval(onDone)
+        } else {
+            healNow(onDone)
+        }
+    } catch (_: Throwable) {
+        stopGuard.finishOnce()
     }
 }

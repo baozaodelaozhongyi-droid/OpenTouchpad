@@ -762,4 +762,81 @@ class CustomViewsRenderingTest {
             assertTrue(customRadial.buttonNormalFill != 0)
         }
     }
+
+    @Test
+    fun bubbleMaskConservePowerAndCursorPreviewPathsRenderCleanly() {
+        val out = android.graphics.Outline()
+        val maskOnly = BubbleMaskDrawable()
+        maskOnly.setBounds(0, 0, 0, 0)
+        maskOnly.getOutline(out)
+        assertTrue(out.isEmpty)
+        maskOnly.setBounds(0, 0, 120, 48)
+        maskOnly.getOutline(out)
+        assertFalse(out.isEmpty)
+        maskOnly.setAlpha(128)
+        maskOnly.setColorFilter(null)
+        @Suppress("DEPRECATION")
+        assertTrue(maskOnly.opacity == android.graphics.PixelFormat.TRANSLUCENT)
+        val bmp = Bitmap.createBitmap(120, 48, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(bmp)
+            maskOnly.draw(canvas)
+
+            val maskBubble = BubbleDrawable(
+                baseColor = Color.WHITE,
+                isMask = true,
+            )
+            maskBubble.setBounds(0, 0, 120, 48)
+            maskBubble.updateStyle(Color.RED, Color.BLUE, 2f, 60, true, Color.GREEN, 2f)
+            maskBubble.setInteractiveTilt(0.5f, 0.5f)
+            maskBubble.draw(canvas)
+        } finally {
+            bmp.recycle()
+        }
+
+        // Exercise conservePower & size-change & opacity setters on TouchpadSurfaceView and CursorArrowView
+        instrumentation.runOnMainSync {
+            val surface = TouchpadSurfaceView(targetContext).apply {
+                conservePower = true
+                conservePower = false
+                conservePower = true
+                opacityPercent = 45
+            }
+            surface.measure(
+                View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.EXACTLY),
+            )
+            surface.layout(0, 0, 240, 160)
+            val sBmp = Bitmap.createBitmap(240, 160, Bitmap.Config.ARGB_8888)
+            try {
+                surface.draw(Canvas(sBmp))
+                surface.layout(0, 0, 200, 140)
+                surface.draw(Canvas(sBmp))
+            } finally {
+                sBmp.recycle()
+            }
+
+            val cursor = CursorArrowView(targetContext).apply {
+                conservePower = true
+                conservePower = false
+                pointerOpacityPercent = 70
+                handOpacityPercent = 65
+                previewHandBriefly(120L)
+            }
+            val size = cursor.fitArrow(48)
+            cursor.measure(
+                View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY),
+            )
+            cursor.layout(0, 0, size, size)
+            val cBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            try {
+                cursor.draw(Canvas(cBmp))
+                cursor.clearHandPreview()
+                cursor.draw(Canvas(cBmp))
+            } finally {
+                cBmp.recycle()
+            }
+        }
+    }
 }

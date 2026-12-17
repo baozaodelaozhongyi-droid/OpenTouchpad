@@ -708,4 +708,48 @@ class ConfigBackupCodecTest {
         assertEquals(listOf("buttons_4"), missingNextRes.repairedKeys)
         assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, missingNextRes.confirmationKind)
     }
+
+    @Test
+    fun sanitizeEntriesHandlesFloatDoubleLongAndNonFiniteNumericTypesCleanly() {
+        val raw = mapOf<String, Any>(
+            "buttonCount" to 8.0,
+            "buttonPageCount" to 2.0f,
+            "opacity" to 80.5,
+            "touchpadOpacity" to 70.5f,
+            "uiAccentColor" to 4294967295.0, // 0xFFFFFFFFL as Double
+            "sensitivity" to 2, // Int -> Float
+            "ballSwipeSensitivity" to 1L, // Long -> Float
+            "cursorSize" to Double.NaN,
+            "floatingBallSize" to Float.POSITIVE_INFINITY,
+            "panelWidthDp" to Double.POSITIVE_INFINITY,
+            "touchpadColor" to 1e20, // out-of-range Double color
+            "floatingBallColor" to 0xFF112233L, // Long color
+            "dragHandSize" to 36.2f,
+        )
+        val sanitized = ConfigBackupCodec.sanitizeEntries(raw)
+        assertEquals(8, sanitized["buttonCount"])
+        assertEquals(2, sanitized["buttonPageCount"])
+        assertEquals(80, sanitized["opacity"])
+        assertEquals(70, sanitized["touchpadOpacity"])
+        assertEquals(0xFFFFFFFF.toInt(), sanitized["uiAccentColor"])
+        assertEquals(2.0f, sanitized["sensitivity"] as Float, 0.001f)
+        assertEquals(1.0f, sanitized["ballSwipeSensitivity"] as Float, 0.001f)
+        assertNull(sanitized["cursorSize"])
+        assertNull(sanitized["floatingBallSize"])
+        assertNull(sanitized["panelWidthDp"])
+        assertNull(sanitized["touchpadColor"])
+        assertEquals(0xFF112233.toInt(), sanitized["floatingBallColor"])
+
+        // Also reject fractional/non-finite buttonCount & Long out-of-Int-range
+        val badExact = ConfigBackupCodec.sanitizeEntries(
+            mapOf(
+                "buttonCount" to 4.5,
+                "buttonPageCount" to 2.5f,
+                "uiAccentColor" to Double.NaN,
+            ),
+        )
+        assertNull(badExact["buttonCount"])
+        assertNull(badExact["buttonPageCount"])
+        assertNull(badExact["uiAccentColor"])
+    }
 }

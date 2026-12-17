@@ -1375,4 +1375,43 @@ class FloatingBallGestureEngineTest {
         assertFalse(simple.engine.isTouchDown)
         assertTrue("Canceled pointer-up in simple mode must not perform MINIMIZE", simple.host.performedActions.isEmpty())
     }
+
+    @Test
+    fun stage2LongPressRadialPassThroughCancelDragCancelAndReturnResetPathsWorkCleanly() {
+        // 1. Stage-2 long press bound to QUICK_TOOLS opens radial menu
+        val h1 = Harness()
+        h1.host.configurePressSchedule(heavy = PadAction.HOME, longPress = PadAction.QUICK_TOOLS, heavyMs = 200, longMs = 500)
+        h1.host.ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
+        h1.engine.onTouchDown(0, 500f, 1000f, h1.clock.nowMs)
+        h1.scheduler.advanceBy(h1.host.ballScheduledLongPressMs)
+        assertEquals(listOf(true to PadAction.QUICK_TOOLS), h1.host.radialShows)
+
+        // 2. Dragging in gesture mode then ACTION_CANCEL triggers animateExitDragModeOnCancel
+        val h2 = Harness()
+        h2.host.configurePressSchedule(heavy = PadAction.MOVE_BALL, longPress = PadAction.NONE, heavyMs = 200)
+        h2.engine.onTouchDown(0, 500f, 1000f, h2.clock.nowMs)
+        h2.scheduler.advanceBy(h2.host.ballScheduledHeavyPressMs)
+        assertTrue(h2.engine.isDragging)
+        assertTrue(h2.engine.onTouchCancel())
+        assertFalse(h2.engine.isDragging)
+        assertTrue("exitDragCancel" in h2.host.events || h2.host.keepInBoundsCount >= 1)
+
+        // 3. onTouchCancel during pass-through while touch is down suppresses and flushes
+        val h3 = Harness()
+        h3.engine.onTouchDown(0, 500f, 1000f, h3.clock.nowMs)
+        h3.host.isPassThroughActive = true
+        assertTrue(h3.engine.onTouchCancel())
+        assertFalse(h3.engine.isTouchDown)
+        h3.host.isPassThroughActive = false
+
+        // 4. Swipe out (pulls ball visually), then return back to center with cancelOnReturn=false -> resets pulled visual
+        val h4 = Harness()
+        h4.host.ballSwipeCancelOnReturn = false
+        h4.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+        h4.engine.onTouchDown(0, 500f, 1000f, h4.clock.nowMs)
+        h4.engine.onTouchMove(0, 500f, 900f, (h4.clock.nowMs + 10L) * 1_000_000L)
+        h4.engine.onTouchMove(0, 500f, 1000f, (h4.clock.nowMs + 20L) * 1_000_000L)
+        h4.engine.onTouchUp(500f, 1000f, h4.clock.nowMs + 30L)
+        assertFalse(h4.engine.isTouchDown)
+    }
 }
