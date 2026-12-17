@@ -85,6 +85,14 @@ if [ "${OVERLAY_COUNT:-0}" -lt 2 ]; then
 fi
 echo "==> Verified TouchpadService bound in dumpsys accessibility with ${OVERLAY_COUNT} ACCESSIBILITY_OVERLAY windows"
 
+echo "==> Exercising real touch interactions on R8 Release APK overlays and MainActivity"
+adb shell input swipe 540 1600 680 1480 180
+sleep 1
+adb shell input tap 540 1550
+sleep 1
+adb shell input swipe 540 1500 540 900 200
+sleep 1
+
 echo "==> Exercising live multi-orientation rotation with R8 Release APK + TouchpadService active"
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1

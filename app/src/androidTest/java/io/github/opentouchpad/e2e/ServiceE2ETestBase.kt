@@ -95,7 +95,8 @@ abstract class ServiceE2ETestBase {
         val connected = waitUntil(timeoutMs = 15_000L) {
             val svc = TouchpadService.instance ?: return@waitUntil false
             val snap = snapshotOnMain(svc)
-            snap.panelAttached && snap.screenW > 0 && snap.screenH > 0
+            (snap.panelAttached || snap.floatingBallAttached || snap.landscapeAutoHidden) &&
+                snap.screenW > 0 && snap.screenH > 0
         }
         if (!connected) {
             val enabledVal = runCatching { shell("settings get secure enabled_accessibility_services").trim() }.getOrDefault("err")

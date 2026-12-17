@@ -11,6 +11,14 @@ on:
         description: 'Also run Android 9 (API 28) legacy compatibility matrix'
         type: boolean
         default: true
+      include_compat_api31:
+        description: 'Also run Android 12 (API 31) intermediate SDK matrix'
+        type: boolean
+        default: true
+      include_tablet_api35:
+        description: 'Also run Pixel Tablet (API 35) large-screen matrix'
+        type: boolean
+        default: true
   push:
     branches: [ main, master, 'dev/**', 'wip/**', 'ci/**' ]
     paths:
@@ -30,6 +38,34 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
 jobs:
+  unit-coverage:
+    name: Unit JaCoCo Exec
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run JVM unit tests with JaCoCo coverage
+        run: ./gradlew --no-daemon testDebugUnitTest -PenableUnitTestCoverage=true
+
+      - name: Upload JVM unit test JaCoCo exec
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-jacoco-exec
+          path: |
+            app/build/outputs/unit_test_code_coverage/**/*.exec
+            app/build/jacoco/**/*.exec
+          retention-days: 7
+          if-no-files-found: warn
+
   smoke-gmd-api35:
     name: GMD (API 35 · ${{ matrix.label }})
     runs-on: ubuntu-latest
@@ -71,7 +107,7 @@ jobs:
           printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910' > "${ANDROID_HOME}/licenses/android-sdk-preview-license"
           printf '\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "${ANDROID_HOME}/licenses/google-gdk-license"
           printf '\nd975f751698a77b662f1254ddbeed3901e976f5a' > "${ANDROID_HOME}/licenses/intel-android-extra-license"
-          printf '\n601085b94cd77f0b54ff86406957099ebe79c4d6' > "${ANDROID_HOME}/licenses/android-googletv-license"
+          printf '\n601085b94cd77b0b54ff86406957099ebe79c4d6' > "${ANDROID_HOME}/licenses/android-googletv-license"
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "${SDKMANAGER}" ]; then
             yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
@@ -92,6 +128,137 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gmd-report-${{ matrix.id }}
+          path: |
+            app/build/reports/androidTests/managedDevice/**
+            app/build/reports/jacoco/androidTestJacocoReport/**
+            app/build/outputs/managed_device_code_coverage/**
+            app/build/outputs/code_coverage/**
+          retention-days: 7
+          if-no-files-found: warn
+
+  smoke-gmd-api31:
+    name: GMD (API 31 · ${{ matrix.label }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_compat_api31 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: api31-ui-render
+            label: UI & Render
+            runner_arg: -Pandroid.testInstrumentationRunnerArguments.notPackage=io.github.opentouchpad.e2e
+          - id: api31-service-e2e
+            label: Service E2E
+            runner_arg: -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 666 /dev/kvm || true
+          ls -la /dev/kvm
+          test -w /dev/kvm
+
+      - name: Accept Android SDK licenses
+        run: |
+          mkdir -p "${ANDROID_HOME}/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e' > "${ANDROID_HOME}/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910' > "${ANDROID_HOME}/licenses/android-sdk-preview-license"
+          printf '\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "${ANDROID_HOME}/licenses/google-gdk-license"
+          printf '\nd975f751698a77b662f1254ddbeed3901e976f5a' > "${ANDROID_HOME}/licenses/intel-android-extra-license"
+          printf '\n601085b94cd77b0b54ff86406957099ebe79c4d6' > "${ANDROID_HOME}/licenses/android-googletv-license"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Run GMD Suite (API 31 · ${{ matrix.label }})
+        run: |
+          ./gradlew --no-daemon pixel6Api31DebugAndroidTest \
+            ${{ matrix.runner_arg }} \
+            -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
+            -PenableAndroidTestCoverage=true \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
+            --stacktrace
+          ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
+
+      - name: Upload GMD test & coverage report (${{ matrix.id }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmd-report-${{ matrix.id }}
+          path: |
+            app/build/reports/androidTests/managedDevice/**
+            app/build/reports/jacoco/androidTestJacocoReport/**
+            app/build/outputs/managed_device_code_coverage/**
+            app/build/outputs/code_coverage/**
+          retention-days: 7
+          if-no-files-found: warn
+
+  smoke-gmd-tablet:
+    name: GMD (Pixel Tablet API 35)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_tablet_api35 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo chmod 666 /dev/kvm || true
+          ls -la /dev/kvm
+          test -w /dev/kvm
+
+      - name: Accept Android SDK licenses
+        run: |
+          mkdir -p "${ANDROID_HOME}/licenses"
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e' > "${ANDROID_HOME}/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910' > "${ANDROID_HOME}/licenses/android-sdk-preview-license"
+          printf '\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "${ANDROID_HOME}/licenses/google-gdk-license"
+          printf '\nd975f751698a77b662f1254ddbeed3901e976f5a' > "${ANDROID_HOME}/licenses/intel-android-extra-license"
+          printf '\n601085b94cd77b0b54ff86406957099ebe79c4d6' > "${ANDROID_HOME}/licenses/android-googletv-license"
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Run GMD Suite (Pixel Tablet API 35 · Service E2E)
+        run: |
+          ./gradlew --no-daemon pixelTabletApi35DebugAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e \
+            -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
+            -PenableAndroidTestCoverage=true \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
+            --stacktrace
+          ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
+
+      - name: Upload GMD test & coverage report (tablet-api35-e2e)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmd-report-tablet-api35-e2e
           path: |
             app/build/reports/androidTests/managedDevice/**
             app/build/reports/jacoco/androidTestJacocoReport/**
@@ -142,7 +309,7 @@ jobs:
           printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910' > "${ANDROID_HOME}/licenses/android-sdk-preview-license"
           printf '\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a' > "${ANDROID_HOME}/licenses/google-gdk-license"
           printf '\nd975f751698a77b662f1254ddbeed3901e976f5a' > "${ANDROID_HOME}/licenses/intel-android-extra-license"
-          printf '\n601085b94cd77f0b54ff86406957099ebe79c4d6' > "${ANDROID_HOME}/licenses/android-googletv-license"
+          printf '\n601085b94cd77b0b54ff86406957099ebe79c4d6' > "${ANDROID_HOME}/licenses/android-googletv-license"
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "${SDKMANAGER}" ]; then
             yes | "${SDKMANAGER}" --licenses >/dev/null 2>&1 || true
@@ -169,5 +336,89 @@ jobs:
             app/build/reports/androidTests/connected/**
             app/build/reports/jacoco/androidTestJacocoReport/**
             app/build/outputs/code_coverage/**
+          retention-days: 7
+          if-no-files-found: warn
+
+  merged-coverage:
+    name: Merged Coverage Report
+    needs: [unit-coverage, smoke-gmd-api35, smoke-gmd-api31, smoke-gmd-tablet, smoke-gmd-api28]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Download unit & emulator JaCoCo execution files
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/jacoco-artifacts
+
+      - name: Collect all .exec and .ec files
+        run: |
+          mkdir -p "$RUNNER_TEMP/jacoco-exec"
+          idx=0
+          while IFS= read -r -d '' f; do
+            idx=$((idx + 1))
+            ext="${f##*.}"
+            cp "$f" "$RUNNER_TEMP/jacoco-exec/cov_${idx}.${ext}"
+          done < <(find "$RUNNER_TEMP/jacoco-artifacts" -type f \( -name '*.ec' -o -name '*.exec' \) -print0)
+          echo "Collected ${idx} coverage execution files:"
+          ls -lh "$RUNNER_TEMP/jacoco-exec"
+          test "$idx" -gt 0
+
+      - name: Generate unified merged JaCoCo report
+        run: |
+          ./gradlew --no-daemon compileDebugKotlin compileDebugJavaWithJavac mergedJacocoReport \
+            -PjacocoExecDir="$RUNNER_TEMP/jacoco-exec"
+
+      - name: Publish merged coverage summary
+        run: |
+          python3 - << 'PY'
+          import os, xml.etree.ElementTree as ET
+          xml_path = "app/build/reports/jacoco/mergedJacocoReport/mergedJacocoReport.xml"
+          root = ET.parse(xml_path).getroot()
+          counters = {c.attrib["type"]: (int(c.attrib["covered"]), int(c.attrib["missed"])) for c in root.findall("counter")}
+          lines = ["## Merged Full-Project JaCoCo Coverage (Unit + All Emulators)", "", "| Metric | Covered | Missed | Total | Rate |", "| :--- | ---: | ---: | ---: | ---: |"]
+          for k in ("LINE", "BRANCH", "METHOD", "CLASS", "INSTRUCTION"):
+              if k in counters:
+                  cov, miss = counters[k]
+                  tot = cov + miss
+                  pct = (100.0 * cov / tot) if tot else 100.0
+                  lines.append(f"| {k} | {cov} | {miss} | {tot} | **{pct:.2f}%** |")
+          file_rows = []
+          for pkg in root.findall("package"):
+              pn = pkg.attrib["name"].replace("io/github/opentouchpad", "").lstrip("/")
+              for sf in pkg.findall("sourcefile"):
+                  cs = {c.attrib["type"]: (int(c.attrib["covered"]), int(c.attrib["missed"])) for c in sf.findall("counter")}
+                  lc, lm = cs.get("LINE", (0, 0))
+                  lt = lc + lm
+                  if lm > 0:
+                      label = f"{pn}/{sf.attrib['name']}" if pn else sf.attrib["name"]
+                      file_rows.append((lm, 100.0 * lc / lt if lt else 100.0, lc, lt, label))
+          file_rows.sort(key=lambda r: (-r[0], r[1]))
+          lines += ["", "### Top Remaining Uncovered Files", "", "| File | Covered / Total | Line % | Missed |", "| :--- | ---: | ---: | ---: |"]
+          for lm, pct, lc, lt, label in file_rows[:20]:
+              lines.append(f"| `{label}` | {lc} / {lt} | {pct:.1f}% | {lm} |")
+          md = "\n".join(lines) + "\n"
+          print(md)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(md)
+          PY
+
+      - name: Upload merged JaCoCo report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merged-jacoco-report
+          path: app/build/reports/jacoco/mergedJacocoReport/**
           retention-days: 7
           if-no-files-found: warn

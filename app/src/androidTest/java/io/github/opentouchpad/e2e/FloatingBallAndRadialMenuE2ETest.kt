@@ -118,7 +118,7 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             },
         )
         val saved = Prefs(targetContext).resolveBallPosition(
-            landscape = false,
+            landscape = beforeDrag.isLandscape,
             ballSize = 180,
             screenW = beforeDrag.screenW,
             screenH = beforeDrag.screenH,
@@ -467,7 +467,7 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
         assertNotNull(
             "Long-press dragged floating ball coordinates must persist in Prefs",
             Prefs(targetContext).resolveBallPosition(
-                landscape = false,
+                landscape = beforeDrag.isLandscape,
                 ballSize = 180,
                 screenW = beforeDrag.screenW,
                 screenH = beforeDrag.screenH,

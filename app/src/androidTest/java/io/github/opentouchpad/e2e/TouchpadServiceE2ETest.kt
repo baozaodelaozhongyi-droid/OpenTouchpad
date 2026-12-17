@@ -313,7 +313,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
         assertTrue(
             "Moved panel position should persist in Prefs",
             Prefs(targetContext).resolvePadPosition(
-                landscape = false,
+                landscape = afterMove.isLandscape,
                 panelW = afterMove.panelW,
                 panelH = afterMove.panelH,
                 screenW = afterMove.screenW,
@@ -634,21 +634,26 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 },
             )
 
+            val initialLandscape = snapshotOnMain(service).isLandscape
             setUserRotation(1)
             assertTrue(
-                "Service should adapt to landscape rotation with valid dimensions (state=${snapshotOnMain(service)})",
+                "Service should adapt to rotated orientation with valid dimensions (state=${snapshotOnMain(service)})",
                 waitUntil(timeoutMs = 8_000L, stepMs = 150L) {
                     val s = snapshotOnMain(service)
-                    s.isLandscape && s.screenW > s.screenH && s.panelAttached
+                    val flipped = s.isLandscape != initialLandscape
+                    val dimsMatch = if (s.isLandscape) s.screenW > s.screenH else s.screenH > s.screenW
+                    flipped && dimsMatch && s.panelAttached
                 },
             )
 
             setUserRotation(0)
             assertTrue(
-                "Service should adapt back to portrait rotation with valid dimensions (state=${snapshotOnMain(service)})",
+                "Service should adapt back to natural orientation with valid dimensions (state=${snapshotOnMain(service)})",
                 waitUntil(timeoutMs = 8_000L, stepMs = 150L) {
                     val s = snapshotOnMain(service)
-                    !s.isLandscape && s.screenH > s.screenW && s.panelAttached && s.isFullPanelVisible
+                    val restored = s.isLandscape == initialLandscape
+                    val dimsMatch = if (s.isLandscape) s.screenW > s.screenH else s.screenH > s.screenW
+                    restored && dimsMatch && s.panelAttached && s.isFullPanelVisible
                 },
             )
             assertEquals("Service singleton should remain the same healthy instance", service, TouchpadService.instance)

@@ -35,12 +35,14 @@ class SystemIntegrationE2ETest : ServiceE2ETestBase() {
     fun autoHideLandscapeHidesOverlaysInLandscapeAndRestoresInPortrait() {
         Prefs(targetContext).autoHideLandscape = true
         val service = enableAccessibilityService()
-        assertTrue(waitUntil { snapshotOnMain(service).isFullPanelVisible })
+        val initialSnap = snapshotOnMain(service)
+        val landscapeRotation = if (initialSnap.isLandscape) 0 else 1
+        val portraitRotation = if (initialSnap.isLandscape) 1 else 0
 
         ActivityScenario.launch(MainActivity::class.java).use {
             instrumentation.waitForIdleSync()
 
-            setUserRotation(1)
+            setUserRotation(landscapeRotation)
             assertTrue(
                 "autoHideLandscape=true should hide full panel & cursor in landscape (state=${snapshotOnMain(service)})",
                 waitUntil(timeoutMs = 8_000L, stepMs = 150L) {
@@ -49,9 +51,9 @@ class SystemIntegrationE2ETest : ServiceE2ETestBase() {
                 },
             )
 
-            setUserRotation(0)
+            setUserRotation(portraitRotation)
             assertTrue(
-                "Rotating back to portrait should restore full panel & cursor (state=${snapshotOnMain(service)})",
+                "Rotating to portrait should restore full panel & cursor (state=${snapshotOnMain(service)})",
                 waitUntil(timeoutMs = 8_000L, stepMs = 150L) {
                     val s = snapshotOnMain(service)
                     !s.isLandscape && !s.landscapeAutoHidden && s.isFullPanelVisible && s.cursorVisible
