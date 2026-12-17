@@ -12,6 +12,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.DRAG_END_SETTLE_MS
 import io.github.opentouchpad.MainActivity
+import io.github.opentouchpad.PANEL_MIN_WIDTH_DP
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
@@ -358,6 +359,78 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
         assertTrue(
             "Executing non-repeatable action on secondary page should auto-return to page 0",
             waitUntil(timeoutMs = 4_000L) { snapshotOnMain(service).activePage == 0 },
+        )
+    }
+
+    @Test
+    fun panelResizeDragUpdatesDimensionsAndPersistsInPrefs() {
+        val startWidthDp = PANEL_MIN_WIDTH_DP + 16
+        Prefs(targetContext).apply {
+            buttonCount = 8
+            setButtonPage(
+                0,
+                listOf(
+                    PadAction.MOVE_PANEL,
+                    PadAction.RESIZE_PANEL,
+                    PadAction.BACK,
+                    PadAction.HOME,
+                    PadAction.CLICK,
+                    PadAction.LONG_PRESS,
+                    PadAction.SCROLL_UP,
+                    PadAction.SCROLL_DOWN,
+                ),
+            )
+            panelWidthDp = startWidthDp
+            extraHeightDp = 0
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        val before = snapshotOnMain(service)
+        val beforeWidthDp = Prefs(targetContext).panelWidthDp
+        val beforeExtraDp = Prefs(targetContext).extraHeightDp
+        assertEquals(0, beforeExtraDp)
+
+        val deltaPx = 120f * (targetContext.resources.displayMetrics.density / 2f).coerceAtLeast(1f)
+        instrumentation.runOnMainSync {
+            val handle = requireNotNull(service.actionButtonViewForTest(PadAction.RESIZE_PANEL)) {
+                "Expected RESIZE_PANEL handle button in panel"
+            }
+            val loc = IntArray(2)
+            handle.getLocationOnScreen(loc)
+            val sx = loc[0] + handle.width * 0.5f
+            val sy = loc[1] + handle.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            for (step in 1..4) {
+                val frac = step / 4f
+                dispatchScreenTouch(
+                    handle,
+                    loc,
+                    MotionEvent.ACTION_MOVE,
+                    down,
+                    down + step * 20L,
+                    sx + deltaPx * frac,
+                    sy + deltaPx * frac,
+                )
+            }
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_UP, down, down + 110L, sx + deltaPx, sy + deltaPx)
+        }
+
+        assertTrue(
+            "Dragging RESIZE_PANEL handle should grow panel width and height (before=${before.panelW}x${before.panelH}, after=${snapshotOnMain(service).panelW}x${snapshotOnMain(service).panelH})",
+            waitUntil(timeoutMs = 5_000L) {
+                val after = snapshotOnMain(service)
+                after.panelW > before.panelW + 15 && after.panelH > before.panelH + 15
+            },
+        )
+        assertTrue(
+            "Resized panelWidthDp should persist larger than $beforeWidthDp (got=${Prefs(targetContext).panelWidthDp})",
+            Prefs(targetContext).panelWidthDp > beforeWidthDp,
+        )
+        assertTrue(
+            "Resized extraHeightDp should persist positive (got=${Prefs(targetContext).extraHeightDp})",
+            Prefs(targetContext).extraHeightDp > beforeExtraDp,
         )
     }
 
