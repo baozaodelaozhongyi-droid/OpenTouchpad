@@ -158,6 +158,23 @@ internal fun customSwipeFrom(
 internal fun cursorHotspotOffset(sizePx: Float): Float =
     if (sizePx > 0f) (sizePx * 0.09f).roundToInt().coerceAtLeast(2).toFloat() else 0f
 
+// Includes the rounded ends of the crosshair's dark casing.
+internal const val CURSOR_RETICLE_RADIUS_DP = 11f
+
+/** Reserve only the clearance missing from the arrow itself, plus half a pixel for rasterization. */
+internal fun cursorWindowInsetPx(arrowSizePx: Int, density: Float): Int {
+    val reach = kotlin.math.ceil(CURSOR_RETICLE_RADIUS_DP * density + 0.5f).toInt()
+    return (reach - cursorHotspotOffset(arrowSizePx.toFloat()).toInt()).coerceAtLeast(0)
+}
+
+internal fun cursorWindowSizePx(arrowSizePx: Int, insetPx: Int): Int = arrowSizePx + 2 * insetPx
+
+internal fun cursorWindowHotspotPx(windowSizePx: Int, insetPx: Int): Int =
+    insetPx + cursorHotspotOffset((windowSizePx - 2 * insetPx).toFloat()).toInt()
+
+internal fun cursorWindowOriginCoord(coord: Float, windowSizePx: Int, insetPx: Int): Int =
+    coord.roundToInt() - cursorWindowHotspotPx(windowSizePx, insetPx)
+
 /** 计算光标离屏缓存的超采样倍率：常规尺寸固定 2×，极端超大尺寸按上限封顶防止显存暴涨，且永不低于 1×。 */
 internal fun cursorSupersampleScale(
     viewWidthPx: Int,

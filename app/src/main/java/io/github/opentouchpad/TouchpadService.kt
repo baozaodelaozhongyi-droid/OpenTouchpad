@@ -123,7 +123,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         onPointerAccelDisabled = { touchpadGesture.resetBallistics() },
         onSmoothingChanged = { touchpadGesture.clearSmoothing() },
         onEdgeHapticsDisabled = { touchpadGesture.resetEdgeHaptics() },
-        onPressFeedbackChanged = { enabled -> (cursorView as? CursorArrowView)?.dynamicsEnabled = enabled },
+        onPressFeedbackChanged = { enabled -> cursorView?.dynamicsEnabled = enabled },
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
         onPadDragLockPrefsChanged = {
             if (this::prefs.isInitialized && gestureDispatch.dragging) {
@@ -143,7 +143,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         onConservePowerChanged = { conserve ->
             (padArea as? TouchpadSurfaceView)?.conservePower = conserve
             touchRingOverlay.setConservePower(conserve)
-            (cursorView as? CursorArrowView)?.conservePower = conserve
+            cursorView?.conservePower = conserve
         },
         onUserPresent = { onUserPresent() },
     )
@@ -358,13 +358,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onEnterPassThrough() = handleEnterPassThrough()
             override fun onDragStateChanged() = refreshDragButtons()
             override fun onCursorClickPeck() {
-                (cursorView as? CursorArrowView)?.triggerClickPeck()
+                cursorView?.triggerClickPeck()
             }
             override fun onCursorDragArmedChanged(armed: Boolean, triggerPop: Boolean) {
-                (cursorView as? CursorArrowView)?.setDragArmed(armed, triggerPop = triggerPop)
+                cursorView?.setDragArmed(armed, triggerPop = triggerPop)
             }
             override fun onGestureBlocked() {
-                (cursorView as? CursorArrowView)?.triggerBlockedShake()
+                cursorView?.triggerBlockedShake()
                 hapticReject()
             }
             override fun hapticLatch() = this@TouchpadService.hapticLatch()
@@ -575,7 +575,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val padControlRect: ControlRect get() = this@TouchpadService.padControlRect
             override val panel: View? get() = this@TouchpadService.panel
             override val panelLocationOnScreen: IntArray get() = this@TouchpadService.panelLocationOnScreen
-            override val cursor: CursorArrowView? get() = cursorView as? CursorArrowView
+            override val cursor: CursorArrowView? get() = cursorView
 
             override fun prepareTouchDown(): Boolean {
                 if (landscapeAutoHidden || gestureDispatch.isPassThroughActive) return false
@@ -795,6 +795,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     pendingKeyboardMinimizeSync = false
                 }
                 buildPanel(landscape = landscape)
+                cursorView?.pinpointColor = resolveTouchRingColor()
                 syncCursorSizeForCurrentDensity()
                 updateCursor(immediate = true)
                 syncAccessibilityEventSubscription()
@@ -1010,7 +1011,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         )
     }
 
-    private var cursorView: View? = null
+    private var cursorView: CursorArrowView? = null
     private var cursorParams: WindowManager.LayoutParams? = null
 
     private var screenW = 0
@@ -1182,7 +1183,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         padArea?.let { PressFeedback.cancel(it) }
         actionViews.forEach { PressFeedback.cancel(it) }
         floatingBall.onSuspension(hadPendingPanelLayout)
-        (cursorView as? CursorArrowView)?.resetDynamics()
+        cursorView?.resetDynamics()
         // 息屏时清空挂起/未完结的手势派发，防止系统息屏吞掉 GestureResultCallback 导致亮屏后永久死锁或卡在不可触摸态
         gestureDispatch.resetState(clearQueue = true)
         touchpadGesture.onScreenOff()
@@ -1197,7 +1198,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         touchRingOverlay.onScreenOff(isDragging = gestureDispatch.dragging)
         touchpadBg.onScreenOff(isFullPanelVisible(), panelTransition.hasRunningOutgoing)
         if (cursorView?.visibility != View.VISIBLE) {
-            (cursorView as? CursorArrowView)?.releaseCachedBitmap()
+            cursorView?.releaseCachedBitmap()
         }
         dismissActiveDialog(allowResumeAutoReturn = false)
         radialMenu.destroy()
@@ -1208,7 +1209,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         super.onTrimMemory(level)
         touchpadBg.onTrimMemory(isFullPanelVisible(), panelTransition.hasRunningOutgoing)
         if (cursorView?.visibility != View.VISIBLE) {
-            (cursorView as? CursorArrowView)?.releaseCachedBitmap()
+            cursorView?.releaseCachedBitmap()
         }
         touchRingOverlay.onTrimMemory(
             level = level,
@@ -1531,43 +1532,42 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!this::prefs.isInitialized) return
         val cv = cursorView ?: return
         val cp = cursorParams ?: return
-        val size = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
-        cv.alpha = prefs.cursorOpacityPercent.coerceIn(10, 100) / 100f
-        (cv as? CursorArrowView)?.pointerColor = prefs.cursorColor
-        if (cp.width != size || cp.height != size) {
-            cp.width = size
-            cp.height = size
-            val sizePx = size.toFloat()
-            cp.x = cursorViewOriginCoord(cursorX, sizePx)
-            cp.y = cursorViewOriginCoord(cursorY, sizePx)
+        cv.pointerOpacityPercent = prefs.cursorOpacityPercent
+        cv.pointerColor = prefs.cursorColor
+        cv.pinpointColor = resolveTouchRingColor()
+        if (syncCursorSizeForCurrentDensity()) {
+            cp.x = cursorWindowOriginCoord(cursorX, cp.width, cv.windowInsetPx)
+            cp.y = cursorWindowOriginCoord(cursorY, cp.height, cv.windowInsetPx)
             layoutBatcher.markCursorDirty()
             scheduleLayoutFlush()
         }
-        cv.invalidate()
     }
 
-    /** 屏幕密度或显示尺寸变化时同步光标窗口像素尺寸，供紧随其后的 updateCursor(immediate = true) 提交。 */
-    private fun syncCursorSizeForCurrentDensity() {
-        if (!this::prefs.isInitialized) return
-        val cp = cursorParams ?: return
-        val size = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
-        if (cp.width != size || cp.height != size) {
-            cp.width = size
-            cp.height = size
-            cursorView?.invalidate()
-        }
+    /** Reuse the existing window and let the caller batch its new origin and size. */
+    private fun syncCursorSizeForCurrentDensity(): Boolean {
+        if (!this::prefs.isInitialized) return false
+        val cv = cursorView ?: return false
+        val cp = cursorParams ?: return false
+        val arrowSize = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
+        val oldInset = cv.windowInsetPx
+        val size = cv.fitArrow(arrowSize)
+        if (oldInset == cv.windowInsetPx && cp.width == size && cp.height == size) return false
+        cp.width = size
+        cp.height = size
+        return true
     }
 
     /** 实时平滑更新点击特效颜色与开关（零闪烁），关闭时彻底移除悬浮窗释放显存，不在设置切换时触发屏幕预览。 */
     override fun updateTouchRingAppearance() {
         if (!this::prefs.isInitialized) return
         refreshHotPrefs()
-        val enabled = hotPrefs.touchRingEnabled
-        if (!enabled) {
+        val accent = resolveTouchRingColor()
+        cursorView?.pinpointColor = accent
+        if (!hotPrefs.touchRingEnabled) {
             touchRingOverlay.remove()
             return
         }
-        touchRingOverlay.updateAccent(resolveTouchRingColor())
+        touchRingOverlay.updateAccent(accent)
     }
 
     override fun toggleMinimize() {
@@ -1709,7 +1709,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun removeCursorWindow(immediate: Boolean = false) {
         layoutBatcher.clearCursorDirty()
-        (cursorView as? CursorArrowView)?.resetDynamics()
+        cursorView?.resetDynamics()
         cursorView?.let { v ->
             if (::wm.isInitialized) {
                 if (immediate) {
@@ -1729,17 +1729,18 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             windowRecovery.onBeginAttempt(OverlayRecoveryTarget.CURSOR, fromRecovery = false)
         }
         removeCursorWindow(immediate = false)
-        val size = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
+        val arrowSize = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
         val visibleNow = shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape()) && isFullPanelVisible()
         val v = CursorArrowView(this).apply {
+            pinpointColor = resolveTouchRingColor()
             pointerColor = prefs.cursorColor
-            alpha = prefs.cursorOpacityPercent.coerceIn(10, 100) / 100f
+            pointerOpacityPercent = prefs.cursorOpacityPercent
             dynamicsEnabled = hotPrefs.pressFeedback
             conservePower = powerThermal.isConservePower
             setDragArmed(gestureDispatch.dragging, triggerPop = false)
             visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
-        val sizePx = size.toFloat()
+        val size = v.fitArrow(arrowSize)
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -1751,8 +1752,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = cursorViewOriginCoord(cursorX, sizePx)
-            y = cursorViewOriginCoord(cursorY, sizePx)
+            x = cursorWindowOriginCoord(cursorX, size, v.windowInsetPx)
+            y = cursorWindowOriginCoord(cursorY, size, v.windowInsetPx)
             windowAnimations = 0
             applyCutoutMode(this)
         }
@@ -1774,9 +1775,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun hideCursor() {
         touchRingOverlay.removeGuide()
-        (cursorView as? CursorArrowView)?.resetDynamics()
+        cursorView?.resetDynamics()
         cursorView?.visibility = View.GONE
-        (cursorView as? CursorArrowView)?.releaseCachedBitmap()
+        cursorView?.releaseCachedBitmap()
     }
 
     private fun buildPanel(
@@ -2952,9 +2953,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun updateCursor(immediate: Boolean = false) {
         val p = cursorParams ?: return
-        val sizePx = p.width.toFloat()
-        val ox = cursorViewOriginCoord(cursorX, sizePx)
-        val oy = cursorViewOriginCoord(cursorY, sizePx)
+        val inset = cursorView?.windowInsetPx ?: return
+        val ox = cursorWindowOriginCoord(cursorX, p.width, inset)
+        val oy = cursorWindowOriginCoord(cursorY, p.height, inset)
         if (!immediate && p.x == ox && p.y == oy) return
         p.x = ox
         p.y = oy

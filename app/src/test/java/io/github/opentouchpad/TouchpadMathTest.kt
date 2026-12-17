@@ -20,6 +20,33 @@ class TouchpadMathTest {
     }
 
     @Test
+    fun paddedCursorPreservesArrowSizeAndExactInjectionPixelAtEverySetting() {
+        val coordinates = floatArrayOf(-0.5f, 0f, 0.49f, 0.5f, 21.75f, 1079f, 2399.5f)
+        for (density in listOf(0.75f, 1f, 1.5f, 2f, 2.625f, 2.75f, 3f, 3.5f, 4f)) {
+            for (dp in CURSOR_MIN_DP..CURSOR_MAX_DP) {
+                val arrow = (dp * density).roundToInt()
+                val inset = cursorWindowInsetPx(arrow, density)
+                val size = cursorWindowSizePx(arrow, inset)
+                val hotspot = cursorWindowHotspotPx(size, inset)
+                assertTrue(inset >= 0)
+                assertEquals(arrow, size - 2 * inset)
+                assertEquals(cursorHotspotOffset(arrow.toFloat()).toInt() + inset, hotspot)
+                val center = hotspot + 0.5f
+                assertTrue(center >= 11f * density)
+                assertTrue(size - center >= 11f * density)
+                for (x in coordinates) {
+                    val origin = cursorWindowOriginCoord(x, size, inset)
+                    assertEquals(x.roundToInt(), origin + hotspot)
+                    assertEquals(cursorViewOriginCoord(x, arrow.toFloat()), origin + inset)
+                }
+            }
+        }
+        assertEquals(24, cursorWindowInsetPx(108, 3f))
+        assertEquals(156, cursorWindowSizePx(108, 24))
+        assertEquals(0, cursorWindowInsetPx(480, 3f))
+    }
+
+    @Test
     fun customSwipeNeedsARealPath() {
         assertEquals(null, customSwipeFrom(10f, 20f, 15f, 23f, minDistancePx = 8f))
         assertEquals(

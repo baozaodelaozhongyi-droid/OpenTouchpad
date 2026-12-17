@@ -33,7 +33,12 @@ class CursorArrowView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
-    private val pinpoint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val reticle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val pinpoint = Paint()
+    private var reticleAccent = 0xFFC96442.toInt()
     private val pointer = Path()
     private val dstRect = Rect()
 
@@ -96,7 +101,42 @@ class CursorArrowView(context: Context) : View(context) {
         set(value) {
             if (field == value) return
             field = value
+            prepareArrow()
             invalidate()
+        }
+
+    // Apply opacity to the arrow alone so a translucent cursor retains a solid sight.
+    internal var pointerOpacityPercent: Int = 100
+        set(value) {
+            if (field == value) return
+            field = value
+            bitmapPaint.alpha = (value.coerceIn(10, 100) * 255 + 50) / 100
+            invalidate()
+        }
+
+    internal var windowInsetPx: Int = 0
+        private set
+
+    /** The window can stay the same size when a change in inset offsets an arrow resize. */
+    internal fun fitArrow(arrowSizePx: Int): Int {
+        val inset = cursorWindowInsetPx(arrowSizePx, resources.displayMetrics.density)
+        val size = cursorWindowSizePx(arrowSizePx, inset)
+        if (inset != windowInsetPx) {
+            windowInsetPx = inset
+            if (width == size && height == size) {
+                prepareArrow()
+                invalidate()
+            }
+        }
+        return size
+    }
+
+    var pinpointColor: Int = 0xFFC96442.toInt()
+        set(value) {
+            if (field == value) return
+            field = value
+            reticleAccent = precisionMarkColor(value)
+            if (longPressArmed || dragArmed) invalidate()
         }
 
     private val dynamicsFrameCallback = object : Choreographer.FrameCallback {
@@ -356,12 +396,27 @@ class CursorArrowView(context: Context) : View(context) {
         stopDynamics(resetVisuals = true)
     }
 
-    private fun ensureCachedBitmap(w: Int, h: Int): Bitmap? {
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (changed || cachedBitmap == null) prepareArrow()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        prepareArrow()
+    }
+
+    // Cache misses belong to layout, appearance changes and reattachment, never a draw.
+    private fun prepareArrow() {
+        val w = width - 2 * windowInsetPx
+        val h = height - 2 * windowInsetPx
+        if (visibility != VISIBLE || w <= 0 || h <= 0) return
+        dstRect.set(windowInsetPx, windowInsetPx, width - windowInsetPx, height - windowInsetPx)
         val existing = cachedBitmap
         if (existing != null && !existing.isRecycled &&
             cachedWidth == w && cachedHeight == h && cachedColor == pointerColor
         ) {
-            return existing
+            return
         }
         // View 仍附着窗口时不调用 recycle()，避免硬件加速下 RenderThread 回放上一帧 DisplayList 产生竞态
         cachedBitmap = null
@@ -371,7 +426,7 @@ class CursorArrowView(context: Context) : View(context) {
         val bh = (h * targetScale).roundToInt().coerceAtLeast(h)
         val bmp = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull()
             ?: (if (bw != w || bh != h) runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() else null)
-            ?: return null
+            ?: return
         bmp.density = Bitmap.DENSITY_NONE
 
         val scale = min(bmp.width.toFloat() / w, bmp.height.toFloat() / h)
@@ -407,7 +462,6 @@ class CursorArrowView(context: Context) : View(context) {
         cachedWidth = w
         cachedHeight = h
         cachedColor = pointerColor
-        return bmp
     }
 
     /**
@@ -425,6 +479,8 @@ class CursorArrowView(context: Context) : View(context) {
         super.onVisibilityChanged(changedView, visibility)
         if (visibility != VISIBLE) {
             stopDynamics(resetVisuals = true)
+        } else {
+            prepareArrow()
         }
     }
 
@@ -439,29 +495,54 @@ class CursorArrowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val w = width
-        val h = height
-        if (w <= 0 || h <= 0) return
-        val bmp = ensureCachedBitmap(w, h) ?: return
-        dstRect.set(0, 0, w, h)
-        val hx = cursorHotspotOffset(min(w, h).toFloat())
-        if (!dynamicsEnabled || dynamics.isIdentity) {
-            canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
-        } else {
-            drawTransformed(canvas, bmp, hx)
+        val bmp = cachedBitmap
+        val side = min(width, height)
+        if (side <= 0) return
+        val hx = cursorWindowHotspotPx(side, dstRect.left).toFloat()
+        val armed = longPressArmed || dragArmed
+        val c = hx + 0.5f
+        // Standalone views may have no extra margin. Fit the complete casing
+        // inside the nearer edge, keeping the hotspot at the original pixel.
+        val unit = if (armed) {
+            val clearance = min(c, side - c).coerceAtLeast(0f)
+            min(resources.displayMetrics.density, clearance / CURSOR_RETICLE_RADIUS_DP)
+        } else 0f
+        if (armed) {
+            // The square's corners lie under the ring. Punch out the arrow
+            // itself so the target remains visible inside the open reticle.
+            val gap = 4.5f * unit
+            canvas.save()
+            canvas.clipOutRect(c - gap, c - gap, c + gap, c + gap)
         }
-        if (longPressArmed || dragArmed) {
-            // Draw after restoring the canvas. The centre pixel never banks, scales,
-            // or inherits the rounded path effect of the decorative arrow.
-            val c = hx + 0.5f
-            val radius = (resources.displayMetrics.density * 0.95f).coerceIn(1.5f, min(hx, 4f))
-            pinpoint.color = Color.BLACK
-            canvas.drawCircle(c, c, radius + 0.5f, pinpoint)
+        if (bmp != null) {
+            if (!dynamicsEnabled || dynamics.isIdentity) {
+                canvas.drawBitmap(bmp, null, dstRect, bitmapPaint)
+            } else {
+                drawTransformed(canvas, bmp, hx)
+            }
+        }
+        if (armed) {
+            canvas.restore()
+            drawReticle(canvas, c, unit, 3f, 0xFF141413.toInt())
+            drawReticle(canvas, c, unit, 1.6f, reticleAccent)
+            // Integer pixel boundaries, independent of the arrow's transforms.
             pinpoint.color = Color.WHITE
-            canvas.drawCircle(c, c, radius - 0.5f, pinpoint)
+            canvas.drawRect(hx - 1f, hx - 1f, hx + 2f, hx + 2f, pinpoint)
             pinpoint.color = Color.BLACK
             canvas.drawRect(hx, hx, hx + 1f, hx + 1f, pinpoint)
         }
+    }
+
+    private fun drawReticle(canvas: Canvas, c: Float, unit: Float, strokeDp: Float, color: Int) {
+        val radius = 5.5f * unit
+        val tip = (CURSOR_RETICLE_RADIUS_DP - 1.5f) * unit
+        reticle.strokeWidth = strokeDp * unit
+        reticle.color = color
+        canvas.drawCircle(c, c, radius, reticle)
+        canvas.drawLine(c - tip, c, c - radius, c, reticle)
+        canvas.drawLine(c + radius, c, c + tip, c, reticle)
+        canvas.drawLine(c, c - tip, c, c - radius, reticle)
+        canvas.drawLine(c, c + radius, c, c + tip, reticle)
     }
 
     private fun drawTransformed(canvas: Canvas, bmp: Bitmap, hx: Float) {

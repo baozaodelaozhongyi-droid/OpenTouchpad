@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import android.animation.ValueAnimator
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -156,39 +157,181 @@ class CustomViewsRenderingTest {
     @Test
     fun pinpointAndAnchorRemainPixelAlignedWithoutDecorativeMotion() {
         instrumentation.runOnMainSync {
-            val cursor = CursorArrowView(targetContext).apply {
+            val context = targetContext.createConfigurationContext(Configuration().apply { densityDpi = 480 })
+            val inset = cursorWindowInsetPx(108, 3f)
+            val size = cursorWindowSizePx(108, inset)
+            val cursor = CursorArrowView(context).apply {
                 pointerColor = Color.WHITE
+                pinpointColor = Color.CYAN
+                pointerOpacityPercent = 10
                 dynamicsEnabled = false
             }
-            layoutView(cursor, 96, 96)
-            val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
-            val ring = TouchRingView(targetContext).apply { maxRadius = 32f }
-            layoutView(ring, 96, 96)
+            assertEquals(size, cursor.fitArrow(108))
+            layoutView(cursor, size, size)
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            val h = cursorHotspotOffset(96f).toInt()
+            val h = cursorWindowHotspotPx(size, inset)
+            fun render() {
+                bitmap.eraseColor(Color.TRANSPARENT)
+                cursor.draw(canvas)
+            }
             try {
+                render()
+                val idle = bitmap.getPixel(h, h)
+                assertTrue(Color.alpha(bitmap.getPixel(h + 20, h + 20)) in 20..30)
+                assertEquals(0, Color.alpha(bitmap.getPixel(h - 24, h)))
                 cursor.onPadTouchDown(1L, 500L)
                 cursor.onLongPressLatched()
-                cursor.draw(canvas)
+                render()
                 assertEquals(Color.BLACK, bitmap.getPixel(h, h))
-                assertTrue(Color.red(bitmap.getPixel(h + 1, h)) > 0)
+                assertEquals(Color.WHITE, bitmap.getPixel(h + 1, h))
+                // Look through the open ring, including the side occupied by the arrow.
+                assertEquals(0, Color.alpha(bitmap.getPixel(h - 6, h)))
+                assertEquals(0, Color.alpha(bitmap.getPixel(h + 6, h + 6)))
+                for (sign in listOf(-1, 1)) {
+                    assertEquals(Color.CYAN, bitmap.getPixel(h + sign * 24, h))
+                    assertEquals(Color.CYAN, bitmap.getPixel(h, h + sign * 24))
+                    assertEquals(Color.CYAN, bitmap.getPixel(h + sign * 12, h - 12))
+                }
+                val casing = bitmap.getPixel(h - 24, h + 3)
+                assertTrue(Color.alpha(casing) > 200 && Color.green(casing) < 80)
+                assertEquals(0, Color.alpha(bitmap.getPixel(0, h)))
+
                 cursor.setDragArmed(true)
                 cursor.onPadTouchUp()
-                bitmap.eraseColor(Color.TRANSPARENT)
-                cursor.draw(canvas)
+                cursor.pinpointColor = Color.MAGENTA
+                render()
                 assertEquals(Color.BLACK, bitmap.getPixel(h, h))
+                assertEquals(Color.MAGENTA, bitmap.getPixel(h, h - 24))
                 cursor.setDragArmed(false)
-                bitmap.eraseColor(Color.TRANSPARENT)
-                cursor.draw(canvas)
-                assertTrue(bitmap.getPixel(h, h) != Color.BLACK)
+                render()
+                assertEquals(idle, bitmap.getPixel(h, h))
+                assertEquals(0, Color.alpha(bitmap.getPixel(h, h - 24)))
+                cursor.visibility = View.GONE
+                cursor.releaseCachedBitmap()
+                cursor.visibility = View.VISIBLE
+                layoutView(cursor, size, size)
+                render()
+                assertTrue(Color.alpha(bitmap.getPixel(h + 20, h + 20)) in 20..30)
+            } finally {
+                cursor.releaseCachedBitmap()
+                bitmap.recycle()
+            }
+        }
+    }
 
-                ring.pressUntilRelease()
-                ring.aimAt(5f, 0f)
+    @Test
+    fun standaloneArrowFitsItsReticleAndMatchesThePaddedArrowAtRest() {
+        instrumentation.runOnMainSync {
+            val context = targetContext.createConfigurationContext(Configuration().apply { densityDpi = 480 })
+            for (arrow in listOf(24, 96, 480)) {
+                val inset = cursorWindowInsetPx(arrow, 3f)
+                val size = cursorWindowSizePx(arrow, inset)
+                val view = CursorArrowView(context).apply {
+                    dynamicsEnabled = false
+                    pointerColor = Color.BLACK
+                }
+                val plain = Bitmap.createBitmap(arrow, arrow, Bitmap.Config.ARGB_8888)
+                val padded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                try {
+                    layoutView(view, arrow, arrow)
+                    view.setDragArmed(true)
+                    view.draw(Canvas(plain))
+                    val tip = cursorHotspotOffset(arrow.toFloat()).toInt()
+                    assertEquals(Color.BLACK, plain.getPixel(tip, tip))
+                    assertEquals(Color.WHITE, plain.getPixel(tip - 1, tip))
+                    if (arrow == 96) {
+                        assertTrue(Color.alpha(plain.getPixel(tip - 8, tip)) > 100)
+                    }
+                    view.setDragArmed(false)
+                    plain.eraseColor(Color.TRANSPARENT)
+                    view.draw(Canvas(plain))
+                    assertEquals(size, view.fitArrow(arrow))
+                    layoutView(view, size, size)
+                    view.draw(Canvas(padded))
+                    for (y in 0 until arrow step 3) {
+                        for (x in 0 until arrow step 3) {
+                            assertEquals(plain.getPixel(x, y), padded.getPixel(inset + x, inset + y))
+                        }
+                    }
+                    view.setDragArmed(true)
+                    padded.eraseColor(Color.TRANSPARENT)
+                    view.draw(Canvas(padded))
+                    val h = cursorWindowHotspotPx(size, inset)
+                    assertEquals(Color.BLACK, padded.getPixel(h, h))
+                    assertEquals(view.pinpointColor, padded.getPixel(h - 24, h))
+                    assertEquals(view.pinpointColor, padded.getPixel(h, h + 24))
+                } finally {
+                    view.releaseCachedBitmap()
+                    plain.recycle()
+                    padded.recycle()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun staticGuideUsesSparkWindowProtectsPinpointAndFadesAtTheEdge() {
+        instrumentation.runOnMainSync {
+            val context = targetContext.createConfigurationContext(Configuration().apply { densityDpi = 480 })
+            val ring = TouchRingView(context).apply {
+                maxRadius = 48f
+                accent = Color.CYAN
+            }
+            val size = computeSparkWindowSizePx(48f, 2.6f * 3f, 3f)
+            val h = size / 2
+            assertEquals(136, h)
+            layoutView(ring, size, size)
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            fun pixel(x: Int, y: Int) = bitmap.getPixel(h + x, h + y)
+            fun render(dx: Int, dy: Int = 0) {
+                ring.aimAt(dx.toFloat(), dy.toFloat())
                 bitmap.eraseColor(Color.TRANSPARENT)
                 ring.draw(canvas)
-                assertTrue(hasVisiblePixel(bitmap, step = 1))
-                assertEquals(0, Color.alpha(bitmap.getPixel(53, 48)))
-                ring.aimAt(40f, 0f)
+                for (x in -1..1) for (y in -1..1) {
+                    assertEquals(0, Color.alpha(pixel(dx + x, dy + y)))
+                }
+            }
+            try {
+                ring.pressUntilRelease()
+                render(0)
+                assertEquals(Color.CYAN, pixel(4, 0))
+                assertEquals(Color.CYAN, pixel(0, -18))
+                assertEquals(0, Color.alpha(pixel(0, -11)))
+                render(1, -1)
+                render(11)
+                assertTrue(Color.alpha(pixel(8, 0)) > 150)
+                render(18) // cursor on the origin ring itself
+                render(84) // 28 dp, well beyond the old 16 dp cutoff
+                assertEquals(Color.CYAN, pixel(0, 0))
+                assertEquals(Color.CYAN, pixel(42, 1))
+                val casing = pixel(42, 4)
+                assertTrue(Color.alpha(casing) > 150 && Color.green(casing) < 80)
+                assertEquals(0, Color.alpha(pixel(42, 6)))
+                render(-48, 64)
+                assertEquals(Color.CYAN, pixel(-24, 32))
+                render(106)
+                assertTrue(Color.alpha(pixel(42, 0)) in 100..230)
+                render(117)
+                assertTrue(Color.alpha(pixel(42, 0)) in 1..50)
+                render(121)
+                assertFalse(hasVisiblePixel(bitmap, step = 1))
+                render(90, 90)
+                assertFalse(hasVisiblePixel(bitmap, step = 1))
+                ring.accent = Color.MAGENTA
+                render(24)
+                assertEquals(Color.MAGENTA, pixel(0, -18))
+                // A smaller rectangular host must use the shorter side for both
+                // the origin and the fade, even when resized during preview.
+                layoutView(ring, 40, 32)
+                ring.aimAt(0f, 0f)
+                bitmap.eraseColor(Color.TRANSPARENT)
+                ring.draw(canvas)
+                assertEquals(0, Color.alpha(bitmap.getPixel(20, 16)))
+                assertTrue(Color.alpha(bitmap.getPixel(32, 16)) > 200)
+                assertEquals(0, Color.alpha(bitmap.getPixel(20, 32)))
+                ring.aimAt(8f, 0f)
                 bitmap.eraseColor(Color.TRANSPARENT)
                 ring.draw(canvas)
                 assertFalse(hasVisiblePixel(bitmap, step = 1))
@@ -197,7 +340,6 @@ class CustomViewsRenderingTest {
                 assertEquals(View.GONE, ring.visibility)
             } finally {
                 ring.clear()
-                cursor.releaseCachedBitmap()
                 bitmap.recycle()
             }
         }

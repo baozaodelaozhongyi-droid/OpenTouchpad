@@ -115,12 +115,14 @@ class TouchRingView(context: Context) : View(context) {
     private var holdHaloDensity = 0f
 
     private var accentEndColor: Int = computeSparkRingEndColor(0xFFC96442.toInt())
+    private var guideAccent = 0xFFC96442.toInt()
 
     var accent: Int = 0xFFC96442.toInt()
         set(value) {
             if (field == value) return
             field = value
             accentEndColor = computeSparkRingEndColor(value)
+            guideAccent = precisionMarkColor(value)
             releaseHoldHaloCache(recycle = false)
             if (!isIdle) invalidate()
         }
@@ -179,7 +181,9 @@ class TouchRingView(context: Context) : View(context) {
     private var activeWaveCount = 0
     private var activeSparkCount = 0
 
-    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private var guideUnit = 0f
+    private var guideCutoff = 0f
     internal var aiming = false
         private set
     private var aimDx = 0f
@@ -331,9 +335,18 @@ class TouchRingView(context: Context) : View(context) {
         invalidate()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Fit a 6 dp anchor and its casing even in a small standalone view.
+        // The existing spark window has much more room than the tap animation.
+        val side = minOf(w, h)
+        guideUnit = minOf(resources.displayMetrics.density, (side - 1).coerceAtLeast(0) / 16f)
+        guideCutoff = side * 0.5f - 5f * guideUnit
+    }
+
     internal fun aimAt(dx: Float, dy: Float) {
         if (!aiming || (aimDx == dx && aimDy == dy)) return
-        val r2 = maxRadius * maxRadius
+        val r2 = guideCutoff * guideCutoff
         val wasVisible = aimDx * aimDx + aimDy * aimDy < r2
         aimDx = dx
         aimDy = dy
@@ -527,25 +540,32 @@ class TouchRingView(context: Context) : View(context) {
 
     private fun drawGuide(canvas: Canvas, ax: Float, ay: Float) {
         val distance = hypot(aimDx, aimDy)
-        if (distance >= maxRadius) return
-        val opacity = 1f - smoothRamp(distance, maxRadius * 0.65f, maxRadius)
+        if (distance >= guideCutoff || guideUnit <= 0f) return
+        val opacity = 1f - smoothRamp(distance, guideCutoff * 0.75f, guideCutoff)
         val x = ax + aimDx
         val y = ay + aimDy
-        val radius = (maxRadius * 0.10f).coerceIn(2f, 5f)
-        // Leave the cursor's central pixel unobscured, even for a one-pixel move.
+        // Stop the round cap short of the target. Clip the origin too, since
+        // the guide window sits above the cursor even at zero displacement.
+        val fraction = if (distance > 2f * guideUnit) 1f - minOf(0.5f, 2.1f * guideUnit / distance) else 0f
         canvas.save()
         canvas.clipOutRect(x - 1.5f, y - 1.5f, x + 1.5f, y + 1.5f)
-        guidePaint.color = 0xFF141413.toInt()
-        guidePaint.strokeWidth = 2.5f
-        guidePaint.alpha = (150 * opacity).toInt()
-        canvas.drawCircle(ax, ay, radius + 1f, guidePaint)
-        if (distance > radius * 2f) canvas.drawLine(ax, ay, x, y, guidePaint)
-        guidePaint.color = accent
-        guidePaint.strokeWidth = 1f
-        guidePaint.alpha = (245 * opacity).toInt()
-        canvas.drawCircle(ax, ay, radius + 1f, guidePaint)
-        if (distance > radius * 2f) canvas.drawLine(ax, ay, x, y, guidePaint)
+        drawGuideLayer(canvas, ax, ay, fraction, 3.2f, 2.8f, withAlpha(0xFF141413.toInt(), opacity * 0.95f))
+        drawGuideLayer(canvas, ax, ay, fraction, 1.6f, 2f, withAlpha(guideAccent, opacity))
         canvas.restore()
+    }
+
+    private fun drawGuideLayer(
+        canvas: Canvas, ax: Float, ay: Float, fraction: Float, strokeDp: Float, dotDp: Float, color: Int,
+    ) {
+        guidePaint.color = color
+        guidePaint.style = Paint.Style.STROKE
+        guidePaint.strokeWidth = strokeDp * guideUnit
+        if (fraction > 0f) {
+            canvas.drawLine(ax, ay, ax + aimDx * fraction, ay + aimDy * fraction, guidePaint)
+        }
+        canvas.drawCircle(ax, ay, 6f * guideUnit, guidePaint)
+        guidePaint.style = Paint.Style.FILL
+        canvas.drawCircle(ax, ay, dotDp * guideUnit, guidePaint)
     }
 
     override fun onDraw(canvas: Canvas) {

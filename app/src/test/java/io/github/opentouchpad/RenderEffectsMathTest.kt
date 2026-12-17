@@ -8,6 +8,19 @@ import org.junit.Test
 
 class RenderEffectsMathTest {
     @Test
+    fun precisionMarksPreserveBrightAccentsAndLiftDarkInkAboveTheCasing() {
+        for (accent in listOf(0xFFC96442.toInt(), 0xFFD97757.toInt(), 0xFFFFFFFF.toInt())) {
+            assertEquals(accent, precisionMarkColor(accent))
+        }
+        assertEquals(0xFFFFFFFF.toInt(), precisionMarkColor(0x00FFFFFF))
+        for (accent in listOf(0, 0xFF141413.toInt(), 0xFF0000FF.toInt())) {
+            val color = precisionMarkColor(accent)
+            assertEquals(255, color ushr 24)
+            assertTrue(colorLuminance(color) > 0.18f)
+        }
+    }
+
+    @Test
     fun resolveTouchRingColorFollowsThemeOrUsesCustomColor() {
         // 0 follows theme default
         assertEquals(0xFFD97757.toInt(), resolveTouchRingColor(0, isDark = true))
