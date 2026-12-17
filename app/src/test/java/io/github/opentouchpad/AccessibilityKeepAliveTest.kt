@@ -942,17 +942,23 @@ class AccessibilityKeepAliveTest {
 
         // 3. recoverPendingSelfRemoval returns false when no pending intent or no permission or unreadable settings
         scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
-        val noIntentStore = FakeKeepAliveStore(currentServices = otherA, persistedSelfRemoveIntent = false)
+        val noIntentStore = FakeKeepAliveStore(currentServices = otherA).apply {
+            persistedSelfRemoveIntent = false
+        }
         val r1 = mutableListOf<Boolean>()
         assertFalse(coordinator.recoverPendingSelfRemoval(pkg, cls, noIntentStore) { r1 += it })
         assertEquals(listOf(false), r1)
 
-        val noPermStore = FakeKeepAliveStore(hasPermission = false, persistedSelfRemoveIntent = true)
+        val noPermStore = FakeKeepAliveStore(hasPerm = false).apply {
+            persistedSelfRemoveIntent = true
+        }
         val r2 = mutableListOf<Boolean>()
         assertFalse(coordinator.recoverPendingSelfRemoval(pkg, cls, noPermStore) { r2 += it })
         assertEquals(listOf(false), r2)
 
-        val failReadStore = FakeKeepAliveStore(currentServices = null, persistedSelfRemoveIntent = true)
+        val failReadStore = FakeKeepAliveStore(currentServices = null).apply {
+            persistedSelfRemoveIntent = true
+        }
         val r3 = mutableListOf<Boolean>()
         assertFalse(coordinator.recoverPendingSelfRemoval(pkg, cls, failReadStore) { r3 += it })
         assertEquals(listOf(false), r3)

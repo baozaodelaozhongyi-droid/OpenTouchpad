@@ -474,4 +474,236 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             ),
         )
     }
+
+    @Test
+    fun floatingBallUpdateAppearanceDirectionCancelAndFeedbackVisualsWorkCleanly() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballGestureHintEnabled = true
+            ballSwipeCancelOnOtherDirection = true
+            ballSwipeCancelOnReturn = true
+            ballLongSwipeMode = BallLongSwipeMode.HOLD
+            ballLongSwipeHoldMs = 200
+            ballHeavyPressMs = 150
+            ballLongPressMs = 340
+            ballActionSwipeUp = PadAction.VOLUME_UP
+            ballActionLongSwipeUp = PadAction.VOLUME_DOWN
+            ballActionSwipeRight = PadAction.BACK
+            ballActionHeavyPress = PadAction.HOME
+            ballActionLongPress = PadAction.BACK
+            floatingBallSizeDp = 64
+            floatingBallColor = 0
+        }
+        val service = enableAccessibilityService()
+        assertTrue(
+            "Floating ball should attach and finish entrance",
+            waitUntil(timeoutMs = 5_000L) {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val s = service.snapshotOverlayStateForTest()
+                    val ball = service.floatingBallForTest()
+                    ready = s.floatingBallAttached && ball != null && ball.width > 20 && ball.alpha > 0.5f
+                }
+                ready
+            },
+        )
+
+        // 1. Exercise updateBallAppearance across size change + dark & light color changes
+        instrumentation.runOnMainSync {
+            val prefs = Prefs(targetContext)
+            prefs.floatingBallSizeDp = 76
+            prefs.floatingBallColor = 0xFF228866.toInt()
+            service.updateBallAppearance()
+            prefs.floatingBallColor = 0xFFFAF9F5.toInt()
+            service.updateBallAppearance()
+            // No-op re-call with unchanged size & color hits fast ring-reset branch
+            service.updateBallAppearance()
+        }
+        instrumentation.waitForIdleSync()
+
+        val density = targetContext.resources.displayMetrics.density
+
+        // 2. Swipe UP past short threshold then turn sharply RIGHT -> triggers enterDirectionCancelledVisual
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            val upPx = 56f * density
+            val turnPx = 140f * density
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, down, down + 20L, cx, cy - upPx)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, down, down + 45L, cx + turnPx, cy - upPx)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 70L, cx + turnPx, cy - upPx)
+        }
+        instrumentation.waitForIdleSync()
+
+        // 3. Swipe UP and hold past ballLongSwipeHoldMs -> triggers animateLongSwipeHoldPop
+        val holdLoc = IntArray(2)
+        val holdStart = FloatArray(2)
+        var holdDown = 0L
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            ball.getLocationOnScreen(holdLoc)
+            holdStart[0] = holdLoc[0] + ball.width * 0.5f
+            holdStart[1] = holdLoc[1] + ball.height * 0.5f
+            holdDown = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, holdLoc, MotionEvent.ACTION_DOWN, holdDown, holdDown, holdStart[0], holdStart[1])
+            dispatchScreenTouch(ball, holdLoc, MotionEvent.ACTION_MOVE, holdDown, holdDown + 20L, holdStart[0], holdStart[1] - 56f * density)
+        }
+        SystemClock.sleep(280L)
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            dispatchScreenTouch(ball, holdLoc, MotionEvent.ACTION_UP, holdDown, SystemClock.uptimeMillis(), holdStart[0], holdStart[1] - 56f * density)
+        }
+        instrumentation.waitForIdleSync()
+
+        // 4. Press and hold stationary through heavyPress (150ms) and longPress (340ms) -> triggers feedback visuals
+        val pressLoc = IntArray(2)
+        val pressCenter = FloatArray(2)
+        var pressDown = 0L
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            ball.getLocationOnScreen(pressLoc)
+            pressCenter[0] = pressLoc[0] + ball.width * 0.5f
+            pressCenter[1] = pressLoc[1] + ball.height * 0.5f
+            pressDown = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, pressLoc, MotionEvent.ACTION_DOWN, pressDown, pressDown, pressCenter[0], pressCenter[1])
+        }
+        SystemClock.sleep(440L)
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            dispatchScreenTouch(ball, pressLoc, MotionEvent.ACTION_UP, pressDown, SystemClock.uptimeMillis(), pressCenter[0], pressCenter[1])
+        }
+        instrumentation.waitForIdleSync()
+        assertTrue(snapshotOnMain(service).floatingBallAttached)
+    }
+
+    @Test
+    fun radialMenuTapOnlyModeUpdateAppearanceHubDragAndStandaloneMenuWorkCleanly() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballRadialInteractionMode = BallRadialInteractionMode.TAP_ONLY
+            ballRadialKeepOpenRepeatable = false
+            ballRadialSlotCount = 4
+            setBallRadialSlotAction(0, PadAction.VOLUME_UP)
+            setBallRadialSlotAction(1, PadAction.VOLUME_DOWN)
+            setBallRadialSlotAction(2, PadAction.BACK)
+            setBallRadialSlotAction(3, PadAction.MINIMIZE)
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitUntil(timeoutMs = 5_000L) { snapshotOnMain(service).floatingBallAttached })
+
+        // 1. Open in TAP_ONLY mode, updateRadialMenuAppearance live, and tap an item via MotionEvent
+        instrumentation.runOnMainSync {
+            service.openRadialMenuForTest(dragSession = false)
+        }
+        assertTrue(
+            "Radial menu should open in TAP_ONLY mode",
+            waitUntil(timeoutMs = 4_000L) {
+                val s = snapshotOnMain(service)
+                s.radialOpen && s.radialOverlayAttached
+            },
+        )
+        instrumentation.runOnMainSync {
+            val prefs = Prefs(targetContext)
+            prefs.ballRadialColor = 0xFF336699.toInt()
+            prefs.ballRadialOpacityPercent = 88
+            service.updateRadialMenuAppearance()
+            prefs.ballRadialColor = io.github.opentouchpad.COLOR_DYNAMIC
+            service.updateRadialMenuAppearance()
+        }
+        instrumentation.runOnMainSync {
+            val item = service.radialItemButtonViewsForTest().first()
+            val loc = IntArray(2)
+            item.getLocationOnScreen(loc)
+            val cx = loc[0] + item.width * 0.5f
+            val cy = loc[1] + item.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(item, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(item, loc, MotionEvent.ACTION_MOVE, down, down + 16L, cx + 1f, cy + 1f)
+            dispatchScreenTouch(item, loc, MotionEvent.ACTION_UP, down, down + 32L, cx + 1f, cy + 1f)
+        }
+        assertTrue(
+            "Tapping item with keepOpenRepeatable=false should dismiss radial menu",
+            waitUntil(timeoutMs = 4_000L) { !snapshotOnMain(service).radialOpen },
+        )
+
+        // 2. Open again in TAP_ONLY mode and tap center hub to close cleanly
+        instrumentation.runOnMainSync { service.openRadialMenuForTest(dragSession = false) }
+        assertTrue(waitUntil(timeoutMs = 4_000L) { snapshotOnMain(service).radialOpen })
+        instrumentation.runOnMainSync {
+            val hub = requireNotNull(service.radialHubViewForTest())
+            val loc = IntArray(2)
+            hub.getLocationOnScreen(loc)
+            val cx = loc[0] + hub.width * 0.5f
+            val cy = loc[1] + hub.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(hub, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(hub, loc, MotionEvent.ACTION_UP, down, down + 24L, cx, cy)
+        }
+        assertTrue(
+            "Tapping hub in TAP_ONLY mode should dismiss radial menu",
+            waitUntil(timeoutMs = 4_000L) { !snapshotOnMain(service).radialOpen },
+        )
+
+        // 3. Switch to HYBRID mode, open menu, drag directly from center hub onto an item and release
+        Prefs(targetContext).ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
+        instrumentation.runOnMainSync {
+            service.reload()
+            service.openRadialMenuForTest(dragSession = false)
+        }
+        assertTrue(waitUntil(timeoutMs = 4_000L) { snapshotOnMain(service).radialOpen })
+        instrumentation.runOnMainSync {
+            val hub = requireNotNull(service.radialHubViewForTest())
+            val item = service.radialItemButtonViewsForTest().first()
+            val hubLoc = IntArray(2)
+            val itemLoc = IntArray(2)
+            hub.getLocationOnScreen(hubLoc)
+            item.getLocationOnScreen(itemLoc)
+            val sx = hubLoc[0] + hub.width * 0.5f
+            val sy = hubLoc[1] + hub.height * 0.5f
+            val tx = itemLoc[0] + item.width * 0.5f
+            val ty = itemLoc[1] + item.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_MOVE, down, down + 20L, (sx + tx) * 0.5f, (sy + ty) * 0.5f)
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_MOVE, down, down + 40L, tx, ty)
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_UP, down, down + 60L, tx, ty)
+        }
+        assertTrue(
+            "Dragging from bound hub to item should execute and close cleanly",
+            waitUntil(timeoutMs = 4_000L) { !snapshotOnMain(service).radialOpen },
+        )
+
+        // 4. Expand full panel and open standalone radial menu (!hasBoundBall -> standalone hub drawing & cancel)
+        instrumentation.runOnMainSync { service.toggleMinimize() }
+        assertTrue(waitUntil(timeoutMs = 4_000L) { snapshotOnMain(service).isFullPanelVisible })
+        instrumentation.runOnMainSync { service.openRadialMenuForTest(dragSession = false) }
+        assertTrue(
+            "Standalone radial menu should mount without bound floating ball",
+            waitUntil(timeoutMs = 4_000L) {
+                val s = snapshotOnMain(service)
+                s.radialOpen && s.radialOverlayAttached
+            },
+        )
+        instrumentation.runOnMainSync {
+            service.updateRadialMenuAppearance()
+            val hub = requireNotNull(service.radialHubViewForTest())
+            val loc = IntArray(2)
+            hub.getLocationOnScreen(loc)
+            val cx = loc[0] + hub.width * 0.5f
+            val cy = loc[1] + hub.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(hub, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(hub, loc, MotionEvent.ACTION_UP, down, down + 24L, cx, cy)
+        }
+        assertTrue(
+            "Tapping standalone hub should dismiss radial menu cleanly",
+            waitUntil(timeoutMs = 4_000L) { !snapshotOnMain(service).radialOpen },
+        )
+    }
 }

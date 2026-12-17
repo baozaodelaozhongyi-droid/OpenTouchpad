@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -620,6 +621,123 @@ class CustomViewsRenderingTest {
 
             root.clearDeformation()
             assertEquals("clearDeformation must release static child hardware layer", View.LAYER_TYPE_NONE, staticButton.layerType)
+
+            // Exercise setDeformationMatrix convenience overload (active = true -> false)
+            root.setDeformationMatrix(matrixValues, active = true, activeHandle = handle)
+            assertEquals(View.LAYER_TYPE_HARDWARE, staticButton.layerType)
+            root.setDeformationMatrix(matrixValues, active = false, activeHandle = null)
+            assertEquals(View.LAYER_TYPE_NONE, staticButton.layerType)
+        }
+    }
+
+    @Test
+    fun pressFeedbackButtonDownMoveOutBackInAndReleaseCoversFullLifecycle() {
+        instrumentation.runOnMainSync {
+            val host = FrameLayout(targetContext)
+            val bubble = BubbleDrawable(
+                baseColor = 0xFF334155.toInt(),
+                strokeColor = 0x55FFFFFF,
+                strokeWidthPx = 2f,
+                opacityPercent = 60,
+                dark = true,
+                glassTint = 0xFF475569.toInt(),
+                density = targetContext.resources.displayMetrics.density,
+            )
+            val button = View(targetContext).apply { background = bubble }
+            host.addView(button, FrameLayout.LayoutParams(120, 80))
+            layoutView(host, 200, 160)
+
+            var enabled = true
+            var haptics = 0
+            PressFeedback.attach(
+                view = button,
+                isEnabled = { enabled },
+                onHaptic = { haptics++ },
+            )
+
+            fun send(action: Int, x: Float, y: Float, down: Long, now: Long) {
+                val ev = MotionEvent.obtain(down, now, action, x, y, 0)
+                try {
+                    button.dispatchTouchEvent(ev)
+                } finally {
+                    ev.recycle()
+                }
+            }
+
+            val t0 = SystemClock.uptimeMillis()
+            send(MotionEvent.ACTION_DOWN, 60f, 40f, t0, t0)
+            assertEquals(1, haptics)
+            send(MotionEvent.ACTION_MOVE, 90f, 50f, t0, t0 + 16L)
+            // Drag outside 25% slop margin -> releases button press visual
+            send(MotionEvent.ACTION_MOVE, 300f, 300f, t0, t0 + 32L)
+            // Drag back inside -> re-applies downward impulse
+            send(MotionEvent.ACTION_MOVE, 40f, 30f, t0, t0 + 48L)
+            send(MotionEvent.ACTION_UP, 40f, 30f, t0, t0 + 64L)
+
+            // Disabling feedback cancels active spring cleanly
+            send(MotionEvent.ACTION_DOWN, 60f, 40f, t0 + 100L, t0 + 100L)
+            enabled = false
+            send(MotionEvent.ACTION_MOVE, 70f, 45f, t0 + 100L, t0 + 116L)
+            PressFeedback.cancel(button)
+            assertEquals(1f, button.scaleX, 0.001f)
+            assertEquals(1f, button.scaleY, 0.001f)
+            assertEquals(0f, button.rotationX, 0.001f)
+            assertEquals(0f, button.rotationY, 0.001f)
+        }
+    }
+
+    @Test
+    fun themePaletteDynamicMonetAndWarmPalettesResolveAcrossDarkAndLight() {
+        for (isDark in listOf(false, true)) {
+            val dynamicAccent = resolveDynamicAccentColor(targetContext, isDark)
+            assertTrue("Dynamic accent must be opaque", Color.alpha(dynamicAccent) == 0xFF)
+
+            val dynTheme = resolveSettingsTheme(
+                context = targetContext,
+                isDark = isDark,
+                isDynamic = true,
+                customAccentColor = COLOR_DYNAMIC,
+            )
+            val customTheme = resolveSettingsTheme(
+                context = targetContext,
+                isDark = isDark,
+                isDynamic = false,
+                customAccentColor = 0xFF336699.toInt(),
+            )
+            assertTrue(Color.alpha(dynTheme.accentColor) == 0xFF)
+            assertTrue(Color.alpha(customTheme.accentColor) == 0xFF)
+
+            val monetPad = resolveTouchpadMaterialPalette(
+                context = targetContext,
+                customColor = COLOR_DYNAMIC,
+                isDark = isDark,
+                dynamicColor = true,
+            )
+            val customPad = resolveTouchpadMaterialPalette(
+                context = targetContext,
+                customColor = 0xFF336699.toInt(),
+                isDark = isDark,
+                dynamicColor = false,
+            )
+            assertTrue(monetPad.buttonBg != 0)
+            assertTrue(customPad.buttonBg != 0)
+
+            val monetRadial = resolveRadialMenuMaterialPalette(
+                context = targetContext,
+                customColor = COLOR_DYNAMIC,
+                opacityPercent = 82,
+                isDark = isDark,
+                theme = dynTheme,
+            )
+            val customRadial = resolveRadialMenuMaterialPalette(
+                context = targetContext,
+                customColor = 0xFF336699.toInt(),
+                opacityPercent = 82,
+                isDark = isDark,
+                theme = customTheme,
+            )
+            assertTrue(monetRadial.itemFill != 0)
+            assertTrue(customRadial.itemFill != 0)
         }
     }
 }

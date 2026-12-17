@@ -289,6 +289,7 @@ tasks.register<JacocoReport>("androidTestJacocoReport") {
 }
 
 tasks.register<JacocoReport>("mergedJacocoReport") {
+    dependsOn("compileDebugKotlin", "compileDebugJavaWithJavac")
     group = "verification"
     description = "Generates unified XML & HTML JaCoCo coverage across JVM unit tests and all instrumentation shards."
     reports {

@@ -284,6 +284,9 @@ internal class RadialMenuController(
     internal val overlayViewForTest: View?
         get() = radialMenuOverlay
 
+    internal val hubViewForTest: View?
+        get() = radialMenuHubView
+
     internal val itemButtonViewsForTest: List<View>
         get() = radialMenuButtonViews
 

@@ -3168,9 +3168,21 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
     internal fun radialOverlayViewForTest(): View? = radialMenu.overlayViewForTest
+    internal fun radialHubViewForTest(): View? = radialMenu.hubViewForTest
     internal fun radialItemButtonViewsForTest(): List<View> = radialMenu.itemButtonViewsForTest
     internal fun radialActionsForTest(): List<PadAction> = radialMenu.activeActionsForTest
+    internal fun activeDialogForTest(): AlertDialog? = activeDialog
     internal fun isImeVisibleForTest(): Boolean = isImeVisible()
+
+    internal fun simulateScreenPowerForTest(screenOff: Boolean) {
+        if (screenOff) {
+            onScreenTurnedOff()
+        } else {
+            onScreenTurnedOn()
+            onUserPresent()
+            relayoutAttachedBallWindowOnWake()
+        }
+    }
 
     internal fun actionButtonViewForTest(action: PadAction): View? {
         val buttons = currentPageButtons()

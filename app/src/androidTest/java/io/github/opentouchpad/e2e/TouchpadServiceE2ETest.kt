@@ -1,6 +1,9 @@
 package io.github.opentouchpad.e2e
 
 import android.content.ComponentCallbacks2
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -10,6 +13,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.CustomBackgroundManager
 import io.github.opentouchpad.DEFAULT_PANEL_WIDTH_DP
 import io.github.opentouchpad.DRAG_END_SETTLE_MS
 import io.github.opentouchpad.MainActivity
@@ -17,6 +21,8 @@ import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
 import io.github.opentouchpad.TouchpadService
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -657,6 +663,203 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 },
             )
             assertEquals("Service singleton should remain the same healthy instance", service, TouchpadService.instance)
+        }
+    }
+
+    @Test
+    fun actionButtonTouchPressFeedbackLongPressActionPickerAndCommitWorkEndToEnd() {
+        Prefs(targetContext).apply {
+            buttonCount = 8
+            longPressButtonToCustomize = true
+            buttonCustomizeHoldMs = 300
+            pressFeedback = true
+            setButtonPage(
+                0,
+                listOf(
+                    PadAction.MOVE_PANEL,
+                    PadAction.CLICK,
+                    PadAction.SCROLL_UP,
+                    PadAction.SCROLL_DOWN,
+                    PadAction.BACK,
+                    PadAction.HOME,
+                    PadAction.RECENTS,
+                    PadAction.MINIMIZE,
+                ),
+            )
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        // 1. Real touch down -> move -> up on CLICK button exercises attachActionButtonBehavior + PressFeedback
+        instrumentation.runOnMainSync {
+            val btn = requireNotNull(service.actionButtonViewForTest(PadAction.CLICK))
+            val loc = IntArray(2)
+            btn.getLocationOnScreen(loc)
+            val cx = loc[0] + btn.width * 0.5f
+            val cy = loc[1] + btn.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(btn, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(btn, loc, MotionEvent.ACTION_MOVE, down, down + 20L, cx + 2f, cy + 2f)
+            dispatchScreenTouch(btn, loc, MotionEvent.ACTION_UP, down, down + 45L, cx + 2f, cy + 2f)
+        }
+        instrumentation.waitForIdleSync()
+
+        // 2. Long-press SCROLL_UP button -> opens in-overlay ActionPicker & raises panel/cursor above dialog
+        val holdLoc = IntArray(2)
+        val holdCenter = FloatArray(2)
+        var holdDown = 0L
+        instrumentation.runOnMainSync {
+            val btn = requireNotNull(service.actionButtonViewForTest(PadAction.SCROLL_UP))
+            btn.getLocationOnScreen(holdLoc)
+            holdCenter[0] = holdLoc[0] + btn.width * 0.5f
+            holdCenter[1] = holdLoc[1] + btn.height * 0.5f
+            holdDown = SystemClock.uptimeMillis()
+            dispatchScreenTouch(btn, holdLoc, MotionEvent.ACTION_DOWN, holdDown, holdDown, holdCenter[0], holdCenter[1])
+        }
+        assertTrue(
+            "Long-pressing an action button should show ActionPicker overlay dialog",
+            waitUntil(timeoutMs = 4_000L) {
+                var showing = false
+                instrumentation.runOnMainSync { showing = service.activeDialogForTest()?.isShowing == true }
+                showing
+            },
+        )
+        instrumentation.runOnMainSync {
+            val btn = service.actionButtonViewForTest(PadAction.SCROLL_UP)
+            if (btn != null) {
+                dispatchScreenTouch(btn, holdLoc, MotionEvent.ACTION_UP, holdDown, SystemClock.uptimeMillis(), holdCenter[0], holdCenter[1])
+            }
+        }
+
+        // 3. Pick an alternate action row from the overlay ActionPicker and confirm Prefs updated
+        var pickedAction: PadAction? = null
+        instrumentation.runOnMainSync {
+            val dialog = requireNotNull(service.activeDialogForTest())
+            val decor = requireNotNull(dialog.window?.decorView)
+            fun findListView(v: View): android.widget.ListView? {
+                if (v is android.widget.ListView) return v
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) {
+                        findListView(v.getChildAt(i))?.let { return it }
+                    }
+                }
+                return null
+            }
+            val listView = requireNotNull(findListView(decor)) { "Expected ActionPicker ListView" }
+            for (i in 0 until listView.childCount) {
+                val row = listView.getChildAt(i) as? ViewGroup ?: continue
+                val card = row.getChildAt(0) ?: continue
+                val tag = card.tag as? String ?: continue
+                if (!tag.startsWith("action_picker_item_")) continue
+                val candidate = PadAction.fromId(tag.removePrefix("action_picker_item_")) ?: continue
+                if (candidate != PadAction.SCROLL_UP && candidate != PadAction.MOVE_PANEL) {
+                    pickedAction = candidate
+                    card.performClick()
+                    break
+                }
+            }
+        }
+        assertNotNull("Expected an alternate ActionPicker row to commit", pickedAction)
+        assertTrue(
+            "ActionPicker dialog should dismiss and persist committed slot action",
+            waitUntil(timeoutMs = 4_000L) {
+                var closed = false
+                instrumentation.runOnMainSync { closed = service.activeDialogForTest() == null }
+                closed && Prefs(targetContext).buttonPages()[0][2] == pickedAction
+            },
+        )
+    }
+
+    @Test
+    fun screenOffOnLifecycleCustomBgAndCustomSwipeRecoverCleanly() {
+        // Save a real custom touchpad wallpaper so TouchpadBgMemoryController + loadBackgroundBitmapForCrop run live
+        val srcPng = File(targetContext.cacheDir, "e2e_pad_bg.png")
+        val bmp = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(40, 90, 140))
+        }
+        try {
+            FileOutputStream(srcPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 90, fos) }
+        } finally {
+            bmp.recycle()
+        }
+        assertTrue(
+            CustomBackgroundManager.saveBackgroundFromUri(
+                targetContext,
+                Uri.fromFile(srcPng),
+                CustomBackgroundManager.getTouchpadBgSaveFile(targetContext),
+                maxDim = 1200,
+            ),
+        )
+        srcPng.delete()
+
+        Prefs(targetContext).apply {
+            buttonPageCount = 2
+            padDragLockGestureEnabled = false
+            longPressMs = 300
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        try {
+            // 1. Custom swipe gesture (padDragLockGestureEnabled=false: long hold on pad -> drag -> release)
+            val padLoc = IntArray(2)
+            val padStart = FloatArray(2)
+            var swipeDown = 0L
+            instrumentation.runOnMainSync {
+                service.reloadTouchpadBackground()
+                service.updateCursorAppearance(previewHand = true)
+                val pad = requireNotNull(service.padAreaForTest())
+                pad.getLocationOnScreen(padLoc)
+                padStart[0] = padLoc[0] + pad.width * 0.35f
+                padStart[1] = padLoc[1] + pad.height * 0.5f
+                swipeDown = SystemClock.uptimeMillis()
+                dispatchScreenTouch(pad, padLoc, MotionEvent.ACTION_DOWN, swipeDown, swipeDown, padStart[0], padStart[1])
+            }
+            SystemClock.sleep(420L)
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val t = SystemClock.uptimeMillis()
+                dispatchScreenTouch(pad, padLoc, MotionEvent.ACTION_MOVE, swipeDown, t, padStart[0] + 60f, padStart[1] - 40f)
+                dispatchScreenTouch(pad, padLoc, MotionEvent.ACTION_MOVE, swipeDown, t + 20L, padStart[0] + 120f, padStart[1] - 80f)
+                dispatchScreenTouch(pad, padLoc, MotionEvent.ACTION_UP, swipeDown, t + 40L, padStart[0] + 120f, padStart[1] - 80f)
+            }
+            instrumentation.waitForIdleSync()
+
+            // 2. Switch to sub-page 1, then simulate screen OFF -> ON + USER_PRESENT
+            instrumentation.runOnMainSync {
+                service.previewButtonPage(1, animate = false)
+            }
+            assertTrue(waitUntil { snapshotOnMain(service).activePage == 1 })
+
+            instrumentation.runOnMainSync {
+                service.simulateScreenPowerForTest(screenOff = true)
+            }
+            assertEquals("Screen-off must reset active page back to 0", 0, snapshotOnMain(service).activePage)
+
+            instrumentation.runOnMainSync {
+                service.simulateScreenPowerForTest(screenOff = false)
+            }
+            assertTrue(
+                "Panel should remain healthy after screen wake",
+                waitUntil { snapshotOnMain(service).panelAttached && snapshotOnMain(service).isFullPanelVisible },
+            )
+
+            // 3. Minimize to floating ball, trim memory (releases bg bitmap), then screen off -> wake relayout
+            instrumentation.runOnMainSync {
+                service.toggleMinimize()
+            }
+            assertTrue(waitUntil { snapshotOnMain(service).floatingBallAttached })
+            instrumentation.runOnMainSync {
+                service.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                service.simulateScreenPowerForTest(screenOff = true)
+                service.simulateScreenPowerForTest(screenOff = false)
+            }
+            assertTrue(
+                "Floating ball should stay attached and healthy after wake relayout",
+                waitUntil { snapshotOnMain(service).floatingBallAttached },
+            )
+        } finally {
+            CustomBackgroundManager.clearTouchpadBg(targetContext)
         }
     }
 }

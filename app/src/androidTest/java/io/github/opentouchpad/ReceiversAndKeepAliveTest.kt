@@ -2,9 +2,15 @@ package io.github.opentouchpad
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.ExifInterface
+import android.net.Uri
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.io.FileOutputStream
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -135,6 +141,135 @@ class ReceiversAndKeepAliveTest {
                 waitUntil(timeoutMs = 5_000L) { !KeepAliveService.isRunningForTest },
             )
             assertEquals(false, Prefs(targetContext).keepAliveNotification)
+        }
+    }
+
+    @Test
+    fun actionReceiverBranchesAndKeepAliveHelpersRunCleanly() {
+        val receiver = TouchpadActionReceiver()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            instrumentation.waitForIdleSync()
+
+            // Circuit breaker notification post & cancel
+            KeepAliveService.postCircuitBreakerTrippedNotification(targetContext)
+            KeepAliveService.cancelCircuitBreakerNotification(targetContext)
+
+            // startAndCheckWatchdog when disabled -> clean sync no-op
+            KeepAliveService.startAndCheckWatchdog(targetContext)
+
+            // Fallback heal helper with null receiver & no permission -> completes cleanly with false
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            KeepAliveService.runFallbackHealForReceiver(
+                appCtx = targetContext,
+                receiver = null,
+                bypassCircuitBreaker = true,
+                onComplete = { done.set(true) },
+            )
+            assertTrue("Fallback heal callback should complete", waitUntil(timeoutMs = 3_000L) { done.get() })
+
+            // ACTION_ENSURE_KEEP_ALIVE when keepAliveNotification=true starts watchdog cleanly
+            Prefs(targetContext).keepAliveNotification = true
+            instrumentation.runOnMainSync {
+                receiver.onReceive(targetContext, Intent(TouchpadActionReceiver.ACTION_ENSURE_KEEP_ALIVE))
+            }
+            assertTrue(
+                "ACTION_ENSURE_KEEP_ALIVE should promote KeepAliveService",
+                waitUntil(timeoutMs = 5_000L) { KeepAliveService.isRunningForTest },
+            )
+
+            // Lifecycle notifications while service is active
+            instrumentation.runOnMainSync {
+                KeepAliveService.onAccessibilityConnected(targetContext)
+                KeepAliveService.onAccessibilityDisconnected(targetContext)
+            }
+            android.os.SystemClock.sleep(150L)
+
+            // Stop cleanly
+            Prefs(targetContext).keepAliveNotification = false
+            instrumentation.runOnMainSync { KeepAliveService.sync(targetContext) }
+            assertTrue(waitUntil(timeoutMs = 5_000L) { !KeepAliveService.isRunningForTest })
+        }
+    }
+
+    @Test
+    fun customBackgroundManagerSavesLoadsCropsAndHandlesInvalidSourcesCleanly() {
+        val jpgFile = File(targetContext.cacheDir, "test_exif_bg.jpg")
+        val targetSave = CustomBackgroundManager.getTouchpadBgSaveFile(targetContext)
+        val bmp = Bitmap.createBitmap(1600, 900, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(30, 120, 200))
+        }
+        try {
+            FileOutputStream(jpgFile).use { fos ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+            }
+        } finally {
+            bmp.recycle()
+        }
+        ExifInterface(jpgFile.absolutePath).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+            saveAttributes()
+        }
+
+        try {
+            // Save large rotated JPEG with downscale ceiling (maxDim = 800)
+            assertTrue(
+                "saveBackgroundFromUri should succeed on rotated JPEG",
+                CustomBackgroundManager.saveBackgroundFromUri(
+                    targetContext,
+                    Uri.fromFile(jpgFile),
+                    targetSave,
+                    maxDim = 800,
+                ),
+            )
+            assertTrue(CustomBackgroundManager.hasTouchpadBg(targetContext))
+
+            // Load full bitmap with maxDim downscale
+            val loaded = CustomBackgroundManager.loadBackgroundBitmap(
+                CustomBackgroundManager.getTouchpadBgFile(targetContext),
+                maxDim = 400,
+            )
+            assertNotNull(loaded)
+            try {
+                assertTrue(maxOf(loaded!!.width, loaded.height) <= 400)
+            } finally {
+                loaded?.recycle()
+            }
+
+            // Load center-crop bitmap for small pad rect
+            val cropped = CustomBackgroundManager.loadBackgroundBitmapForCrop(
+                CustomBackgroundManager.getTouchpadBgFile(targetContext),
+                targetW = 240,
+                targetH = 180,
+                maxLongEdge = 600,
+            )
+            assertNotNull(cropped)
+            try {
+                assertTrue(cropped!!.bitmap.width > 0 && cropped.bitmap.height > 0)
+            } finally {
+                cropped?.bitmap?.recycle()
+            }
+
+            // Missing / corrupted files return null/false cleanly
+            val missing = File(targetContext.cacheDir, "nonexistent_bg.webp")
+            assertEquals(null, CustomBackgroundManager.loadBackgroundBitmap(missing))
+            assertEquals(null, CustomBackgroundManager.loadBackgroundBitmapForCrop(missing, 200, 200))
+
+            val corrupt = File(targetContext.cacheDir, "corrupt_bg.bin").apply { writeText("not-an-image") }
+            try {
+                assertFalse(
+                    CustomBackgroundManager.saveBackgroundFromUri(
+                        targetContext,
+                        Uri.fromFile(corrupt),
+                        File(targetContext.cacheDir, "corrupt_out.webp"),
+                        maxDim = 512,
+                    ),
+                )
+            } finally {
+                corrupt.delete()
+            }
+        } finally {
+            jpgFile.delete()
+            CustomBackgroundManager.clearTouchpadBg(targetContext)
         }
     }
 

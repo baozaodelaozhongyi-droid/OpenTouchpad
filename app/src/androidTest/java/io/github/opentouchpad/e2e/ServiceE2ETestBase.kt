@@ -40,6 +40,9 @@ abstract class ServiceE2ETestBase {
         restoreDisplayRotation()
         resetPermissionsAndKeepAlive()
         resetPrefs()
+        // Disable autoHideLandscape by default so naturally-landscape tablets run all E2E tests cleanly;
+        // autoHideLandscapeHidesOverlaysInLandscapeAndRestoresInPortrait explicitly enables it.
+        Prefs(targetContext).autoHideLandscape = false
     }
 
     @After

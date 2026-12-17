@@ -7,8 +7,8 @@ import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.StrictFakeSharedPreferences
 import io.github.opentouchpad.SwipeDirection
-import io.github.opentouchpad.TestFakeSharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1062,7 +1062,7 @@ class ServiceOptimizationControllersTest {
 
     @Test
     fun hotPrefsCacheRefreshForKeyDisableCallbacksAndDiagonalActionCollectionCoverAllGroups() {
-        val prefs = Prefs(TestFakeSharedPreferences())
+        val prefs = Prefs(StrictFakeSharedPreferences())
         var smoothingChanges = 0
         var accelDisabled = 0
         var edgeHapticsDisabled = 0
@@ -1109,7 +1109,7 @@ class ServiceOptimizationControllersTest {
         prefs.ballActionSwipeUpRight = PadAction.HOME
         prefs.ballActionSwipeDownLeft = PadAction.RECENTS
         prefs.ballActionSwipeDownRight = PadAction.CLICK
-        prefs.ballActionLongSwipeUpLeft = PadAction.TORCH
+        prefs.ballActionLongSwipeUpLeft = PadAction.FLASHLIGHT
         prefs.ballActionLongSwipeUpRight = PadAction.LOCK_SCREEN
         prefs.ballActionLongSwipeDownLeft = PadAction.VOLUME_UP
         prefs.ballActionLongSwipeDownRight = PadAction.VOLUME_DOWN
@@ -1130,7 +1130,7 @@ class ServiceOptimizationControllersTest {
         assertTrue(PadAction.HOME in referenced)
         assertTrue(PadAction.RECENTS in referenced)
         assertTrue(PadAction.CLICK in referenced)
-        assertTrue(PadAction.TORCH in referenced)
+        assertTrue(PadAction.FLASHLIGHT in referenced)
         assertTrue(PadAction.LOCK_SCREEN in referenced)
         assertTrue(PadAction.VOLUME_UP in referenced)
         assertTrue(PadAction.VOLUME_DOWN in referenced)
@@ -1140,22 +1140,22 @@ class ServiceOptimizationControllersTest {
     }
 
     @Test
-    fun overlayLayoutBatcherClearMethodsAndAbortResetRetryCounters() {
+    fun overlayLayoutBatcherClearMethodsAndRetryOutcomesResetRetryCounters() {
         val frameScheduler = FakeFrameScheduler()
-        var cursorOutcome = WindowFlushOutcome.ABORT
-        var panelOutcome = WindowFlushOutcome.ABORT
-        var ringOutcome = WindowFlushOutcome.ABORT
-        var hintOutcome = WindowFlushOutcome.ABORT
+        var cursorOk = true
+        var panelOutcome = WindowFlushOutcome.NO_OP
+        var ringOk = true
+        var hintOk = true
         val batcher = OverlayLayoutBatcher(
-            onFlushCursor = { cursorOutcome },
-            onFlushRing = { ringOutcome },
-            onFlushResize = { _, _ -> },
+            onFlushCursor = { cursorOk },
+            onFlushRing = { ringOk },
             onFlushPanel = { panelOutcome },
-            onFlushHintPill = { hintOutcome },
+            onFlushHintPill = { hintOk },
             onFlushBallHubPull = { _, _ -> },
             shouldFlushTouchableRegion = { _, _ -> false },
             onFlushTouchableRegion = {},
             frameScheduler = frameScheduler,
+            onResize = PanelResizeConsumer { _, _ -> false },
         )
 
         batcher.markCursorDirty()
@@ -1173,7 +1173,7 @@ class ServiceOptimizationControllersTest {
         batcher.clearBallHubPull()
         batcher.cancelAll()
 
-        // ABORT clears pending dirty flags without rescheduling
+        // NO_OP / true clears pending dirty flags without rescheduling
         batcher.markCursorDirty()
         batcher.markPanelDirty()
         batcher.markRingDirty()
@@ -1183,11 +1183,11 @@ class ServiceOptimizationControllersTest {
         assertFalse(batcher.hasPendingPanel())
         assertFalse(batcher.isFlushScheduled())
 
-        // RETRY followed by SUCCESS resets retry counters cleanly
-        cursorOutcome = WindowFlushOutcome.RETRY
+        // Transient failure / RETRY schedules next frame, then APPLIED / true resets retry counters cleanly
+        cursorOk = false
         panelOutcome = WindowFlushOutcome.RETRY
-        ringOutcome = WindowFlushOutcome.RETRY
-        hintOutcome = WindowFlushOutcome.RETRY
+        ringOk = false
+        hintOk = false
         batcher.markCursorDirty()
         batcher.markPanelDirty()
         batcher.markRingDirty()
@@ -1195,10 +1195,10 @@ class ServiceOptimizationControllersTest {
         batcher.flushNow()
         assertTrue(batcher.isFlushScheduled())
 
-        cursorOutcome = WindowFlushOutcome.SUCCESS
-        panelOutcome = WindowFlushOutcome.SUCCESS
-        ringOutcome = WindowFlushOutcome.SUCCESS
-        hintOutcome = WindowFlushOutcome.SUCCESS
+        cursorOk = true
+        panelOutcome = WindowFlushOutcome.APPLIED
+        ringOk = true
+        hintOk = true
         frameScheduler.fireNextFrame()
         assertFalse(batcher.isFlushScheduled())
     }
