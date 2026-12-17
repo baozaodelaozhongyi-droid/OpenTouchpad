@@ -873,23 +873,49 @@ class MainActivitySmokeTest {
             assertEquals(initialTopCount + 1, Prefs(targetContext).customLayoutForPage(1).topCount)
 
             // In custom layout mode, first tap selects slot 1; second tap opens ActionPicker
+            val originalAction = Prefs(targetContext).buttonPages()[1][1]
             clickTag(scenario, "btn_slot_1")
             clickTag(scenario, "btn_slot_1")
             assertTrue(
                 "ActionPicker dialog should open for page 1 slot 1",
                 waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
             )
+            var pickedAction: PadAction? = null
             scenario.onActivity { activity ->
                 val dialog = requireNotNull(activity.activeDialogForTest)
-                val item = dialog.window?.decorView?.findViewWithTag<View>("action_picker_item_${PadAction.ZOOM_IN.id}")
-                assertNotNull("Expected visible ActionPicker row for ZOOM_IN", item)
-                item!!.performClick()
+                val decor = requireNotNull(dialog.window?.decorView)
+                fun findListView(v: View): android.widget.ListView? {
+                    if (v is android.widget.ListView) return v
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) {
+                            findListView(v.getChildAt(i))?.let { return it }
+                        }
+                    }
+                    return null
+                }
+                val listView = requireNotNull(findListView(decor)) { "Expected ActionPicker ListView" }
+                for (i in 0 until listView.childCount) {
+                    val row = listView.getChildAt(i) as? ViewGroup ?: continue
+                    val card = row.getChildAt(0) ?: continue
+                    val tag = card.tag as? String ?: continue
+                    if (!tag.startsWith("action_picker_item_")) continue
+                    val candidate = PadAction.fromId(tag.removePrefix("action_picker_item_")) ?: continue
+                    if (candidate != originalAction &&
+                        candidate != PadAction.MOVE_PANEL &&
+                        candidate != PadAction.NEXT_PAGE
+                    ) {
+                        pickedAction = candidate
+                        card.performClick()
+                        break
+                    }
+                }
             }
+            assertNotNull("Expected a visible alternate ActionPicker row to click", pickedAction)
             assertTrue(
                 "ActionPicker dialog should dismiss after picking an action",
                 waitForCondition(scenario) { it.activeDialogForTest == null },
             )
-            assertEquals(PadAction.ZOOM_IN, Prefs(targetContext).buttonPages()[1][1])
+            assertEquals(pickedAction, Prefs(targetContext).buttonPages()[1][1])
         }
     }
 
