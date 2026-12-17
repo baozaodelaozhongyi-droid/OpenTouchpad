@@ -164,12 +164,12 @@ kover {
         }
         verify {
             rule("Line coverage") {
-                minBound(82)
+                minBound(88)
             }
             rule("Branch coverage") {
                 bound {
                     coverageUnits = CoverageUnit.BRANCH
-                    minValue = 65
+                    minValue = 72
                 }
             }
         }

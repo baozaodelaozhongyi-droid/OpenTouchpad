@@ -271,15 +271,22 @@ class SystemIntegrationE2ETest : ServiceE2ETestBase() {
                 }
                 SystemClock.sleep(300L)
 
-                // Simulate system clearing enabled_accessibility_services externally
+                // 1. Deleted (null) setting is treated as UNKNOWN -> healNow must safely refuse without writing
                 shell("settings put secure accessibility_enabled 0")
                 shell("settings delete secure enabled_accessibility_services")
                 assertTrue(
                     "Service should disconnect when accessibility settings are cleared",
                     waitUntil(timeoutMs = 10_000L) { TouchpadService.instance == null },
                 )
+                var refusedNull = false
+                instrumentation.runOnMainSync {
+                    refusedNull = !AccessibilityKeepAlive.healNow(targetContext, bypassCircuitBreaker = true)
+                }
+                assertTrue("healNow must refuse when enabled_accessibility_services reads null (UNKNOWN)", refusedNull)
 
-                // Trigger AccessibilityKeepAlive.healNow to restore settings & reconnect TouchpadService
+                // 2. Empty-string disabled state (standard Android disable) -> healNow restores & reconnects service
+                shell("settings put secure enabled_accessibility_services \"\"")
+                shell("settings put secure accessibility_enabled 0")
                 instrumentation.runOnMainSync {
                     AccessibilityKeepAlive.healNow(targetContext, bypassCircuitBreaker = true)
                 }

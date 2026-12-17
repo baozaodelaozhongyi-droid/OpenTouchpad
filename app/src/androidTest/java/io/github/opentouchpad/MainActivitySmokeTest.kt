@@ -872,7 +872,8 @@ class MainActivitySmokeTest {
             clickTag(scenario, "custom_btn_mirror")
             assertEquals(initialTopCount + 1, Prefs(targetContext).customLayoutForPage(1).topCount)
 
-            // Tap slot 1 on page 1, choose ZOOM_IN from ActionPicker, and verify Prefs commits
+            // In custom layout mode, first tap selects slot 1; second tap opens ActionPicker
+            clickTag(scenario, "btn_slot_1")
             clickTag(scenario, "btn_slot_1")
             assertTrue(
                 "ActionPicker dialog should open for page 1 slot 1",

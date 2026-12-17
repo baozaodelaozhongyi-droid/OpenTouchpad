@@ -103,20 +103,47 @@ class ReceiversAndKeepAliveTest {
         // Launch MainActivity so the process is foreground-eligible on API 35 for specialUse FGS
         ActivityScenario.launch(MainActivity::class.java).use {
             instrumentation.waitForIdleSync()
+
+            // 1. Rapid ON -> OFF toggle before onCreate must NOT trigger ForegroundServiceDidNotStartInTimeException
             prefs.forceKeepAccessibility = false
             prefs.keepAliveNotification = true
             instrumentation.runOnMainSync {
                 KeepAliveService.sync(targetContext)
+                prefs.keepAliveNotification = false
+                KeepAliveService.sync(targetContext)
             }
-            instrumentation.waitForIdleSync()
+            val rapidSettled = waitUntil(timeoutMs = 5_000L) { !KeepAliveService.isRunningForTest }
+            assertTrue("Rapid ON->OFF toggle must settle cleanly without FGS crash", rapidSettled)
+            android.os.SystemClock.sleep(300L)
 
-            // Turn off keepAliveNotification and stop cleanly
+            // 2. Normal foreground start, verify promoted, then clean stop
+            prefs.keepAliveNotification = true
+            instrumentation.runOnMainSync {
+                KeepAliveService.sync(targetContext)
+            }
+            assertTrue(
+                "KeepAliveService should promote to foreground cleanly",
+                waitUntil(timeoutMs = 5_000L) { KeepAliveService.isRunningForTest },
+            )
+
             prefs.keepAliveNotification = false
             instrumentation.runOnMainSync {
                 KeepAliveService.sync(targetContext)
             }
-            instrumentation.waitForIdleSync()
+            assertTrue(
+                "KeepAliveService should stop cleanly when disabled",
+                waitUntil(timeoutMs = 5_000L) { !KeepAliveService.isRunningForTest },
+            )
             assertEquals(false, Prefs(targetContext).keepAliveNotification)
         }
+    }
+
+    private fun waitUntil(timeoutMs: Long = 4_000L, stepMs: Long = 50L, predicate: () -> Boolean): Boolean {
+        val deadline = android.os.SystemClock.uptimeMillis() + timeoutMs
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            if (predicate()) return true
+            android.os.SystemClock.sleep(stepMs)
+        }
+        return predicate()
     }
 }

@@ -38,10 +38,15 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
         }
         val service = enableAccessibilityService()
         assertTrue(
-            "Floating ball should attach in minimized state",
+            "Floating ball should attach and finish entrance transition in minimized state",
             waitUntil(timeoutMs = 5_000L) {
-                val s = snapshotOnMain(service)
-                s.floatingBallAttached && (service.floatingBallForTest()?.width ?: 0) > 20
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val s = service.snapshotOverlayStateForTest()
+                    val ball = service.floatingBallForTest()
+                    ready = s.floatingBallAttached && ball != null && ball.width > 20 && ball.alpha > 0.5f
+                }
+                ready
             },
         )
         instrumentation.waitForIdleSync()
@@ -77,10 +82,15 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             service.toggleMinimize()
         }
         assertTrue(
-            "Floating ball should re-attach",
+            "Floating ball should re-attach and finish entrance transition",
             waitUntil(timeoutMs = 5_000L) {
-                val s = snapshotOnMain(service)
-                s.floatingBallAttached && (service.floatingBallForTest()?.width ?: 0) > 20
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val s = service.snapshotOverlayStateForTest()
+                    val ball = service.floatingBallForTest()
+                    ready = s.floatingBallAttached && ball != null && ball.width > 20 && ball.alpha > 0.5f
+                }
+                ready
             },
         )
         val beforeDrag = snapshotOnMain(service)

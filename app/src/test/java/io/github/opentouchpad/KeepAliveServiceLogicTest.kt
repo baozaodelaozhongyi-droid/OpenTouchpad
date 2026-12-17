@@ -211,4 +211,32 @@ class KeepAliveServiceLogicTest {
             assertEquals(1, finishCalls)
         }
     }
+
+    @Test
+    fun rapidStopDefersStopServiceOnlyWhileForegroundStartIsUnpromoted() {
+        assertTrue(
+            shouldDeferStopServiceUntilForegroundPromoted(
+                pendingForegroundStart = true,
+                isInstanceForegroundPromoted = false,
+            ),
+        )
+        assertFalse(
+            shouldDeferStopServiceUntilForegroundPromoted(
+                pendingForegroundStart = true,
+                isInstanceForegroundPromoted = true,
+            ),
+        )
+        assertFalse(
+            shouldDeferStopServiceUntilForegroundPromoted(
+                pendingForegroundStart = false,
+                isInstanceForegroundPromoted = false,
+            ),
+        )
+        assertFalse(
+            shouldDeferStopServiceUntilForegroundPromoted(
+                pendingForegroundStart = false,
+                isInstanceForegroundPromoted = true,
+            ),
+        )
+    }
 }

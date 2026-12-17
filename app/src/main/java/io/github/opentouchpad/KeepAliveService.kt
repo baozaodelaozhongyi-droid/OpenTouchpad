@@ -46,6 +46,12 @@ class KeepAliveService : Service() {
         @Volatile
         private var instance: KeepAliveService? = null
 
+        @Volatile
+        private var pendingForegroundStart: Boolean = false
+
+        internal val isRunningForTest: Boolean
+            get() = instance?.isForegroundPromoted == true
+
         private val staticMainHandler by lazy { Handler(Looper.getMainLooper()) }
 
         fun sync(context: Context) {
@@ -53,7 +59,13 @@ class KeepAliveService : Service() {
             val prefs = Prefs(appCtx)
             val shouldRun = prefs.keepAliveNotification || prefs.forceKeepAccessibility
             if (!shouldRun) {
-                runCatching { appCtx.stopService(Intent(appCtx, KeepAliveService::class.java)) }
+                if (!shouldDeferStopServiceUntilForegroundPromoted(
+                        pendingForegroundStart = pendingForegroundStart,
+                        isInstanceForegroundPromoted = instance?.isForegroundPromoted == true,
+                    )
+                ) {
+                    runCatching { appCtx.stopService(Intent(appCtx, KeepAliveService::class.java)) }
+                }
                 cancelKeepAliveNotification(appCtx)
                 return
             }
@@ -334,6 +346,7 @@ class KeepAliveService : Service() {
             }
             val startedFgs = try {
                 appCtx.startForegroundService(intent)
+                pendingForegroundStart = true
                 true
             } catch (_: SecurityException) {
                 false
@@ -436,6 +449,7 @@ class KeepAliveService : Service() {
         instance = this
         prefs = Prefs(this)
         promoteOrNotify()
+        pendingForegroundStart = false
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -444,6 +458,10 @@ class KeepAliveService : Service() {
         }
         val shouldRun = prefs.keepAliveNotification || prefs.forceKeepAccessibility
         if (!shouldRun) {
+            if (!isForegroundPromoted && pendingForegroundStart) {
+                promoteOrNotify()
+            }
+            pendingForegroundStart = false
             AccessibilityKeepAlive.pauseGuardHeal()
             mainHandler.removeCallbacksAndMessages(null)
             unregisterWatchdog()
@@ -554,6 +572,7 @@ class KeepAliveService : Service() {
 
     override fun onDestroy() {
         isServiceDestroyed = true
+        pendingForegroundStart = false
         mainHandler.removeCallbacksAndMessages(null)
         unregisterWatchdog()
         isForegroundPromoted = false
@@ -675,6 +694,11 @@ class KeepAliveService : Service() {
  * Requires the service instance to still be active, non-destroyed, already foreground-promoted
  * (so it never re-promotes via startForeground), and still actively guarding accessibility.
  */
+internal fun shouldDeferStopServiceUntilForegroundPromoted(
+    pendingForegroundStart: Boolean,
+    isInstanceForegroundPromoted: Boolean,
+): Boolean = pendingForegroundStart && !isInstanceForegroundPromoted
+
 internal fun shouldRefreshKeepAliveNotificationAfterHeal(
     isCurrentInstance: Boolean,
     isServiceDestroyed: Boolean,
