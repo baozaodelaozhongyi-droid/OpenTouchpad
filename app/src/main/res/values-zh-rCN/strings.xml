@@ -96,7 +96,7 @@
     <string name="switch_smoothing_drag_only">仅拖动时防抖</string>
     <string name="switch_smoothing_drag_only_hint">仅在长按滑动和拖拽锁定时生效。关闭后，普通移动也会防抖。</string>
     <string name="set_drag_precision">拖动慢移倍率</string>
-    <string name="set_drag_precision_hint">倍率越低，越容易小幅微调。设为 1.00× 时沿用普通光标速度。</string>
+    <string name="set_drag_precision_hint">仅在长按滑动和拖拽锁定时生效，不影响平时移动光标。开启「动态指针倍率」时取两者更低值（不叠乘），快滑仍正常提速；设为 1.00× 则直接沿用普通光标速度。</string>
     <string name="set_drag_end_settle">拖动结束停留时间</string>
     <string name="set_drag_end_settle_hint">在拖动终点短暂停留，减少松手后的惯性滑动。快速甩动仍会立即松手。</string>
     <string name="set_drag_drop_guard">拖拽锁定落点保护</string>
@@ -126,9 +126,9 @@
     <string name="set_cursor_color">光标颜色</string>
     <string name="set_sensitivity">光标移动灵敏度</string>
     <string name="switch_pointer_accel">动态指针倍率</string>
-    <string name="switch_pointer_accel_hint">根据手指滑动速度调整光标速度。关闭后，拖动慢移倍率仍可单独生效。</string>
+    <string name="switch_pointer_accel_hint">作用于平时移动与拖动，按手指滑动速度动态调速。关闭后，下方的「拖动慢移倍率」仍可单独在拖动时生效。</string>
     <string name="set_pointer_accel_min">慢移最低倍率</string>
-    <string name="set_pointer_accel_min_hint">慢移时，0.25× 适合精细定位，1.00× 保持常速。</string>
+    <string name="set_pointer_accel_min_hint">平时慢移光标时的最低倍率：0.25× 适合精细定位，1.00× 保持原速；拖动时若「拖动慢移倍率」更低则优先按后者生效。</string>
     <string name="set_pointer_accel_max">快滑最高倍率</string>
     <string name="set_pointer_accel_max_hint">滑动越快，倍率越接近此上限。设为 1.00× 可关闭快滑提速。</string>
     <string name="set_pointer_accel_threshold">提速触发速度</string>

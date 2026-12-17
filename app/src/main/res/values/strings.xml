@@ -96,7 +96,7 @@
     <string name="switch_smoothing_drag_only">Smooth Only During Drags</string>
     <string name="switch_smoothing_drag_only_hint">Limit smoothing to long-press swipes and Drag Lock. Turn off to smooth all cursor movement.</string>
     <string name="set_drag_precision">Slow Drag Speed</string>
-    <string name="set_drag_precision_hint">Lower values make fine adjustments easier. Choose 1.00× to use your normal pointer speed.</string>
+    <string name="set_drag_precision_hint">Applies only during long-press swipes and Drag Lock, leaving ordinary cursor motion unchanged. When Dynamic Pointer Multiplier is on, slow drags use the lower of the two minimums (never multiplied together) while fast flicks still boost; set to 1.00× to match normal pointer speed.</string>
     <string name="set_drag_end_settle">Pause Before Release</string>
     <string name="set_drag_end_settle_hint">Hold the endpoint briefly to reduce coasting after a drag. Flicks still release immediately.</string>
     <string name="set_drag_drop_guard">Drag Lock Tap Protection</string>
@@ -126,9 +126,9 @@
     <string name="set_cursor_color">Cursor Color</string>
     <string name="set_sensitivity">Cursor Sensitivity</string>
     <string name="switch_pointer_accel">Dynamic Pointer Multiplier</string>
-    <string name="switch_pointer_accel_hint">Adjust cursor speed to finger speed. The Slow Drag Speed setting still applies when this is off.</string>
+    <string name="switch_pointer_accel_hint">Adjusts speed for both ordinary cursor movement and drags based on finger speed. When off, Slow Drag Speed below still works independently during drags.</string>
     <string name="set_pointer_accel_min">Slow-Move Min Multiplier</string>
-    <string name="set_pointer_accel_min_hint">Choose 0.25× for fine positioning or 1.00× for normal speed when moving slowly.</string>
+    <string name="set_pointer_accel_min_hint">Lowest multiplier for slow ordinary movement: 0.25× for fine aiming, 1.00× for steady speed. During drags, a lower Slow Drag Speed takes precedence.</string>
     <string name="set_pointer_accel_max">Fast-Flick Max Multiplier</string>
     <string name="set_pointer_accel_max_hint">Faster flicks approach this limit. Choose 1.00× to turn off the boost.</string>
     <string name="set_pointer_accel_threshold">Boost Trigger Speed</string>
