@@ -739,16 +739,18 @@ class ConfigBackupCodecTest {
         assertNull(sanitized["touchpadColor"])
         assertEquals(0xFF112233.toInt(), sanitized["floatingBallColor"])
 
-        // Also reject fractional/non-finite buttonCount & Long out-of-Int-range
+        // Also reject fractional/non-finite exact ints & non-finite clamped ints/colors
         val badExact = ConfigBackupCodec.sanitizeEntries(
             mapOf(
                 "buttonCount" to 4.5,
-                "buttonPageCount" to 2.5f,
+                "buttonPageCount" to Float.NaN,
                 "uiAccentColor" to Double.NaN,
             ),
         )
         assertNull(badExact["buttonCount"])
         assertNull(badExact["buttonPageCount"])
         assertNull(badExact["uiAccentColor"])
+        assertNull(ConfigBackupCodec.sanitizeEntries(mapOf("buttonCount" to 4.5f))["buttonCount"])
+        assertEquals(4, ConfigBackupCodec.sanitizeEntries(mapOf("buttonCount" to 4.0f))["buttonCount"])
     }
 }

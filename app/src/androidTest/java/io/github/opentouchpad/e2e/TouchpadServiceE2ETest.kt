@@ -901,7 +901,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
         val service = enableAccessibilityService()
         assertTrue(waitForPadReady(service))
 
-        // 1. Fast flick on MOVE_PANEL triggers inertial panel glide + doFrame spring + cancelPanelGlide on pad touch
+        // 1. Fast flick on MOVE_PANEL triggers inertial panel glide -> let it naturally decelerate & persist position
         val screenH = snapshotOnMain(service).screenH
         instrumentation.runOnMainSync {
             val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
@@ -916,7 +916,23 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 24L, sx + 90f, sy + dy)
             dispatchScreenTouch(handle, loc, MotionEvent.ACTION_UP, down, down + 32L, sx + 90f, sy + dy)
         }
-        SystemClock.sleep(160L)
+        // Wait for natural glide settle + subpixel decay
+        SystemClock.sleep(480L)
+        // Second flick interrupted early by pad touch -> exercises cancelPanelGlide
+        instrumentation.runOnMainSync {
+            val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
+            val loc = IntArray(2)
+            handle.getLocationOnScreen(loc)
+            val sx = loc[0] + handle.width * 0.5f
+            val sy = loc[1] + handle.height * 0.5f
+            val dy = if (sy > screenH * 0.5f) -200f else 200f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 12L, sx - 40f, sy + dy * 0.5f)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 24L, sx - 80f, sy + dy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_UP, down, down + 32L, sx - 80f, sy + dy)
+        }
+        SystemClock.sleep(60L)
         // Touching pad interrupts active glide and persists position
         instrumentation.runOnMainSync {
             val pad = requireNotNull(service.padAreaForTest())
@@ -1088,6 +1104,8 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     },
                     FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                 )
+                // Toggle theme while live TouchpadService is attached -> covers MainActivity.onServiceThemeChanged
+                activity.window.decorView.findViewWithTag<View>("theme_mode_dark")?.performClick()
             }
             instrumentation.waitForIdleSync()
             SystemClock.sleep(150L)

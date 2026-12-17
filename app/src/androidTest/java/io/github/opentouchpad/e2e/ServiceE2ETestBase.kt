@@ -47,6 +47,7 @@ abstract class ServiceE2ETestBase {
 
     @After
     fun baseTearDown() {
+        runCatching { shell("settings put global animator_duration_scale 1") }
         clearTestOverrides()
         restoreDisplayRotation()
         disableAccessibilityService()

@@ -937,4 +937,103 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).panelAttached },
         )
     }
+
+    @Test
+    fun reducedMotionModeExercisesNoAnimatorPathsForTransitionsBallSwipeAndRadialMenu() {
+        Prefs(targetContext).apply {
+            minimized = false
+            ballGesturesEnabled = true
+            ballGestureHintEnabled = true
+            ballSwipeCancelOnOtherDirection = true
+            ballActionSwipeUp = PadAction.HOME
+            ballActionSwipeLeft = PadAction.BACK
+            ballActionSwipeRight = PadAction.BACK
+            themeMode = io.github.opentouchpad.ThemeMode.LIGHT
+            ballActionHeavyPress = PadAction.QUICK_TOOLS
+            ballActionLongPress = PadAction.NONE
+            ballHeavyPressMs = 140
+            ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
+            ballRadialSlotCount = 4
+            setBallRadialSlotAction(0, PadAction.VOLUME_UP)
+            setBallRadialSlotAction(1, PadAction.VOLUME_DOWN)
+            setBallRadialSlotAction(2, PadAction.BACK)
+            setBallRadialSlotAction(3, PadAction.HOME)
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        shell("settings put global animator_duration_scale 0")
+        try {
+            waitUntil(timeoutMs = 3_000L) { !android.animation.ValueAnimator.areAnimatorsEnabled() }
+
+            // 1. Panel -> Floating Ball -> Panel -> Floating Ball transition without animators
+            instrumentation.runOnMainSync { service.performAction(PadAction.MINIMIZE, withHaptic = false) }
+            assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
+            instrumentation.runOnMainSync { service.performAction(PadAction.MINIMIZE, withHaptic = false) }
+            assertTrue(waitForPadReady(service))
+            instrumentation.runOnMainSync { service.performAction(PadAction.MINIMIZE, withHaptic = false) }
+            assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
+
+            // 2. Ball swipe UP -> veer RIGHT (direction-cancel visual without animators) -> release (snapBack without animators)
+            val loc = IntArray(2)
+            val center = FloatArray(2)
+            instrumentation.runOnMainSync {
+                val ball = requireNotNull(service.floatingBallForTest())
+                ball.getLocationOnScreen(loc)
+                center[0] = loc[0] + ball.width * 0.5f
+                center[1] = loc[1] + ball.height * 0.5f
+                val t = SystemClock.uptimeMillis()
+                val veerDx = if (center[0] > 300f) -120f else 120f
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, center[0], center[1])
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 16L, center[0], center[1] - 110f)
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 32L, center[0] + veerDx, center[1] - 20f)
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, t, t + 48L, center[0] + veerDx, center[1] - 20f)
+            }
+            instrumentation.waitForIdleSync()
+
+            // 3. Bound radial menu open, hover two items, return center, and dismiss without animators
+            var downTs = 0L
+            instrumentation.runOnMainSync {
+                val ball = requireNotNull(service.floatingBallForTest())
+                ball.getLocationOnScreen(loc)
+                center[0] = loc[0] + ball.width * 0.5f
+                center[1] = loc[1] + ball.height * 0.5f
+                downTs = SystemClock.uptimeMillis()
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, downTs, downTs, center[0], center[1])
+            }
+            assertTrue(
+                "Reduced-motion heavy press should open bound radial menu",
+                waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).radialOpen },
+            )
+            instrumentation.runOnMainSync {
+                val ball = requireNotNull(service.floatingBallForTest())
+                val items = service.radialItemButtonViewsForTest()
+                if (items.size >= 2) {
+                    val l0 = IntArray(2)
+                    val l1 = IntArray(2)
+                    items[0].getLocationOnScreen(l0)
+                    items[1].getLocationOnScreen(l1)
+                    val t = SystemClock.uptimeMillis()
+                    dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, downTs, t, l0[0] + items[0].width * 0.5f, l0[1] + items[0].height * 0.5f)
+                    dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, downTs, t + 20L, l1[0] + items[1].width * 0.5f, l1[1] + items[1].height * 0.5f)
+                    dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, downTs, t + 40L, center[0], center[1])
+                }
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_CANCEL, downTs, SystemClock.uptimeMillis() + 60L, center[0], center[1])
+                service.dismissRadialMenuForTest(immediate = false)
+            }
+            assertTrue(waitUntil(timeoutMs = 3_000L) { !snapshotOnMain(service).radialOpen })
+
+            // 4. Reduced-motion MainActivity theme toggle exercises fallback immediate switch + service theme hook
+            androidx.test.core.app.ActivityScenario.launch(io.github.opentouchpad.MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    activity.window.decorView.findViewWithTag<View>("theme_mode_dark")?.performClick()
+                }
+                instrumentation.waitForIdleSync()
+            }
+        } finally {
+            shell("settings put global animator_duration_scale 1")
+            waitUntil(timeoutMs = 3_000L) { android.animation.ValueAnimator.areAnimatorsEnabled() }
+        }
+    }
 }
