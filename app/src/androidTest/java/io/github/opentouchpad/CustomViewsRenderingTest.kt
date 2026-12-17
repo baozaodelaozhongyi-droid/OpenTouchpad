@@ -409,7 +409,7 @@ class CustomViewsRenderingTest {
                     view.draw(canvas)
                     assertTrue("Active tap burst must draw visible pixels on first frame", hasVisiblePixel(bitmap))
 
-                    view.pressUntilRelease()
+                    view.press(600L)
                     view.offsetParticles(8f, -6f)
                     bitmap.eraseColor(Color.TRANSPARENT)
                     view.draw(canvas)
