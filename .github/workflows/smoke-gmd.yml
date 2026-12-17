@@ -387,10 +387,10 @@ jobs:
           ./gradlew --no-daemon compileDebugKotlin compileDebugJavaWithJavac mergedJacocoReport \
             -PjacocoExecDir="$RUNNER_TEMP/jacoco-exec"
 
-      - name: Publish merged coverage summary
+      - name: Publish merged coverage summary & verify >= 95% line gate
         run: |
           python3 - << 'PY'
-          import os, xml.etree.ElementTree as ET
+          import os, sys, xml.etree.ElementTree as ET
           xml_path = "app/build/reports/jacoco/mergedJacocoReport/mergedJacocoReport.xml"
           root = ET.parse(xml_path).getroot()
           counters = {c.attrib["type"]: (int(c.attrib["covered"]), int(c.attrib["missed"])) for c in root.findall("counter")}
@@ -401,6 +401,16 @@ jobs:
                   tot = cov + miss
                   pct = (100.0 * cov / tot) if tot else 100.0
                   lines.append(f"| {k} | {cov} | {miss} | {tot} | **{pct:.2f}%** |")
+          line_cov, line_miss = counters.get("LINE", (0, 0))
+          line_tot = line_cov + line_miss
+          line_pct = (100.0 * line_cov / line_tot) if line_tot else 0.0
+          min_line_pct = 95.0
+          gate_ok = line_pct >= min_line_pct
+          lines += [
+              "",
+              f"**Merged Line Coverage Gate (`>= {min_line_pct:.1f}%`)**: "
+              + (f"PASSED (`{line_pct:.2f}%`)" if gate_ok else f"FAILED (`{line_pct:.2f}%` < `{min_line_pct:.1f}%`)"),
+          ]
           file_rows = []
           for pkg in root.findall("package"):
               pn = pkg.attrib["name"].replace("io/github/opentouchpad", "").lstrip("/")
@@ -421,6 +431,9 @@ jobs:
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(md)
+          if not gate_ok:
+              print(f"ERROR: Merged line coverage {line_pct:.2f}% is below required {min_line_pct:.1f}% gate.", file=sys.stderr)
+              sys.exit(1)
           PY
 
       - name: Upload merged JaCoCo report

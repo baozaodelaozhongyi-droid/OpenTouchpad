@@ -654,5 +654,13 @@ class PrefsAndButtonPageStoreTest {
         assertTrue(sp.getBoolean("warmColorsV051", false))
         assertTrue(sp.getBoolean("uniformGridV044", false))
         assertTrue(sp.getBoolean("compactLayoutV043", false))
+
+        // Default-argument pixel-only position writes work cleanly without screen dimensions
+        prefs.setPadPosition(false, 120, 240)
+        assertEquals(120, prefs.getPadX(false))
+        assertEquals(240, prefs.getPadY(false))
+        prefs.setBallPosition(false, 64, 128)
+        assertEquals(64, prefs.getBallX(false))
+        assertEquals(128, prefs.getBallY(false))
     }
 }
