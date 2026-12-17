@@ -700,12 +700,23 @@ object AccessibilityKeepAlive {
         return active
     }
 
-    fun grantViaRoot(packageName: String, timeoutMs: Long = 8_000L): Result<Unit> = runCatching {
-        val process = ProcessBuilder(
-            "su",
-            "-c",
-            "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS",
-        ).redirectErrorStream(true).start()
+    fun grantViaRoot(packageName: String, timeoutMs: Long = 8_000L): Result<Unit> =
+        grantViaRoot(packageName, timeoutMs) { cmd ->
+            ProcessBuilder(cmd).redirectErrorStream(true).start()
+        }
+
+    internal fun grantViaRoot(
+        packageName: String,
+        timeoutMs: Long = 8_000L,
+        startProcess: (List<String>) -> Process,
+    ): Result<Unit> = runCatching {
+        val process = startProcess(
+            listOf(
+                "su",
+                "-c",
+                "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS",
+            ),
+        )
         try {
             val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {

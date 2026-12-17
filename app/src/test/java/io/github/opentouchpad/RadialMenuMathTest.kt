@@ -817,4 +817,91 @@ class RadialMenuMathTest {
         )
         assertEquals(33f, resolveRadialCancelDeadzone(constrained, 56f, 19f), 0.01f)
     }
+
+    @Test
+    fun radialMenuMultiRingFullCircleTinyScreenFallbackAndGapInterpolationCoverEdgeGeometries() {
+        // Intermediate radius interpolation for resolveBallRadialMinGapDp (56..84dp)
+        assertEquals(4, resolveBallRadialMinGapDp(56))
+        assertEquals(6, resolveBallRadialMinGapDp(70))
+        assertEquals(8, resolveBallRadialMinGapDp(84))
+
+        // Large centered screen with many items spills into concentric full-circle outer ring (ringIndex > 0)
+        val multiRing = computeRadialMenuLayout(
+            originX = 1200f,
+            originY = 1200f,
+            itemCount = 24,
+            radiusPx = 120f,
+            buttonSizePx = 140f,
+            minGapPx = 20f,
+            screenW = 2400,
+            screenH = 2400,
+            edgeMarginPx = 20f,
+            topSafeMarginPx = 20f,
+            bottomSafeMarginPx = 20f,
+            hubRadiusPx = 10f,
+        )
+        assertEquals(24, multiRing.items.size)
+        assertTrue(
+            "Expected multi-ring placement on centered large screen",
+            multiRing.items.any { it.ringIndex >= 1 },
+        )
+
+        // Tiny screen where concentric rings cannot fit all items triggers deterministic grid + repulsion fallback
+        val tinyFallback = computeRadialMenuLayout(
+            originX = 120f,
+            originY = 120f,
+            itemCount = 12,
+            radiusPx = 90f,
+            buttonSizePx = 90f,
+            minGapPx = 16f,
+            screenW = 240,
+            screenH = 240,
+            edgeMarginPx = 10f,
+            topSafeMarginPx = 10f,
+            bottomSafeMarginPx = 10f,
+            hubRadiusPx = 0f,
+        )
+        assertEquals(12, tinyFallback.items.size)
+        assertFalse(tinyFallback.isFullCircle)
+        for (item in tinyFallback.items) {
+            assertTrue("Fallback X must stay finite and bounded: ${item.centerX}", item.centerX.isFinite())
+            assertTrue("Fallback Y must stay finite and bounded: ${item.centerY}", item.centerY.isFinite())
+            assertTrue(item.centerX in 0f..240f)
+            assertTrue(item.centerY in 0f..240f)
+        }
+
+        // Degenerate zero/tiny radius exercises zero-radius arc fallback cleanly
+        val zeroRadius = computeRadialMenuLayout(
+            originX = 180f,
+            originY = 400f,
+            itemCount = 4,
+            radiusPx = 0f,
+            buttonSizePx = 40f,
+            minGapPx = 8f,
+            screenW = 360,
+            screenH = 800,
+            edgeMarginPx = 12f,
+            topSafeMarginPx = 12f,
+            bottomSafeMarginPx = 12f,
+            hubRadiusPx = 0f,
+        )
+        assertEquals(4, zeroRadius.items.size)
+
+        // Corner/edge layout with large buttonSize vs small radius exercises minReachR bump
+        val cornerHugeBtn = computeRadialMenuLayout(
+            originX = 40f,
+            originY = 40f,
+            itemCount = 6,
+            radiusPx = 30f,
+            buttonSizePx = 120f,
+            minGapPx = 20f,
+            screenW = 1080,
+            screenH = 2400,
+            edgeMarginPx = 20f,
+            topSafeMarginPx = 20f,
+            bottomSafeMarginPx = 20f,
+            hubRadiusPx = 0f,
+        )
+        assertEquals(6, cornerHugeBtn.items.size)
+    }
 }

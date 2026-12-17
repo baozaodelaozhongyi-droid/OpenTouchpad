@@ -309,7 +309,7 @@ tasks.register<JacocoReport>("mergedJacocoReport") {
         fileTree(layout.buildDirectory.dir("jacoco")) { include("**/*.exec") },
     )
     if (!extraExecDir.isNullOrBlank()) {
-        execFiles += fileTree(file(extraExecDir)) { include("**/*.ec", "**/*.exec") }
+        execFiles.add(fileTree(file(extraExecDir)) { include("**/*.ec", "**/*.exec") })
     }
     executionData.setFrom(execFiles)
 }

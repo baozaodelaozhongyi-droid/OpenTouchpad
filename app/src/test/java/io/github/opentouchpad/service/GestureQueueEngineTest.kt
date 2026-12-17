@@ -1249,4 +1249,93 @@ class GestureQueueEngineTest {
             assertFalse(h.engine.isBusy)
         }
     }
+
+    @Test
+    fun pinholePathHandlesCancellationDispatchFailureAndBarrierFailureCleanly() {
+        val inside = floatArrayOf(500f, 900f)
+
+        // 1. Pinhole dispatch cancelled while another gesture is queued -> handles cancel and drains next
+        run {
+            val h = newHarness()
+            h.host.isApi33FullPanelVisible = true
+            h.host.insidePanelPredicate = { true }
+            h.host.coveredByPinholePredicate = { true }
+            h.host.pinholeLastCommitUptimeMs = h.clock.nowMs - 100L
+            var firstCancelled = 0
+            h.engine.dispatch("p1", inside, inside, onCancel = { firstCancelled++ })
+            h.engine.dispatch("p2", inside, inside)
+            h.executor.cancelLast()
+            assertEquals(1, firstCancelled)
+            assertEquals(listOf("p1", "p2"), h.executor.dispatched.map { it.gesture })
+            // Cancel p2 with empty queue -> schedules touchable region update and flushes bounds
+            h.executor.cancelLast()
+            assertFalse(h.engine.isBusy)
+            assertTrue(h.host.scheduleTouchableRegionCount >= 1)
+        }
+
+        // 2. Pinhole dispatch fails synchronously (executor returns false) -> invokes onCancel and drains next
+        run {
+            val h = newHarness()
+            h.host.isApi33FullPanelVisible = true
+            h.host.insidePanelPredicate = { true }
+            h.host.coveredByPinholePredicate = { true }
+            h.host.pinholeLastCommitUptimeMs = h.clock.nowMs - 100L
+            var failCancelCount = 0
+            h.executor.dispatchResult = { false }
+            h.engine.dispatch("p-fail", inside, inside, onCancel = { failCancelCount++ })
+            assertEquals(1, failCancelCount)
+            assertFalse(h.engine.isBusy)
+
+            // Also cover failure when a follow-up gesture is queued behind a failing pinhole continuation
+            h.executor.dispatchResult = { true }
+            h.engine.dispatch(
+                gesture = "p-hold",
+                checkPoints = inside,
+                startPoints = inside,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "p-lift" },
+            )
+            h.engine.dispatchFront("p-cont-fail", inside, inside, onCancel = { failCancelCount++ })
+            h.engine.dispatch("p-after", inside, inside)
+            // Complete p-hold so drain starts p-cont-fail which synchronously fails -> triggers barrier p-lift -> p-after
+            h.executor.dispatchResult = { g -> g != "p-cont-fail" }
+            h.executor.completeLast()
+            assertEquals(2, failCancelCount)
+            while (h.engine.isDispatching) {
+                h.executor.completeLast()
+            }
+            assertFalse(h.engine.isBusy)
+        }
+
+        // 3. Continuation termination barrier cancelled AND barrier dispatch failure both unlock cleanly
+        run {
+            val h = newHarness()
+            val outside = floatArrayOf(10f, 10f)
+            h.engine.dispatch(
+                gesture = "hold-cancel-barrier",
+                checkPoints = outside,
+                startPoints = outside,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "barrier-1" },
+            )
+            h.executor.completeLast()
+            assertEquals(listOf("hold-cancel-barrier", "barrier-1"), h.executor.dispatched.map { it.gesture })
+            // Cancel barrier-1 -> unlocks and schedules touchable region + bounds flush
+            h.executor.cancelLast()
+            assertFalse(h.engine.isBusy)
+            assertTrue(h.host.scheduleTouchableRegionCount >= 1)
+
+            // Barrier dispatch returns false -> unlocks synchronously without wedging queue
+            h.engine.dispatch(
+                gesture = "hold-fail-barrier",
+                checkPoints = outside,
+                startPoints = outside,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "barrier-fail" },
+            )
+            h.executor.dispatchResult = { g -> g != "barrier-fail" }
+            h.executor.completeLast()
+            assertFalse(h.engine.isBusy)
+        }
+    }
 }

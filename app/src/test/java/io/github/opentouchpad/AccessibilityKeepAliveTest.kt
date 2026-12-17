@@ -858,4 +858,113 @@ class AccessibilityKeepAliveTest {
         scheduler.advanceBy(5_000L)
         assertEquals(2, watchdogAttempts)
     }
+
+    private class FakeRootProcess(
+        private val waitFinished: Boolean = true,
+        private val exit: Int = 0,
+        private val stderrStdout: String = "",
+    ) : Process() {
+        var destroyed = false
+        var destroyedForcibly = false
+        override fun getOutputStream() = java.io.ByteArrayOutputStream()
+        override fun getInputStream() = java.io.ByteArrayInputStream(stderrStdout.toByteArray())
+        override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
+        override fun waitFor(): Int = exit
+        override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean = waitFinished
+        override fun exitValue(): Int = exit
+        override fun destroy() {
+            destroyed = true
+        }
+        override fun destroyForcibly(): Process {
+            destroyedForcibly = true
+            return this
+        }
+    }
+
+    @Test
+    fun grantViaRootCoversSuccessNonZeroExitTimeoutAndSpawnFailure() {
+        val capturedCmds = mutableListOf<List<String>>()
+        val okProc = FakeRootProcess(waitFinished = true, exit = 0)
+        val okRes = AccessibilityKeepAlive.grantViaRoot("io.github.opentouchpad", timeoutMs = 500L) { cmd ->
+            capturedCmds += cmd
+            okProc
+        }
+        assertTrue(okRes.isSuccess)
+        assertTrue(okProc.destroyed)
+        assertEquals(listOf("su", "-c", "pm grant io.github.opentouchpad android.permission.WRITE_SECURE_SETTINGS"), capturedCmds.single())
+
+        val errWithMsg = FakeRootProcess(waitFinished = true, exit = 1, stderrStdout = "Permission denied\n")
+        val resWithMsg = AccessibilityKeepAlive.grantViaRoot("io.github.opentouchpad") { errWithMsg }
+        assertTrue(resWithMsg.isFailure)
+        assertTrue(resWithMsg.exceptionOrNull()?.message?.contains("Permission denied") == true)
+        assertTrue(errWithMsg.destroyed)
+
+        val errEmpty = FakeRootProcess(waitFinished = true, exit = 13, stderrStdout = "   ")
+        val resEmpty = AccessibilityKeepAlive.grantViaRoot("io.github.opentouchpad") { errEmpty }
+        assertTrue(resEmpty.isFailure)
+        assertTrue(resEmpty.exceptionOrNull()?.message?.contains("exit=13") == true)
+
+        val timeoutProc = FakeRootProcess(waitFinished = false, exit = 0)
+        val resTimeout = AccessibilityKeepAlive.grantViaRoot("io.github.opentouchpad", timeoutMs = 50L) { timeoutProc }
+        assertTrue(resTimeout.isFailure)
+        assertTrue(timeoutProc.destroyedForcibly)
+        assertTrue(timeoutProc.destroyed)
+
+        val resThrow = AccessibilityKeepAlive.grantViaRoot("io.github.opentouchpad") {
+            throw java.io.IOException("su not found")
+        }
+        assertTrue(resThrow.isFailure)
+    }
+
+    @Test
+    fun coordinatorCoversImmediatePostGuardCheckPauseDuringZombieAndNoOpRecoveryBranches() {
+        val scheduler = FakeKeepAliveScheduler()
+        val coordinator = AccessibilityKeepAliveCoordinator(scheduler = scheduler, clock = { scheduler.nowMs })
+
+        // 1. requestPostGuardCheck when NOT selfUpdating runs immediately
+        var immediateRuns = 0
+        coordinator.requestPostGuardCheck { immediateRuns++ }
+        assertEquals(1, immediateRuns)
+
+        // 2. clearPendingPostGuardCheck drops queued follow-up during guard window
+        val store = FakeKeepAliveStore(currentServices = fullName)
+        val manualResults = mutableListOf<Boolean>()
+        assertTrue(coordinator.healNow(pkg, cls, store, bypassCircuitBreaker = true) { manualResults += it })
+        assertTrue(coordinator.isSelfUpdating)
+        coordinator.requestPostGuardCheck { immediateRuns++ }
+        coordinator.clearPendingPostGuardCheck()
+
+        // pauseGuardHeal(cancelManual = false) keeps manual zombie re-enable alive; cancelManual = true cancels it
+        coordinator.pauseGuardHeal(cancelManual = false)
+        assertTrue(manualResults.isEmpty())
+        coordinator.pauseGuardHeal(cancelManual = true)
+        assertEquals(listOf(false), manualResults)
+
+        // 3. recoverPendingSelfRemoval returns false when no pending intent or no permission or unreadable settings
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+        val noIntentStore = FakeKeepAliveStore(currentServices = otherA, persistedSelfRemoveIntent = false)
+        val r1 = mutableListOf<Boolean>()
+        assertFalse(coordinator.recoverPendingSelfRemoval(pkg, cls, noIntentStore) { r1 += it })
+        assertEquals(listOf(false), r1)
+
+        val noPermStore = FakeKeepAliveStore(hasPermission = false, persistedSelfRemoveIntent = true)
+        val r2 = mutableListOf<Boolean>()
+        assertFalse(coordinator.recoverPendingSelfRemoval(pkg, cls, noPermStore) { r2 += it })
+        assertEquals(listOf(false), r2)
+
+        val failReadStore = FakeKeepAliveStore(currentServices = null, persistedSelfRemoveIntent = true)
+        val r3 = mutableListOf<Boolean>()
+        assertFalse(coordinator.recoverPendingSelfRemoval(pkg, cls, failReadStore) { r3 += it })
+        assertEquals(listOf(false), r3)
+
+        // 4. scheduleCooldownRetryIfNeeded returns false when circuit breaker is tripped
+        val tripStore = FakeKeepAliveStore(currentServices = "")
+        for (i in 0 until 4) {
+            coordinator.healNow(pkg, cls, tripStore, bypassCircuitBreaker = false)
+            scheduler.advanceBy(3_000L)
+            tripStore.currentServices = ""
+        }
+        assertTrue(coordinator.isCircuitBreakerTripped())
+        assertFalse(coordinator.scheduleCooldownRetryIfNeeded { immediateRuns++ })
+    }
 }

@@ -6,7 +6,9 @@ import io.github.opentouchpad.BALL_LONG_SWIPE_HOLD_DEFAULT_MS
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.TestFakeSharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1056,5 +1058,148 @@ class ServiceOptimizationControllersTest {
         tracker.reset()
         assertFalse(tracker.isDesynced)
         assertTrue(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+    }
+
+    @Test
+    fun hotPrefsCacheRefreshForKeyDisableCallbacksAndDiagonalActionCollectionCoverAllGroups() {
+        val prefs = Prefs(TestFakeSharedPreferences())
+        var smoothingChanges = 0
+        var accelDisabled = 0
+        var edgeHapticsDisabled = 0
+        var hintDisabled = 0
+        val cache = HotPrefsCache(
+            onSmoothingChanged = { smoothingChanges++ },
+            onPointerAccelDisabled = { accelDisabled++ },
+            onEdgeHapticsDisabled = { edgeHapticsDisabled++ },
+            onBallGestureHintDisabled = { hintDisabled++ },
+        )
+
+        // Initial refresh with enabled flags
+        prefs.pointerAccelEnabled = true
+        prefs.edgeHaptics = true
+        prefs.ballGestureHintEnabled = true
+        prefs.pointerSmoothingMs = 12
+        cache.refreshForKey(prefs, null) // HotPrefKeyGroup.ALL
+
+        // Toggle pointer settings off -> triggers smoothing & accel-disabled callbacks
+        prefs.pointerSmoothingMs = 0
+        prefs.pointerSmoothingDragOnly = true
+        prefs.pointerAccelEnabled = false
+        cache.refreshForKey(prefs, "sensitivity") // POINTER
+        assertTrue(smoothingChanges >= 1)
+        assertEquals(1, accelDisabled)
+
+        // Pad feedback -> triggers edge-haptics-disabled callback
+        prefs.edgeHaptics = false
+        cache.refreshForKey(prefs, "pressFeedback") // PAD_FEEDBACK
+        assertEquals(1, edgeHapticsDisabled)
+
+        // Floating ball size + ball radial groups
+        prefs.floatingBallSizeDp = 72
+        cache.refreshForKey(prefs, "floatingBallSize") // FLOATING_BALL_SIZE
+        assertEquals(72, cache.floatingBallSizeDp)
+        prefs.ballRadialColor = 0xFF336699.toInt()
+        cache.refreshForKey(prefs, "ballRadialColor") // BALL_RADIAL
+        assertEquals(0xFF336699.toInt(), cache.ballRadialColor)
+
+        // Ball gesture hint disable callback + 8-way diagonal actions + repeat flags
+        prefs.ballGestureHintEnabled = false
+        prefs.ballDiagonalSwipesEnabled = true
+        prefs.ballActionSwipeUpLeft = PadAction.BACK
+        prefs.ballActionSwipeUpRight = PadAction.HOME
+        prefs.ballActionSwipeDownLeft = PadAction.RECENTS
+        prefs.ballActionSwipeDownRight = PadAction.CLICK
+        prefs.ballActionLongSwipeUpLeft = PadAction.TORCH
+        prefs.ballActionLongSwipeUpRight = PadAction.LOCK_SCREEN
+        prefs.ballActionLongSwipeDownLeft = PadAction.VOLUME_UP
+        prefs.ballActionLongSwipeDownRight = PadAction.VOLUME_DOWN
+        prefs.ballLongSwipeRepeatUp = true
+        prefs.ballLongSwipeRepeatDown = true
+        prefs.ballLongSwipeRepeatLeft = true
+        prefs.ballLongSwipeRepeatRight = true
+        prefs.ballLongSwipeRepeatUpLeft = true
+        prefs.ballLongSwipeRepeatUpRight = true
+        prefs.ballLongSwipeRepeatDownLeft = true
+        prefs.ballLongSwipeRepeatDownRight = true
+        cache.refreshForKey(prefs, "ballGestureHintEnabled") // BALL_GESTURE
+        assertEquals(1, hintDisabled)
+        assertTrue(cache.ballLongSwipeRepeatUp && cache.ballLongSwipeRepeatDownRight)
+
+        val referenced = cache.collectBallDirectActions()
+        assertTrue(PadAction.BACK in referenced)
+        assertTrue(PadAction.HOME in referenced)
+        assertTrue(PadAction.RECENTS in referenced)
+        assertTrue(PadAction.CLICK in referenced)
+        assertTrue(PadAction.TORCH in referenced)
+        assertTrue(PadAction.LOCK_SCREEN in referenced)
+        assertTrue(PadAction.VOLUME_UP in referenced)
+        assertTrue(PadAction.VOLUME_DOWN in referenced)
+
+        // Ignored key does not crash or alter state
+        cache.refreshForKey(prefs, "unrelated_unknown_key")
+    }
+
+    @Test
+    fun overlayLayoutBatcherClearMethodsAndAbortResetRetryCounters() {
+        val frameScheduler = FakeFrameScheduler()
+        var cursorOutcome = WindowFlushOutcome.ABORT
+        var panelOutcome = WindowFlushOutcome.ABORT
+        var ringOutcome = WindowFlushOutcome.ABORT
+        var hintOutcome = WindowFlushOutcome.ABORT
+        val batcher = OverlayLayoutBatcher(
+            onFlushCursor = { cursorOutcome },
+            onFlushRing = { ringOutcome },
+            onFlushResize = { _, _ -> },
+            onFlushPanel = { panelOutcome },
+            onFlushHintPill = { hintOutcome },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { _, _ -> false },
+            onFlushTouchableRegion = {},
+            frameScheduler = frameScheduler,
+        )
+
+        batcher.markCursorDirty()
+        assertTrue(batcher.hasPendingCursor())
+        batcher.clearCursorDirty()
+        assertFalse(batcher.hasPendingCursor())
+
+        batcher.markRingDirty()
+        batcher.clearRingDirty()
+
+        batcher.markHintPillDirty()
+        batcher.clearHintPillDirty()
+
+        batcher.scheduleBallHubPull(10f, 20f)
+        batcher.clearBallHubPull()
+        batcher.cancelAll()
+
+        // ABORT clears pending dirty flags without rescheduling
+        batcher.markCursorDirty()
+        batcher.markPanelDirty()
+        batcher.markRingDirty()
+        batcher.markHintPillDirty()
+        batcher.flushNow()
+        assertFalse(batcher.hasPendingCursor())
+        assertFalse(batcher.hasPendingPanel())
+        assertFalse(batcher.isFlushScheduled())
+
+        // RETRY followed by SUCCESS resets retry counters cleanly
+        cursorOutcome = WindowFlushOutcome.RETRY
+        panelOutcome = WindowFlushOutcome.RETRY
+        ringOutcome = WindowFlushOutcome.RETRY
+        hintOutcome = WindowFlushOutcome.RETRY
+        batcher.markCursorDirty()
+        batcher.markPanelDirty()
+        batcher.markRingDirty()
+        batcher.markHintPillDirty()
+        batcher.flushNow()
+        assertTrue(batcher.isFlushScheduled())
+
+        cursorOutcome = WindowFlushOutcome.SUCCESS
+        panelOutcome = WindowFlushOutcome.SUCCESS
+        ringOutcome = WindowFlushOutcome.SUCCESS
+        hintOutcome = WindowFlushOutcome.SUCCESS
+        frameScheduler.fireNextFrame()
+        assertFalse(batcher.isFlushScheduled())
     }
 }
