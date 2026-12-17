@@ -177,6 +177,13 @@ class MainActivitySmokeTest {
                 assertEquals(View.VISIBLE, scope.visibility)
                 assertFalse(prefs.pointerSmoothingDragOnly)
 
+                seek("dragHandSize").progress = 40
+                seek("dragHandOpacity").progress = 0
+                assertEquals(DRAG_HAND_MIN_DP + 40, prefs.dragHandSizeDp)
+                assertEquals(0, prefs.dragHandOpacityPercent)
+                seek("dragHandOpacity").progress = 65
+                assertEquals(65, prefs.dragHandOpacityPercent)
+
                 seek("cursorStartDeadzoneDp").progress = 4
                 seek("dragPrecisionPercent").apply { progress = max }
                 seek("dragEndSettleMs").progress = 5

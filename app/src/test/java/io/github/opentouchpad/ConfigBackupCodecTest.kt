@@ -97,6 +97,8 @@ class ConfigBackupCodecTest {
             "pointerAccelThresholdDpPerSec" to 220,
             "cursorSize" to 48,
             "cursorOpacity" to 85,
+            "dragHandSize" to 60,
+            "dragHandOpacity" to 55,
             "cursorColor" to 0xFF141413.toInt(),
             "touchRingEnabled" to false,
             "touchRingColor" to COLOR_DYNAMIC,
@@ -338,6 +340,8 @@ class ConfigBackupCodecTest {
                 "floatingBallOpacity": 1,
                 "cursorSize": 1,
                 "cursorOpacity": 200,
+                "dragHandSize": 500,
+                "dragHandOpacity": -15,
                 "settingsBgScrimPercent": 2,
                 "ballSwipeCardinalSectorDeg": 999,
                 "ballRadialSlotCount": 1,
@@ -393,6 +397,8 @@ class ConfigBackupCodecTest {
         assertEquals(20, s["floatingBallOpacity"])
         assertEquals(CURSOR_MIN_DP, s["cursorSize"])
         assertEquals(100, s["cursorOpacity"])
+        assertEquals(DRAG_HAND_MAX_DP, s["dragHandSize"])
+        assertEquals(DRAG_HAND_OPACITY_MIN_PERCENT, s["dragHandOpacity"])
         assertEquals(10, s["settingsBgScrimPercent"])
         assertEquals(BALL_CARDINAL_SECTOR_MAX_DEG, s["ballSwipeCardinalSectorDeg"])
         assertEquals(BALL_RADIAL_SLOT_MIN, s["ballRadialSlotCount"])

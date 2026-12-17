@@ -1526,16 +1526,22 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         floatingBall.updateAppearance()
     }
 
-    /** 实时平滑更新光标大小、透明度与颜色（零闪烁）。 */
-    override fun updateCursorAppearance() {
+    /** 实时平滑更新光标与抓手的大小、透明度与颜色（零闪烁）。 */
+    override fun updateCursorAppearance(previewHand: Boolean) {
         if (!this::prefs.isInitialized) return
         val cv = cursorView ?: return
         val cp = cursorParams ?: return
         cv.pointerOpacityPercent = prefs.cursorOpacityPercent
+        cv.handOpacityPercent = prefs.dragHandOpacityPercent
         cv.pointerColor = prefs.cursorColor
+        if (previewHand) {
+            cv.previewHandBriefly()
+        } else {
+            cv.clearHandPreview()
+        }
         if (syncCursorSizeForCurrentDensity()) {
-            cp.x = cursorWindowOriginCoord(cursorX, cp.width, cv.windowInsetPx)
-            cp.y = cursorWindowOriginCoord(cursorY, cp.height, cv.windowInsetPx)
+            cp.x = cursorWindowOriginForHotspot(cursorX, cv.windowHotspotPx)
+            cp.y = cursorWindowOriginForHotspot(cursorY, cv.windowHotspotPx)
             layoutBatcher.markCursorDirty()
             scheduleLayoutFlush()
         }
@@ -1547,9 +1553,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val cv = cursorView ?: return false
         val cp = cursorParams ?: return false
         val arrowSize = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
+        val handSize = dp(prefs.dragHandSizeDp.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
         val oldInset = cv.windowInsetPx
-        val size = cv.fitArrow(arrowSize)
-        if (oldInset == cv.windowInsetPx && cp.width == size && cp.height == size) return false
+        val oldHotspot = cv.windowHotspotPx
+        val size = cv.fitCursor(arrowSize, handSize)
+        if (oldInset == cv.windowInsetPx && oldHotspot == cv.windowHotspotPx && cp.width == size && cp.height == size) {
+            return false
+        }
         cp.width = size
         cp.height = size
         return true
@@ -1726,16 +1736,18 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         removeCursorWindow(immediate = false)
         val arrowSize = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
+        val handSize = dp(prefs.dragHandSizeDp.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
         val visibleNow = shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape()) && isFullPanelVisible()
         val v = CursorArrowView(this).apply {
             pointerColor = prefs.cursorColor
             pointerOpacityPercent = prefs.cursorOpacityPercent
+            handOpacityPercent = prefs.dragHandOpacityPercent
             dynamicsEnabled = hotPrefs.pressFeedback
             conservePower = powerThermal.isConservePower
             setDragArmed(gestureDispatch.dragging, triggerPop = false)
             visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
-        val size = v.fitArrow(arrowSize)
+        val size = v.fitCursor(arrowSize, handSize)
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -1747,8 +1759,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = cursorWindowOriginCoord(cursorX, size, v.windowInsetPx)
-            y = cursorWindowOriginCoord(cursorY, size, v.windowInsetPx)
+            x = cursorWindowOriginForHotspot(cursorX, v.windowHotspotPx)
+            y = cursorWindowOriginForHotspot(cursorY, v.windowHotspotPx)
             windowAnimations = 0
             applyCutoutMode(this)
         }
@@ -2948,9 +2960,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun updateCursor(immediate: Boolean = false) {
         val p = cursorParams ?: return
-        val inset = cursorView?.windowInsetPx ?: return
-        val ox = cursorWindowOriginCoord(cursorX, p.width, inset)
-        val oy = cursorWindowOriginCoord(cursorY, p.height, inset)
+        val hotspot = cursorView?.windowHotspotPx ?: return
+        val ox = cursorWindowOriginForHotspot(cursorX, hotspot)
+        val oy = cursorWindowOriginForHotspot(cursorY, hotspot)
         if (!immediate && p.x == ox && p.y == oy) return
         p.x = ox
         p.y = oy

@@ -9,7 +9,7 @@ internal interface TouchpadSettingsTarget {
     fun updateTouchRingAppearance()
     fun updateBallAppearance()
     fun updateRadialMenuAppearance()
-    fun updateCursorAppearance()
+    fun updateCursorAppearance(previewHand: Boolean = false)
     fun toggleMinimize()
     fun syncKeyboardMinimize(animate: Boolean = true)
 }

@@ -31,6 +31,10 @@ import io.github.opentouchpad.CURSOR_HOLD_MAX_MS
 import io.github.opentouchpad.CURSOR_HOLD_MIN_MS
 import io.github.opentouchpad.CURSOR_MAX_DP
 import io.github.opentouchpad.CURSOR_MIN_DP
+import io.github.opentouchpad.DRAG_HAND_MAX_DP
+import io.github.opentouchpad.DRAG_HAND_MIN_DP
+import io.github.opentouchpad.DRAG_HAND_OPACITY_MAX_PERCENT
+import io.github.opentouchpad.DRAG_HAND_OPACITY_MIN_PERCENT
 import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
@@ -879,6 +883,40 @@ internal fun buildCursorCard(
                     scope.touchpad()?.updateCursorAppearance()
                 },
             ),
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_drag_hand_size),
+                min = DRAG_HAND_MIN_DP,
+                max = DRAG_HAND_MAX_DP,
+                value = prefs.dragHandSizeDp,
+                unit = "dp",
+                hint = scope.getString(R.string.set_drag_hand_size_hint),
+                onPreview = {
+                    prefs.previewDragHandSizeDp(it)
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+                onChange = {
+                    prefs.dragHandSizeDp = it
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+            ).apply { tag = "dragHandSize" },
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_drag_hand_opacity),
+                min = DRAG_HAND_OPACITY_MIN_PERCENT,
+                max = DRAG_HAND_OPACITY_MAX_PERCENT,
+                value = prefs.dragHandOpacityPercent,
+                unit = "%",
+                hint = scope.getString(R.string.set_drag_hand_opacity_hint),
+                onPreview = {
+                    prefs.previewDragHandOpacityPercent(it)
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+                onChange = {
+                    prefs.dragHandOpacityPercent = it
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+            ).apply { tag = "dragHandOpacity" },
             colorRow(
                 scope = scope,
                 title = scope.getString(R.string.set_cursor_color),

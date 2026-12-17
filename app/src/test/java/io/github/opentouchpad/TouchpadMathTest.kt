@@ -64,6 +64,46 @@ class TouchpadMathTest {
     }
 
     @Test
+    fun independentArrowAndHandSizesPreserveHotspotAndClearanceAtEveryCombination() {
+        val angle = Math.toRadians(CURSOR_DYNAMICS_MAX_ANGLE_DEG.toDouble())
+        val span = CURSOR_DYNAMICS_MAX_SCALE * (kotlin.math.cos(angle) + kotlin.math.sin(angle))
+        val sampleDps = listOf(CURSOR_MIN_DP, 16, 24, 36, 48, 72, 120, CURSOR_MAX_DP)
+        val coordinates = floatArrayOf(-0.5f, 0f, 0.49f, 0.5f, 321.6f, 1079f)
+        for (density in listOf(1f, 2f, 2.75f, 3f, 4f)) {
+            for (arrowDp in sampleDps) {
+                val arrow = (arrowDp * density).roundToInt()
+                val arrowHotspot = cursorHotspotOffset(arrow.toFloat()).toInt()
+                for (handDp in sampleDps) {
+                    val hand = (handDp * density).roundToInt()
+                    val spec = computeCursorWindowSpec(arrow, hand, density)
+                    assertTrue(spec.insetPx >= 0)
+                    assertEquals(arrow, spec.arrowSizePx)
+                    assertEquals(hand, spec.handSizePx)
+                    assertEquals(spec.insetPx + arrowHotspot, spec.hotspotPx)
+                    assertTrue(spec.insetPx + arrow <= spec.windowSizePx)
+                    assertEquals(hand, cursorFittedHandSizePx(spec.windowSizePx, spec.hotspotPx, hand))
+                    val reach = hand * span / 2.0
+                    assertTrue(spec.hotspotPx >= reach && spec.windowSizePx - spec.hotspotPx >= reach)
+                    for (x in coordinates) {
+                        val origin = cursorWindowOriginForHotspot(x, spec.hotspotPx)
+                        assertEquals(x.roundToInt(), origin + spec.hotspotPx)
+                        assertEquals(cursorViewOriginCoord(x, arrow.toFloat()), origin + spec.insetPx)
+                    }
+                }
+            }
+        }
+        // Extreme asymmetric specs: small arrow with giant hand, and giant arrow with small hand.
+        val hugeHand = computeCursorWindowSpec(arrowSizePx = 24, handSizePx = 480, density = 3f)
+        assertEquals(264, hugeHand.insetPx)
+        assertEquals(266, hugeHand.hotspotPx)
+        assertEquals(532, hugeHand.windowSizePx)
+        val tinyHand = computeCursorWindowSpec(arrowSizePx = 480, handSizePx = 24, density = 3f)
+        assertEquals(0, tinyHand.insetPx)
+        assertEquals(43, tinyHand.hotspotPx)
+        assertEquals(480, tinyHand.windowSizePx)
+    }
+
+    @Test
     fun customSwipeNeedsARealPath() {
         assertEquals(null, customSwipeFrom(10f, 20f, 15f, 23f, minDistancePx = 8f))
         assertEquals(

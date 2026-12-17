@@ -20,7 +20,8 @@ import kotlin.math.roundToInt
  * motion only switch the source or transform a single bitmap draw.
  */
 class CursorArrowView(context: Context) : View(context) {
-    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val handPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL_AND_STROKE
@@ -52,6 +53,7 @@ class CursorArrowView(context: Context) : View(context) {
             field = value
         }
     private var dragArmed = false
+    private var handPreviewActive = false
     private var padDownTimeNs = 0L
     private var longPressDurationMs = 600L
     private var targetBankDeg = 0f
@@ -62,6 +64,11 @@ class CursorArrowView(context: Context) : View(context) {
     private var lastFrameNanos = 0L
     private var decorativeFrameIntervalNs: Long = DECORATIVE_FRAME_INTERVAL_NORMAL_NS
     private var chargeStartScheduled = false
+
+    private val isShowingHand: Boolean
+        get() = longPressArmed || dragArmed || handPreviewActive
+
+    private val clearHandPreviewRunnable = Runnable { clearHandPreview() }
 
     private val startChargeRunnable = Runnable {
         chargeStartScheduled = false
@@ -97,30 +104,70 @@ class CursorArrowView(context: Context) : View(context) {
             invalidate()
         }
 
-    // One paint keeps opacity identical across both shapes without a view layer.
+    // Independent paints let the idle arrow and grabbing hand use distinct opacities with zero view layers.
     internal var pointerOpacityPercent: Int = 100
         set(value) {
-            if (field == value) return
-            field = value
-            bitmapPaint.alpha = (value.coerceIn(10, 100) * 255 + 50) / 100
-            invalidate()
+            val clamped = value.coerceIn(10, 100)
+            if (field == clamped) return
+            field = clamped
+            arrowPaint.alpha = (clamped * 255 + 50) / 100
+            if (!isShowingHand) invalidate()
         }
+
+    internal var handOpacityPercent: Int = DRAG_HAND_OPACITY_DEFAULT_PERCENT
+        set(value) {
+            val clamped = value.coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT)
+            if (field == clamped) return
+            field = clamped
+            handPaint.alpha = (clamped * 255 + 50) / 100
+            if (isShowingHand) invalidate()
+        }
+
+    private var configuredArrowSizePx = 0
+    private var configuredHandSizePx = 0
 
     internal var windowInsetPx: Int = 0
         private set
 
-    /** The window can stay the same size when a change in inset offsets an arrow resize. */
-    internal fun fitArrow(arrowSizePx: Int): Int {
-        val inset = cursorWindowInsetPx(arrowSizePx, resources.displayMetrics.density)
-        val size = cursorWindowSizePx(arrowSizePx, inset)
-        if (inset != windowInsetPx) {
-            windowInsetPx = inset
-            if (width == size && height == size) {
-                prepareCursors()
-                invalidate()
-            }
+    internal var windowHotspotPx: Int = 0
+        private set
+
+    internal fun fitArrow(arrowSizePx: Int): Int = fitCursor(arrowSizePx, arrowSizePx)
+
+    /** Size the overlay window to fit independent arrow and grabbing-hand dimensions cleanly. */
+    internal fun fitCursor(arrowSizePx: Int, handSizePx: Int = arrowSizePx): Int {
+        val spec = computeCursorWindowSpec(arrowSizePx, handSizePx, resources.displayMetrics.density)
+        val changed = configuredArrowSizePx != spec.arrowSizePx ||
+            configuredHandSizePx != spec.handSizePx ||
+            windowInsetPx != spec.insetPx ||
+            windowHotspotPx != spec.hotspotPx
+        configuredArrowSizePx = spec.arrowSizePx
+        configuredHandSizePx = spec.handSizePx
+        windowInsetPx = spec.insetPx
+        windowHotspotPx = spec.hotspotPx
+        if (changed && width == spec.windowSizePx && height == spec.windowSizePx) {
+            prepareCursors()
+            invalidate()
         }
-        return size
+        return spec.windowSizePx
+    }
+
+    internal fun previewHandBriefly(durationMs: Long = HAND_PREVIEW_DURATION_MS) {
+        removeCallbacks(clearHandPreviewRunnable)
+        val changed = !handPreviewActive
+        handPreviewActive = true
+        if (changed) invalidate()
+        if (isAttachedToWindow) {
+            postDelayed(clearHandPreviewRunnable, durationMs.coerceAtLeast(1L))
+        }
+    }
+
+    internal fun clearHandPreview() {
+        removeCallbacks(clearHandPreviewRunnable)
+        if (handPreviewActive) {
+            handPreviewActive = false
+            invalidate()
+        }
     }
 
     private val dynamicsFrameCallback = object : Choreographer.FrameCallback {
@@ -261,6 +308,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     fun onPadTouchDown(eventTimeNs: Long, longPressMs: Long) {
+        clearHandPreview()
         cancelScheduledChargeStart()
         padFingerDown = true
         padMoved = false
@@ -375,6 +423,7 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     fun resetDynamics() {
+        clearHandPreview()
         longPressArmed = false
         stopDynamics()
     }
@@ -391,16 +440,21 @@ class CursorArrowView(context: Context) : View(context) {
 
     // Cache misses belong to layout, appearance changes and reattachment, never a draw.
     private fun prepareCursors() {
-        val inset = windowInsetPx
-        val w = width - inset
-        val h = height - inset
-        if (visibility != VISIBLE || w <= 0 || h <= 0) return
         val side = min(width, height)
-        hotspot = cursorWindowHotspotPx(side, inset).toFloat()
-        val handSize = cursorHandSizePx(side, inset)
+        if (visibility != VISIBLE || side <= 0) return
+        val inset = windowInsetPx.coerceIn(0, side)
+        val w = if (configuredArrowSizePx > 0) configuredArrowSizePx.coerceAtMost(width - inset) else width - inset
+        val h = if (configuredArrowSizePx > 0) configuredArrowSizePx.coerceAtMost(height - inset) else height - inset
+        if (w <= 0 || h <= 0) return
+        val arrowSide = min(w, h)
+        val hx = inset + cursorHotspotOffset(arrowSide.toFloat()).toInt()
+        hotspot = hx.toFloat()
+        windowHotspotPx = hx
+        val desiredHand = if (configuredHandSizePx > 0) configuredHandSizePx else arrowSide
+        val handSize = cursorFittedHandSizePx(side, hx, desiredHand)
         val radius = handSize * 0.5f
         handDst.set(hotspot - radius, hotspot - radius, hotspot + radius, hotspot + radius)
-        arrowDst.set(inset.toFloat(), inset.toFloat(), width.toFloat(), height.toFloat())
+        arrowDst.set(inset.toFloat(), inset.toFloat(), (inset + w).toFloat(), (inset + h).toFloat())
 
         // Drop references on replacement. RenderThread may still be replaying
         // the previous display list until the view detaches.
@@ -545,17 +599,19 @@ class CursorArrowView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        val armed = longPressArmed || dragArmed
-        val bmp = (if (armed) cachedHand else cachedArrow) ?: return
-        val dst = if (armed) handDst else arrowDst
+        val showHand = isShowingHand
+        val paint = if (showHand) handPaint else arrowPaint
+        if (paint.alpha <= 0) return
+        val bmp = (if (showHand) cachedHand else cachedArrow) ?: return
+        val dst = if (showHand) handDst else arrowDst
         if (!dynamicsEnabled || dynamics.isIdentity) {
-            canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+            canvas.drawBitmap(bmp, null, dst, paint)
         } else {
-            drawTransformed(canvas, bmp, dst, hotspot)
+            drawTransformed(canvas, bmp, dst, hotspot, paint)
         }
     }
 
-    private fun drawTransformed(canvas: Canvas, bmp: Bitmap, dst: RectF, hx: Float) {
+    private fun drawTransformed(canvas: Canvas, bmp: Bitmap, dst: RectF, hx: Float, paint: Paint) {
         val angle = dynamics.renderAngleDeg
         val sx = dynamics.renderScaleX
         val sy = dynamics.renderScaleY
@@ -568,7 +624,11 @@ class CursorArrowView(context: Context) : View(context) {
             canvas.scale(sx, sy)
         }
         canvas.translate(-hx, -hx)
-        canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+        canvas.drawBitmap(bmp, null, dst, paint)
         canvas.restore()
+    }
+
+    private companion object {
+        private const val HAND_PREVIEW_DURATION_MS = 1_200L
     }
 }

@@ -123,6 +123,10 @@
     <string name="set_ball_hold">Stage 2 Long-Press Duration</string>
     <string name="ball_hold_hint">Hold duration for Stage 2 long press (e.g. drag floating ball). When Stage 1 Long Press is assigned, automatically keeps at least +240ms separation.</string>
     <string name="set_cursor_size">Cursor Size</string>
+    <string name="set_drag_hand_size">Drag Hand Size</string>
+    <string name="set_drag_hand_size_hint">Size of the closed grabbing hand shown during long-press swipes and Drag Lock, with live preview while adjusting.</string>
+    <string name="set_drag_hand_opacity">Drag Hand Opacity</string>
+    <string name="set_drag_hand_opacity_hint">Opacity of the closed grabbing hand during drags. Lower values let you see the target underneath; 0% hides the hand.</string>
     <string name="set_cursor_color">Cursor Color</string>
     <string name="set_sensitivity">Cursor Sensitivity</string>
     <string name="switch_pointer_accel">Dynamic Pointer Multiplier</string>

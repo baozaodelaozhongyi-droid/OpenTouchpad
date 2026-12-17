@@ -10,6 +10,13 @@ internal const val FLOATING_BALL_MIN_DP = 16
 internal const val FLOATING_BALL_MAX_DP = 140
 internal const val CURSOR_MIN_DP = 8
 internal const val CURSOR_MAX_DP = 160
+internal const val CURSOR_DEFAULT_DP = 36
+internal const val DRAG_HAND_MIN_DP = CURSOR_MIN_DP
+internal const val DRAG_HAND_MAX_DP = CURSOR_MAX_DP
+internal const val DRAG_HAND_DEFAULT_DP = CURSOR_DEFAULT_DP
+internal const val DRAG_HAND_OPACITY_MIN_PERCENT = 0
+internal const val DRAG_HAND_OPACITY_MAX_PERCENT = 100
+internal const val DRAG_HAND_OPACITY_DEFAULT_PERCENT = 100
 internal const val CURSOR_SUPERSAMPLE_FACTOR = 2
 internal const val CURSOR_MAX_BITMAP_DIM_PX = 1024
 internal const val BUTTON_SPACING_MAX_DP = 24
@@ -162,26 +169,68 @@ internal fun cursorHotspotOffset(sizePx: Float): Float =
 // 1.10 covers the full bitmap, including shadow, at 1.03x scale and 3.5 degrees.
 private const val CURSOR_HAND_MOTION_FACTOR = 1.10f
 
-/** The arrow already has clearance to the right and below. Pad only the top and left. */
-internal fun cursorWindowInsetPx(arrowSizePx: Int, density: Float): Int {
-    val reach = kotlin.math.ceil((arrowSizePx * CURSOR_HAND_MOTION_FACTOR + density) * 0.5f).toInt()
-    return (reach - cursorHotspotOffset(arrowSizePx.toFloat()).toInt()).coerceAtLeast(0)
+internal data class CursorWindowSpec(
+    val arrowSizePx: Int,
+    val handSizePx: Int,
+    val insetPx: Int,
+    val hotspotPx: Int,
+    val windowSizePx: Int,
+)
+
+/**
+ * Compute cursor overlay window bounds accommodating an independent arrow size and
+ * centered grabbing hand size (including decorative motion and shadow clearance) while
+ * keeping the arrow tip and hand grip aligned to the exact same screen pixel.
+ */
+internal fun computeCursorWindowSpec(
+    arrowSizePx: Int,
+    handSizePx: Int = arrowSizePx,
+    density: Float = 1f,
+): CursorWindowSpec {
+    val arrow = arrowSizePx.coerceAtLeast(0)
+    val hand = handSizePx.coerceAtLeast(0)
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(0f) else 0f
+    val arrowHotspot = cursorHotspotOffset(arrow.toFloat()).toInt()
+    val handReach = if (hand > 0) {
+        kotlin.math.ceil((hand * CURSOR_HAND_MOTION_FACTOR + safeDensity) * 0.5f).toInt()
+    } else 0
+    val inset = (handReach - arrowHotspot).coerceAtLeast(0)
+    val hotspot = inset + arrowHotspot
+    val tail = maxOf((arrow - arrowHotspot).coerceAtLeast(0), handReach)
+    return CursorWindowSpec(
+        arrowSizePx = arrow,
+        handSizePx = hand,
+        insetPx = inset,
+        hotspotPx = hotspot,
+        windowSizePx = hotspot + tail,
+    )
 }
+
+/** The arrow already has clearance to the right and below. Pad only the top and left. */
+internal fun cursorWindowInsetPx(arrowSizePx: Int, density: Float): Int =
+    computeCursorWindowSpec(arrowSizePx, arrowSizePx, density).insetPx
 
 internal fun cursorWindowSizePx(arrowSizePx: Int, insetPx: Int): Int = arrowSizePx + insetPx
 
 internal fun cursorWindowHotspotPx(windowSizePx: Int, insetPx: Int): Int =
     insetPx + cursorHotspotOffset((windowSizePx - insetPx).toFloat()).toInt()
 
+internal fun cursorFittedHandSizePx(windowSizePx: Int, hotspotPx: Int, desiredHandSizePx: Int): Int {
+    val available = (2f * minOf(hotspotPx, windowSizePx - hotspotPx) / CURSOR_HAND_MOTION_FACTOR).toInt().coerceAtLeast(0)
+    return minOf(desiredHandSizePx.coerceAtLeast(0), available)
+}
+
 /** Standalone views have no inset. Shrink the hand there without shifting the grip. */
 internal fun cursorHandSizePx(windowSizePx: Int, insetPx: Int): Int {
     val hotspot = cursorWindowHotspotPx(windowSizePx, insetPx)
-    val available = 2f * minOf(hotspot, windowSizePx - hotspot) / CURSOR_HAND_MOTION_FACTOR
-    return minOf(windowSizePx - insetPx, available.toInt()).coerceAtLeast(0)
+    return cursorFittedHandSizePx(windowSizePx, hotspot, windowSizePx - insetPx)
 }
 
 internal fun cursorWindowOriginCoord(coord: Float, windowSizePx: Int, insetPx: Int): Int =
     coord.roundToInt() - cursorWindowHotspotPx(windowSizePx, insetPx)
+
+internal fun cursorWindowOriginForHotspot(coord: Float, hotspotPx: Int): Int =
+    coord.roundToInt() - hotspotPx
 
 /** 计算光标离屏缓存的超采样倍率：常规尺寸固定 2×，极端超大尺寸按上限封顶防止显存暴涨，且永不低于 1×。 */
 internal fun cursorSupersampleScale(

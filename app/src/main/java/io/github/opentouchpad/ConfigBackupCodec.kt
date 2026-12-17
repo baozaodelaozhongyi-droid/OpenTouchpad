@@ -188,6 +188,8 @@ object ConfigBackupCodec {
         )
         put("cursorSize", CURSOR_MIN_DP..CURSOR_MAX_DP)
         put("cursorOpacity", CURSOR_OPACITY_MIN_PERCENT..CURSOR_OPACITY_MAX_PERCENT)
+        put("dragHandSize", DRAG_HAND_MIN_DP..DRAG_HAND_MAX_DP)
+        put("dragHandOpacity", DRAG_HAND_OPACITY_MIN_PERCENT..DRAG_HAND_OPACITY_MAX_PERCENT)
         put("panelWidthDp", PANEL_MIN_WIDTH_DP..CONTROL_MAX_SIZE_DP)
         put("extraHeightDp", 0..CONTROL_EXTRA_HEIGHT_MAX_DP)
         put("opacity", BUTTON_OPACITY_MIN_PERCENT..BUTTON_OPACITY_MAX_PERCENT)

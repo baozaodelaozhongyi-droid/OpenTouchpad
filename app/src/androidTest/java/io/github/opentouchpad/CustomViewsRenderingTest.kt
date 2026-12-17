@@ -241,12 +241,98 @@ class CustomViewsRenderingTest {
                 assertTrue(Color.alpha(actual.getPixel(h + 55, h + 30)) in 99..104)
                 cursor.setDragArmed(true)
                 render(actual)
-                assertTrue(Color.alpha(actual.getPixel(h, h)) in 99..104)
+                assertEquals(255, Color.alpha(actual.getPixel(h, h)))
+                cursor.handOpacityPercent = 60
+                render(actual)
+                assertTrue(Color.alpha(actual.getPixel(h, h)) in 150..156)
+                cursor.handOpacityPercent = 0
+                render(actual)
+                assertFalse(hasVisiblePixel(actual, step = 1))
+                cursor.setDragArmed(false)
+                render(actual)
+                assertTrue(Color.alpha(actual.getPixel(h + 55, h + 30)) in 99..104)
+                cursor.handOpacityPercent = 100
+                cursor.previewHandBriefly()
+                assertShape(hand)
+                cursor.clearHandPreview()
+                render(actual)
+                assertTrue(Color.alpha(actual.getPixel(h + 55, h + 30)) in 99..104)
+                cursor.previewHandBriefly()
+                cursor.onPadTouchDown(3L, 500L)
+                render(actual)
+                assertTrue(Color.alpha(actual.getPixel(h + 55, h + 30)) in 99..104)
             } finally {
                 cursor.releaseCachedBitmap()
                 arrow.recycle()
                 hand.recycle()
                 actual.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun independentHandSizeResizesGrabbingHandWithoutShiftingArrowOrHotspot() {
+        instrumentation.runOnMainSync {
+            val context = targetContext.createConfigurationContext(Configuration().apply { densityDpi = 480 })
+            val view = CursorArrowView(context).apply {
+                dynamicsEnabled = false
+                pointerColor = Color.BLACK
+            }
+            // 1. Hand much larger than arrow (arrow 72px, hand 216px)
+            val plainArrow = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+            val bigSize = view.fitCursor(arrowSizePx = 72, handSizePx = 216)
+            val bigSpec = computeCursorWindowSpec(72, 216, 3f)
+            assertEquals(bigSpec.windowSizePx, bigSize)
+            assertEquals(bigSpec.insetPx, view.windowInsetPx)
+            assertEquals(bigSpec.hotspotPx, view.windowHotspotPx)
+            val bigBmp = Bitmap.createBitmap(bigSize, bigSize, Bitmap.Config.ARGB_8888)
+
+            // 2. Hand much smaller than arrow (arrow 144px, hand 48px)
+            val smallSize = view.fitCursor(arrowSizePx = 144, handSizePx = 48)
+            val smallSpec = computeCursorWindowSpec(144, 48, 3f)
+            val smallBmp = Bitmap.createBitmap(smallSize, smallSize, Bitmap.Config.ARGB_8888)
+            try {
+                val standalone = CursorArrowView(context).apply {
+                    dynamicsEnabled = false
+                    pointerColor = Color.BLACK
+                }
+                layoutView(standalone, 72, 72)
+                standalone.draw(Canvas(plainArrow))
+                standalone.releaseCachedBitmap()
+
+                assertEquals(bigSize, view.fitCursor(72, 216))
+                layoutView(view, bigSize, bigSize)
+                view.setDragArmed(false)
+                view.draw(Canvas(bigBmp))
+                for (y in 0 until 72 step 3) {
+                    for (x in 0 until 72 step 3) {
+                        assertEquals(plainArrow.getPixel(x, y), bigBmp.getPixel(bigSpec.insetPx + x, bigSpec.insetPx + y))
+                    }
+                }
+                view.setDragArmed(true)
+                bigBmp.eraseColor(Color.TRANSPARENT)
+                view.draw(Canvas(bigBmp))
+                assertTransparentBorder(bigBmp)
+                val bigH = bigSpec.hotspotPx
+                assertEquals(Color.BLACK, bigBmp.getPixel(bigH, bigH))
+                assertTrue(Color.alpha(bigBmp.getPixel(bigH + 48, bigH)) > 200)
+                assertTrue(Color.alpha(bigBmp.getPixel(bigH - 48, bigH)) > 200)
+
+                assertEquals(smallSize, view.fitCursor(144, 48))
+                layoutView(view, smallSize, smallSize)
+                view.setDragArmed(true)
+                smallBmp.eraseColor(Color.TRANSPARENT)
+                view.draw(Canvas(smallBmp))
+                assertTransparentBorder(smallBmp)
+                val smallH = smallSpec.hotspotPx
+                assertTrue(Color.alpha(smallBmp.getPixel(smallH, smallH)) > 200)
+                assertEquals(0, Color.alpha(smallBmp.getPixel(smallH + 30, smallH)))
+                assertEquals(0, Color.alpha(smallBmp.getPixel(smallH, smallH + 30)))
+            } finally {
+                view.releaseCachedBitmap()
+                plainArrow.recycle()
+                bigBmp.recycle()
+                smallBmp.recycle()
             }
         }
     }

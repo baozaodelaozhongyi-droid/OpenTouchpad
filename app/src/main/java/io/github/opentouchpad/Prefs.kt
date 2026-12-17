@@ -134,6 +134,10 @@ class Prefs private constructor(
         setLivePreviewInt("ballRadialOpacity", v.coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT))
     fun previewCursorSizeDp(v: Int) = setLivePreviewInt("cursorSize", v)
     fun previewCursorOpacityPercent(v: Int) = setLivePreviewInt("cursorOpacity", v)
+    fun previewDragHandSizeDp(v: Int) =
+        setLivePreviewInt("dragHandSize", v.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
+    fun previewDragHandOpacityPercent(v: Int) =
+        setLivePreviewInt("dragHandOpacity", v.coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT))
 
     // ── 光标 ──
     var sensitivity: Float
@@ -204,12 +208,44 @@ class Prefs private constructor(
         set(v) = writeTuning(CursorTuning.dropGuard, v)
 
     var cursorSizeDp: Int
-        get() = getLiveInt("cursorSize", 36)
-        set(v) = putLiveInt("cursorSize", v)
+        get() = getLiveInt("cursorSize", CURSOR_DEFAULT_DP).coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP)
+        set(v) {
+            clearLivePreviewInt("cursorSize")
+            val clamped = v.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP)
+            val editor = sp.edit()
+            if (!sp.contains("dragHandSize")) {
+                val prevHand = sp.getInt("cursorSize", DRAG_HAND_DEFAULT_DP)
+                    .coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP)
+                editor.putInt("dragHandSize", prevHand)
+            }
+            editor.putInt("cursorSize", clamped).apply()
+        }
 
     var cursorOpacityPercent: Int
-        get() = getLiveInt("cursorOpacity", 100)
-        set(v) = putLiveInt("cursorOpacity", v)
+        get() = getLiveInt("cursorOpacity", 100).coerceIn(10, 100)
+        set(v) {
+            clearLivePreviewInt("cursorOpacity")
+            val clamped = v.coerceIn(10, 100)
+            val editor = sp.edit()
+            if (!sp.contains("dragHandOpacity")) {
+                val prevHandOpacity = sp.getInt("cursorOpacity", DRAG_HAND_OPACITY_DEFAULT_PERCENT)
+                    .coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT)
+                editor.putInt("dragHandOpacity", prevHandOpacity)
+            }
+            editor.putInt("cursorOpacity", clamped).apply()
+        }
+
+    /** 拖动抓手尺寸（8..160 dp），未单独设置时沿用旧版光标尺寸。 */
+    var dragHandSizeDp: Int
+        get() = getLiveInt("dragHandSize", sp.getInt("cursorSize", DRAG_HAND_DEFAULT_DP))
+            .coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP)
+        set(v) = putLiveInt("dragHandSize", v.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
+
+    /** 拖动抓手不透明度（0%..100%），未单独设置时沿用旧版光标不透明度。 */
+    var dragHandOpacityPercent: Int
+        get() = getLiveInt("dragHandOpacity", sp.getInt("cursorOpacity", DRAG_HAND_OPACITY_DEFAULT_PERCENT))
+            .coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT)
+        set(v) = putLiveInt("dragHandOpacity", v.coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT))
 
     var cursorColor: Int
         get() = sp.getInt("cursorColor", 0xFF141413.toInt())

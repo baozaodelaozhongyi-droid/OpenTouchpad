@@ -123,6 +123,10 @@
     <string name="set_ball_hold">二阶长按识别时长</string>
     <string name="ball_hold_hint">二阶长按（如拖拽移动悬浮球）所需的按住时长；启用一阶长按时自动保持至少 +240ms 阶梯间隔防冲突。</string>
     <string name="set_cursor_size">光标尺寸</string>
+    <string name="set_drag_hand_size">拖动抓手尺寸</string>
+    <string name="set_drag_hand_size_hint">长按滑动与拖拽锁定期间显示的握紧抓手尺寸，调节时实时预览。</string>
+    <string name="set_drag_hand_opacity">拖动抓手不透明度</string>
+    <string name="set_drag_hand_opacity_hint">拖动时握紧抓手的不透明度；调低可半透明看清下方目标，设为 0% 可隐藏抓手。</string>
     <string name="set_cursor_color">光标颜色</string>
     <string name="set_sensitivity">光标移动灵敏度</string>
     <string name="switch_pointer_accel">动态指针倍率</string>
