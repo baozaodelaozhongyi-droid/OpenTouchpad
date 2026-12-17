@@ -3,7 +3,6 @@ package io.github.opentouchpad.settings
 import android.content.Intent
 import android.net.Uri
 import android.view.View
-import android.widget.FrameLayout
 import io.github.opentouchpad.KeepAliveService
 import io.github.opentouchpad.R
 
@@ -42,10 +41,6 @@ internal fun buildKeepAliveCard(
         bindSummaryChip = { bindings.keepAliveSummaryChip = it },
     ) {
         listOf(
-            FrameLayout(ctx).apply {
-                setPadding(scope.dp(16), scope.dp(4), scope.dp(16), scope.dp(10))
-                addView(hintText(scope, scope.getString(R.string.keep_alive_explain_hint)))
-            },
             switchRow(
                 scope = scope,
                 title = scope.getString(R.string.switch_keep_alive_notification),
