@@ -841,4 +841,103 @@ class MainActivitySmokeTest {
             assertEquals(original or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, params.flags)
         }
     }
+
+    @Test
+    fun customLayoutEditorMutatesEdgesPagesMirrorAndActionPickerSelection() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // Switch to custom layout & enable 2 pages
+            clickTag(scenario, "btn_layout_custom")
+            clickTag(scenario, "btn_page_count_2")
+            assertTrue(Prefs(targetContext).customLayoutEnabled)
+            assertEquals(2, Prefs(targetContext).buttonPageCount)
+
+            val initialTopCount = Prefs(targetContext).customLayoutForPage(0).topCount
+
+            // Switch to editing page 1, add a button to TOP edge, and verify page 0 stays untouched
+            clickTag(scenario, "btn_edit_page_1")
+            clickTag(scenario, "custom_edge_top_plus")
+            assertEquals(
+                "Editing page 1 must not mutate page 0 custom layout",
+                initialTopCount,
+                Prefs(targetContext).customLayoutForPage(0).topCount,
+            )
+            assertEquals(
+                initialTopCount + 1,
+                Prefs(targetContext).customLayoutForPage(1).topCount,
+            )
+
+            // Mirror page 1 horizontally without crash
+            clickTag(scenario, "custom_btn_mirror")
+            assertEquals(initialTopCount + 1, Prefs(targetContext).customLayoutForPage(1).topCount)
+
+            // Tap slot 1 on page 1, choose ZOOM_IN from ActionPicker, and verify Prefs commits
+            clickTag(scenario, "btn_slot_1")
+            assertTrue(
+                "ActionPicker dialog should open for page 1 slot 1",
+                waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
+            )
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val item = dialog.window?.decorView?.findViewWithTag<View>("action_picker_item_${PadAction.ZOOM_IN.id}")
+                assertNotNull("Expected visible ActionPicker row for ZOOM_IN", item)
+                item!!.performClick()
+            }
+            assertTrue(
+                "ActionPicker dialog should dismiss after picking an action",
+                waitForCondition(scenario) { it.activeDialogForTest == null },
+            )
+            assertEquals(PadAction.ZOOM_IN, Prefs(targetContext).buttonPages()[1][1])
+        }
+    }
+
+    @Test
+    fun confirmingResetAllAndPartialConfigImportAppliesChanges() {
+        Prefs(targetContext).apply {
+            sensitivity = 2.6f
+            opacityPercent = 45
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // 1. Confirm Reset All (POSITIVE button) resets modified prefs back to defaults
+            clickTag(scenario, "card_header_about")
+            assertTrue(
+                waitForCondition(scenario) { activity ->
+                    val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_about")
+                    content != null && content.visibility == View.VISIBLE && content.childCount > 0
+                },
+            )
+            clickTag(scenario, "btn_reset_all")
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val okBtn = requireNotNull(
+                    activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_POSITIVE),
+                )
+                okBtn.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+            assertEquals(1.4f, Prefs(targetContext).sensitivity, 0.001f)
+            assertEquals(75, Prefs(targetContext).opacityPercent)
+
+            // 2. Confirm Partial Config Import (POSITIVE button) applies valid settings
+            val partial = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.15,"bogus":true}}""",
+            ) as ConfigImportResult.Success
+            scenario.onActivity { activity ->
+                activity.handleConfigImportResult(partial)
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val okBtn = requireNotNull(
+                    activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_POSITIVE),
+                )
+                okBtn.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+            assertEquals(1.15f, Prefs(targetContext).sensitivity, 0.001f)
+        }
+    }
 }

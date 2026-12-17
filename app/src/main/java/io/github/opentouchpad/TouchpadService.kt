@@ -3003,32 +3003,38 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         radialMenu.updateAppearance()
     }
 
-    private fun isImeVisible(): Boolean = runCatching {
-        val list = windows ?: return false
-        val minImeHeight = dp(48)
-        var visible = false
-        for (i in 0 until list.size) {
-            val w = list[i]
-            if (!visible && w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                w.getBoundsInScreen(imeBoundsRect)
-                if (isEffectiveImeBounds(
-                        imeBoundsRect.left,
-                        imeBoundsRect.top,
-                        imeBoundsRect.right,
-                        imeBoundsRect.bottom,
-                        minImeHeight,
-                    )
-                ) {
-                    visible = true
+    @Volatile
+    internal var imeVisibleOverrideForTest: Boolean? = null
+
+    private fun isImeVisible(): Boolean {
+        imeVisibleOverrideForTest?.let { return it }
+        return runCatching {
+            val list = windows ?: return false
+            val minImeHeight = dp(48)
+            var visible = false
+            for (i in 0 until list.size) {
+                val w = list[i]
+                if (!visible && w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    w.getBoundsInScreen(imeBoundsRect)
+                    if (isEffectiveImeBounds(
+                            imeBoundsRect.left,
+                            imeBoundsRect.top,
+                            imeBoundsRect.right,
+                            imeBoundsRect.bottom,
+                            minImeHeight,
+                        )
+                    ) {
+                        visible = true
+                    }
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    @Suppress("DEPRECATION")
+                    runCatching { w.recycle() }
                 }
             }
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                @Suppress("DEPRECATION")
-                runCatching { w.recycle() }
-            }
-        }
-        visible
-    }.getOrDefault(false)
+            visible
+        }.getOrDefault(false)
+    }
 
     // ───────────────────────── 小工具 ─────────────────────────
 
@@ -3127,6 +3133,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val currentPanel = panel
         val currentBall = floatingBall.ballView
         val currentCursor = cursorView
+        val lp = panelParams
         return ServiceOverlaySnapshotForTest(
             isFullPanelVisible = isFullPanelVisible(),
             panelAttached = currentPanel?.isAttachedToWindow == true,
@@ -3139,11 +3146,58 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             screenH = screenH,
             isLandscape = isLandscape(),
             activePage = activePage,
+            panelX = lp?.x ?: -1,
+            panelY = lp?.y ?: -1,
+            panelW = currentPanel?.width?.takeIf { it > 0 } ?: (lp?.width ?: 0),
+            panelH = currentPanel?.height?.takeIf { it > 0 } ?: (lp?.height ?: 0),
+            ballX = floatingBall.anchorX,
+            ballY = floatingBall.anchorY,
+            radialOpen = radialMenu.isOpen,
+            radialKind = radialMenu.activeKind,
+            radialDragSession = radialMenu.isDragSession,
+            radialOverlayAttached = radialMenu.overlayViewForTest?.isAttachedToWindow == true,
+            rotationLockMode = rotationGuard.activeRotationLockMode,
+            rotationGuardAttached = rotationGuard.hasGuardWindowForTest,
+            landscapeAutoHidden = landscapeAutoHidden,
+            dragging = gestureDispatch.dragging,
+            passThroughActive = gestureDispatch.isPassThroughActive,
         )
     }
 
     internal fun padAreaForTest(): View? = padArea
+    internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
+    internal fun radialOverlayViewForTest(): View? = radialMenu.overlayViewForTest
+    internal fun radialItemButtonViewsForTest(): List<View> = radialMenu.itemButtonViewsForTest
+    internal fun radialActionsForTest(): List<PadAction> = radialMenu.activeActionsForTest
+    internal fun isImeVisibleForTest(): Boolean = isImeVisible()
+
+    internal fun actionButtonViewForTest(action: PadAction): View? {
+        val buttons = currentPageButtons()
+        for (i in actionViews.indices) {
+            val slot = actionSlots.getOrNull(i) ?: continue
+            if (buttons.getOrNull(slot) == action) {
+                return actionViews[i]
+            }
+        }
+        return null
+    }
+
+    internal fun moveCursorForTest(x: Float, y: Float) {
+        cursorX = x.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
+        cursorY = y.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
+        updateCursor(immediate = true)
+        scheduleTouchableRegionUpdate()
+        flushPanelTouchableRegionNow(force = true)
+    }
+
+    internal fun openRadialMenuForTest(dragSession: Boolean, kind: RadialMenuKind = RadialMenuKind.QUICK_TOOLS) {
+        radialMenu.show(dragSession = dragSession, kind = kind)
+    }
+
+    internal fun dismissRadialMenuForTest(immediate: Boolean = false) {
+        radialMenu.dismiss(immediate = immediate)
+    }
 }
 
 internal data class ServiceOverlaySnapshotForTest(
@@ -3158,4 +3212,19 @@ internal data class ServiceOverlaySnapshotForTest(
     val screenH: Int,
     val isLandscape: Boolean,
     val activePage: Int,
+    val panelX: Int = -1,
+    val panelY: Int = -1,
+    val panelW: Int = 0,
+    val panelH: Int = 0,
+    val ballX: Int = -1,
+    val ballY: Int = -1,
+    val radialOpen: Boolean = false,
+    val radialKind: RadialMenuKind? = null,
+    val radialDragSession: Boolean = false,
+    val radialOverlayAttached: Boolean = false,
+    val rotationLockMode: ScreenRotationLockMode = ScreenRotationLockMode.SYSTEM,
+    val rotationGuardAttached: Boolean = false,
+    val landscapeAutoHidden: Boolean = false,
+    val dragging: Boolean = false,
+    val passThroughActive: Boolean = false,
 )

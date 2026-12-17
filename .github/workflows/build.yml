@@ -69,7 +69,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Run coverage & lint gates
-        run: ./gradlew --no-daemon koverVerify lintDebug
+        run: ./gradlew --no-daemon koverVerify koverXmlReport koverHtmlReport koverLog lintDebug
 
       - name: Upload Kover & Lint reports
         if: always()

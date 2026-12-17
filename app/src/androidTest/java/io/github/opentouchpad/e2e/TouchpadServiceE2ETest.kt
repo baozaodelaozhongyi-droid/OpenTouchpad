@@ -1,0 +1,584 @@
+package io.github.opentouchpad.e2e
+
+import android.content.ComponentCallbacks2
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.DRAG_END_SETTLE_MS
+import io.github.opentouchpad.MainActivity
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.ThemeMode
+import io.github.opentouchpad.TouchpadService
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Core end-to-end instrumentation suite running against the real AccessibilityService:
+ * overlay lifecycle, click/pinhole pass-through, drag-lock, native pad gestures,
+ * panel move/lock/multi-page auto-return, live reload, and screen rotation.
+ */
+@RunWith(AndroidJUnit4::class)
+class TouchpadServiceE2ETest : ServiceE2ETestBase() {
+
+    private data class TouchSample(
+        val action: Int,
+        val x: Float,
+        val y: Float,
+        val time: Long,
+        val pointerCount: Int,
+    )
+
+    private fun attachTouchRecorder(
+        scenario: ActivityScenario<MainActivity>,
+        completedGestures: AtomicReference<List<TouchSample>?>,
+    ) {
+        scenario.onActivity { activity ->
+            val content = activity.findViewById<ViewGroup>(android.R.id.content)
+            content.addView(
+                object : View(activity) {
+                    private val samples = mutableListOf<TouchSample>()
+                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        samples += TouchSample(
+                            action = event.actionMasked,
+                            x = event.rawX,
+                            y = event.rawY,
+                            time = event.eventTime,
+                            pointerCount = event.pointerCount,
+                        )
+                        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            completedGestures.set(samples.toList())
+                            samples.clear()
+                        }
+                        return true
+                    }
+                },
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+        }
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(150L)
+    }
+
+    @Test
+    fun serviceConnectsMountsOverlaysAndCleanlyDisconnects() {
+        val service = enableAccessibilityService()
+        val snap = snapshotOnMain(service)
+
+        assertTrue("Service should report connected", service.isConnected())
+        assertTrue("Full panel should be visible on default launch", snap.isFullPanelVisible)
+        assertTrue("Panel overlay should be attached to WindowManager", snap.panelAttached)
+        assertTrue("Cursor overlay should be attached to WindowManager", snap.cursorAttached)
+        assertTrue("Cursor overlay should be VISIBLE", snap.cursorVisible)
+        assertTrue("Cursor X should stay within screen bounds", snap.cursorX in 0f..snap.screenW.toFloat())
+        assertTrue("Cursor Y should stay within screen bounds", snap.cursorY in 0f..snap.screenH.toFloat())
+
+        disableAccessibilityService()
+        assertNull("TouchpadService.instance must clear on disconnect", TouchpadService.instance)
+    }
+
+    @Test
+    fun performClickDispatchesRealAccessibilityGestureToTargetActivity() {
+        val service = enableAccessibilityService()
+        val clicks = AtomicInteger(0)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            val snap = snapshotOnMain(service)
+
+            scenario.onActivity { activity ->
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                val contentLoc = IntArray(2)
+                content.getLocationOnScreen(contentLoc)
+                val sizePx = (160 * activity.resources.displayMetrics.density).roundToInt().coerceAtLeast(200)
+                val left = (snap.cursorX - contentLoc[0] - sizePx / 2f).roundToInt().coerceAtLeast(0)
+                val top = (snap.cursorY - contentLoc[1] - sizePx / 2f).roundToInt().coerceAtLeast(0)
+
+                val targetButton = Button(activity).apply {
+                    text = "E2E Target"
+                    setOnClickListener { clicks.incrementAndGet() }
+                }
+                val lp = FrameLayout.LayoutParams(sizePx, sizePx, Gravity.TOP or Gravity.START).apply {
+                    leftMargin = left
+                    topMargin = top
+                }
+                content.addView(targetButton, lp)
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(250L)
+
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.CLICK, withHaptic = false)
+            }
+
+            assertTrue(
+                "AccessibilityService.dispatchGesture() click at (${snap.cursorX}, ${snap.cursorY}) should hit target Button",
+                waitUntil(timeoutMs = 6_000L, stepMs = 100L) { clicks.get() >= 1 },
+            )
+        }
+    }
+
+    @Test
+    fun clickThroughPanelOverlayHitsUnderlyingViewAndRestoresTouchability() {
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        val captured = AtomicReference<List<TouchSample>?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            attachTouchRecorder(scenario, captured)
+
+            // Move cursor directly inside the panel overlay bounds to exercise
+            // API 33+ Pinhole touchable region AND API 28 FLAG_NOT_TOUCHABLE pass-through.
+            val targetCoord = AtomicReference<Pair<Float, Float>>()
+            instrumentation.runOnMainSync {
+                val panel = requireNotNull(service.panelViewForTest())
+                val loc = IntArray(2)
+                panel.getLocationOnScreen(loc)
+                val cx = loc[0] + panel.width * 0.5f
+                val cy = loc[1] + panel.height * 0.5f
+                targetCoord.set(cx to cy)
+                service.moveCursorForTest(cx, cy)
+            }
+            SystemClock.sleep(150L)
+
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.CLICK, withHaptic = false)
+            }
+
+            assertTrue(
+                "Click through panel overlay at ${targetCoord.get()} must hit underlying Activity view",
+                waitUntil(timeoutMs = 6_000L, stepMs = 100L) { captured.get() != null },
+            )
+            val samples = requireNotNull(captured.get())
+            val (tx, ty) = targetCoord.get()
+            assertEquals(MotionEvent.ACTION_DOWN, samples.first().action)
+            assertEquals(MotionEvent.ACTION_UP, samples.last().action)
+            assertTrue("Hit X near cursor (got=${samples.first().x}, expected=$tx)", abs(samples.first().x - tx) < 16f)
+            assertTrue("Hit Y near cursor (got=${samples.first().y}, expected=$ty)", abs(samples.first().y - ty) < 16f)
+
+            // Panel must exit pass-through and remain interactive afterward
+            assertTrue(waitUntil(timeoutMs = 4_000L) { !snapshotOnMain(service).passThroughActive })
+            val beforeSwipe = snapshotOnMain(service)
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val sx = loc[0] + pad.width * 0.35f
+                val sy = loc[1] + pad.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, down + 24L, sx + 70f, sy)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, down + 40L, sx + 70f, sy)
+            }
+            val afterSwipe = snapshotOnMain(service)
+            assertTrue(
+                "Panel must stay touchable after pass-through click (before=${beforeSwipe.cursorX}, after=${afterSwipe.cursorX})",
+                afterSwipe.cursorX > beforeSwipe.cursorX + 5f,
+            )
+        }
+    }
+
+    @Test
+    fun touchpadTapScrollPageTurnAndPinchDeliverRealGestures() {
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        val captured = AtomicReference<List<TouchSample>?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            attachTouchRecorder(scenario, captured)
+
+            // Position cursor cleanly in the upper-middle of the Activity (above the panel)
+            val snap0 = snapshotOnMain(service)
+            val cx = snap0.screenW * 0.5f
+            val cy = (snap0.screenH * 0.35f).coerceAtLeast(240f)
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(cx, cy)
+            }
+            SystemClock.sleep(120L)
+
+            // 1. Native touchpad tap -> delivers tap gesture at cursor
+            captured.set(null)
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val px = loc[0] + pad.width * 0.5f
+                val py = loc[1] + pad.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, px, py)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, down + 40L, px, py)
+            }
+            assertTrue("Native touchpad tap should hit underlying view", waitUntil { captured.get() != null })
+            assertEquals(MotionEvent.ACTION_DOWN, captured.get()!!.first().action)
+            assertEquals(MotionEvent.ACTION_UP, captured.get()!!.last().action)
+
+            // 2. SCROLL_DOWN -> downward swipe gesture
+            captured.set(null)
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.SCROLL_DOWN, withHaptic = false)
+            }
+            assertTrue("SCROLL_DOWN should deliver swipe gesture", waitUntil { captured.get() != null })
+            val scrollSamples = requireNotNull(captured.get())
+            assertTrue(
+                "SCROLL_DOWN should move downward in Y (first=${scrollSamples.first().y}, last=${scrollSamples.last().y})",
+                scrollSamples.last().y > scrollSamples.first().y + 30f,
+            )
+
+            // 3. PAGE_DOWN -> page turn gesture
+            captured.set(null)
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.PAGE_DOWN, withHaptic = false)
+            }
+            assertTrue("PAGE_DOWN should deliver page-turn gesture", waitUntil { captured.get() != null })
+            val pageSamples = requireNotNull(captured.get())
+            assertTrue(
+                "PAGE_DOWN should cover substantial vertical travel",
+                abs(pageSamples.last().y - pageSamples.first().y) > 80f,
+            )
+
+            // 4. ZOOM_IN -> two-finger simultaneous pinch gesture
+            captured.set(null)
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.ZOOM_IN, withHaptic = false)
+            }
+            assertTrue("ZOOM_IN should deliver multi-touch pinch gesture", waitUntil { captured.get() != null })
+            val pinchSamples = requireNotNull(captured.get())
+            assertTrue(
+                "ZOOM_IN should inject 2 simultaneous pointers (max=${pinchSamples.maxOf { it.pointerCount }})",
+                pinchSamples.any { it.pointerCount >= 2 },
+            )
+        }
+    }
+
+    @Test
+    fun panelMoveDragPersistsPositionLockRejectsDragAndMultiPageAutoReturns() {
+        Prefs(targetContext).apply {
+            buttonCount = 8
+            applyButtonPageCount(2)
+            buttonPageAutoReturn = true
+            panelPositionLocked = false
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        // Ensure page 0 has MOVE_PANEL & NEXT_PAGE and page 1 has CLICK for immediate auto-return
+        val page0 = Prefs(targetContext).buttonPages()[0]
+        assertTrue(PadAction.MOVE_PANEL in page0)
+        assertTrue(PadAction.NEXT_PAGE in page0)
+        Prefs(targetContext).setButtonPage(
+            1,
+            List(8) { idx -> if (idx == 0) PadAction.CLICK else PadAction.VOLUME_UP },
+        )
+        instrumentation.runOnMainSync { service.reload() }
+        assertTrue(waitForPadReady(service))
+
+        // 1. Drag MOVE_PANEL handle -> panel position shifts & persists
+        val beforeMove = snapshotOnMain(service)
+        instrumentation.runOnMainSync {
+            val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
+            val loc = IntArray(2)
+            handle.getLocationOnScreen(loc)
+            val sx = loc[0] + handle.width * 0.5f
+            val sy = loc[1] + handle.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            val dy = if (beforeMove.panelY > 250) -90f else 90f
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 40L, sx, sy + dy * 0.5f)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 80L, sx, sy + dy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_UP, down, down + 110L, sx, sy + dy)
+        }
+        assertTrue(
+            "Panel Y should move after dragging MOVE_PANEL handle",
+            waitUntil(timeoutMs = 4_000L) {
+                abs(snapshotOnMain(service).panelY - beforeMove.panelY) >= 20
+            },
+        )
+        val afterMove = snapshotOnMain(service)
+        assertTrue(
+            "Moved panel position should persist in Prefs",
+            Prefs(targetContext).resolvePadPosition(
+                landscape = false,
+                panelW = afterMove.panelW,
+                panelH = afterMove.panelH,
+                screenW = afterMove.screenW,
+                screenH = afterMove.screenH,
+            ) != null,
+        )
+
+        // 2. Locking panel position rejects further dragging
+        Prefs(targetContext).applyPanelPositionLock(true)
+        instrumentation.waitForIdleSync()
+        val lockedBefore = snapshotOnMain(service)
+        instrumentation.runOnMainSync {
+            val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
+            val loc = IntArray(2)
+            handle.getLocationOnScreen(loc)
+            val sx = loc[0] + handle.width * 0.5f
+            val sy = loc[1] + handle.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 30L, sx, sy - 100f)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_UP, down, down + 60L, sx, sy - 100f)
+        }
+        SystemClock.sleep(150L)
+        val lockedAfter = snapshotOnMain(service)
+        assertEquals("Locked panel must not move horizontally", lockedBefore.panelX, lockedAfter.panelX)
+        assertEquals("Locked panel must not move vertically", lockedBefore.panelY, lockedAfter.panelY)
+
+        // 3. Clicking NEXT_PAGE switches to page 1; performing CLICK on page 1 auto-returns to page 0
+        instrumentation.runOnMainSync {
+            val nextBtn = requireNotNull(service.actionButtonViewForTest(PadAction.NEXT_PAGE))
+            nextBtn.performClick()
+        }
+        assertTrue(
+            "Clicking NEXT_PAGE should switch to page 1",
+            waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).activePage == 1 },
+        )
+
+        instrumentation.runOnMainSync {
+            val clickBtn = service.actionButtonViewForTest(PadAction.CLICK)
+            assertNotNull("Page 1 should have CLICK button", clickBtn)
+            clickBtn!!.performClick()
+        }
+        assertTrue(
+            "Executing non-repeatable action on secondary page should auto-return to page 0",
+            waitUntil(timeoutMs = 4_000L) { snapshotOnMain(service).activePage == 0 },
+        )
+    }
+
+    @Test
+    fun dragLockInjectsPreviewedPixelsWithAndWithoutInitialHold() {
+        val service = enableAccessibilityService()
+        val prefs = Prefs(targetContext)
+        val result = AtomicReference<List<TouchSample>?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            attachTouchRecorder(scenario, result)
+            assertTrue(waitForPadReady(service))
+            assertEquals(14, prefs.pointerSmoothingMs)
+            assertTrue(prefs.pointerSmoothingDragOnly)
+            assertEquals(96, prefs.dragEndSettleMs)
+            for ((hold, settle) in listOf(0 to 96, 600 to 96, 0 to 0, 600 to 0)) {
+                prefs.dragLockHoldMs = hold
+                if (prefs.dragEndSettleMs != settle) prefs.dragEndSettleMs = settle
+                instrumentation.waitForIdleSync()
+                val before = snapshotOnMain(service)
+                result.set(null)
+                instrumentation.runOnMainSync {
+                    service.performAction(PadAction.DRAG_LOCK, withHaptic = false)
+                    val pad = requireNotNull(service.padAreaForTest())
+                    val loc = IntArray(2)
+                    pad.getLocationOnScreen(loc)
+                    val x = loc[0] + pad.width / 2f
+                    val y = loc[1] + pad.height / 2f
+                    val down = SystemClock.uptimeMillis()
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, down + 220L, x + 6f, y)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, down + 236L, x + 10f, y)
+                    service.performAction(PadAction.DRAG_LOCK, withHaptic = false)
+                }
+                val preview = snapshotOnMain(service)
+                assertTrue(preview.cursorX - before.cursorX in 1f..5f)
+                assertTrue("No release for hold=$hold settle=$settle", waitUntil { result.get() != null })
+                val samples = requireNotNull(result.get())
+                val first = samples.first()
+                val last = samples.last()
+                assertEquals(MotionEvent.ACTION_DOWN, first.action)
+                assertEquals(MotionEvent.ACTION_UP, last.action)
+                assertEquals(1, samples.count { it.action == MotionEvent.ACTION_DOWN })
+                val move = samples.first { it.action == MotionEvent.ACTION_MOVE }
+                assertTrue("Early movement: $samples", move.time - first.time >= hold)
+                val arrival = samples.last { it.action == MotionEvent.ACTION_MOVE }
+                if (settle > 0) {
+                    assertTrue("Missing settle: $samples", last.time - arrival.time >= settle - 20L)
+                } else {
+                    assertTrue("Unexpected settle: $samples", last.time - arrival.time < DRAG_END_SETTLE_MS)
+                }
+                assertEquals(before.cursorX.roundToInt(), first.x.roundToInt())
+                assertEquals(before.cursorY.roundToInt(), first.y.roundToInt())
+                assertEquals(preview.cursorX.roundToInt(), last.x.roundToInt())
+                assertEquals(preview.cursorY.roundToInt(), last.y.roundToInt())
+            }
+        }
+    }
+
+    @Test
+    fun delayedBallTapExpandsPanelWhenBothPressTimersAreAlreadyOverdue() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballActionSingleTap = PadAction.MINIMIZE
+            ballActionDoubleTap = PadAction.NONE
+            ballActionHeavyPress = PadAction.MOVE_BALL
+            ballActionLongPress = PadAction.QUICK_TOOLS
+            ballHeavyPressMs = 200
+            ballLongPressMs = 500
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitUntil { snapshotOnMain(service).floatingBallAttached })
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val down = SystemClock.uptimeMillis() - 800L
+            val cx = loc[0] + ball.width / 2f
+            val cy = loc[1] + ball.height / 2f
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            ball.post { dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 90L, cx, cy) }
+        }
+        assertTrue("Short hardware tap should expand the ball", waitUntil {
+            val snap = snapshotOnMain(service)
+            snap.isFullPanelVisible && !snap.floatingBallAttached && snap.cursorVisible
+        })
+        assertFalse(Prefs(targetContext).minimized)
+    }
+
+    @Test
+    fun touchpadSwipeMovesCursorAndToggleMinimizeSwitchesToFloatingBallAndBack() {
+        val service = enableAccessibilityService()
+        assertTrue("Touchpad surface should be laid out with positive bounds", waitForPadReady(service))
+
+        val before = snapshotOnMain(service)
+        instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val padLoc = IntArray(2)
+            pad.getLocationOnScreen(padLoc)
+            val startRawX = padLoc[0] + pad.width * 0.35f
+            val startRawY = padLoc[1] + pad.height * 0.65f
+            val downTime = SystemClock.uptimeMillis()
+
+            dispatchScreenTouch(pad, padLoc, MotionEvent.ACTION_DOWN, downTime, downTime, startRawX, startRawY)
+            val steps = 6
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps
+                dispatchScreenTouch(
+                    pad,
+                    padLoc,
+                    MotionEvent.ACTION_MOVE,
+                    downTime,
+                    downTime + i * 16L,
+                    startRawX + 90f * frac,
+                    startRawY - 60f * frac,
+                )
+            }
+            dispatchScreenTouch(
+                pad,
+                padLoc,
+                MotionEvent.ACTION_UP,
+                downTime,
+                downTime + (steps + 1) * 16L,
+                startRawX + 90f,
+                startRawY - 60f,
+            )
+        }
+
+        val afterSwipe = snapshotOnMain(service)
+        assertTrue(
+            "Swiping right on touchpad should increase cursorX (before=${before.cursorX}, after=${afterSwipe.cursorX})",
+            afterSwipe.cursorX > before.cursorX + 5f,
+        )
+        assertTrue(
+            "Swiping up on touchpad should decrease cursorY (before=${before.cursorY}, after=${afterSwipe.cursorY})",
+            afterSwipe.cursorY < before.cursorY - 5f,
+        )
+
+        instrumentation.runOnMainSync { service.toggleMinimize() }
+        assertTrue(
+            "toggleMinimize() should minimize panel into attached floating ball and hide cursor",
+            waitUntil(timeoutMs = 5_000L) {
+                val s = snapshotOnMain(service)
+                s.floatingBallAttached && !s.isFullPanelVisible && !s.cursorVisible
+            },
+        )
+        assertTrue("Prefs.minimized should persist as true", Prefs(targetContext).minimized)
+
+        instrumentation.runOnMainSync { service.toggleMinimize() }
+        assertTrue(
+            "Second toggleMinimize() should expand back to full panel and visible cursor",
+            waitUntil(timeoutMs = 5_000L) {
+                val s = snapshotOnMain(service)
+                s.isFullPanelVisible && s.panelAttached && s.cursorVisible
+            },
+        )
+        assertFalse("Prefs.minimized should persist as false after expand", Prefs(targetContext).minimized)
+    }
+
+    @Test
+    fun liveReloadAppearanceAndDisplayRotationKeepOverlaysHealthy() {
+        val service = enableAccessibilityService()
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            instrumentation.waitForIdleSync()
+
+            val prefs = Prefs(targetContext)
+            prefs.themeMode = ThemeMode.DARK
+            prefs.opacityPercent = 45
+            prefs.autoHideLandscape = false
+            prefs.applyButtonPageCount(2)
+
+            instrumentation.runOnMainSync {
+                service.updatePanelAppearance()
+                service.updatePanelGeometry()
+                service.updateCursorAppearance()
+                service.updateTouchRingAppearance()
+                service.updateRadialMenuAppearance()
+                service.reload()
+                service.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+                service.onInterrupt()
+            }
+
+            assertTrue(
+                "Service overlays should stay healthy and reset to page 0 after reload, trimMemory, and interrupt (state=${snapshotOnMain(service)})",
+                waitUntil(timeoutMs = 5_000L) {
+                    val s = snapshotOnMain(service)
+                    s.panelAttached && s.isFullPanelVisible && s.activePage == 0
+                },
+            )
+
+            instrumentation.runOnMainSync {
+                service.previewButtonPage(1, animate = false)
+            }
+            assertTrue(
+                "previewButtonPage(1) should switch activePage in-place without detaching panel (state=${snapshotOnMain(service)})",
+                waitUntil(timeoutMs = 5_000L) {
+                    val s = snapshotOnMain(service)
+                    s.panelAttached && s.isFullPanelVisible && s.activePage == 1
+                },
+            )
+
+            setUserRotation(1)
+            assertTrue(
+                "Service should adapt to landscape rotation with valid dimensions (state=${snapshotOnMain(service)})",
+                waitUntil(timeoutMs = 8_000L, stepMs = 150L) {
+                    val s = snapshotOnMain(service)
+                    s.isLandscape && s.screenW > s.screenH && s.panelAttached
+                },
+            )
+
+            setUserRotation(0)
+            assertTrue(
+                "Service should adapt back to portrait rotation with valid dimensions (state=${snapshotOnMain(service)})",
+                waitUntil(timeoutMs = 8_000L, stepMs = 150L) {
+                    val s = snapshotOnMain(service)
+                    !s.isLandscape && s.screenH > s.screenW && s.panelAttached && s.isFullPanelVisible
+                },
+            )
+            assertEquals("Service singleton should remain the same healthy instance", service, TouchpadService.instance)
+        }
+    }
+}

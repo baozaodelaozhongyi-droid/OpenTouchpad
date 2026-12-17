@@ -312,7 +312,7 @@ internal fun customLayoutEditorRow(
         if (page > 0) host.previewButtonPage(page, animate = false)
         refreshEditorUi?.invoke()
         onLayoutChanged(true)
-    }
+    }.apply { tag = "custom_btn_mirror" }
     tplMeta.forEach { (tpl, labelRes) ->
         val tv = makeActionChip(scope.getString(labelRes)) { applyTemplate(tpl) }
         tplViews.add(tpl to tv)
@@ -437,7 +437,7 @@ internal fun customLayoutEditorRow(
         }
         val minus = stepBtn("−", "${scope.getString(labelRes)} -") {
             applyEdgeCount(edge, prefs.customLayoutForPage(currentEditPage()).countOf(edge) - 1)
-        }
+        }.apply { tag = "custom_edge_${edge.name.lowercase()}_minus" }
         val valTv = TextView(ctx).apply {
             textSize = 14f
             typeface = scope.sansMedium
@@ -446,7 +446,7 @@ internal fun customLayoutEditorRow(
         }
         val plus = stepBtn("+", "${scope.getString(labelRes)} +") {
             applyEdgeCount(edge, prefs.customLayoutForPage(currentEditPage()).countOf(edge) + 1)
-        }
+        }.apply { tag = "custom_edge_${edge.name.lowercase()}_plus" }
         edgeMinusBtns[edge] = minus
         edgeCountLabels[edge] = valTv
         edgePlusBtns[edge] = plus
@@ -511,6 +511,7 @@ internal fun buttonPagesControlRow(
         for (p in 0 until pageCount) {
             val selected = p == activeEdit
             val tv = TextView(ctx).apply {
+                tag = "btn_edit_page_$p"
                 text = scope.getString(R.string.button_page_tab_fmt, p + 1)
                 textSize = 13f
                 gravity = Gravity.CENTER
@@ -559,6 +560,7 @@ internal fun buttonPagesControlRow(
     for (n in BUTTON_PAGE_MIN..BUTTON_PAGE_MAX) {
         val labelRes = if (n == 1) R.string.button_page_count_fmt else R.string.button_page_count_plural_fmt
         val tv = TextView(ctx).apply {
+            tag = "btn_page_count_$n"
             text = scope.getString(labelRes, n)
             textSize = 13.5f
             gravity = Gravity.CENTER
@@ -587,19 +589,19 @@ internal fun buttonPagesControlRow(
     return col
 }
 
-private data class ButtonMapGeometry(
+internal data class ButtonMapGeometry(
     val totalH: Int,
     val padRect: ControlRect,
     val slotRects: List<ControlRect>,
 )
 
-private fun computeCustomMapHeight(cfg: CustomLayoutConfig, cell: Int, gap: Int): Int {
+internal fun computeCustomMapHeight(cfg: CustomLayoutConfig, cell: Int, gap: Int): Int {
     val tracks = (if (cfg.countOf(CustomEdge.TOP) > 0) cell + gap else 0) +
         (if (cfg.countOf(CustomEdge.BOTTOM) > 0) cell + gap else 0)
     return tracks + customMinPadHeight(cell, gap, cfg)
 }
 
-private fun computeInitialButtonMapLayout(
+internal fun computeInitialButtonMapLayout(
     isCustom: Boolean,
     liveCfg: CustomLayoutConfig,
     count: Int,

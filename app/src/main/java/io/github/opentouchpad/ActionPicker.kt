@@ -179,6 +179,7 @@ internal object ActionPicker {
                 holder.label.setTextColor(if (selected) accent else textColor)
                 holder.check.visibility = if (selected) View.VISIBLE else View.GONE
                 holder.card.contentDescription = labelText
+                holder.card.tag = "action_picker_item_${action.id}"
                 return wrapper
             }
         }

@@ -72,14 +72,37 @@ if [ "$BOUND" -ne 1 ]; then
 fi
 echo "==> TouchpadService bound and ACCESSIBILITY_OVERLAY mounted"
 
-echo "==> Exercising live rotation with R8 Release APK + TouchpadService active"
+A11Y_DUMP="$(adb shell dumpsys accessibility || true)"
+if ! printf '%s\n' "$A11Y_DUMP" | grep -E "${PKG}/(\\.|${PKG}\\.)TouchpadService" >/dev/null; then
+  echo "::error::TouchpadService component not listed in dumpsys accessibility under R8 Release APK"
+  exit 1
+fi
+
+OVERLAY_COUNT="$(adb shell dumpsys window windows | grep -c "ty=ACCESSIBILITY_OVERLAY" || true)"
+if [ "${OVERLAY_COUNT:-0}" -lt 2 ]; then
+  echo "::error::Expected at least 2 ACCESSIBILITY_OVERLAY windows (panel + cursor), found ${OVERLAY_COUNT:-0}"
+  exit 1
+fi
+echo "==> Verified TouchpadService bound in dumpsys accessibility with ${OVERLAY_COUNT} ACCESSIBILITY_OVERLAY windows"
+
+echo "==> Exercising live multi-orientation rotation with R8 Release APK + TouchpadService active"
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
+sleep 2
+adb shell settings put system user_rotation 3
 sleep 2
 adb shell settings put system user_rotation 0
 sleep 2
 
-echo "==> Re-launching MainActivity while TouchpadService is active"
+OVERLAY_AFTER_ROT="$(adb shell dumpsys window windows | grep -c "ty=ACCESSIBILITY_OVERLAY" || true)"
+if [ "${OVERLAY_AFTER_ROT:-0}" -lt 2 ]; then
+  echo "::error::Expected overlays to recover after multi-rotation, found ${OVERLAY_AFTER_ROT:-0}"
+  exit 1
+fi
+
+echo "==> Exercising background/home + MainActivity relaunch while TouchpadService is active"
+adb shell input keyevent KEYCODE_HOME
+sleep 1
 RELAUNCH_OUT="$(adb shell am start -W -n "${PKG}/.MainActivity")"
 printf '%s\n' "$RELAUNCH_OUT" | grep "Status: ok" >/dev/null
 sleep 1

@@ -40,10 +40,10 @@ jobs:
         include:
           - id: api35-ui-render
             label: UI & Render
-            runner_arg: -Pandroid.testInstrumentationRunnerArguments.notClass=io.github.opentouchpad.TouchpadServiceE2ETest
+            runner_arg: -Pandroid.testInstrumentationRunnerArguments.notPackage=io.github.opentouchpad.e2e
           - id: api35-service-e2e
             label: Service E2E
-            runner_arg: -Pandroid.testInstrumentationRunnerArguments.class=io.github.opentouchpad.TouchpadServiceE2ETest
+            runner_arg: -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e
 
     steps:
       - uses: actions/checkout@v5
@@ -82,15 +82,21 @@ jobs:
           ./gradlew --no-daemon pixel6Api35DebugAndroidTest \
             ${{ matrix.runner_arg }} \
             -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
+            -PenableAndroidTestCoverage=true \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             --stacktrace
+          ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
 
-      - name: Upload GMD test report (${{ matrix.id }})
+      - name: Upload GMD test & coverage report (${{ matrix.id }})
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gmd-report-${{ matrix.id }}
-          path: app/build/reports/androidTests/managedDevice/**
+          path: |
+            app/build/reports/androidTests/managedDevice/**
+            app/build/reports/jacoco/androidTestJacocoReport/**
+            app/build/outputs/managed_device_code_coverage/**
+            app/build/outputs/code_coverage/**
           retention-days: 7
           if-no-files-found: warn
 
@@ -105,10 +111,10 @@ jobs:
         include:
           - id: api28-ui-render
             label: UI & Render
-            runner_arg: -Pandroid.testInstrumentationRunnerArguments.notClass=io.github.opentouchpad.TouchpadServiceE2ETest
+            runner_arg: -Pandroid.testInstrumentationRunnerArguments.notPackage=io.github.opentouchpad.e2e
           - id: api28-service-e2e
             label: Service E2E
-            runner_arg: -Pandroid.testInstrumentationRunnerArguments.class=io.github.opentouchpad.TouchpadServiceE2ETest
+            runner_arg: -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e
 
     steps:
       - uses: actions/checkout@v5
@@ -150,13 +156,18 @@ jobs:
           arch: x86_64
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: ${{ github.event_name == 'workflow_dispatch' && !inputs.enable_motion_tests }}
-          script: ./gradlew --no-daemon connectedDebugAndroidTest ${{ matrix.runner_arg }} -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} --stacktrace
+          script: |
+            ./gradlew --no-daemon connectedDebugAndroidTest ${{ matrix.runner_arg }} -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} -PenableAndroidTestCoverage=true --stacktrace
+            ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
 
-      - name: Upload API 28 test report (${{ matrix.id }})
+      - name: Upload API 28 test & coverage report (${{ matrix.id }})
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gmd-report-${{ matrix.id }}
-          path: app/build/reports/androidTests/connected/**
+          path: |
+            app/build/reports/androidTests/connected/**
+            app/build/reports/jacoco/androidTestJacocoReport/**
+            app/build/outputs/code_coverage/**
           retention-days: 7
           if-no-files-found: warn

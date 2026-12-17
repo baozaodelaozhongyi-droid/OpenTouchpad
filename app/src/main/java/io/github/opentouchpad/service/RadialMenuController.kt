@@ -281,6 +281,15 @@ internal class RadialMenuController(
     val activeKind: RadialMenuKind?
         get() = stateEngine.activeKind
 
+    internal val overlayViewForTest: View?
+        get() = radialMenuOverlay
+
+    internal val itemButtonViewsForTest: List<View>
+        get() = radialMenuButtonViews
+
+    internal val activeActionsForTest: List<PadAction>
+        get() = stateEngine.actions
+
     override fun showForBall(dragSession: Boolean, action: PadAction) =
         show(dragSession, kindForAction(action))
 

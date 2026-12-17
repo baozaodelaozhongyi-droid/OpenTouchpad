@@ -212,9 +212,14 @@ internal class PanelDragDeformController(
                 computePanelDragTargetInto(panelDragTargetOut, moveSmoothedVx, moveSmoothedVy, density)
                 targetX = panelDragTargetOut[0]
                 targetY = panelDragTargetOut[1]
-                val baseTorque = moveAnchorX * targetY - moveAnchorY * targetX
-                val whipTorque = moveAnchorX * (targetY - panelSpringState.y) - moveAnchorY * (targetX - panelSpringState.x)
-                targetSwing = (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
+                targetSwing = computePanelDragTorque(
+                    anchorX = moveAnchorX,
+                    anchorY = moveAnchorY,
+                    targetX = targetX,
+                    targetY = targetY,
+                    springX = panelSpringState.x,
+                    springY = panelSpringState.y,
+                )
             } else if (panelGlideActive) {
                 val lp = host.panelParams
                 val panelW = root.width.takeIf { it > 0 } ?: (lp?.width ?: 0)
@@ -233,16 +238,7 @@ internal class PanelDragDeformController(
                 )
                 if (hits != 0) {
                     val maxGlideSpeed = (PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)).coerceAtLeast(1f)
-                    val hitAxisX = when {
-                        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
-                        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
-                        else -> 0f
-                    }
-                    val hitAxisY = when {
-                        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
-                        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
-                        else -> 0f
-                    }
+                    val (hitAxisX, hitAxisY) = computeWallBumpAxes(hits)
                     val impactSpeed = hypot(
                         if (hitAxisX != 0f) prevVx else 0f,
                         if (hitAxisY != 0f) prevVy else 0f,
@@ -546,7 +542,7 @@ internal class PanelDragDeformController(
                 if (host.isPanelPositionLocked) {
                     // 已锁定面板位置：拒绝拖动并给出温和提示（限频，避免连按刷屏）
                     val now = SystemClock.uptimeMillis()
-                    if (now - lastPositionLockedToastMs > POSITION_LOCKED_TOAST_INTERVAL_MS) {
+                    if (shouldEmitPositionLockedToast(now, lastPositionLockedToastMs, POSITION_LOCKED_TOAST_INTERVAL_MS)) {
                         lastPositionLockedToastMs = now
                         host.showPositionLockedToast()
                     }
@@ -663,7 +659,7 @@ internal class PanelDragDeformController(
         resizingLastAppliedWidth = width
         resizingLastAppliedHeight = height
         resizingCurrentWidthDp = pixelsToDp(width, host.density)
-        resizingCurrentWidthPercent = if (host.screenW > 0) (width * 100 / host.screenW).coerceIn(10, 100) else 96
+        resizingCurrentWidthPercent = computePanelWidthPercent(width, host.screenW)
         resizingCurrentExtraHeightDp = extraDp
         window.x = clampCoordToScreen(window.x, width, host.screenW)
         window.y = clampCoordToScreen(window.y, height, host.screenH)
@@ -709,8 +705,12 @@ internal class PanelDragDeformController(
                 resizingPanelWidth = host.panel?.width ?: host.dpToPx(host.panelWidthDp.coerceAtLeast(PANEL_MIN_WIDTH_DP))
                 // 旋转后保存的额外高度可能超出屏幕，从当前可见高度开始拖动。
                 val gridHeight = host.panelHeightFor(resizingPanelWidth, 0)
-                val visibleExtra = ((host.screenH - gridHeight) / host.density).roundToInt().coerceAtLeast(0)
-                resizingPanelHeight = host.extraHeightDp.coerceAtMost(visibleExtra)
+                resizingPanelHeight = computeVisibleStartExtraHeightDp(
+                    savedExtraDp = host.extraHeightDp,
+                    screenH = host.screenH,
+                    gridHeightPx = gridHeight,
+                    density = host.density,
+                )
                 resizingCurrentWidthDp = host.panelWidthDp
                 resizingCurrentWidthPercent = host.padWidthPercent
                 resizingCurrentExtraHeightDp = host.extraHeightDp
@@ -722,18 +722,15 @@ internal class PanelDragDeformController(
                 if (ptrIdx < 0) return true
                 val rawX = eventRawX(e, ptrIdx)
                 val rawY = eventRawY(e, ptrIdx)
-                val density = host.density
-                val widthRange = controlWidthRange(host.screenW, density)
-                val width = resizePanelWidth(
-                    resizingPanelWidth,
-                    (rawX - resizingFromX).roundToInt(),
-                    widthRange.first,
-                    widthRange.last,
+                val (width, extraDp) = computePanelResizeTarget(
+                    startWidthPx = resizingPanelWidth,
+                    startExtraDp = resizingPanelHeight,
+                    deltaX = rawX - resizingFromX,
+                    deltaY = rawY - resizingFromY,
+                    screenW = host.screenW,
+                    screenH = host.screenH,
+                    density = host.density,
                 )
-                // 横向拖动改宽度（按钮跟着缩放），纵向拖动只改触控板的额外高度
-                val extraDp = (resizingPanelHeight +
-                    ((rawY - resizingFromY) / density).roundToInt())
-                    .coerceIn(0, panelExtraHeightLimitDp(host.screenW, host.screenH, density))
                 host.scheduleResize(width, extraDp)
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -751,4 +748,73 @@ internal class PanelDragDeformController(
         }
         return true
     }
+}
+
+internal fun shouldEmitPositionLockedToast(
+    nowMs: Long,
+    lastToastMs: Long,
+    intervalMs: Long = 2000L,
+): Boolean = nowMs - lastToastMs > intervalMs
+
+internal fun computePanelDragTorque(
+    anchorX: Float,
+    anchorY: Float,
+    targetX: Float,
+    targetY: Float,
+    springX: Float,
+    springY: Float,
+): Float {
+    val baseTorque = anchorX * targetY - anchorY * targetX
+    val whipTorque = anchorX * (targetY - springY) - anchorY * (targetX - springX)
+    return (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
+}
+
+internal fun computeWallBumpAxes(hits: Int): Pair<Float, Float> {
+    val hitAxisX = when {
+        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
+        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
+        else -> 0f
+    }
+    val hitAxisY = when {
+        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
+        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
+        else -> 0f
+    }
+    return hitAxisX to hitAxisY
+}
+
+internal fun computePanelWidthPercent(widthPx: Int, screenW: Int): Int =
+    if (screenW > 0) (widthPx * 100 / screenW).coerceIn(10, 100) else 96
+
+internal fun computeVisibleStartExtraHeightDp(
+    savedExtraDp: Int,
+    screenH: Int,
+    gridHeightPx: Int,
+    density: Float,
+): Int {
+    val safeDensity = density.coerceAtLeast(0.5f)
+    val visibleExtra = ((screenH - gridHeightPx) / safeDensity).roundToInt().coerceAtLeast(0)
+    return savedExtraDp.coerceAtMost(visibleExtra)
+}
+
+internal fun computePanelResizeTarget(
+    startWidthPx: Int,
+    startExtraDp: Int,
+    deltaX: Float,
+    deltaY: Float,
+    screenW: Int,
+    screenH: Int,
+    density: Float,
+): Pair<Int, Int> {
+    val safeDensity = density.coerceAtLeast(0.5f)
+    val widthRange = controlWidthRange(screenW, safeDensity)
+    val width = resizePanelWidth(
+        startWidthPx,
+        deltaX.roundToInt(),
+        widthRange.first,
+        widthRange.last,
+    )
+    val extraDp = (startExtraDp + (deltaY / safeDensity).roundToInt())
+        .coerceIn(0, panelExtraHeightLimitDp(screenW, screenH, safeDensity))
+    return width to extraDp
 }
