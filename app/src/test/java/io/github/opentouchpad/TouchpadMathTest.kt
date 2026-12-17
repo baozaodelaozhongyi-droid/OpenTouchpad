@@ -20,20 +20,25 @@ class TouchpadMathTest {
     }
 
     @Test
-    fun paddedCursorPreservesArrowSizeAndExactInjectionPixelAtEverySetting() {
+    fun grabbingHandClearsAllEdgesAtMaximumTiltAndSharesTheArrowInjectionPixel() {
+        val angle = Math.toRadians(CURSOR_DYNAMICS_MAX_ANGLE_DEG.toDouble())
+        val span = CURSOR_DYNAMICS_MAX_SCALE * (kotlin.math.cos(angle) + kotlin.math.sin(angle))
         val coordinates = floatArrayOf(-0.5f, 0f, 0.49f, 0.5f, 21.75f, 1079f, 2399.5f)
-        for (density in listOf(0.75f, 1f, 1.5f, 2f, 2.625f, 2.75f, 3f, 3.5f, 4f)) {
+        for (dpi in 120..640) {
+            val density = dpi / 160f
             for (dp in CURSOR_MIN_DP..CURSOR_MAX_DP) {
                 val arrow = (dp * density).roundToInt()
                 val inset = cursorWindowInsetPx(arrow, density)
                 val size = cursorWindowSizePx(arrow, inset)
                 val hotspot = cursorWindowHotspotPx(size, inset)
                 assertTrue(inset >= 0)
-                assertEquals(arrow, size - 2 * inset)
+                assertEquals(arrow, size - inset)
                 assertEquals(cursorHotspotOffset(arrow.toFloat()).toInt() + inset, hotspot)
-                val center = hotspot + 0.5f
-                assertTrue(center >= 11f * density)
-                assertTrue(size - center >= 11f * density)
+                // Check the entire bitmap, including its transparent shadow margin.
+                val hand = cursorHandSizePx(size, inset)
+                assertEquals(arrow, hand)
+                val reach = hand * span / 2.0
+                assertTrue(hotspot >= reach && size - hotspot >= reach)
                 for (x in coordinates) {
                     val origin = cursorWindowOriginCoord(x, size, inset)
                     assertEquals(x.roundToInt(), origin + hotspot)
@@ -41,9 +46,21 @@ class TouchpadMathTest {
                 }
             }
         }
-        assertEquals(24, cursorWindowInsetPx(108, 3f))
-        assertEquals(156, cursorWindowSizePx(108, 24))
-        assertEquals(0, cursorWindowInsetPx(480, 3f))
+        assertEquals(51, cursorWindowInsetPx(108, 3f))
+        assertEquals(159, cursorWindowSizePx(108, 51))
+        assertEquals(61, cursorWindowHotspotPx(159, 51))
+    }
+
+    @Test
+    fun standaloneHandFitsAroundTheOriginalHotspotWithoutWindowPadding() {
+        assertEquals(0, cursorHandSizePx(0, 0))
+        for (size in 6..640) {
+            val hotspot = cursorHotspotOffset(size.toFloat()).toInt()
+            val hand = cursorHandSizePx(size, 0)
+            assertTrue(hand in 1..size)
+            assertTrue(hand * 0.55 <= minOf(hotspot, size - hotspot) + 0.0001)
+            assertEquals(cursorViewOriginCoord(73.5f, size.toFloat()), cursorWindowOriginCoord(73.5f, size, 0))
+        }
     }
 
     @Test

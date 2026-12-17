@@ -795,7 +795,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     pendingKeyboardMinimizeSync = false
                 }
                 buildPanel(landscape = landscape)
-                cursorView?.pinpointColor = resolveTouchRingColor()
                 syncCursorSizeForCurrentDensity()
                 updateCursor(immediate = true)
                 syncAccessibilityEventSubscription()
@@ -1534,7 +1533,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val cp = cursorParams ?: return
         cv.pointerOpacityPercent = prefs.cursorOpacityPercent
         cv.pointerColor = prefs.cursorColor
-        cv.pinpointColor = resolveTouchRingColor()
         if (syncCursorSizeForCurrentDensity()) {
             cp.x = cursorWindowOriginCoord(cursorX, cp.width, cv.windowInsetPx)
             cp.y = cursorWindowOriginCoord(cursorY, cp.height, cv.windowInsetPx)
@@ -1561,13 +1559,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     override fun updateTouchRingAppearance() {
         if (!this::prefs.isInitialized) return
         refreshHotPrefs()
-        val accent = resolveTouchRingColor()
-        cursorView?.pinpointColor = accent
         if (!hotPrefs.touchRingEnabled) {
             touchRingOverlay.remove()
             return
         }
-        touchRingOverlay.updateAccent(accent)
+        touchRingOverlay.updateAccent(resolveTouchRingColor())
     }
 
     override fun toggleMinimize() {
@@ -1732,7 +1728,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val arrowSize = dp(prefs.cursorSizeDp.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP))
         val visibleNow = shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape()) && isFullPanelVisible()
         val v = CursorArrowView(this).apply {
-            pinpointColor = resolveTouchRingColor()
             pointerColor = prefs.cursorColor
             pointerOpacityPercent = prefs.cursorOpacityPercent
             dynamicsEnabled = hotPrefs.pressFeedback

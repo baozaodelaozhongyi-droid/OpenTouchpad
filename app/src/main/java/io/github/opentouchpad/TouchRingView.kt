@@ -181,7 +181,10 @@ class TouchRingView(context: Context) : View(context) {
     private var activeWaveCount = 0
     private var activeSparkCount = 0
 
-    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private var guideUnit = 0f
     private var guideCutoff = 0f
     internal var aiming = false
@@ -337,20 +340,23 @@ class TouchRingView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        // Fit a 6 dp anchor and its casing even in a small standalone view.
-        // The existing spark window has much more room than the tap animation.
+        // Leave room for the round end caps, including in small standalone views.
         val side = minOf(w, h)
         guideUnit = minOf(resources.displayMetrics.density, (side - 1).coerceAtLeast(0) / 16f)
         guideCutoff = side * 0.5f - 5f * guideUnit
     }
 
+    private fun guideVisible(dx: Float, dy: Float): Boolean {
+        val squared = dx * dx + dy * dy
+        return squared >= 1f && squared < guideCutoff * guideCutoff
+    }
+
     internal fun aimAt(dx: Float, dy: Float) {
         if (!aiming || (aimDx == dx && aimDy == dy)) return
-        val r2 = guideCutoff * guideCutoff
-        val wasVisible = aimDx * aimDx + aimDy * aimDy < r2
+        val wasVisible = guideVisible(aimDx, aimDy)
         aimDx = dx
         aimDy = dy
-        if (wasVisible || dx * dx + dy * dy < r2) invalidate()
+        if (wasVisible || guideVisible(dx, dy)) invalidate()
     }
 
     /** 松开：长按旋转光弧从尾部平滑收束并淡出。 */
@@ -539,43 +545,28 @@ class TouchRingView(context: Context) : View(context) {
     }
 
     private fun drawGuide(canvas: Canvas, ax: Float, ay: Float) {
+        if (!guideVisible(aimDx, aimDy) || guideUnit <= 0f) return
         val distance = hypot(aimDx, aimDy)
-        if (distance >= guideCutoff || guideUnit <= 0f) return
         val opacity = 1f - smoothRamp(distance, guideCutoff * 0.75f, guideCutoff)
         val x = ax + aimDx
         val y = ay + aimDy
-        // Stop the round cap short of the target. Clip the origin too, since
-        // the guide window sits above the cursor even at zero displacement.
-        val fraction = if (distance > 2f * guideUnit) 1f - minOf(0.5f, 2.1f * guideUnit / distance) else 0f
-        canvas.save()
-        canvas.clipOutRect(x - 1.5f, y - 1.5f, x + 1.5f, y + 1.5f)
-        drawGuideLayer(canvas, ax, ay, fraction, 3.2f, 2.8f, withAlpha(0xFF141413.toInt(), opacity * 0.95f))
-        drawGuideLayer(canvas, ax, ay, fraction, 1.6f, 2f, withAlpha(guideAccent, opacity))
-        canvas.restore()
-    }
-
-    private fun drawGuideLayer(
-        canvas: Canvas, ax: Float, ay: Float, fraction: Float, strokeDp: Float, dotDp: Float, color: Int,
-    ) {
-        guidePaint.color = color
-        guidePaint.style = Paint.Style.STROKE
-        guidePaint.strokeWidth = strokeDp * guideUnit
-        if (fraction > 0f) {
-            canvas.drawLine(ax, ay, ax + aimDx * fraction, ay + aimDy * fraction, guidePaint)
-        }
-        canvas.drawCircle(ax, ay, 6f * guideUnit, guidePaint)
-        guidePaint.style = Paint.Style.FILL
-        canvas.drawCircle(ax, ay, dotDp * guideUnit, guidePaint)
+        guidePaint.color = withAlpha(0xFF141413.toInt(), opacity * 0.95f)
+        guidePaint.strokeWidth = 3.2f * guideUnit
+        canvas.drawLine(ax, ay, x, y, guidePaint)
+        guidePaint.color = withAlpha(guideAccent, opacity)
+        guidePaint.strokeWidth = 1.6f * guideUnit
+        canvas.drawLine(ax, ay, x, y, guidePaint)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (isIdle || maxRadius <= 0f) return
+        if (isIdle) return
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
 
         if (aiming) return drawGuide(canvas, w / 2 + 0.5f, h / 2 + 0.5f)
+        if (maxRadius <= 0f) return
         val cx = w / 2f
         val cy = h / 2f
         val limit = minOf(w, h) / 2f - 2f

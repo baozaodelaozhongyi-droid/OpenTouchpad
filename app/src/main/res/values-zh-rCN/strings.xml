@@ -416,7 +416,7 @@
     <string name="custom_corner_claim_fmt">占%s</string>
     <string name="custom_corner_release_fmt">让%s</string>
     <string name="switch_touch_ring">光标点击光弧特效</string>
-    <string name="switch_touch_ring_hint">点击和长按时显示光环，精细拖动时用小圆圈标记起点。</string>
+    <string name="switch_touch_ring_hint">点击和长按时显示光环。精细拖动时，用一条线连接起点和光标。</string>
     <string name="set_touch_ring_color">点击特效颜色</string>
     <string name="set_button_customize_hold">长按按键触发菜单时长</string>
     <string name="button_customize_hold_hint">长按面板按键达到设定时长后触发动作选择菜单，支持设置 200ms 至 3000ms 以避免误触。</string>

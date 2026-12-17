@@ -416,7 +416,7 @@
     <string name="custom_corner_claim_fmt">Claim %s</string>
     <string name="custom_corner_release_fmt">Yield %s</string>
     <string name="switch_touch_ring">Cursor Click Spark Effect</string>
-    <string name="switch_touch_ring_hint">Show a ring for taps and holds. A small guide marks the starting point during fine drags.</string>
+    <string name="switch_touch_ring_hint">Show a ring for taps and holds. During fine drags, a line connects the starting point to the cursor.</string>
     <string name="set_touch_ring_color">Click Effect Color</string>
     <string name="set_button_customize_hold">Button Long-Press Trigger Duration</string>
     <string name="button_customize_hold_hint">Hold duration required on a panel button to trigger the action assignment menu (200ms to 3000ms to prevent accidental triggers).</string>

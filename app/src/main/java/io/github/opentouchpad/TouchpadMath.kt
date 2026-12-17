@@ -158,19 +158,27 @@ internal fun customSwipeFrom(
 internal fun cursorHotspotOffset(sizePx: Float): Float =
     if (sizePx > 0f) (sizePx * 0.09f).roundToInt().coerceAtLeast(2).toFloat() else 0f
 
-// Includes the rounded ends of the crosshair's dark casing.
-internal const val CURSOR_RETICLE_RADIUS_DP = 11f
+// A rotated square spans scale * (cos(angle) + sin(angle)) times its side.
+// 1.10 covers the full bitmap, including shadow, at 1.03x scale and 3.5 degrees.
+private const val CURSOR_HAND_MOTION_FACTOR = 1.10f
 
-/** Reserve only the clearance missing from the arrow itself, plus half a pixel for rasterization. */
+/** The arrow already has clearance to the right and below. Pad only the top and left. */
 internal fun cursorWindowInsetPx(arrowSizePx: Int, density: Float): Int {
-    val reach = kotlin.math.ceil(CURSOR_RETICLE_RADIUS_DP * density + 0.5f).toInt()
+    val reach = kotlin.math.ceil((arrowSizePx * CURSOR_HAND_MOTION_FACTOR + density) * 0.5f).toInt()
     return (reach - cursorHotspotOffset(arrowSizePx.toFloat()).toInt()).coerceAtLeast(0)
 }
 
-internal fun cursorWindowSizePx(arrowSizePx: Int, insetPx: Int): Int = arrowSizePx + 2 * insetPx
+internal fun cursorWindowSizePx(arrowSizePx: Int, insetPx: Int): Int = arrowSizePx + insetPx
 
 internal fun cursorWindowHotspotPx(windowSizePx: Int, insetPx: Int): Int =
-    insetPx + cursorHotspotOffset((windowSizePx - 2 * insetPx).toFloat()).toInt()
+    insetPx + cursorHotspotOffset((windowSizePx - insetPx).toFloat()).toInt()
+
+/** Standalone views have no inset. Shrink the hand there without shifting the grip. */
+internal fun cursorHandSizePx(windowSizePx: Int, insetPx: Int): Int {
+    val hotspot = cursorWindowHotspotPx(windowSizePx, insetPx)
+    val available = 2f * minOf(hotspot, windowSizePx - hotspot) / CURSOR_HAND_MOTION_FACTOR
+    return minOf(windowSizePx - insetPx, available.toInt()).coerceAtLeast(0)
+}
 
 internal fun cursorWindowOriginCoord(coord: Float, windowSizePx: Int, insetPx: Int): Int =
     coord.roundToInt() - cursorWindowHotspotPx(windowSizePx, insetPx)
