@@ -126,13 +126,13 @@
     <string name="set_cursor_color">Cursor Color</string>
     <string name="set_sensitivity">Cursor Sensitivity</string>
     <string name="switch_pointer_accel">Dynamic Pointer Multiplier</string>
-    <string name="switch_pointer_accel_hint">Adjust cursor speed to finger speed. Slow drags always use finer control, even with this off.</string>
+    <string name="switch_pointer_accel_hint">Adjust cursor speed to finger speed. The Slow Drag Speed setting still applies when this is off.</string>
     <string name="set_pointer_accel_min">Slow-Move Min Multiplier</string>
     <string name="set_pointer_accel_min_hint">Choose 0.25× for fine positioning or 1.00× for normal speed when moving slowly.</string>
     <string name="set_pointer_accel_max">Fast-Flick Max Multiplier</string>
-    <string name="set_pointer_accel_max_hint">Maximum sensitivity multiplier during rapid thumb flicks</string>
+    <string name="set_pointer_accel_max_hint">Faster flicks approach this limit. Choose 1.00× to turn off the boost.</string>
     <string name="set_pointer_accel_threshold">Boost Trigger Speed</string>
-    <string name="set_pointer_accel_threshold_hint">Finger speed where acceleration begins; higher values keep everyday motion steady at 1:1</string>
+    <string name="set_pointer_accel_threshold_hint">For ordinary movement, boost starts above this speed. A 1.00× minimum keeps sensitivity unchanged up to this point.</string>
     <string name="set_long_press">Touchpad Long-Press Threshold</string>
     <string name="switch_pad_drag_lock_gesture">Touchpad Two-Stage Long-Press Drag Lock</string>
     <string name="switch_pad_drag_lock_gesture_hint">Keep holding on the touchpad past Stage 1 (custom swipe) for a second haptic latch to enter Drag Lock, then move the cursor and tap the touchpad in place to drop. Works even without a Drag Lock button.</string>

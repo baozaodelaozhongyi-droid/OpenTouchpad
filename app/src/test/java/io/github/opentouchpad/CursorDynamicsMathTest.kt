@@ -21,150 +21,207 @@ class CursorDynamicsMathTest {
     }
 
     @Test
-    fun pointerAccelerationDefaultCurveIsFlatBelowThresholdAndC1SmoothAbove() {
-        // Default params: min = 1.00f, max = 1.45f, threshold = 160f
-        assertEquals(1.00f, POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER, 0.0001f)
-        assertEquals(1.45f, POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER, 0.0001f)
-        assertEquals(160f, POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC, 0.0001f)
-
-        // Strict 1.00f across 0..160 dp/s (zero slow-down dead zone, zero early boost)
-        assertEquals(1.00f, computePointerAccelerationMultiplier(-10f), 0.0001f)
-        for (speed in 0..160) {
-            assertEquals(
-                "Expected exact 1.00f at $speed dp/s",
-                1.00f,
-                computePointerAccelerationMultiplier(speed.toFloat()),
-                0.00001f,
-            )
-        }
-
-        // C1 continuity across threshold = 160 dp/s (right derivative is 0, no jump)
-        val justAbove = computePointerAccelerationMultiplier(161f)
-        assertTrue("Expected smooth rise above 160 dp/s, got $justAbove", justAbove > 1.00f && justAbove < 1.001f)
-
-        // Monotonic, smooth, strictly bounded in [1.00, 1.45] across 0..2000 dp/s
-        var prev = computePointerAccelerationMultiplier(0f)
-        for (speed in 1..2000) {
-            val cur = computePointerAccelerationMultiplier(speed.toFloat())
-            assertTrue("Must be monotonically non-decreasing at $speed dp/s", cur >= prev)
-            assertTrue("Must stay strictly smooth without jump at $speed dp/s", cur - prev < 0.005f)
-            assertTrue("Must stay within [1.00, 1.45] at $speed dp/s", cur in 1.00f..1.45f)
-            prev = cur
-        }
-
-        // Fast flick approaches 1.45f asymptotically without overshoot
-        assertTrue(computePointerAccelerationMultiplier(360f) in 1.20f..1.25f)
-        assertTrue(computePointerAccelerationMultiplier(900f) in 1.40f..1.45f)
-        assertEquals(1.45f, computePointerAccelerationMultiplier(Float.MAX_VALUE), 0.0001f)
-        assertEquals(1.0f, computePointerAccelerationMultiplier(Float.NaN), 0.0001f)
-        assertEquals(1.0f, computePointerAccelerationMultiplier(Float.POSITIVE_INFINITY), 0.0001f)
-        assertEquals(1.0f, computePointerAccelerationMultiplier(Float.NEGATIVE_INFINITY), 0.0001f)
-    }
-
-    @Test
-    fun pointerAccelerationCustomCurvesAndParameterClampingStaySmoothAndMonotonic() {
-        // 1. Slow-down + fast-boost enabled: min = 0.75, max = 1.80, thresh = 120
-        val minM = 0.75f
-        val maxM = 1.80f
-        val thresh = 120f
-        assertEquals(minM, computePointerAccelerationMultiplier(0f, minM, maxM, thresh), 0.0001f)
-        assertEquals(minM, computePointerAccelerationMultiplier(18f, minM, maxM, thresh), 0.0001f)
-        assertEquals(1.00f, computePointerAccelerationMultiplier(thresh, minM, maxM, thresh), 0.0001f)
-
-        // Verify C1 smoothness around slowKnee (18) and threshold (120)
-        val at19 = computePointerAccelerationMultiplier(19f, minM, maxM, thresh)
-        val at119 = computePointerAccelerationMultiplier(119f, minM, maxM, thresh)
-        val at121 = computePointerAccelerationMultiplier(121f, minM, maxM, thresh)
-        assertTrue(at19 > minM && at19 - minM < 0.002f)
-        assertTrue(at119 < 1.00f && 1.00f - at119 < 0.002f)
-        assertTrue(at121 > 1.00f && at121 - 1.00f < 0.002f)
-
-        var prev = computePointerAccelerationMultiplier(0f, minM, maxM, thresh)
-        for (speed in 1..2000) {
-            val cur = computePointerAccelerationMultiplier(speed.toFloat(), minM, maxM, thresh)
-            assertTrue("Must be monotonically non-decreasing at $speed dp/s", cur >= prev)
-            assertTrue("Must stay smooth without jump at $speed dp/s", cur - prev < 0.01f)
-            assertTrue("Must stay within [$minM, $maxM] at $speed dp/s", cur in minM..maxM)
-            prev = cur
-        }
-        assertEquals(maxM, computePointerAccelerationMultiplier(Float.MAX_VALUE, minM, maxM, thresh), 0.0001f)
-
-        // 2. Slow-down only (no fast boost): min = 0.80, max = 1.00, thresh = 120
-        var prevSlowOnly = computePointerAccelerationMultiplier(0f, 0.80f, 1.00f, 120f)
-        assertEquals(0.80f, prevSlowOnly, 0.0001f)
-        for (speed in 1..2000) {
-            val cur = computePointerAccelerationMultiplier(speed.toFloat(), 0.80f, 1.00f, 120f)
-            assertTrue("Slow-only must be monotonic at $speed dp/s", cur >= prevSlowOnly)
-            assertTrue("Slow-only must be smooth at $speed dp/s", cur - prevSlowOnly < 0.01f)
-            assertTrue("Slow-only must stay in [0.80, 1.00] at $speed dp/s", cur in 0.80f..1.00f)
-            if (speed >= 120) {
-                assertEquals("Slow-only must stay exact 1.00f at $speed dp/s", 1.00f, cur, 0.00001f)
+    fun ordinaryBoostStartsOnlyAboveThresholdWithUnitMinimum() {
+        assertEquals(1f, POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER, 0f)
+        assertEquals(1.45f, POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER, 0f)
+        assertEquals(160f, POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC, 0f)
+        for (threshold in 60..400 step 10) {
+            val t = threshold.toFloat()
+            for (speed in 0..threshold) {
+                assertEquals(1f, computePointerAccelerationMultiplier(speed.toFloat(), 1f, 2.5f, t), 0f)
             }
-            prevSlowOnly = cur
+            assertTrue(computePointerAccelerationMultiplier(t * 1.01f, 1f, 2.5f, t) > 1f)
         }
-        assertEquals(1.00f, computePointerAccelerationMultiplier(Float.MAX_VALUE, 0.80f, 1.00f, 120f), 0.0001f)
-
-        // 3. Out-of-range parameter clamping
-        // min clamped to [0.25, 1.00], max clamped to [1.00, 2.50], threshold clamped to [60, 400]
-        assertEquals(0.25f, computePointerAccelerationMultiplier(0f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
-        assertEquals(0.25f, computePointerAccelerationMultiplier(15f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
-        assertEquals(1.00f, computePointerAccelerationMultiplier(60f, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
-        assertEquals(2.50f, computePointerAccelerationMultiplier(Float.MAX_VALUE, minMultiplier = 0.10f, maxMultiplier = 5.0f, thresholdDpPerSec = 10f), 0.0001f)
-        assertEquals(1.00f, computePointerAccelerationMultiplier(400f, minMultiplier = 1.50f, maxMultiplier = 0.50f, thresholdDpPerSec = 999f), 0.0001f)
-        assertEquals(1.00f, computePointerAccelerationMultiplier(2000f, minMultiplier = 1.50f, maxMultiplier = 0.50f, thresholdDpPerSec = 999f), 0.0001f)
+        assertEquals(1.009502f, computePointerAccelerationMultiplier(200f), 0.000001f)
+        assertEquals(1.124377f, computePointerAccelerationMultiplier(320f), 0.000001f)
+        assertEquals(1.330232f, computePointerAccelerationMultiplier(900f), 0.000001f)
+        assertEquals(1.45f, computePointerAccelerationMultiplier(Float.MAX_VALUE), 0f)
     }
 
     @Test
-    fun pointerBallisticsSeedsFirstPacketCoalescesSub1500UsAndIsVrrConsistent() {
+    fun ordinarySlowdownRecoversGraduallyAndScalesWithThreshold() {
+        for (threshold in listOf(60f, 160f, 400f)) {
+            fun slow(v: Float) = computePointerAccelerationMultiplier(v, 0.35f, 1f, threshold)
+            assertEquals(0.35f, slow(0f), 0f)
+            assertEquals(0.61f, slow(threshold / 2), 0.000001f)
+            assertEquals(0.771770f, slow(threshold), 0.000001f)
+            assertTrue(slow(threshold) < slow(threshold * 2))
+            assertTrue(slow(threshold * 20) < 1f)
+            assertEquals(1f, slow(Float.MAX_VALUE), 0f)
+            // Changing the ceiling only affects the excess speed above T.
+            assertEquals(slow(threshold), computePointerAccelerationMultiplier(threshold, 0.35f, 2.5f, threshold), 0f)
+        }
+        for (speed in 0..800 step 5) {
+            val v = speed.toFloat()
+            assertEquals(dragPrecisionMultiplier(v), computePointerAccelerationMultiplier(v, 0.35f, 1f), 0f)
+        }
+    }
+
+    @Test
+    fun ordinaryOutputHasMonotoneBoundedMarginalSensitivityAcrossBothRises() {
+        // For a convex output, each measured secant lies between the analytic
+        // derivatives at its endpoints. Check the production Float gain, with
+        // Double differences so the only significant rounding is in the gain.
+        fun marginalRise(ratio: Double): Double {
+            val inverse = 1.0 / kotlin.math.sqrt(1.0 + ratio * ratio)
+            return 1.0 - inverse * inverse * inverse
+        }
+        for (floor in listOf(0.25f, 0.35f, 0.75f, 0.9999f, 1f)) {
+            for (ceiling in listOf(1f, 1.0001f, 1.45f, 2.5f)) {
+                for (t in listOf(60f, 123f, 160f, 400f)) {
+                    fun slope(v: Double) = floor + (1.0 - floor) * marginalRise(v / (0.375 * t)) +
+                        (ceiling - 1.0) * marginalRise(maxOf(0.0, v - t) / (0.5 * t))
+                    val step = t / 64.0
+                    var previousGain = floor
+                    var previousOutput = 0.0
+                    var previousSlope = floor.toDouble()
+                    for (i in 1..1024) {
+                        val v = i * step
+                        val gain = computePointerAccelerationMultiplier(v.toFloat(), floor, ceiling, t)
+                        val output = v * gain
+                        val secant = (output - previousOutput) / step
+                        val tolerance = 0.0003
+                        assertTrue(gain >= previousGain && gain <= ceiling)
+                        assertTrue(secant >= previousSlope - 2 * tolerance)
+                        assertTrue(secant <= ceiling + tolerance)
+                        assertTrue(secant >= slope(v - step) - tolerance)
+                        assertTrue(secant <= slope(v) + tolerance)
+                        previousGain = gain
+                        previousOutput = output
+                        previousSlope = secant
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun ordinaryThresholdHasMatchingOneSidedOutputSlopes() {
+        for (t in listOf(60f, 160f, 400f)) {
+            for (floor in listOf(0.25f, 1f)) {
+                fun output(v: Float) = v.toDouble() * computePointerAccelerationMultiplier(v, floor, 2.5f, t)
+                val h = t / 256f
+                val left = (output(t) - output(t - h)) / h
+                val right = (output(t + h) - output(t)) / h
+                assertEquals(left, right, 0.0005)
+                if (floor == 1f) assertEquals(1.0, left, 0.0)
+            }
+        }
+    }
+
+    @Test
+    fun pointerCurveClampsInvalidInputsWithoutIgnoringSmallValidAdjustments() {
+        for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            assertEquals(1f, computePointerAccelerationMultiplier(bad, 0.25f, 2.5f), 0f)
+            for (v in listOf(0f, 90f, 300f, 700f)) {
+                assertEquals(computePointerAccelerationMultiplier(v), computePointerAccelerationMultiplier(v, bad, bad, bad), 0f)
+            }
+        }
+        for (v in listOf(-10f, 0f, 15f, 90f, 400f, 750f, Float.MAX_VALUE)) {
+            fun gain(min: Float, max: Float, t: Float) = computePointerAccelerationMultiplier(v, min, max, t)
+            assertEquals(gain(0.25f, 2.5f, 60f), gain(-1f, 5f, 10f), 0f)
+            assertEquals(gain(1f, 1f, 400f), gain(2f, -5f, 500f), 0f)
+            assertEquals(gain(0.5f, 2f, 400f), gain(0.5f, 2f, 999f), 0f)
+        }
+        assertEquals(0.25f, computePointerAccelerationMultiplier(-10f, 0.25f), 0f)
+        assertEquals(0.9999f, computePointerAccelerationMultiplier(0f, 0.9999f), 0f)
+        assertTrue(computePointerAccelerationMultiplier(600f, 1f, 1.0001f) > 1f)
+    }
+
+    @Test
+    fun pointerBallisticsSeedsAtFloorAndCoalescesUnsignedTravelFromTimeZero() {
         val state = MutablePointerBallisticsState()
-        val density = 3f
-
-        // 1. First move seeds timestamp and starts at 1.0f (even if slow-down minMultiplier < 1.0f) to avoid initial lag
-        val firstMul = state.onMove(
-            dxPx = 60f,
-            dyPx = 0f,
-            eventTimeNs = 1_000_000_000L,
-            density = density,
-            minMultiplier = 0.70f,
-            maxMultiplier = 1.80f,
-            thresholdDpPerSec = 140f,
-        )
-        assertEquals(1.0f, firstMul, 0.0001f)
-        assertEquals(0f, state.smoothedSpeedDpPerSec, 0.0001f)
-
-        // 2. Sub-1.5ms coalesced burst packets accumulate displacement without dividing by tiny dt
-        val burstMul = state.onMove(dxPx = 3.6f, dyPx = 0f, eventTimeNs = 1_000_800_000L, density = density)
-        assertEquals(firstMul, burstMul, 0.0001f)
-        assertEquals(3.6f, state.pendingDxPx, 0.0001f)
-
-        // 3. Packet crossing >= 1.5ms consumes accumulated displacement (3.6 + 3.6 = 7.2px = 2.4dp over 16ms = 150 dp/s)
-        state.onMove(dxPx = 3.6f, dyPx = 0f, eventTimeNs = 1_016_000_000L, density = density)
-        assertEquals(0f, state.pendingDxPx, 0.0001f)
+        fun step(dx: Float, ns: Long) = state.onMove(dx, 0f, ns, 3f, minMultiplier = 0.7f)
+        assertEquals(0.7f, step(0f, 0L), 0f)
+        assertEquals(0.7f, step(3.6f, 800_000L), 0f)
+        assertEquals(3.6f, state.pendingDxPx, 0f)
+        assertEquals(0f, state.smoothedSpeedDpPerSec, 0f)
+        val gain = step(-3.6f, 1_500_000L)
+        assertEquals(0f, state.pendingDxPx, 0f)
+        assertEquals(0f, state.smoothedVxDpPerSec, 0f)
         assertTrue(state.smoothedSpeedDpPerSec > 0f)
-
-        // 4. VRR consistency: steady 350 dp/s finger motion at 60Hz vs 120Hz vs 240Hz converges consistently
-        fun simulateSteadyMotion(hz: Int): Float {
-            val s = MutablePointerBallisticsState()
-            val dtNs = 1_000_000_000L / hz
-            val stepPx = (350f * density) / hz
-            var t = 10_000_000_000L
-            s.onMove(0f, 0f, t, density)
-            repeat(hz / 2) {
-                t += dtNs
-                s.onMove(stepPx, 0f, t, density)
-            }
-            return s.multiplier
-        }
-        val m60 = simulateSteadyMotion(60)
-        val m120 = simulateSteadyMotion(120)
-        val m240 = simulateSteadyMotion(240)
-        assertEquals(m60, m120, 0.005f)
-        assertEquals(m120, m240, 0.005f)
-        assertTrue("Expected steady 350 dp/s multiplier in 1.19..1.25, got $m120", m120 in 1.19f..1.25f)
-
+        assertTrue(gain > 0.7f)
         state.reset()
         assertEquals(0L, state.lastEventTimeNs)
-        assertEquals(1.0f, state.multiplier, 0.0001f)
+        assertEquals(1f, state.multiplier, 0f)
+        assertEquals(0.7f, step(0f, 0L), 0f)
+    }
+
+    @Test
+    fun ordinarySpeedAndGainMatchAtEverySharedFrameDuringSpeedChangesAndReversals() {
+        val rates = listOf(60, 120, 240)
+        val states = rates.map { MutablePointerBallisticsState() }
+        val reference = states.first()
+        var time = 0L
+        fun move(state: MutablePointerBallisticsState, dx: Float, t: Long) =
+            state.onMove(dx, 0f, t, 2f, 0.35f, 2.5f, 160f)
+        for (state in states) move(state, 0f, time)
+        // Round to a common frame duration divisible by four.
+        // Compare transient values, including crossings of the old 40..180 ramp.
+        for (speed in listOf(25f, 90f, 160f, 420f, 800f, -800f, 0f, -150f, 40f)) {
+            val duration = 16_666_668L
+            val dx = speed * 2f / 60f
+            for ((index, hz) in rates.withIndex()) {
+                val state = states[index]
+                val count = hz / 60
+                for (part in 1..count) move(state, dx / count, time + duration * part / count)
+                assertEquals(reference.smoothedSpeedDpPerSec, state.smoothedSpeedDpPerSec, 0.0003f)
+                assertEquals(reference.multiplier, state.multiplier, 0.000002f)
+            }
+            time += duration
+        }
+    }
+
+    @Test
+    fun ordinaryEstimatorHasTheSameStepResponseAtSlowAndFastSpeeds() {
+        for (speed in listOf(10f, 80f, 160f, 350f, 1200f)) {
+            val state = MutablePointerBallisticsState()
+            var time = 0L
+            state.onMove(0f, 0f, time, 1f)
+            for (ms in listOf(4, 8, 10, 22, 44, 60, 60)) {
+                time += ms * 1_000_000L
+                val gain = state.onMove(speed * ms / 1000f, 0f, time, 1f)
+                val r = time / 11_000_000.0
+                val expected = (speed * (1.0 - (1.0 + r) * kotlin.math.exp(-r))).toFloat()
+                assertEquals(expected, state.smoothedSpeedDpPerSec, 0.0003f)
+                assertEquals(computePointerAccelerationMultiplier(expected), gain, 0.000002f)
+            }
+            assertEquals(computePointerAccelerationMultiplier(speed), state.multiplier, 0.000002f)
+        }
+    }
+
+    @Test
+    fun ordinaryPauseClearsPendingTravelAndBothVelocityHistoriesAtEightyMs() {
+        val state = MutablePointerBallisticsState()
+        val fresh = MutablePointerBallisticsState()
+        state.onMove(0f, 0f, 0L, 2f)
+        assertTrue(state.onMove(80f, 40f, 10_000_000L, 2f) > 1f)
+        state.onMove(4f, 4f, 11_000_000L, 2f)
+        fresh.onMove(0f, 0f, 10_000_000L, 2f)
+        for (time in listOf(90_000_000L, 98_000_000L, 102_000_000L)) {
+            val expected = fresh.onMove(1f, 0f, time, 2f, minMultiplier = 0.25f)
+            assertEquals(expected, state.onMove(1f, 0f, time, 2f, minMultiplier = 0.25f), 0f)
+            assertEquals(fresh.smoothedSpeedDpPerSec, state.smoothedSpeedDpPerSec, 0f)
+            assertEquals(fresh.smoothedVxDpPerSec, state.smoothedVxDpPerSec, 0f)
+            assertEquals(0f, state.smoothedVyDpPerSec, 0f)
+        }
+    }
+
+    @Test
+    fun invalidOrStaleReportsCannotPoisonVelocityOrRewindTheClock() {
+        val state = MutablePointerBallisticsState()
+        state.onMove(0f, 0f, 8_000_000L, 1f)
+        val gain = state.onMove(24f, 0f, 16_000_000L, Float.NaN)
+        assertTrue(gain > 1f)
+        val speed = state.smoothedSpeedDpPerSec
+        assertEquals(gain, state.onMove(50f, 0f, 9_000_000L, 1f), 0f)
+        assertEquals(gain, state.onMove(Float.NaN, 0f, 18_000_000L, 1f), 0f)
+        assertEquals(gain, state.onMove(0f, Float.POSITIVE_INFINITY, 20_000_000L, 1f), 0f)
+        assertEquals(16_000_000L, state.lastEventTimeNs)
+        assertEquals(gain, state.onMove(Float.MAX_VALUE, 0f, 24_000_000L, 1f), 0f)
+        assertEquals(speed, state.smoothedSpeedDpPerSec, 0f)
+        assertTrue(state.onMove(24f, 0f, 32_000_000L, -1f) > gain)
+        assertTrue(state.smoothedVxDpPerSec.isFinite())
     }
 
     @Test
@@ -188,7 +245,9 @@ class CursorDynamicsMathTest {
         val mulBeforeReversal = state.multiplier
         assertTrue("Expected signed vx > 300 dp/s, got ${state.smoothedVxDpPerSec}", state.smoothedVxDpPerSec > 300f)
         assertTrue("Expected scalar speed ~350 dp/s, got $speedBeforeReversal", speedBeforeReversal in 335f..355f)
-        assertTrue("Expected boosted multiplier > 1.40, got $mulBeforeReversal", mulBeforeReversal > 1.40f)
+        val steadyGain = computePointerAccelerationMultiplier(350f, minMul, maxMul, thresh)
+        assertTrue(steadyGain > 1.25f)
+        assertEquals(steadyGain, mulBeforeReversal, 0.0001f)
 
         // Immediately reverse leftward at -350 dp/s:
         // 1) Signed vx crosses zero immediately so cursor visual banking flips without lag;
@@ -204,10 +263,7 @@ class CursorDynamicsMathTest {
                 "Expected scalar speed to stay near 350 dp/s on reversal frame $idx, got ${state.smoothedSpeedDpPerSec}",
                 state.smoothedSpeedDpPerSec in 330f..360f,
             )
-            assertTrue(
-                "Multiplier must remain boosted (not drop to minMul=$minMul) on reversal frame $idx, got $mul",
-                mul > 1.40f,
-            )
+            assertEquals("Reversal frame $idx", mulBeforeReversal, mul, 0.0001f)
         }
 
         // Rapid back-and-forth oscillation (+350 / -350 dp/s alternating) must also never brake
@@ -219,10 +275,7 @@ class CursorDynamicsMathTest {
                 "Scalar speed must stay high during oscillation step $idx, got ${state.smoothedSpeedDpPerSec}",
                 state.smoothedSpeedDpPerSec > 330f,
             )
-            assertTrue(
-                "Multiplier must stay boosted during oscillation step $idx, got $mul",
-                mul > 1.40f,
-            )
+            assertEquals("Oscillation step $idx", mulBeforeReversal, mul, 0.0001f)
         }
     }
 
@@ -592,7 +645,7 @@ class CursorDynamicsMathTest {
                 val step = if (i % (hz / 15) == 0) 1f else 0f
                 val gain = state.onMove(step, 0f, 1L + (i + 1) * dt, 2f, minMultiplier = 0.25f)
                 assertTrue(state.smoothedSpeedDpPerSec <= 18f)
-                assertEquals(0.25f, gain, 0f)
+                assertTrue(gain in 0.25f..0.28f)
             }
             state.reset()
             assertEquals(0f, state.smoothedSpeedDpPerSec, 0f)
@@ -728,7 +781,8 @@ class CursorDynamicsMathTest {
         assertTrue(state.onMove(filter.dx, 0f, 8_000_001L, 2f) > 1f)
         filter.step(1f, 0f, 90_000_000L, 2f)
         val gain = state.onMove(filter.dx, 0f, 98_000_001L, 2f, minMultiplier = 0.25f)
-        assertEquals(0.25f, gain, 0f)
+        assertTrue(gain in 0.25f..0.254f)
+        assertTrue(state.smoothedSpeedDpPerSec <= 6f)
         assertTrue(filter.speed < 6f)
     }
 }

@@ -126,13 +126,13 @@
     <string name="set_cursor_color">光标颜色</string>
     <string name="set_sensitivity">光标移动灵敏度</string>
     <string name="switch_pointer_accel">动态指针倍率</string>
-    <string name="switch_pointer_accel_hint">根据手指滑动速度调整光标速度。即使关闭，慢速拖动时也会自动降低灵敏度，方便微调。</string>
+    <string name="switch_pointer_accel_hint">根据手指滑动速度调整光标速度。关闭后，拖动慢移倍率仍可单独生效。</string>
     <string name="set_pointer_accel_min">慢移最低倍率</string>
     <string name="set_pointer_accel_min_hint">慢移时，0.25× 适合精细定位，1.00× 保持常速。</string>
     <string name="set_pointer_accel_max">快滑最高倍率</string>
-    <string name="set_pointer_accel_max_hint">快速拨动触控板时的最高灵敏度放大倍数</string>
+    <string name="set_pointer_accel_max_hint">滑动越快，倍率越接近此上限。设为 1.00× 可关闭快滑提速。</string>
     <string name="set_pointer_accel_threshold">提速触发速度</string>
-    <string name="set_pointer_accel_threshold_hint">手指超过此速率后开始平滑提速；数值越高日常滑动越稳重</string>
+    <string name="set_pointer_accel_threshold_hint">普通移动时，手指滑动超过此速度才会额外提速。慢移最低倍率设为 1.00× 时，阈值内保持原有灵敏度。</string>
     <string name="set_long_press">触控板长按手势识别时长</string>
     <string name="switch_pad_drag_lock_gesture">触控板二阶长按触发拖拽锁定</string>
     <string name="switch_pad_drag_lock_gesture_hint">在触控板触发一阶长按后原地继续按住，待第二次震动反馈即进入拖拽锁定；移动光标后在触控板原地轻点即可落位松手，无需绑定拖拽锁定按键也能使用。</string>

@@ -4,6 +4,7 @@ import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+import io.github.opentouchpad.computePointerAccelerationMultiplier
 import io.github.opentouchpad.dragPrecisionMultiplier
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -520,7 +521,7 @@ class TouchpadGestureEngineTest {
         }
         val engine = host.engine(scheduler, clock)
 
-        // Slow drag: 5 steps of 10px each over 60ms/step (~83 dp/s -> near minMul 0.6x)
+        // Slow drag at about 83 dp/s, below the boost threshold.
         downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
         for (step in 1..5) {
             clock.nowMs += 60L
@@ -529,7 +530,7 @@ class TouchpadGestureEngineTest {
         val slowDelta = host.cursorX - 200f
         engine.onTouchUp(clock.nowNs)
 
-        // Fast drag: 5 steps of 10px each over 6ms/step (~833 dp/s -> near maxMul 2.4x)
+        // A 30 ms burst at about 833 dp/s must already feel faster.
         host.cursorX = 200f
         downInsidePad(engine, clock, pointerId = 1, rawX = 300f, rawY = 1500f)
         for (step in 1..5) {
@@ -540,6 +541,48 @@ class TouchpadGestureEngineTest {
         engine.onTouchUp(clock.nowNs)
 
         assertTrue("Expected fast delta ($fastDelta) > slow delta ($slowDelta)", fastDelta > slowDelta * 1.5f)
+    }
+
+    @Test
+    fun ordinaryMotionAndUnitFloorDragsKeepExactTravelThroughThresholdThenBoost() {
+        fun trace(precision: Boolean, locked: Boolean): List<Float> {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost().apply {
+                sensitivity = 1f
+                pointerAccelEnabled = true
+                dragPrecisionFloor = 1f
+                pointerSmoothingMs = 0
+                dragging = locked
+                padDragLockGestureEnabled = false
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            if (precision && !locked) scheduler.advanceBy(host.longPressMs.toLong())
+            assertEquals(precision, engine.isCustomSwipeArmed || host.dragging)
+            var rawX = 300f
+            val deltas = mutableListOf<Float>()
+            fun move(dx: Float) {
+                val before = host.cursorX
+                rawX += dx
+                scheduler.advanceBy(25L)
+                engine.onTouchMove(0, rawX, 1500f, 200f, 200f, clock.nowNs)
+                deltas += host.cursorX - before
+            }
+            repeat(8) { move(8f) } // 160 dp/s at density 2
+            repeat(8) { move(16f) }
+            move(-16f)
+            engine.onTouchUp(clock.nowNs)
+            return deltas
+        }
+        val ordinary = trace(precision = false, locked = false)
+        for (i in 0..7) assertEquals(8f, ordinary[i], 0f)
+        val boosted = 16f * computePointerAccelerationMultiplier(320f)
+        assertTrue(ordinary[8] > 16f)
+        assertEquals(boosted, ordinary[15], 0.0001f)
+        assertEquals(-boosted, ordinary.last(), 0.0001f)
+        assertEquals(ordinary, trace(precision = true, locked = false))
+        assertEquals(ordinary, trace(precision = true, locked = true))
     }
 
     @Test
