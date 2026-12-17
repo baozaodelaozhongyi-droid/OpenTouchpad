@@ -1,5 +1,6 @@
 package io.github.opentouchpad.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -109,7 +110,9 @@ internal class RotationGuardController(
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            @SuppressLint("RtlHardcoded")
+            val topLeft = Gravity.TOP or Gravity.LEFT
+            gravity = topLeft
             screenOrientation = targetOrientation
         }
         val previousMode = activeRotationLockMode

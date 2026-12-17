@@ -101,6 +101,7 @@ internal class PanelDragDeformController(
     // 面板拖动状态
     private var movingPanel = false
     private var moveActivePointerId = INVALID_POINTER_ID
+    private var activeMoveHandleView: View? = null
     private var movingFromX = 0f
     private var movingFromY = 0f
     private var movingPanelX = 0
@@ -129,6 +130,7 @@ internal class PanelDragDeformController(
     // 面板缩放状态
     private var resizingPanel = false
     private var resizeActivePointerId = INVALID_POINTER_ID
+    private var resizingHandleView: View? = null
     private var resizingFromX = 0f
     private var resizingFromY = 0f
     private var resizingPanelWidth = 0
@@ -419,37 +421,79 @@ internal class PanelDragDeformController(
     fun onScreenOff() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = true)
     }
 
     fun onInterrupt() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = true)
     }
 
     fun onPanelRemoved() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = false)
     }
 
     fun destroy() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = false)
+    }
+
+    fun cancelActiveMove(handleView: View? = null) {
+        if (handleView != null && activeMoveHandleView !== handleView) return
+        moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
+        if (!movingPanel) return
+        movingPanel = false
+        moveSmoothedVx = 0f
+        moveSmoothedVy = 0f
+        moveSubPixelX = 0f
+        moveSubPixelY = 0f
+        host.panelParams?.let { lp ->
+            val panelW = host.panel?.width?.takeIf { it > 0 } ?: lp.width
+            val panelH = host.panel?.height?.takeIf { it > 0 } ?: lp.height
+            host.setPadPosition(host.isLandscape(), lp.x, lp.y, panelW, panelH)
+        }
+        host.markTouchableRegionDirty()
+        host.flushPendingLayoutsNow()
+        stopPanelDeformation(resetVisuals = true)
+        host.flushCancelledTapsIfIdle()
+        host.flushPendingBoundsRebuild()
+    }
+
+    fun cancelActiveResize(handleView: View? = null) {
+        if (handleView != null && resizingHandleView !== handleView) return
+        finishResizePanel()
+    }
+
+    /** 在整窗退场或最小化前显式提交并收尾当前正在进行的移动/缩放，避免丢失最新位置或尺寸。 */
+    fun commitActiveInteractionIfAny() {
+        if (movingPanel) cancelActiveMove(handleView = null)
+        if (resizingPanel) cancelActiveResize(handleView = null)
     }
 
     fun finishMovePanel(e: MotionEvent, isUp: Boolean) {
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         if (movingPanel) {
             movingPanel = false
             moveSmoothedVx = 0f
@@ -498,6 +542,7 @@ internal class PanelDragDeformController(
     fun handleMoveTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (movingPanel || resizingPanel) return true
                 if (host.isPanelPositionLocked) {
                     // 已锁定面板位置：拒绝拖动并给出温和提示（限频，避免连按刷屏）
                     val now = SystemClock.uptimeMillis()
@@ -511,6 +556,7 @@ internal class PanelDragDeformController(
                 host.syncScreenBoundsIfChanged(rebuildNow = false)
                 movingPanel = true
                 moveActivePointerId = e.getPointerId(0)
+                activeMoveHandleView = v
                 if (movingHandleView !== v) {
                     movingHandleView?.let { setBubbleViewTilt(it, 0f, 0f) }
                     movingHandleView = v
@@ -552,7 +598,7 @@ internal class PanelDragDeformController(
                     stopPanelDeformation(resetVisuals = true)
                 }
             }
-            MotionEvent.ACTION_MOVE -> if (movingPanel && moveActivePointerId != INVALID_POINTER_ID) {
+            MotionEvent.ACTION_MOVE -> if (movingPanel && activeMoveHandleView === v && moveActivePointerId != INVALID_POINTER_ID) {
                 val ptrIdx = e.findPointerIndex(moveActivePointerId)
                 if (ptrIdx < 0) return true
                 val rawX = eventRawX(e, ptrIdx)
@@ -592,14 +638,16 @@ internal class PanelDragDeformController(
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (movingPanel && moveActivePointerId != INVALID_POINTER_ID &&
+                if (movingPanel && activeMoveHandleView === v && moveActivePointerId != INVALID_POINTER_ID &&
                     e.getPointerId(e.actionIndex) == moveActivePointerId
                 ) {
-                    finishMovePanel(e, isUp = true)
+                    finishMovePanel(e, isUp = !isPointerUpCanceled(e))
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                finishMovePanel(e, isUp = e.actionMasked == MotionEvent.ACTION_UP)
+                if (movingPanel && activeMoveHandleView === v) {
+                    finishMovePanel(e, isUp = e.actionMasked == MotionEvent.ACTION_UP)
+                }
             }
         }
         return true
@@ -629,6 +677,7 @@ internal class PanelDragDeformController(
 
     fun finishResizePanel() {
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         if (resizingPanel) {
             host.flushPendingLayoutsNow()
             resizingPanel = false
@@ -648,11 +697,13 @@ internal class PanelDragDeformController(
     fun handleResizeTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (movingPanel || resizingPanel) return true
                 cancelPanelGlide(persistPosition = true)
                 host.syncScreenBoundsIfChanged(rebuildNow = false)
                 stopPanelDeformation(resetVisuals = true)
                 resizingPanel = true
                 resizeActivePointerId = e.getPointerId(0)
+                resizingHandleView = v
                 resizingFromX = e.rawX
                 resizingFromY = e.rawY
                 resizingPanelWidth = host.panel?.width ?: host.dpToPx(host.panelWidthDp.coerceAtLeast(PANEL_MIN_WIDTH_DP))
@@ -666,7 +717,7 @@ internal class PanelDragDeformController(
                 resizingLastAppliedWidth = host.panelParams?.width ?: resizingPanelWidth
                 resizingLastAppliedHeight = host.panelParams?.height ?: -1
             }
-            MotionEvent.ACTION_MOVE -> if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID) {
+            MotionEvent.ACTION_MOVE -> if (resizingPanel && resizingHandleView === v && resizeActivePointerId != INVALID_POINTER_ID) {
                 val ptrIdx = e.findPointerIndex(resizeActivePointerId)
                 if (ptrIdx < 0) return true
                 val rawX = eventRawX(e, ptrIdx)
@@ -686,14 +737,16 @@ internal class PanelDragDeformController(
                 host.scheduleResize(width, extraDp)
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID &&
+                if (resizingPanel && resizingHandleView === v && resizeActivePointerId != INVALID_POINTER_ID &&
                     e.getPointerId(e.actionIndex) == resizeActivePointerId
                 ) {
                     finishResizePanel()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                finishResizePanel()
+                if (resizingPanel && resizingHandleView === v) {
+                    finishResizePanel()
+                }
             }
         }
         return true

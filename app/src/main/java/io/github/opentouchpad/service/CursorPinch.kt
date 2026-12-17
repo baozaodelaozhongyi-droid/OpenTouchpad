@@ -47,6 +47,19 @@ internal fun GestureQueueEngine<GestureDescription>.pinch(
             if (previous.isEmpty()) return
             emptyList()
         }
+        val termination: (() -> GestureDescription)? = if (repeat) {
+            {
+                val liftBuilder = GestureDescription.Builder()
+                strokes.forEachIndexed { i, stroke ->
+                    val finger = fingers[i]
+                    val lift = Path().apply { moveTo(finger.endX, finger.endY) }
+                    liftBuilder.addStroke(stroke.continueStroke(lift, 0L, timing.lift, false))
+                }
+                liftBuilder.build()
+            }
+        } else {
+            null
+        }
         dispatchFront(
             builder.build(),
             checkPoints = plan.checkPoints,
@@ -54,6 +67,7 @@ internal fun GestureQueueEngine<GestureDescription>.pinch(
             expectedMs = if (repeat) start + timing.duration else timing.lift,
             keepPassThroughAfterComplete = repeat,
             cancelOnUserInput = true,
+            terminationGesture = termination,
             onComplete = if (repeat) ({ step(strokes, remaining - 1) }) else null,
         )
     }

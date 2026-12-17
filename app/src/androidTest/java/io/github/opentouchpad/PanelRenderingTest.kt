@@ -2,6 +2,7 @@ package io.github.opentouchpad
 
 import android.graphics.Color
 import android.graphics.drawable.RippleDrawable
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -62,6 +63,38 @@ class PanelRenderingTest {
             renderer.layout(layout(60), views, slots, buttons, 1f, active)
             assertEquals(highlight, drag.colorFilter)
             assertSame(background, drag.background)
+        }
+    }
+
+    @Test
+    fun applyRectParamsPreservesPhysicalLeftMarginsUnderRtlLayoutDirection() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val ctx = instrumentation.targetContext
+            val container = FrameLayout(ctx).apply {
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
+            val leftBtn = ImageView(ctx)
+            val rightBtn = ImageView(ctx)
+            val pad = View(ctx)
+            container.addView(pad)
+            container.addView(leftBtn)
+            container.addView(rightBtn)
+
+            val renderer = PanelButtonRenderer()
+            renderer.applyRectParams(leftBtn, ControlRect(x = 12, y = 8, w = 48, h = 48))
+            renderer.applyRectParams(rightBtn, ControlRect(x = 180, y = 8, w = 48, h = 48))
+            renderer.applyRectParams(pad, ControlRect(x = 64, y = 60, w = 112, h = 100))
+
+            val wSpec = View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY)
+            container.measure(wSpec, hSpec)
+            container.layout(0, 0, 240, 180)
+
+            assertEquals("Left button must stay at physical x=12 under RTL", 12, leftBtn.left)
+            assertEquals("Right button must stay at physical x=180 under RTL", 180, rightBtn.left)
+            assertEquals("Touchpad surface must stay at physical x=64 under RTL", 64, pad.left)
+            assertTrue("Buttons must not overlap under RTL", leftBtn.right <= rightBtn.left)
         }
     }
 }

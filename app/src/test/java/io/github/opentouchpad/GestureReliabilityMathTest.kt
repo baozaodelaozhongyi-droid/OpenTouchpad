@@ -1765,4 +1765,61 @@ class GestureReliabilityMathTest {
         assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS[0] > 0L)
         assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS[1] > WAKE_BOUNDS_SETTLE_DELAYS_MS[0])
     }
+
+    @Test
+    fun resolveClampedSwipeSegmentShiftsInwardAtScreenEdgesAndNeverEmitsStationaryTap() {
+        // 1. Cursor at top edge y=0 scrolling UP (dy=-400) shifts start inward to (500, 400) -> (500, 0)
+        val topEdgeUp = resolveClampedSwipeSegment(
+            cursorX = 500f,
+            cursorY = 0f,
+            dx = 0f,
+            dy = -400f,
+            screenW = 1080,
+            screenH = 2400,
+            minDistancePx = 72f,
+        )!!
+        assertEquals(500f, topEdgeUp.startX, 0.01f)
+        assertEquals(400f, topEdgeUp.startY, 0.01f)
+        assertEquals(500f, topEdgeUp.endX, 0.01f)
+        assertEquals(0f, topEdgeUp.endY, 0.01f)
+
+        // 2. Cursor near top edge y=10px (< minDistancePx=72px) also shifts inward to preserve scroll distance
+        val nearTopEdge = resolveClampedSwipeSegment(
+            cursorX = 500f,
+            cursorY = 10f,
+            dx = 0f,
+            dy = -400f,
+            screenW = 1080,
+            screenH = 2400,
+            minDistancePx = 72f,
+        )!!
+        assertEquals(400f, nearTopEdge.startY, 0.01f)
+        assertEquals(0f, nearTopEdge.endY, 0.01f)
+
+        // 3. Bottom, left, and right edges preserve direction and span
+        val bottomDown = resolveClampedSwipeSegment(500f, 2399f, 0f, 400f, 1080, 2400, 72f)!!
+        assertEquals(1999f, bottomDown.startY, 0.01f)
+        assertEquals(2399f, bottomDown.endY, 0.01f)
+
+        val leftEdge = resolveClampedSwipeSegment(0f, 800f, -500f, 0f, 1080, 2400, 72f)!!
+        assertEquals(500f, leftEdge.startX, 0.01f)
+        assertEquals(0f, leftEdge.endX, 0.01f)
+
+        val rightEdge = resolveClampedSwipeSegment(1079f, 800f, 500f, 0f, 1080, 2400, 72f)!!
+        assertEquals(579f, rightEdge.startX, 0.01f)
+        assertEquals(1079f, rightEdge.endX, 0.01f)
+
+        // 4. Mid-screen swipe starts directly at cursor without shifting
+        val midScreen = resolveClampedSwipeSegment(500f, 1200f, 0f, -400f, 1080, 2400, 72f)!!
+        assertEquals(1200f, midScreen.startY, 0.01f)
+        assertEquals(800f, midScreen.endY, 0.01f)
+
+        // 5. Degenerate screen, too-small request (< minDistancePx), or non-finite inputs return null
+        assertEquals(null, resolveClampedSwipeSegment(0f, 0f, 0f, -400f, 1080, 1, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(0f, 0f, 0f, -400f, 1080, 40, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 0f, 0f, -20f, 1080, 2400, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 500f, 0f, 0f, 1080, 2400, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 500f, Float.NaN, -400f, 1080, 2400, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 500f, 0f, -400f, 1080, 2400, Float.NaN))
+    }
 }

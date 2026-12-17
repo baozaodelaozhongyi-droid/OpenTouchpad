@@ -586,7 +586,9 @@ internal class FloatingBallController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
-        lp.gravity = Gravity.TOP or Gravity.START
+        @SuppressLint("RtlHardcoded")
+        val gravityTopLeft = Gravity.TOP or Gravity.LEFT
+        lp.gravity = gravityTopLeft
         lp.windowAnimations = 0
         applyCutoutMode(lp)
         val rawPosition = host.resolveBallPos(landscape, size)
@@ -677,7 +679,8 @@ internal class FloatingBallController(
             addView(bg, bgLp)
             addView(icon, iconLp)
         }
-        val hubLp = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+        @SuppressLint("RtlHardcoded")
+        val hubLp = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT)
 
         val dot = PanelWindowLayout(context).apply {
             clipChildren = false
@@ -831,8 +834,9 @@ internal class FloatingBallController(
             ballSnapAnimator = null
             ballCachedSize = size
             ballHubContainer?.let { hub ->
+                @SuppressLint("RtlHardcoded")
                 val hubLp = (hub.layoutParams as? FrameLayout.LayoutParams)
-                    ?: FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+                    ?: FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT)
                 hubLp.width = size
                 hubLp.height = size
                 hub.layoutParams = hubLp
@@ -1281,6 +1285,7 @@ internal class FloatingBallController(
                 rawX = eventRawX(e, actionIndex),
                 rawY = eventRawY(e, actionIndex),
                 eventTimeMs = e.eventTime,
+                canceled = isPointerUpCanceled(e),
             )
         }
         MotionEvent.ACTION_UP -> {

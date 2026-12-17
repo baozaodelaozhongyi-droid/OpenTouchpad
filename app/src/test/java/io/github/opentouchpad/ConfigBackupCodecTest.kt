@@ -411,6 +411,8 @@ class ConfigBackupCodecTest {
 
         // Button list sanitized: unknown & MOVE_BALL replaced with NONE, truncated to maxSlots=4
         assertEquals("movepanel,none,home,none", s["buttons_4"])
+        assertEquals(listOf("buttons_4"), result.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, result.confirmationKind)
     }
 
     @Test
@@ -573,5 +575,137 @@ class ConfigBackupCodecTest {
         val sanitizedBoth = ConfigBackupCodec.sanitizeEntries(bothPresent)
         assertEquals("movepanel,click,back,home", sanitizedBoth["buttons_4"])
         assertNull(sanitizedBoth["buttons"])
+    }
+
+    @Test
+    fun lossyButtonListRepairOrTruncationTriggersPartialConfirmationAndReportsRepairedKeys() {
+        // Case 1: Invalid token inside buttons_4 -> repairedKeys=["buttons_4"], PARTIAL_IGNORED even when ignoredKeyCount==0
+        val bogusTokenJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "movepanel,bogus_id,home,back"
+              }
+            }
+        """.trimIndent()
+        val bogusRes = ConfigBackupCodec.decode(bogusTokenJson) as ConfigImportResult.Success
+        assertEquals(0, bogusRes.ignoredKeyCount)
+        assertEquals(listOf("buttons_4"), bogusRes.repairedKeys)
+        assertEquals(1, bogusRes.repairedKeyCount)
+        assertEquals("movepanel,none,home,back", bogusRes.settings["buttons_4"])
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, bogusRes.confirmationKind)
+
+        // Case 2: Truncated excess slots -> PARTIAL_IGNORED
+        val truncatedJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "movepanel,home,back,click,recents"
+              }
+            }
+        """.trimIndent()
+        val truncatedRes = ConfigBackupCodec.decode(truncatedJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons_4"), truncatedRes.repairedKeys)
+        assertEquals("movepanel,home,back,click", truncatedRes.settings["buttons_4"])
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, truncatedRes.confirmationKind)
+
+        // Case 3: Legacy "buttons" key with disallowed MOVE_BALL token -> repairedKeys=["buttons"], PARTIAL_IGNORED
+        val legacyBogusJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons": "movepanel,moveball,home,back"
+              }
+            }
+        """.trimIndent()
+        val legacyRes = ConfigBackupCodec.decode(legacyBogusJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons"), legacyRes.repairedKeys)
+        assertEquals("movepanel,none,home,back", legacyRes.settings["buttons_4"])
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, legacyRes.confirmationKind)
+
+        // Case 4: Valid explicit "none" slot without lossy repair -> NONE confirmation
+        val cleanWithNoneJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "movepanel,none,home,back"
+              }
+            }
+        """.trimIndent()
+        val cleanRes = ConfigBackupCodec.decode(cleanWithNoneJson) as ConfigImportResult.Success
+        assertTrue(cleanRes.repairedKeys.isEmpty())
+        assertEquals(0, cleanRes.ignoredKeyCount)
+        assertEquals(ConfigImportConfirmation.NONE, cleanRes.confirmationKind)
+
+        // Case 5: Custom button list exceeding actual resolved custom layout slot count (11 > 10 default) -> PARTIAL_IGNORED
+        val customTruncatedJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "customLayoutEnabled": true,
+                "buttonsCustom_p0": "movepanel,home,back,click,recents,home,back,click,recents,home,back"
+              }
+            }
+        """.trimIndent()
+        val customTruncRes = ConfigBackupCodec.decode(customTruncatedJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttonsCustom_p0"), customTruncRes.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, customTruncRes.confirmationKind)
+
+        // Case 6: Unlocked preset layout missing mandatory MOVE_PANEL -> runtime repairButtonPages mutates it -> PARTIAL_IGNORED
+        val missingMoveJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "home,back,click,recents"
+              }
+            }
+        """.trimIndent()
+        val missingMoveRes = ConfigBackupCodec.decode(missingMoveJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons_4"), missingMoveRes.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, missingMoveRes.confirmationKind)
+
+        // Same layout WITH panelPositionLocked=true needs NO runtime move-key repair -> NONE
+        val lockedNoMoveJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "panelPositionLocked": true,
+                "buttonCount": 4,
+                "buttons_4": "home,back,click,recents"
+              }
+            }
+        """.trimIndent()
+        val lockedNoMoveRes = ConfigBackupCodec.decode(lockedNoMoveJson) as ConfigImportResult.Success
+        assertTrue(lockedNoMoveRes.repairedKeys.isEmpty())
+        assertEquals(ConfigImportConfirmation.NONE, lockedNoMoveRes.confirmationKind)
+
+        // Case 7: Multi-page where page 0 lacks NEXT_PAGE before page 1 MOVE_PANEL -> repairButtonPages mutates page 0 -> PARTIAL_IGNORED
+        val missingNextJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonPageCount": 2,
+                "buttonCount": 4,
+                "buttons_4": "home,back,click,recents",
+                "buttons_p1_4": "movepanel,volup,voldown,home"
+              }
+            }
+        """.trimIndent()
+        val missingNextRes = ConfigBackupCodec.decode(missingNextJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons_4"), missingNextRes.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, missingNextRes.confirmationKind)
     }
 }

@@ -91,6 +91,8 @@ internal class OverlayLayoutBatcher(
         cursorRetryCount = 0
     }
 
+    fun hasPendingCursor(): Boolean = pendingCursorLayout
+
     fun markRingDirty() {
         pendingRingLayout = true
         ringRetryCount = 0
@@ -269,4 +271,37 @@ internal class OverlayLayoutBatcher(
         panelRetryCount = 0
         hintPillRetryCount = 0
     }
+}
+
+/**
+ * Pure-JVM tracker comparing the last cursor window origin successfully committed to WindowManager
+ * against the desired logical cursor origin. Prevents visual/logical cursor desynchronization when
+ * a batched Choreographer layout flush is cancelled by screen-off or `onInterrupt()`.
+ */
+internal class CursorLayoutCommitTracker {
+    private var committedX: Int = Int.MIN_VALUE
+    private var committedY: Int = Int.MIN_VALUE
+    private var desynced: Boolean = false
+
+    val isDesynced: Boolean
+        get() = desynced
+
+    fun reset() {
+        committedX = Int.MIN_VALUE
+        committedY = Int.MIN_VALUE
+        desynced = false
+    }
+
+    fun onCommitted(x: Int, y: Int) {
+        committedX = x
+        committedY = y
+        desynced = false
+    }
+
+    fun markDesynced() {
+        desynced = true
+    }
+
+    fun needsUpdate(paramX: Int, paramY: Int, targetX: Int, targetY: Int): Boolean =
+        desynced || paramX != targetX || paramY != targetY || committedX != targetX || committedY != targetY
 }

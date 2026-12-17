@@ -165,4 +165,50 @@ class KeepAliveServiceLogicTest {
             ),
         )
     }
+
+    @Test
+    fun asyncBroadcastFinishGuardFinishesAtMostOnceOnCallbackOrTimeout() {
+        // Case 1: Callback completes before timeout -> finishes once and cancels timeout
+        run {
+            var finishCalls = 0
+            var scheduled: Runnable? = null
+            var cancelled = 0
+            val guard = AsyncBroadcastFinishGuard(
+                finishAction = { finishCalls++ },
+                scheduleTimeout = { r, _ -> scheduled = r },
+                cancelTimeout = { r -> if (scheduled === r) { cancelled++; scheduled = null } },
+                timeoutMs = 1_500L,
+            )
+            guard.arm()
+            assertNotNull(scheduled)
+            assertFalse(guard.isFinished)
+
+            guard.finishOnce()
+            guard.finishOnce()
+            assertTrue(guard.isFinished)
+            assertEquals(1, finishCalls)
+            assertEquals(1, cancelled)
+            assertNull(scheduled)
+        }
+
+        // Case 2: Timeout fires before callback -> finishes once and late callback is ignored
+        run {
+            var finishCalls = 0
+            var scheduled: Runnable? = null
+            val guard = AsyncBroadcastFinishGuard(
+                finishAction = { finishCalls++ },
+                scheduleTimeout = { r, _ -> scheduled = r },
+                cancelTimeout = { scheduled = null },
+                timeoutMs = 1_500L,
+            )
+            guard.arm()
+            scheduled!!.run()
+            assertTrue(guard.isFinished)
+            assertEquals(1, finishCalls)
+
+            // Late heal callback must not call finish() a second time
+            guard.finishOnce()
+            assertEquals(1, finishCalls)
+        }
+    }
 }

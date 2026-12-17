@@ -1,6 +1,7 @@
 package io.github.opentouchpad.service
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -167,7 +168,9 @@ internal class BallHintPillController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            @SuppressLint("RtlHardcoded")
+            val topLeft = Gravity.TOP or Gravity.LEFT
+            gravity = topLeft
             windowAnimations = 0
             applyCutoutMode(this)
         }

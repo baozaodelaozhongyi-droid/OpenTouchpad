@@ -656,6 +656,7 @@ class RepoPolicyTest {
             "app/src/main/java/io/github/opentouchpad/PadAction.kt",
             "app/src/main/java/io/github/opentouchpad/ButtonSlots.kt",
             "app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt",
+            "app/src/main/java/io/github/opentouchpad/PrefsTypeSanitizer.kt",
             "app/src/main/java/io/github/opentouchpad/service/GestureQueueEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/FloatingBallGestureEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/RadialMenuStateEngine.kt",

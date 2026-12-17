@@ -133,6 +133,7 @@ internal class RadialMenuController(
     private var radialMenuHubRipple: RippleDrawable? = null
     private var radialMenuHubIcon: ImageView? = null
     private var radialMenuTitlePill: LinearLayout? = null
+    private var radialMenuTitlePillAddedToWm: Boolean = false
     private var radialMenuTitlePillBg: GradientDrawable? = null
     private var radialMenuTitlePillParams: WindowManager.LayoutParams? = null
     private var radialMenuTitleIcon: ImageView? = null
@@ -350,10 +351,9 @@ internal class RadialMenuController(
         radialMenuHubIcon = null
         radialMenuTitlePill?.let { pill ->
             pill.animate().cancel()
-            if (pill.isAttachedToWindow) {
-                host.windowManager?.let { wm -> runCatching { wm.removeView(pill) } }
-            }
+            detachTitlePillFromWm(pill, immediate = true)
         }
+        radialMenuTitlePillAddedToWm = false
         radialMenuTitlePill = null
         radialMenuTitlePillBg = null
         radialMenuTitlePillParams = null
@@ -370,18 +370,111 @@ internal class RadialMenuController(
         radialMenuMaxHubPullPx = 0f
     }
 
+    private fun detachTitlePillFromWm(pill: View, immediate: Boolean) {
+        val owned = radialMenuTitlePill === pill && radialMenuTitlePillAddedToWm
+        if (!owned && !pill.isAttachedToWindow) return
+        host.windowManager?.let { wm ->
+            if (immediate) {
+                runCatching { wm.removeViewImmediate(pill) }.onFailure { runCatching { wm.removeView(pill) } }
+            } else {
+                runCatching { wm.removeView(pill) }.onFailure { runCatching { wm.removeViewImmediate(pill) } }
+            }
+        }
+        if (radialMenuTitlePill === pill) {
+            radialMenuTitlePillAddedToWm = false
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createSinglePointerClickTouchListener(
+        slopPx: Float,
+        isActive: () -> Boolean,
+        onPressedChanged: ((Boolean) -> Unit)? = null,
+        onOutsideTouch: (() -> Unit)? = null,
+    ): View.OnTouchListener {
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
+        fun isWithinBounds(v: View, x: Float, y: Float): Boolean =
+            x >= -slopPx && x <= v.width + slopPx && y >= -slopPx && y <= v.height + slopPx
+
+        fun resetPress(v: View) {
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            v.isPressed = false
+            onPressedChanged?.invoke(false)
+        }
+
+        return View.OnTouchListener { v, e ->
+            if (!isActive()) {
+                resetPress(v)
+                return@OnTouchListener false
+            }
+            if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                onOutsideTouch?.invoke()
+                return@OnTouchListener true
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = e.getPointerId(0)
+                    v.isPressed = true
+                    v.drawableHotspotChanged(e.x, e.y)
+                    onPressedChanged?.invoke(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) return@OnTouchListener true
+                    val ptrIdx = e.findPointerIndex(activePointerId)
+                    if (ptrIdx < 0) {
+                        resetPress(v)
+                        return@OnTouchListener true
+                    }
+                    val x = e.getX(ptrIdx)
+                    val y = e.getY(ptrIdx)
+                    val inside = isWithinBounds(v, x, y)
+                    v.isPressed = inside
+                    if (inside) v.drawableHotspotChanged(x, y)
+                    onPressedChanged?.invoke(inside)
+                    true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) return@OnTouchListener true
+                    val actionIndex = e.actionIndex
+                    if (e.getPointerId(actionIndex) != activePointerId) return@OnTouchListener true
+                    val canceled = isPointerUpCanceled(e)
+                    val inside = !canceled && isWithinBounds(v, e.getX(actionIndex), e.getY(actionIndex))
+                    resetPress(v)
+                    if (inside && isActive()) {
+                        v.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (activePointerId == MotionEvent.INVALID_POINTER_ID) return@OnTouchListener true
+                    val ptrIdx = e.findPointerIndex(activePointerId)
+                    val inside = ptrIdx >= 0 && isWithinBounds(v, e.getX(ptrIdx), e.getY(ptrIdx))
+                    resetPress(v)
+                    if (inside && isActive()) {
+                        v.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    resetPress(v)
+                    true
+                }
+                else -> activePointerId != MotionEvent.INVALID_POINTER_ID
+            }
+        }
+    }
+
     private fun removeRadialTitlePillWindow(
         immediate: Boolean,
         expectedGeneration: Int,
         wasAttached: Boolean,
     ) {
         val pill = radialMenuTitlePill ?: return
-        if (!wasAttached && !pill.isAttachedToWindow) return
+        if (!wasAttached && !radialMenuTitlePillAddedToWm && !pill.isAttachedToWindow) return
         pill.animate().cancel()
         if (immediate || !ValueAnimator.areAnimatorsEnabled()) {
-            host.windowManager?.let { wm ->
-                runCatching { wm.removeViewImmediate(pill) }.onFailure { runCatching { wm.removeView(pill) } }
-            }
+            detachTitlePillFromWm(pill, immediate = true)
         } else {
             pill.animate()
                 .alpha(0f)
@@ -391,9 +484,9 @@ internal class RadialMenuController(
                 .setInterpolator(TRANSITION_INTERPOLATOR)
                 .withEndAction {
                     if (radialMenuTitlePill !== pill || stateEngine.shouldRemoveTitlePillOnHideAnimationEnd(expectedGeneration)) {
-                        if (pill.isAttachedToWindow) {
-                            host.windowManager?.let { wm -> runCatching { wm.removeView(pill) } }
-                        }
+                        // Title pill has FLAG_NOT_TOUCHABLE (no input channel), so synchronous
+                        // removeViewImmediate avoids mDyingViews reuse races if immediately re-hovered.
+                        detachTitlePillFromWm(pill, immediate = true)
                     }
                 }
                 .start()
@@ -543,9 +636,11 @@ internal class RadialMenuController(
         pillLp.y = pos.y
         if (!alreadyAttached) {
             pill.animate().cancel()
-            if (pill.isAttachedToWindow) {
+            if (radialMenuTitlePillAddedToWm || pill.isAttachedToWindow) {
                 if (runCatching { wm.updateViewLayout(pill, pillLp) }.isFailure && !pill.isAttachedToWindow) {
+                    detachTitlePillFromWm(pill, immediate = true)
                     if (runCatching { wm.addView(pill, pillLp) }.isFailure) return false
+                    radialMenuTitlePillAddedToWm = true
                 }
                 if (ValueAnimator.areAnimatorsEnabled()) {
                     pill.animate()
@@ -575,28 +670,42 @@ internal class RadialMenuController(
                     wm.addView(pill, pillLp)
                     true
                 }.getOrDefault(false)
-                if (attached && ValueAnimator.areAnimatorsEnabled()) {
-                    pill.animate()
-                        .alpha(1f)
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(110L)
-                        .setInterpolator(TRANSITION_INTERPOLATOR)
-                        .start()
+                if (attached) {
+                    radialMenuTitlePillAddedToWm = true
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        pill.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(110L)
+                            .setInterpolator(TRANSITION_INTERPOLATOR)
+                            .start()
+                    }
                 }
                 return attached
             }
         } else {
-            if (runCatching { wm.updateViewLayout(pill, pillLp) }.isFailure) {
-                if (!pill.isAttachedToWindow) {
-                    return runCatching {
-                        wm.addView(pill, pillLp)
-                        true
-                    }.getOrDefault(false)
+            if (radialMenuTitlePillAddedToWm || pill.isAttachedToWindow) {
+                if (runCatching { wm.updateViewLayout(pill, pillLp) }.isFailure) {
+                    if (!pill.isAttachedToWindow) {
+                        detachTitlePillFromWm(pill, immediate = true)
+                        val readded = runCatching {
+                            wm.addView(pill, pillLp)
+                            true
+                        }.getOrDefault(false)
+                        if (readded) radialMenuTitlePillAddedToWm = true
+                        return readded
+                    }
+                    return false
                 }
-                return false
+                return true
             }
-            return true
+            val added = runCatching {
+                wm.addView(pill, pillLp)
+                true
+            }.getOrDefault(false)
+            if (added) radialMenuTitlePillAddedToWm = true
+            return added
         }
     }
 
@@ -870,6 +979,7 @@ internal class RadialMenuController(
             screenH = screenH,
         )
 
+        val hubSlop = resolveBallTapSlopPx(host.scaledTouchSlopPx, dp(10).toFloat())
         // 独立紧凑卫星环窗（尺寸与位置创建后固定不变，彻底避免 Android SurfaceFlinger 缩放位移竞态造成的悬浮球乱飞）
         val overlayHost = FrameLayout(context).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -877,14 +987,13 @@ internal class RadialMenuController(
             clipToPadding = false
             isClickable = true
             isFocusable = false
-            setOnTouchListener { v, ev ->
-                if (radialMenuOverlay !== v) return@setOnTouchListener false
-                if (ev.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    stateEngine.onOutsideTouch()
-                    return@setOnTouchListener true
-                }
-                false
-            }
+            setOnTouchListener(
+                createSinglePointerClickTouchListener(
+                    slopPx = hubSlop,
+                    isActive = { radialMenuOverlay === this },
+                    onOutsideTouch = { stateEngine.onOutsideTouch() },
+                ),
+            )
             setOnClickListener { v ->
                 if (radialMenuOverlay !== v) return@setOnClickListener
                 dismiss(immediate = false)
@@ -895,10 +1004,15 @@ internal class RadialMenuController(
         var standaloneHubBg: GradientDrawable? = null
         var standaloneHubRipple: RippleDrawable? = null
         var standaloneHubIcon: ImageView? = null
+        var hubActivePointerId = MotionEvent.INVALID_POINTER_ID
         var hubDownX = 0f
         var hubDownY = 0f
         var hubDragged = false
-        val hubSlop = resolveBallTapSlopPx(host.scaledTouchSlopPx, dp(10).toFloat())
+        val tapOnlyHubTouchListener = createSinglePointerClickTouchListener(
+            slopPx = hubSlop,
+            isActive = { radialMenuOverlay === overlayHost },
+            onPressedChanged = if (hasBoundBall) { pressed -> host.onBallBoundHubPressChanged(pressed) } else null,
+        )
         val hubView = FrameLayout(context).apply {
             isClickable = true
             contentDescription = context.getString(R.string.radial_hub_close_desc)
@@ -935,18 +1049,13 @@ internal class RadialMenuController(
             setOnTouchListener { v, e ->
                 if (radialMenuOverlay !== overlayHost) return@setOnTouchListener false
                 if (hotPrefs.ballRadialInteractionMode == BallRadialInteractionMode.TAP_ONLY) {
-                    if (hasBoundBall) {
-                        when (e.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> host.onBallBoundHubPressChanged(pressed = true)
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> host.onBallBoundHubPressChanged(pressed = false)
-                        }
-                    }
-                    return@setOnTouchListener false
+                    return@setOnTouchListener tapOnlyHubTouchListener.onTouch(v, e)
                 }
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        hubDownX = e.rawX
-                        hubDownY = e.rawY
+                        hubActivePointerId = e.getPointerId(0)
+                        hubDownX = eventRawX(e, 0)
+                        hubDownY = eventRawY(e, 0)
                         hubDragged = false
                         stateEngine.onHubDragDown()
                         if (hasBoundBall) {
@@ -955,7 +1064,21 @@ internal class RadialMenuController(
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val d = hypot(e.rawX - hubDownX, e.rawY - hubDownY)
+                        if (hubActivePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener true
+                        val ptrIdx = e.findPointerIndex(hubActivePointerId)
+                        if (ptrIdx < 0) {
+                            val wasDragged = hubDragged
+                            hubActivePointerId = MotionEvent.INVALID_POINTER_ID
+                            hubDragged = false
+                            if (hasBoundBall) {
+                                host.onBallBoundHubDragCancel(wasDragged = wasDragged)
+                            }
+                            stateEngine.onHubDragCancel(wasDragged = wasDragged)
+                            return@setOnTouchListener true
+                        }
+                        val rawX = eventRawX(e, ptrIdx)
+                        val rawY = eventRawY(e, ptrIdx)
+                        val d = hypot(rawX - hubDownX, rawY - hubDownY)
                         if (!hubDragged && d > hubSlop) {
                             hubDragged = true
                             if (hasBoundBall) {
@@ -965,29 +1088,72 @@ internal class RadialMenuController(
                             }
                         }
                         if (hubDragged) {
-                            updateDragHover(e.rawX, e.rawY)
+                            updateDragHover(rawX, rawY)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        if (hubActivePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener true
+                        val actionIndex = e.actionIndex
+                        if (e.getPointerId(actionIndex) != hubActivePointerId) return@setOnTouchListener true
+                        val wasDragged = hubDragged
+                        hubActivePointerId = MotionEvent.INVALID_POINTER_ID
+                        hubDragged = false
+                        if (isPointerUpCanceled(e)) {
+                            if (hasBoundBall) {
+                                host.onBallBoundHubDragCancel(wasDragged = wasDragged)
+                            }
+                            stateEngine.onHubDragCancel(wasDragged = wasDragged)
+                        } else {
+                            if (wasDragged) {
+                                updateDragHover(eventRawX(e, actionIndex), eventRawY(e, actionIndex))
+                            }
+                            if (hasBoundBall) {
+                                host.onBallBoundHubDragEnd(animated = true)
+                            }
+                            if (!wasDragged) {
+                                v.performClick()
+                            }
+                            stateEngine.onHubDragRelease(wasDragged = wasDragged)
                         }
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (hasBoundBall) {
-                            host.onBallBoundHubDragEnd(animated = true)
-                        }
+                        if (hubActivePointerId == MotionEvent.INVALID_POINTER_ID) return@setOnTouchListener true
+                        val ptrIdx = e.findPointerIndex(hubActivePointerId)
                         val wasDragged = hubDragged
+                        hubActivePointerId = MotionEvent.INVALID_POINTER_ID
                         hubDragged = false
-                        if (!wasDragged) {
-                            v.performClick()
+                        if (ptrIdx < 0) {
+                            if (hasBoundBall) {
+                                host.onBallBoundHubDragCancel(wasDragged = wasDragged)
+                            }
+                            stateEngine.onHubDragCancel(wasDragged = wasDragged)
+                        } else {
+                            if (wasDragged) {
+                                updateDragHover(eventRawX(e, ptrIdx), eventRawY(e, ptrIdx))
+                            }
+                            if (hasBoundBall) {
+                                host.onBallBoundHubDragEnd(animated = true)
+                            }
+                            if (!wasDragged) {
+                                v.performClick()
+                            }
+                            stateEngine.onHubDragRelease(wasDragged = wasDragged)
                         }
-                        stateEngine.onHubDragRelease(wasDragged = wasDragged)
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        if (hubActivePointerId == MotionEvent.INVALID_POINTER_ID && !hubDragged) {
+                            return@setOnTouchListener true
+                        }
                         val wasDragged = hubDragged
+                        hubActivePointerId = MotionEvent.INVALID_POINTER_ID
+                        hubDragged = false
                         if (hasBoundBall) {
                             host.onBallBoundHubDragCancel(wasDragged = wasDragged)
                         }
                         stateEngine.onHubDragCancel(wasDragged = wasDragged)
-                        hubDragged = false
                         true
                     }
                     else -> false
@@ -1001,9 +1167,11 @@ internal class RadialMenuController(
                 }
             }
         }
+        @SuppressLint("RtlHardcoded")
+        val topLeft = Gravity.TOP or Gravity.LEFT
         overlayHost.addView(
             hubView,
-            FrameLayout.LayoutParams(hubSizePx, hubSizePx, Gravity.TOP or Gravity.START).apply {
+            FrameLayout.LayoutParams(hubSizePx, hubSizePx, topLeft).apply {
                 leftMargin = (layout.originX - hubSizePx * 0.5f).roundToInt() - bounds.left
                 topMargin = (layout.originY - hubSizePx * 0.5f).roundToInt() - bounds.top
             },
@@ -1057,6 +1225,12 @@ internal class RadialMenuController(
                 isClickable = true
                 contentDescription = context.getString(action.labelRes)
                 addView(iv, FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER))
+                setOnTouchListener(
+                    createSinglePointerClickTouchListener(
+                        slopPx = hubSlop,
+                        isActive = { radialMenuOverlay === overlayHost },
+                    ),
+                )
                 setOnClickListener {
                     if (radialMenuOverlay !== overlayHost) return@setOnClickListener
                     stateEngine.executeAction(
@@ -1126,7 +1300,7 @@ internal class RadialMenuController(
                     item.centerY - btnSizePx * 0.5f
                 }
                 ).roundToInt() - bounds.top
-            val itemLp = FrameLayout.LayoutParams(containerW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            val itemLp = FrameLayout.LayoutParams(containerW, ViewGroup.LayoutParams.WRAP_CONTENT, topLeft).apply {
                 this.leftMargin = leftMargin
                 this.topMargin = topMargin
             }
@@ -1185,7 +1359,7 @@ internal class RadialMenuController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = topLeft
             windowAnimations = 0
             applyCutoutMode(this)
         }
@@ -1201,7 +1375,7 @@ internal class RadialMenuController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = topLeft
             x = bounds.left
             y = bounds.top
             windowAnimations = 0
@@ -1232,6 +1406,7 @@ internal class RadialMenuController(
         radialMenuHubBg = standaloneHubBg
         radialMenuHubRipple = standaloneHubRipple
         radialMenuHubIcon = standaloneHubIcon
+        radialMenuTitlePillAddedToWm = false
         radialMenuTitlePill = titlePill
         radialMenuTitlePillBg = titlePillBg
         radialMenuTitlePillParams = titlePillLp

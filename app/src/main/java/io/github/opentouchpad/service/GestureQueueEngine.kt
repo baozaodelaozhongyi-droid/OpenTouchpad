@@ -54,6 +54,7 @@ internal class QueuedGesture<G>(
     val isCoalescedReplay: Boolean = false,
     val tapX: Float = 0f,
     val tapY: Float = 0f,
+    val terminationGesture: (() -> G)? = null,
     val onCancel: (() -> Unit)? = null,
     val onComplete: (() -> Unit)? = null,
 )
@@ -77,6 +78,8 @@ internal class GestureQueueEngine<G>(
         const val RESTORE_TOUCH_DELAY_MS = 20L
         /** 待派发非续接手势队列上限，防止极端连点造成积压。 */
         const val MAX_GESTURE_QUEUE_SIZE = 8
+        /** 终止开放续接手势（抬指段）完成屏障的安全超时，防止系统丢回调导致后续队列卡死。 */
+        const val TERMINATION_WATCHDOG_MS = 250L
     }
 
     var isDispatching: Boolean = false
@@ -105,11 +108,68 @@ internal class GestureQueueEngine<G>(
 
     private var gestureDispatchGen = 0L
     private var activeGestureItem: QueuedGesture<G>? = null
+    private var pendingContinuationTermination: (() -> G)? = null
     private val gestureQueue = ArrayDeque<QueuedGesture<G>>()
     private val cancelledTapTracker = CancelledTapTracker()
 
     private var pendingPassThroughDispatchRunnable: Runnable? = null
     private var activeGestureWatchdogRunnable: Runnable? = null
+
+    /**
+     * Emits a short terminal lift-off continuation stroke if a previously dispatched
+     * `willContinue = true` stroke was interrupted or failed to continue before its final
+     * lifting stroke ran, preventing Android's MotionEventInjector from leaving an injected
+     * pointer stuck DOWN.
+     *
+     * When [deferDrain] is true and a lift gesture is dispatched, enters a short completion
+     * barrier ([TERMINATION_WATCHDOG_MS]) so queued regular gestures wait for the lift to
+     * finish instead of preempting it in MotionEventInjector. Returns `true` iff the barrier
+     * has taken ownership of draining the remaining queue.
+     */
+    private fun terminateOpenContinuationIfNeeded(deferDrain: Boolean = false): Boolean {
+        val builder = pendingContinuationTermination ?: return false
+        pendingContinuationTermination = null
+        if (host.isCleanedUp) return false
+        val liftGesture = runCatching { builder() }.getOrNull() ?: return false
+        if (!deferDrain) {
+            runCatching { executor.dispatch(liftGesture, onCompleted = {}, onCancelled = {}) }
+            return false
+        }
+        val termGen = ++gestureDispatchGen
+        isDispatching = true
+        activeGestureItem = null
+        cancelGestureWatchdog()
+        val finishBarrier = {
+            if (gestureDispatchGen == termGen) {
+                gestureDispatchGen++
+                cancelGestureWatchdog()
+                isDispatching = false
+                if (gestureQueue.isNotEmpty()) {
+                    drain()
+                } else {
+                    host.scheduleTouchableRegionUpdate()
+                    host.flushPendingBoundsRebuild()
+                }
+            }
+        }
+        val termWatchdog = Runnable { finishBarrier() }
+        activeGestureWatchdogRunnable = termWatchdog
+        scheduler.postDelayed(termWatchdog, TERMINATION_WATCHDOG_MS)
+        val dispatched = runCatching {
+            executor.dispatch(
+                gesture = liftGesture,
+                onCompleted = { finishBarrier() },
+                onCancelled = { finishBarrier() },
+            )
+        }.getOrDefault(false)
+        if (!dispatched && gestureDispatchGen == termGen) {
+            gestureDispatchGen++
+            cancelGestureWatchdog()
+            isDispatching = false
+            return false
+        }
+        return dispatched
+    }
 
     /** 具名可取消的 20ms 延迟恢复任务，杜绝连续穿透点击时前一次恢复覆盖下一次穿透态。 */
     private val delayedRestoreTouchRunnable = Runnable {
@@ -169,6 +229,7 @@ internal class GestureQueueEngine<G>(
         if (host.isApi33FullPanelVisible) {
             host.flushPinholeRegionNow(force = true)
         }
+        terminateOpenContinuationIfNeeded()
     }
 
     fun onPanelDetachedForTransition() {
@@ -186,7 +247,8 @@ internal class GestureQueueEngine<G>(
             gestureDispatchGen++
             activeGestureItem = null
             isDispatching = false
-            if (gestureQueue.isNotEmpty()) {
+            val barrierActive = terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())
+            if (!barrierActive && gestureQueue.isNotEmpty()) {
                 scheduler.removeCallbacks(drainAfterPanelRemovedRunnable)
                 scheduler.post(drainAfterPanelRemovedRunnable)
             }
@@ -211,6 +273,7 @@ internal class GestureQueueEngine<G>(
         isCoalescedReplay: Boolean = false,
         tapX: Float = 0f,
         tapY: Float = 0f,
+        terminationGesture: (() -> G)? = null,
         onCancel: (() -> Unit)? = null,
         onComplete: (() -> Unit)? = null,
     ) {
@@ -234,6 +297,7 @@ internal class GestureQueueEngine<G>(
                 isCoalescedReplay = isCoalescedReplay,
                 tapX = tapX,
                 tapY = tapY,
+                terminationGesture = terminationGesture,
                 onCancel = onCancel,
                 onComplete = onComplete,
             ),
@@ -249,6 +313,7 @@ internal class GestureQueueEngine<G>(
         expectedMs: Long = 500L,
         keepPassThroughAfterComplete: Boolean = false,
         cancelOnUserInput: Boolean = false,
+        terminationGesture: (() -> G)? = null,
         onCancel: (() -> Unit)? = null,
         onComplete: (() -> Unit)? = null,
     ) {
@@ -261,6 +326,7 @@ internal class GestureQueueEngine<G>(
                 keepPassThroughAfterComplete = keepPassThroughAfterComplete,
                 isContinuation = true,
                 cancelOnUserInput = cancelOnUserInput,
+                terminationGesture = terminationGesture,
                 onCancel = onCancel,
                 onComplete = onComplete,
             ),
@@ -343,7 +409,9 @@ internal class GestureQueueEngine<G>(
                 isDispatching = false
                 setOverlayTouchable(true)
                 host.scheduleTouchableRegionUpdate()
-                drain()
+                if (!terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())) {
+                    drain()
+                }
             }
             activeGestureWatchdogRunnable = watchdog
             scheduler.postDelayed(watchdog, watchdogTimeout)
@@ -351,6 +419,8 @@ internal class GestureQueueEngine<G>(
             val runPinholeDispatch = Runnable {
                 if (gestureDispatchGen != gen) return@Runnable
                 pendingPassThroughDispatchRunnable = null
+                val prevTermination = pendingContinuationTermination
+                pendingContinuationTermination = item.terminationGesture
                 val ok = runCatching {
                     executor.dispatch(
                         gesture = item.gesture,
@@ -362,11 +432,18 @@ internal class GestureQueueEngine<G>(
                                 isDispatching = false
                                 runCatching { item.onComplete?.invoke() }
                                 if (gestureDispatchGen == completedGen && !isDispatching) {
-                                    if (gestureQueue.isNotEmpty()) {
-                                        drain()
+                                    val barrierActive = if (gestureQueue.isEmpty() || !gestureQueue.first().isContinuation) {
+                                        terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())
                                     } else {
-                                        host.scheduleTouchableRegionUpdate()
-                                        host.flushPendingBoundsRebuild()
+                                        false
+                                    }
+                                    if (!barrierActive) {
+                                        if (gestureQueue.isNotEmpty()) {
+                                            drain()
+                                        } else {
+                                            host.scheduleTouchableRegionUpdate()
+                                            host.flushPendingBoundsRebuild()
+                                        }
                                     }
                                 }
                             }
@@ -375,6 +452,7 @@ internal class GestureQueueEngine<G>(
                             if (gestureDispatchGen == gen) {
                                 val cancelledGen = ++gestureDispatchGen
                                 cancelGestureWatchdog()
+                                pendingContinuationTermination = null
                                 activeGestureItem = null
                                 isDispatching = false
                                 handleGestureCancelled(item)
@@ -393,15 +471,19 @@ internal class GestureQueueEngine<G>(
                 if (!ok && gestureDispatchGen == gen) {
                     val failedGen = ++gestureDispatchGen
                     cancelGestureWatchdog()
+                    pendingContinuationTermination = if (item.isContinuation) prevTermination else null
                     activeGestureItem = null
                     isDispatching = false
                     runCatching { item.onCancel?.invoke() }
                     if (gestureDispatchGen == failedGen && !isDispatching) {
-                        if (gestureQueue.isNotEmpty()) {
-                            drain()
-                        } else {
-                            host.scheduleTouchableRegionUpdate()
-                            host.flushPendingBoundsRebuild()
+                        val barrierActive = terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())
+                        if (!barrierActive) {
+                            if (gestureQueue.isNotEmpty()) {
+                                drain()
+                            } else {
+                                host.scheduleTouchableRegionUpdate()
+                                host.flushPendingBoundsRebuild()
+                            }
                         }
                     }
                 }
@@ -435,7 +517,9 @@ internal class GestureQueueEngine<G>(
             activeGestureItem = null
             isDispatching = false
             setOverlayTouchable(true)
-            drain()
+            if (!terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())) {
+                drain()
+            }
         }
         activeGestureWatchdogRunnable = watchdog
         scheduler.postDelayed(watchdog, watchdogTimeout)
@@ -464,11 +548,15 @@ internal class GestureQueueEngine<G>(
                     isDispatching = false
                     runCatching { item.onCancel?.invoke() }
                     if (gestureDispatchGen == failedGen && !isDispatching) {
-                        drain()
+                        if (!terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())) {
+                            drain()
+                        }
                     }
                     return@Runnable
                 }
                 passThroughSynced = isPassThroughActive
+                val prevTermination = pendingContinuationTermination
+                pendingContinuationTermination = item.terminationGesture
                 val ok = runCatching {
                     executor.dispatch(
                         gesture = item.gesture,
@@ -480,10 +568,15 @@ internal class GestureQueueEngine<G>(
                                 isDispatching = false
                                 runCatching { item.onComplete?.invoke() }
                                 if (gestureDispatchGen == completedGen) {
-                                    if (gestureQueue.isNotEmpty() && !isDispatching) {
+                                    val barrierActive = if (!isDispatching && (gestureQueue.isEmpty() || !gestureQueue.first().isContinuation)) {
+                                        terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())
+                                    } else {
+                                        false
+                                    }
+                                    if (!barrierActive && gestureQueue.isNotEmpty() && !isDispatching) {
                                         drain()
                                     }
-                                    if (gestureDispatchGen == completedGen && !isDispatching) {
+                                    if (!barrierActive && gestureDispatchGen == completedGen && !isDispatching) {
                                         if (item.keepPassThroughAfterComplete) {
                                             // 续接回调未能启动下一笔手势：立即恢复可触摸，杜绝穿透态残留
                                             scheduler.removeCallbacks(delayedRestoreTouchRunnable)
@@ -502,6 +595,7 @@ internal class GestureQueueEngine<G>(
                             if (gestureDispatchGen == gen) {
                                 val cancelledGen = ++gestureDispatchGen
                                 cancelGestureWatchdog()
+                                pendingContinuationTermination = null
                                 scheduler.removeCallbacks(delayedRestoreTouchRunnable)
                                 setOverlayTouchable(true)
                                 activeGestureItem = null
@@ -517,13 +611,16 @@ internal class GestureQueueEngine<G>(
                 if (!ok && gestureDispatchGen == gen) {
                     val failedGen = ++gestureDispatchGen
                     cancelGestureWatchdog()
+                    pendingContinuationTermination = if (item.isContinuation) prevTermination else null
                     scheduler.removeCallbacks(delayedRestoreTouchRunnable)
                     setOverlayTouchable(true)
                     activeGestureItem = null
                     isDispatching = false
                     runCatching { item.onCancel?.invoke() }
                     if (gestureDispatchGen == failedGen && !isDispatching) {
-                        drain()
+                        if (!terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())) {
+                            drain()
+                        }
                     }
                 }
             }
@@ -542,6 +639,8 @@ internal class GestureQueueEngine<G>(
                 scheduler.removeCallbacks(delayedRestoreTouchRunnable)
                 setOverlayTouchable(true)
             }
+            val prevTermination = pendingContinuationTermination
+            pendingContinuationTermination = item.terminationGesture
             val ok = runCatching {
                 executor.dispatch(
                     gesture = item.gesture,
@@ -553,7 +652,14 @@ internal class GestureQueueEngine<G>(
                             isDispatching = false
                             runCatching { item.onComplete?.invoke() }
                             if (gestureDispatchGen == completedGen && !isDispatching) {
-                                drain()
+                                val barrierActive = if (gestureQueue.isEmpty() || !gestureQueue.first().isContinuation) {
+                                    terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())
+                                } else {
+                                    false
+                                }
+                                if (!barrierActive) {
+                                    drain()
+                                }
                             }
                         }
                     },
@@ -561,6 +667,7 @@ internal class GestureQueueEngine<G>(
                         if (gestureDispatchGen == gen) {
                             val cancelledGen = ++gestureDispatchGen
                             cancelGestureWatchdog()
+                            pendingContinuationTermination = null
                             activeGestureItem = null
                             isDispatching = false
                             handleGestureCancelled(item)
@@ -574,11 +681,14 @@ internal class GestureQueueEngine<G>(
             if (!ok && gestureDispatchGen == gen) {
                 val failedGen = ++gestureDispatchGen
                 cancelGestureWatchdog()
+                pendingContinuationTermination = if (item.isContinuation) prevTermination else null
                 activeGestureItem = null
                 isDispatching = false
                 runCatching { item.onCancel?.invoke() }
                 if (gestureDispatchGen == failedGen && !isDispatching) {
-                    drain()
+                    if (!terminateOpenContinuationIfNeeded(deferDrain = gestureQueue.isNotEmpty())) {
+                        drain()
+                    }
                 }
             }
         }

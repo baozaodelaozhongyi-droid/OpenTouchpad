@@ -21,6 +21,7 @@ import io.github.opentouchpad.isPointInsidePanelBounds
 import io.github.opentouchpad.planCursorPinch
 import io.github.opentouchpad.planCustomSwipe
 import io.github.opentouchpad.planDragLockGesture
+import io.github.opentouchpad.resolveClampedSwipeSegment
 import io.github.opentouchpad.resolveDragLockTimeoutMs
 import kotlin.math.roundToInt
 
@@ -560,10 +561,19 @@ internal class GestureDispatchController(
     }
 
     fun swipeBy(dx: Float, dy: Float, ms: Long) {
-        val x0 = clampGestureCoord(host.cursorX, host.screenW)
-        val y0 = clampGestureCoord(host.cursorY, host.screenH)
-        val x1 = clampGestureCoord(x0 + dx, host.screenW)
-        val y1 = clampGestureCoord(y0 + dy, host.screenH)
+        val seg = resolveClampedSwipeSegment(
+            cursorX = host.cursorX,
+            cursorY = host.cursorY,
+            dx = dx,
+            dy = dy,
+            screenW = host.screenW,
+            screenH = host.screenH,
+            minDistancePx = maxOf(MIN_DRAG_DISTANCE_PX, host.dpToPx(24).toFloat()),
+        ) ?: return
+        val x0 = seg.startX
+        val y0 = seg.startY
+        val x1 = seg.endX
+        val y1 = seg.endY
         val path = Path().apply {
             moveTo(x0, y0)
             lineTo(x1, y1)

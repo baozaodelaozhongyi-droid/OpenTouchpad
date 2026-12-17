@@ -1,5 +1,6 @@
 package io.github.opentouchpad.service
 
+import android.annotation.SuppressLint
 import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
@@ -112,24 +113,26 @@ internal class PanelButtonRenderer {
         }
     }
 
+    @SuppressLint("RtlHardcoded")
     fun applyRectParams(view: View, r: ControlRect) {
         val existing = view.layoutParams as? FrameLayout.LayoutParams
+        val topLeft = Gravity.TOP or Gravity.LEFT
         if (existing != null) {
             if (existing.width == r.w && existing.height == r.h &&
                 existing.leftMargin == r.x && existing.topMargin == r.y &&
-                existing.gravity == (Gravity.TOP or Gravity.START)
+                existing.gravity == topLeft
             ) {
                 return
             }
             existing.width = r.w
             existing.height = r.h
-            existing.gravity = Gravity.TOP or Gravity.START
+            existing.gravity = topLeft
             existing.leftMargin = r.x
             existing.topMargin = r.y
             view.layoutParams = existing
         } else {
             view.layoutParams = FrameLayout.LayoutParams(r.w, r.h).apply {
-                gravity = Gravity.TOP or Gravity.START
+                gravity = topLeft
                 leftMargin = r.x
                 topMargin = r.y
             }

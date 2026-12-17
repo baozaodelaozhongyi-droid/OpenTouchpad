@@ -20,14 +20,18 @@ sealed class ConfigImportResult {
         val settings: Map<String, Any>,
         val ignoredKeyCount: Int = 0,
         val rawEntryCount: Int = settings.size + ignoredKeyCount,
+        val repairedKeys: List<String> = emptyList(),
     ) : ConfigImportResult() {
+        val repairedKeyCount: Int
+            get() = repairedKeys.size
+
         val isEmptySnapshot: Boolean
             get() = settings.isEmpty() && rawEntryCount == 0
 
         val confirmationKind: ConfigImportConfirmation
             get() = when {
                 isEmptySnapshot -> ConfigImportConfirmation.EMPTY_SNAPSHOT
-                ignoredKeyCount > 0 -> ConfigImportConfirmation.PARTIAL_IGNORED
+                ignoredKeyCount > 0 || repairedKeys.isNotEmpty() -> ConfigImportConfirmation.PARTIAL_IGNORED
                 else -> ConfigImportConfirmation.NONE
             }
     }
@@ -303,6 +307,7 @@ object ConfigBackupCodec {
             ?: return ConfigImportResult.Error("Missing or invalid settings object")
 
         val sanitized = LinkedHashMap<String, Any>()
+        val repairedKeys = ArrayList<String>()
         var rawEntryCount = 0
         var ignoredCount = 0
         var hasLegacyButtons = false
@@ -319,13 +324,17 @@ object ConfigBackupCodec {
                 ignoredCount++
                 continue
             }
-            val clean = sanitizeValue(key, v)
+            val clean = sanitizeValueWithMetadata(key, v)
             if (clean != null) {
-                sanitized[key] = clean
+                sanitized[key] = clean.value
+                if (clean.wasLossyRepair) {
+                    repairedKeys += key
+                }
             } else {
                 ignoredCount++
             }
         }
+        var legacyAppliedTargetKey: String? = null
         if (hasLegacyButtons) {
             val targetCount = resolveLegacyButtonsTargetCount(sanitized, rawSettings)
             val targetKey = "buttons_$targetCount"
@@ -333,7 +342,11 @@ object ConfigBackupCodec {
                 sanitizeButtonActionList(it, maxSlots = targetCount)
             }
             if (targetKey !in sanitized && legacyClean != null) {
-                sanitized[targetKey] = legacyClean
+                sanitized[targetKey] = legacyClean.value
+                legacyAppliedTargetKey = targetKey
+                if (legacyClean.wasLossyRepair) {
+                    repairedKeys += LEGACY_BUTTONS_KEY
+                }
             } else {
                 ignoredCount++
             }
@@ -341,13 +354,92 @@ object ConfigBackupCodec {
         if (rawEntryCount > 0 && sanitized.isEmpty()) {
             return ConfigImportResult.Error("No valid portable settings found in configuration")
         }
+        appendRuntimePageRepairWarnings(
+            sanitized = sanitized,
+            legacyAppliedTargetKey = legacyAppliedTargetKey,
+            repairedKeys = repairedKeys,
+        )
         return ConfigImportResult.Success(
             schemaVersion = schemaVersion,
             appVersion = appVersion,
             settings = sanitized,
             ignoredKeyCount = ignoredCount,
             rawEntryCount = rawEntryCount,
+            repairedKeys = repairedKeys,
         )
+    }
+
+    /**
+     * Preflight check mirroring [ButtonPageStore] runtime decoding & [repairButtonPages]:
+     * detects custom button lists whose token count exceeds the actual resolved custom layout
+     * slot count (silent truncation) as well as active button pages that will be mutated by
+     * mandatory move-key / next-page guards at runtime.
+     */
+    private fun appendRuntimePageRepairWarnings(
+        sanitized: Map<String, Any>,
+        legacyAppliedTargetKey: String?,
+        repairedKeys: MutableList<String>,
+    ) {
+        if (sanitized.isEmpty()) return
+        fun recordRepaired(key: String) {
+            val reported = if (key == legacyAppliedTargetKey) LEGACY_BUTTONS_KEY else key
+            if (reported !in repairedKeys) {
+                repairedKeys += reported
+            }
+        }
+
+        val customEnabled = sanitized["customLayoutEnabled"] as? Boolean ?: false
+        val presetCount = (sanitized["buttonCount"] as? Int)?.takeIf { it in VALID_BUTTON_COUNTS }
+            ?: ButtonLayoutMode.SIXTEEN.count
+        val pageCount = coerceButtonPageCount((sanitized["buttonPageCount"] as? Int) ?: 1)
+        val locked = sanitized["panelPositionLocked"] as? Boolean ?: false
+
+        val page0CustomLayout = (sanitized["customLayout"] as? String)?.let(CustomLayoutConfig::decode)
+            ?: CUSTOM_DEFAULT_CONFIG
+        fun resolvedCustomLayout(page: Int): CustomLayoutConfig =
+            if (page <= 0) {
+                page0CustomLayout
+            } else {
+                (sanitized["customLayout_p$page"] as? String)?.let(CustomLayoutConfig::decode)
+                    ?: page0CustomLayout
+            }
+
+        // 1. Detect custom button lists exceeding their actual resolved custom layout slot count
+        for (p in 0 until BUTTON_PAGE_MAX) {
+            val key = "buttonsCustom_p$p"
+            val raw = sanitized[key] as? String ?: continue
+            val slotCount = resolvedCustomLayout(p).totalSlots
+            if (raw.split(',').size > slotCount) {
+                recordRepaired(key)
+            }
+        }
+
+        // 2. Detect active pages that will be altered by runtime guard repairButtonPages()
+        val pageKeys = ArrayList<String>(pageCount)
+        val decodedPages = List(pageCount) { page ->
+            val key = when {
+                customEnabled -> "buttonsCustom_p$page"
+                page == 0 -> "buttons_$presetCount"
+                else -> "buttons_p${page}_$presetCount"
+            }
+            pageKeys += key
+            val raw = sanitized[key] as? String
+            when {
+                customEnabled -> {
+                    val layout = resolvedCustomLayout(page)
+                    decodePageSlots(raw, layout.totalSlots, customDefaultPageButtons(layout, page, pageCount))
+                }
+                page == 0 -> decodeButtonSlotsUnguarded(raw, presetCount)
+                else -> decodePageSlots(raw, presetCount, secondaryPageDefaults(presetCount))
+            }
+        }
+        val repairedPages = repairButtonPages(decodedPages, locked)
+        for (page in 0 until pageCount) {
+            val key = pageKeys[page]
+            if (repairedPages[page] != decodedPages[page] && key in sanitized) {
+                recordRepaired(key)
+            }
+        }
     }
 
     internal fun sanitizeEntries(raw: Map<String, Any?>): Map<String, Any> {
@@ -367,7 +459,7 @@ object ConfigBackupCodec {
                     sanitizeButtonActionList(it, maxSlots = targetCount)
                 }
                 if (legacyClean != null) {
-                    out[targetKey] = legacyClean
+                    out[targetKey] = legacyClean.value
                 }
             }
         }
@@ -389,43 +481,56 @@ object ConfigBackupCodec {
         return ButtonLayoutMode.SIXTEEN.count
     }
 
-    private fun sanitizeValue(key: String, raw: Any?): Any? {
+    private data class SanitizedValue(
+        val value: Any,
+        val wasLossyRepair: Boolean = false,
+    )
+
+    private data class SanitizedButtonList(
+        val value: String,
+        val wasLossyRepair: Boolean,
+    )
+
+    private fun sanitizeValue(key: String, raw: Any?): Any? =
+        sanitizeValueWithMetadata(key, raw)?.value
+
+    private fun sanitizeValueWithMetadata(key: String, raw: Any?): SanitizedValue? {
         if (raw == null) return null
         if (key in BOOLEAN_KEYS) {
-            return raw as? Boolean
+            return (raw as? Boolean)?.let { SanitizedValue(it) }
         }
         if (key in COLOR_INT_KEYS) {
-            return asColorInt(raw)
+            return asColorInt(raw)?.let { SanitizedValue(it) }
         }
         CursorTuning.sliders[key]?.let { slider ->
-            return asClampedInt(raw, slider.range)?.let(slider::normalize)
+            return asClampedInt(raw, slider.range)?.let(slider::normalize)?.let { SanitizedValue(it) }
         }
         BOUNDED_INT_KEYS[key]?.let { range ->
-            return asClampedInt(raw, range)
+            return asClampedInt(raw, range)?.let { SanitizedValue(it) }
         }
         if (key == "sensitivity") {
             val f = asFiniteFloat(raw) ?: return null
-            return f.coerceIn(SENSITIVITY_MIN, SENSITIVITY_MAX)
+            return SanitizedValue(f.coerceIn(SENSITIVITY_MIN, SENSITIVITY_MAX))
         }
         if (key == "themeMode") {
             val s = raw as? String ?: return null
-            return if (s in VALID_THEME_MODE_IDS) s else null
+            return if (s in VALID_THEME_MODE_IDS) SanitizedValue(s) else null
         }
         if (key == "ballSwipeTrackMode") {
             val s = raw as? String ?: return null
-            return if (s in VALID_BALL_SWIPE_TRACK_MODE_IDS) s else null
+            return if (s in VALID_BALL_SWIPE_TRACK_MODE_IDS) SanitizedValue(s) else null
         }
         if (key == "ballLongSwipeMode") {
             val s = raw as? String ?: return null
-            return if (s in VALID_BALL_LONG_SWIPE_MODE_IDS) s else null
+            return if (s in VALID_BALL_LONG_SWIPE_MODE_IDS) SanitizedValue(s) else null
         }
         if (key == "ballRadialInteractionMode") {
             val s = raw as? String ?: return null
-            return if (s in VALID_BALL_RADIAL_MODE_IDS) s else null
+            return if (s in VALID_BALL_RADIAL_MODE_IDS) SanitizedValue(s) else null
         }
         if (key == "buttonCount") {
             val v = asExactInt(raw) ?: return null
-            return if (v in VALID_BUTTON_COUNTS) v else null
+            return if (v in VALID_BUTTON_COUNTS) SanitizedValue(v) else null
         }
         if (key in BALL_ACTION_KEYS) {
             val s = raw as? String ?: return null
@@ -435,31 +540,35 @@ object ConfigBackupCodec {
             } else {
                 action in PadAction.BALL_ACTIONS
             }
-            return if (allowed) action.id else null
+            return if (allowed) SanitizedValue(action.id) else null
         }
         if (key in BALL_RADIAL_SLOT_KEYS) {
             val s = raw as? String ?: return null
             val action = PadAction.fromId(s) ?: return null
-            return if (action in PadAction.RADIAL_SLOT_ACTIONS) action.id else null
+            return if (action in PadAction.RADIAL_SLOT_ACTIONS) SanitizedValue(action.id) else null
         }
         if (key in CUSTOM_LAYOUT_KEYS) {
             val s = raw as? String ?: return null
-            return CustomLayoutConfig.decode(s)?.normalized()?.encode()
+            return CustomLayoutConfig.decode(s)?.normalized()?.encode()?.let { SanitizedValue(it) }
         }
         PRESET_BUTTON_KEYS[key]?.let { count ->
             val s = raw as? String ?: return null
-            return sanitizeButtonActionList(s, maxSlots = count)
+            val list = sanitizeButtonActionList(s, maxSlots = count) ?: return null
+            return SanitizedValue(list.value, wasLossyRepair = list.wasLossyRepair)
         }
         if (key in CUSTOM_BUTTON_KEYS) {
             val s = raw as? String ?: return null
-            return sanitizeButtonActionList(s, maxSlots = CUSTOM_EDGE_MAX_COUNT * 4)
+            val list = sanitizeButtonActionList(s, maxSlots = CUSTOM_EDGE_MAX_COUNT * 4) ?: return null
+            return SanitizedValue(list.value, wasLossyRepair = list.wasLossyRepair)
         }
         return null
     }
 
-    private fun sanitizeButtonActionList(raw: String, maxSlots: Int): String? {
+    private fun sanitizeButtonActionList(raw: String, maxSlots: Int): SanitizedButtonList? {
         if (raw.isBlank() || maxSlots <= 0) return null
-        val tokens = raw.split(',').take(maxSlots)
+        val allTokens = raw.split(',')
+        var lossyRepair = allTokens.size > maxSlots
+        val tokens = if (allTokens.size > maxSlots) allTokens.take(maxSlots) else allTokens
         var anyValid = false
         val cleaned = tokens.map { token ->
             val action = PadAction.fromId(token.trim())
@@ -467,10 +576,11 @@ object ConfigBackupCodec {
                 anyValid = true
                 action.id
             } else {
+                lossyRepair = true
                 PadAction.NONE.id
             }
         }
-        return if (anyValid) cleaned.joinToString(",") else null
+        return if (anyValid) SanitizedButtonList(cleaned.joinToString(","), lossyRepair) else null
     }
 
     private fun asExactInt(raw: Any?): Int? = when (raw) {

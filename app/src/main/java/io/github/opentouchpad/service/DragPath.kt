@@ -46,10 +46,29 @@ internal fun GestureQueueEngine<GestureDescription>.dispatchDragPath(
         val more = index < strokes.lastIndex
         val done: (() -> Unit)? = if (more) ({ send(index + 1) }) else onComplete
         val expected = stroke.startTime + stroke.duration
-        if (index == 0) {
-            dispatch(gesture, checkPoints, startPoints, expected, more, onCancel = onCancel, onComplete = done)
+        val term: (() -> GestureDescription)? = if (more) {
+            val isHoldStroke = holdMs > 0L && index == 0
+            val liftX = if (isHoldStroke) startPoints[0] else endX
+            val liftY = if (isHoldStroke) startPoints[1] else endY
+            {
+                val lift = Path().apply { moveTo(liftX, liftY) }
+                GestureDescription.Builder()
+                    .addStroke(stroke.continueStroke(lift, 0L, 1L, false))
+                    .build()
+            }
         } else {
-            dispatchFront(gesture, checkPoints, startPoints, expected, more, onCancel = onCancel, onComplete = done)
+            null
+        }
+        if (index == 0) {
+            dispatch(
+                gesture, checkPoints, startPoints, expected, more,
+                terminationGesture = term, onCancel = onCancel, onComplete = done,
+            )
+        } else {
+            dispatchFront(
+                gesture, checkPoints, startPoints, expected, more,
+                terminationGesture = term, onCancel = onCancel, onComplete = done,
+            )
         }
     }
     send(0)

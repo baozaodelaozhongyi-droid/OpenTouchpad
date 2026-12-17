@@ -288,6 +288,7 @@ internal class KeepAliveSettingsController(
         val ctx = host.context
         if (!enable) {
             host.prefs.forceKeepAccessibility = false
+            AccessibilityKeepAlive.clearPersistedSelfRemoveIntent(ctx)
             AccessibilityKeepAlive.pauseGuardHeal()
             KeepAliveService.sync(ctx)
             refreshKeepAliveUi()

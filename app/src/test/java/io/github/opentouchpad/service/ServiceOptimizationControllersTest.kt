@@ -1008,4 +1008,53 @@ class ServiceOptimizationControllersTest {
             ),
         )
     }
+
+    @Test
+    fun cursorCommitTrackerDetectsDesyncWhenBatchedLayoutCancelledBeforeFlush() {
+        val frameScheduler = FakeFrameScheduler()
+        val batcher = OverlayLayoutBatcher(
+            onFlushCursor = { true },
+            onFlushRing = { true },
+            onFlushPanel = { WindowFlushOutcome.NO_OP },
+            onFlushHintPill = { true },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { _, _ -> false },
+            onFlushTouchableRegion = {},
+            frameScheduler = frameScheduler,
+        )
+        val tracker = CursorLayoutCommitTracker()
+
+        // 1. Initial cursor window committed at A (100, 200)
+        tracker.onCommitted(100, 200)
+        assertFalse(tracker.isDesynced)
+        assertFalse(tracker.needsUpdate(paramX = 100, paramY = 200, targetX = 100, targetY = 200))
+
+        // 2. Cursor moves A -> B (300, 400): local LayoutParams mutated immediately, WM commit deferred
+        assertTrue(tracker.needsUpdate(paramX = 100, paramY = 200, targetX = 300, targetY = 400))
+        tracker.markDesynced()
+        batcher.markCursorDirty()
+        batcher.scheduleFlush()
+        assertTrue(batcher.hasPendingCursor())
+
+        // 3. Screen turns off / onInterrupt cancels pending Choreographer batch before flush
+        if (batcher.hasPendingCursor()) {
+            tracker.markDesynced()
+        }
+        batcher.cancelAll()
+        assertFalse(batcher.hasPendingCursor())
+
+        // 4. On wake: local LayoutParams already equal target (300, 400), yet tracker MUST still require commit!
+        assertTrue(tracker.isDesynced)
+        assertTrue(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+
+        // 5. Immediate commit succeeds -> synchronized again
+        tracker.onCommitted(300, 400)
+        assertFalse(tracker.isDesynced)
+        assertFalse(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+
+        // 6. Reset clears committed state
+        tracker.reset()
+        assertFalse(tracker.isDesynced)
+        assertTrue(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+    }
 }

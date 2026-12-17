@@ -169,6 +169,8 @@
     <string name="config_import_confirm_title">Confirm Settings Import</string>
     <string name="config_import_confirm_action">Import Anyway</string>
     <string name="config_import_partial_message">This configuration contains %1$d valid settings and %2$d unsupported or invalid entries that will be skipped. Continuing will replace your current portable settings.</string>
+    <string name="config_import_repaired_message">This configuration contains %1$d valid settings, including %2$d partially repaired button lists (%3$s) whose invalid or excess actions will be cleared. Continuing will replace your current portable settings.</string>
+    <string name="config_import_partial_repaired_message">This configuration contains %1$d valid settings, %2$d skipped invalid entries, and %3$d partially repaired button lists (%4$s). Continuing will replace your current portable settings.</string>
     <string name="config_import_empty_message">This configuration snapshot contains no custom settings. Continuing will reset your portable settings to their defaults.</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>

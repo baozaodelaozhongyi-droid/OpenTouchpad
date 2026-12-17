@@ -1005,4 +1005,248 @@ class GestureQueueEngineTest {
             assertFalse(h.engine.isPassThroughActive)
         }
     }
+
+    @Test
+    fun interruptedOrTimedOutContinuationDispatchesTerminalLiftWithoutBusinessCallbacks() {
+        val inside = floatArrayOf(500f, 900f)
+        val outside = floatArrayOf(10f, 10f)
+
+        // Case 1: Reset after dispatched willContinue stroke emits terminal lift and suppresses business onComplete
+        run {
+            val h = newHarness()
+            var nextStageStarted = false
+            h.engine.dispatch(
+                gesture = "drag-hold",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 1L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "drag-hold-lift" },
+                onComplete = { nextStageStarted = true },
+            )
+            assertEquals(listOf("drag-hold"), h.executor.dispatched.map { it.gesture })
+            val holdCall = h.executor.dispatched.single()
+
+            h.engine.resetState(clearQueue = true)
+            assertEquals(listOf("drag-hold", "drag-hold-lift"), h.executor.dispatched.map { it.gesture })
+            assertFalse(h.engine.isDispatching)
+            assertFalse(h.engine.isPassThroughActive)
+
+            // Late completion from interrupted hold must NOT trigger business nextStageStarted
+            holdCall.onCompleted()
+            assertFalse(nextStageStarted)
+            assertEquals(2, h.executor.dispatched.size)
+        }
+
+        // Case 2: Reset BEFORE initial stroke reaches executor (still waiting in 50ms pass-through) must NOT lift
+        run {
+            val h = newHarness()
+            h.host.insidePanelPredicate = { true }
+            h.engine.dispatch(
+                gesture = "pending-hold",
+                checkPoints = inside,
+                startPoints = inside,
+                expectedMs = 1L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "pending-hold-lift" },
+            )
+            assertEquals(0, h.executor.dispatched.size)
+            h.engine.resetState(clearQueue = true)
+            assertEquals("Never-dispatched stroke must not emit a continuation lift", 0, h.executor.dispatched.size)
+        }
+
+        // Case 3: Watchdog timeout on dispatched willContinue stroke enters completion barrier:
+        // next-tap MUST wait until stuck-move-lift completes (or barrier watchdog expires) before dispatching!
+        run {
+            val h = newHarness()
+            h.engine.dispatch(
+                gesture = "stuck-move",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 200L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "stuck-move-lift" },
+            )
+            h.engine.dispatch("next-tap", outside, outside, expectedMs = 22L)
+            val timeoutMs = resolveGestureWatchdogTimeoutMs(
+                expectedMs = 200L,
+                needsPassThrough = false,
+                passThroughDelayMs = GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS,
+            )
+            h.scheduler.advanceBy(timeoutMs)
+            assertEquals(
+                "next-tap must wait behind completion barrier while terminal lift runs",
+                listOf("stuck-move", "stuck-move-lift"),
+                h.executor.dispatched.map { it.gesture },
+            )
+            assertTrue(h.engine.isDispatching)
+            // Once lift completes, next-tap drains cleanly
+            h.executor.completeLast()
+            assertEquals(
+                listOf("stuck-move", "stuck-move-lift", "next-tap"),
+                h.executor.dispatched.map { it.gesture },
+            )
+            h.executor.completeLast()
+            assertFalse(h.engine.isBusy)
+        }
+
+        // Case 3b: Termination barrier watchdog releases next-tap even if lift callback is lost
+        run {
+            val h = newHarness()
+            h.engine.dispatch(
+                gesture = "stuck-move-2",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 200L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "stuck-move-2-lift" },
+            )
+            h.engine.dispatch("next-tap-2", outside, outside, expectedMs = 22L)
+            val timeoutMs = resolveGestureWatchdogTimeoutMs(
+                expectedMs = 200L,
+                needsPassThrough = false,
+                passThroughDelayMs = GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS,
+            )
+            h.scheduler.advanceBy(timeoutMs)
+            assertEquals(listOf("stuck-move-2", "stuck-move-2-lift"), h.executor.dispatched.map { it.gesture })
+            h.scheduler.advanceBy(GestureQueueEngine.TERMINATION_WATCHDOG_MS)
+            assertEquals(
+                listOf("stuck-move-2", "stuck-move-2-lift", "next-tap-2"),
+                h.executor.dispatched.map { it.gesture },
+            )
+            h.executor.completeLast()
+            assertFalse(h.engine.isBusy)
+        }
+
+        // Case 7: Continuation stage 2 failing synchronously (returning false or throwing) preserves stage 1 lift!
+        for (throwInstead in listOf(false, true)) {
+            val h = newHarness()
+            var stage2Cancelled = false
+            h.executor.dispatchResult = { g ->
+                when (g) {
+                    "stage-2-final" -> if (throwInstead) throw IllegalStateException("binder dead") else false
+                    else -> true
+                }
+            }
+            h.engine.dispatch(
+                gesture = "stage-1-hold",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 1L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "stage-1-lift" },
+                onComplete = {
+                    h.engine.dispatchFront(
+                        gesture = "stage-2-final",
+                        checkPoints = outside,
+                        startPoints = outside,
+                        expectedMs = 96L,
+                        keepPassThroughAfterComplete = false,
+                        terminationGesture = null,
+                        onCancel = { stage2Cancelled = true },
+                    )
+                },
+            )
+            h.engine.dispatch("after-tap", outside, outside, expectedMs = 22L)
+            h.executor.completeLast()
+            assertTrue(stage2Cancelled)
+            assertEquals(
+                "Failed stage-2 continuation must still restore and dispatch stage-1-lift before after-tap",
+                listOf("stage-1-hold", "stage-2-final", "stage-1-lift"),
+                h.executor.dispatched.map { it.gesture },
+            )
+            h.executor.completeLast()
+            assertEquals(
+                listOf("stage-1-hold", "stage-2-final", "stage-1-lift", "after-tap"),
+                h.executor.dispatched.map { it.gesture },
+            )
+            h.executor.completeLast()
+            assertFalse(h.engine.isBusy)
+        }
+
+        // Case 4: Panel removed while continuation stage 2 waits for pass-through after stage 1 completed -> lifts stage 1
+        run {
+            val h = newHarness()
+            h.host.insidePanelPredicate = { true }
+            h.engine.dispatch(
+                gesture = "stage-1-hold",
+                checkPoints = inside,
+                startPoints = inside,
+                expectedMs = 1L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "stage-1-lift" },
+                onComplete = {
+                    h.engine.onPanelDetachedForTransition()
+                    h.engine.dispatchFront(
+                        gesture = "stage-2-move",
+                        checkPoints = inside,
+                        startPoints = inside,
+                        expectedMs = 200L,
+                        keepPassThroughAfterComplete = false,
+                    )
+                },
+            )
+            h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            h.executor.completeLast()
+            // stage-2-move is now waiting in 50ms pass-through delay while stage-1-hold is still DOWN in OS
+            assertTrue(h.engine.hasPendingPassThrough)
+            h.host.hasPanelWindow = false
+            h.engine.onPanelRemoved()
+            assertEquals(listOf("stage-1-hold", "stage-1-lift"), h.executor.dispatched.map { it.gesture })
+        }
+
+        // Case 5: Cleanup (isCleanedUp == true) skips dispatching termination lift
+        run {
+            val h = newHarness()
+            h.engine.dispatch(
+                gesture = "hold",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 1L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "hold-lift" },
+            )
+            h.host.isCleanedUp = true
+            h.engine.resetState(clearQueue = true)
+            assertEquals(listOf("hold"), h.executor.dispatched.map { it.gesture })
+        }
+
+        // Case 6: Normal drag sequence finishing cleanly emits ZERO extra termination lifts
+        run {
+            val h = newHarness()
+            h.engine.dispatch(
+                gesture = "hold",
+                checkPoints = outside,
+                startPoints = outside,
+                expectedMs = 1L,
+                keepPassThroughAfterComplete = true,
+                terminationGesture = { "hold-lift" },
+                onComplete = {
+                    h.engine.dispatchFront(
+                        gesture = "move",
+                        checkPoints = outside,
+                        startPoints = outside,
+                        expectedMs = 120L,
+                        keepPassThroughAfterComplete = true,
+                        terminationGesture = { "move-lift" },
+                        onComplete = {
+                            h.engine.dispatchFront(
+                                gesture = "final-lift",
+                                checkPoints = outside,
+                                startPoints = outside,
+                                expectedMs = 96L,
+                                keepPassThroughAfterComplete = false,
+                                terminationGesture = null,
+                            )
+                        },
+                    )
+                },
+            )
+            h.executor.completeLast()
+            h.executor.completeLast()
+            h.executor.completeLast()
+            assertEquals(listOf("hold", "move", "final-lift"), h.executor.dispatched.map { it.gesture })
+            assertFalse(h.engine.isBusy)
+        }
+    }
 }

@@ -19,6 +19,10 @@ internal fun eventRawX(e: MotionEvent, pointerIndex: Int): Float =
         e.getX(pointerIndex) + (e.rawX - e.x)
     }
 
+internal fun isPointerUpCanceled(e: MotionEvent): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        (e.flags and MotionEvent.FLAG_CANCELED) != 0
+
 internal fun eventRawY(e: MotionEvent, pointerIndex: Int): Float =
     if (pointerIndex <= 0) {
         e.rawY

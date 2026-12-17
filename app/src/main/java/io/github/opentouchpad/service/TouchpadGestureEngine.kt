@@ -485,10 +485,27 @@ internal class TouchpadGestureEngine(
         if (drag.dragging) drag.appendDragTrailPoint(nextX, nextY)
     }
 
-    fun onPointerUp(pointerId: Int, eventTimeNs: Long, rawX: Float = lastRawX, rawY: Float = lastRawY) {
-        if (host.isPassThroughActive || padTouchIgnored) return
+    fun onPointerUp(
+        pointerId: Int,
+        eventTimeNs: Long,
+        rawX: Float = lastRawX,
+        rawY: Float = lastRawY,
+        canceled: Boolean = false,
+    ) {
+        if (padTouchIgnored) return
         if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
         if (pointerId != padActivePointerId) return
+        if (canceled) {
+            // Android 13+ FLAG_CANCELED on active pointer: handle before pass-through early-return
+            // so a failed pass-through cannot leave a stale active pointer for a secondary finger UP.
+            cancelTouchState()
+            padTouchIgnored = true
+            padActivePointerId = INVALID_POINTER_ID
+            host.onFlushCancelledTapsIfIdle()
+            host.onFlushPendingBoundsRebuild()
+            return
+        }
+        if (host.isPassThroughActive) return
         // 主指抬起而副指/掌缘仍在屏上：立即按主指完结本次触摸，并忽略残余副指直至全部抬起，防止光标瞬移或误拖
         finishTouchUp(eventTimeNs, rawX, rawY)
         padTouchIgnored = true

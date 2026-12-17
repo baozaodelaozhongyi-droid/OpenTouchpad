@@ -432,6 +432,7 @@ class MainActivity : Activity() {
             }
         }
         keepAliveController.syncNotificationPermissionOnResume()
+        AccessibilityKeepAlive.recoverPendingSelfRemovalIfNeeded(this)
         val maxPanelWidth = pixelsToDp(fullScreenWidthPx(), resources.displayMetrics.density)
             .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
         val w = if (prefs.panelWidthDp > 0) prefs.panelWidthDp else maxPanelWidth * prefs.padWidthPercent / 100
@@ -542,12 +543,28 @@ class MainActivity : Activity() {
                         applyImportedConfig(result.settings, allowEmptySnapshot = false)
                     }
                     ConfigImportConfirmation.PARTIAL_IGNORED -> {
-                        showConfigImportConfirmDialog(
-                            message = getString(
+                        val message = when {
+                            result.repairedKeys.isEmpty() -> getString(
                                 R.string.config_import_partial_message,
                                 result.settings.size,
                                 result.ignoredKeyCount,
-                            ),
+                            )
+                            result.ignoredKeyCount == 0 -> getString(
+                                R.string.config_import_repaired_message,
+                                result.settings.size,
+                                result.repairedKeyCount,
+                                result.repairedKeys.joinToString(", "),
+                            )
+                            else -> getString(
+                                R.string.config_import_partial_repaired_message,
+                                result.settings.size,
+                                result.ignoredKeyCount,
+                                result.repairedKeyCount,
+                                result.repairedKeys.joinToString(", "),
+                            )
+                        }
+                        showConfigImportConfirmDialog(
+                            message = message,
                             settings = result.settings,
                             allowEmptySnapshot = false,
                         )

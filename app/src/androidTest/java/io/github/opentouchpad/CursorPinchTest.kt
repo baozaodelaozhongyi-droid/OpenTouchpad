@@ -106,4 +106,31 @@ class CursorPinchTest : GestureQueueHost, GestureExecutor<GestureDescription> {
         assertEquals(2, gestures.size)
         assertFalse(queue.isBusy)
     }
+
+    @Test
+    fun resetDuringContinuousPinchDispatchesTwoFingerTerminalLift() {
+        val plan = planCursorPinch(250f, 300f, 600, 800, 2f, true)!!
+        val timing = PinchTiming(180, 96)
+        queue.pinch(plan, timing) { true }
+        assertEquals(1, gestures.size)
+        assertTrue(gestures.last().getStroke(0).willContinue())
+
+        queue.resetState(clearQueue = true)
+        assertEquals(2, gestures.size)
+        val lift = gestures.last()
+        assertEquals(2, lift.strokeCount)
+        val fingers = listOf(plan.first, plan.second)
+        val point = FloatArray(2)
+        for (i in 0..1) {
+            val stroke = lift.getStroke(i)
+            assertFalse(stroke.willContinue())
+            assertEquals(0L, stroke.startTime)
+            assertEquals(timing.lift, stroke.duration)
+            val measure = PathMeasure(stroke.path, false)
+            assertTrue(measure.getPosTan(0f, point, null))
+            assertEquals(fingers[i].endX, point[0], 0.01f)
+            assertEquals(fingers[i].endY, point[1], 0.01f)
+        }
+        assertFalse(queue.isBusy)
+    }
 }

@@ -92,8 +92,12 @@ class AccessibilityKeepAliveTest {
             AccessibilityKeepAlive.classifyState("$otherA:$fullName", pkg, cls, isServiceRunning = false),
         )
         assertEquals(
-            AccessibilityRunState.DISABLED,
+            AccessibilityRunState.UNKNOWN,
             AccessibilityKeepAlive.classifyState(null, pkg, cls, isServiceRunning = false),
+        )
+        assertEquals(
+            AccessibilityRunState.DISABLED,
+            AccessibilityKeepAlive.classifyState("", pkg, cls, isServiceRunning = false),
         )
         assertEquals(
             AccessibilityRunState.DISABLED,
@@ -187,7 +191,12 @@ class AccessibilityKeepAliveTest {
         }
         assertEquals(AccessibilityRunState.UNKNOWN, unknown)
         assertEquals(AccessibilityAction.OPEN_SETTINGS, resolveAccessibilityAction(unknown) { true })
-        for ((value, expected) in listOf(null to AccessibilityRunState.DISABLED, shortName to AccessibilityRunState.ZOMBIE)) {
+        val nullRead = AccessibilityKeepAlive.queryRunState(false, pkg, cls) {
+            SecureSettingsReadResult.Success(null)
+        }
+        assertEquals(AccessibilityRunState.UNKNOWN, nullRead)
+        assertEquals(AccessibilityAction.OPEN_SETTINGS, resolveAccessibilityAction(nullRead) { true })
+        for ((value, expected) in listOf("" to AccessibilityRunState.DISABLED, shortName to AccessibilityRunState.ZOMBIE)) {
             val state = AccessibilityKeepAlive.queryRunState(false, pkg, cls) {
                 SecureSettingsReadResult.Success(value)
             }
@@ -248,6 +257,8 @@ class AccessibilityKeepAliveTest {
         val putServicesCalls = mutableListOf<String>()
         val putEnabledCalls = mutableListOf<Int>()
         var trippedNotifications = 0
+        var persistedSelfRemoveIntent = false
+        var persistIntentResult = true
 
         override fun hasWriteSecureSettings(): Boolean = hasPerm
         override fun isServiceRunning(): Boolean = running
@@ -269,6 +280,15 @@ class AccessibilityKeepAliveTest {
         override fun onCircuitBreakerTripped() {
             trippedNotifications++
             guardEnabled = false
+            persistedSelfRemoveIntent = false
+        }
+
+        override fun hasPendingSelfRemoveIntent(): Boolean = persistedSelfRemoveIntent
+
+        override fun setPendingSelfRemoveIntent(pending: Boolean): Boolean {
+            if (!persistIntentResult && pending) return false
+            persistedSelfRemoveIntent = pending
+            return true
         }
     }
 
@@ -424,10 +444,8 @@ class AccessibilityKeepAliveTest {
 
         // Case 2: Phase 2 fresh read during zombie rebind throws exception -> must NOT wipe other services!
         val storePhase2Fail = FakeKeepAliveStore(currentServices = "$otherA:$fullName")
-        var reads = 0
         storePhase2Fail.readResultProvider = {
-            reads++
-            if (reads == 1) {
+            if (storePhase2Fail.putServicesCalls.isEmpty()) {
                 SecureSettingsReadResult.Success(storePhase2Fail.currentServices)
             } else {
                 SecureSettingsReadResult.Failure(RuntimeException("Settings provider crashed"))
@@ -441,6 +459,7 @@ class AccessibilityKeepAliveTest {
         assertEquals(listOf(false), r2)
         assertEquals("Phase 2 read error must not write empty-based service list", 1, storePhase2Fail.putServicesCalls.size)
         assertTrue(storePhase2Fail.putEnabledCalls.isEmpty())
+        assertTrue("Failed phase 2 must preserve self-remove recovery intent", storePhase2Fail.persistedSelfRemoveIntent)
 
         scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
         assertFalse(coordinator.isSelfUpdating)
@@ -584,5 +603,259 @@ class AccessibilityKeepAliveTest {
         coordinator.resetAll()
         assertFalse(coordinator.isCircuitBreakerTripped())
         assertFalse(coordinator.isSelfUpdating)
+    }
+
+    @Test
+    fun interpretRawEnabledServicesReadRejectsUnverifiableNullEvenWhenAccessibilityDisabled() {
+        assertEquals(
+            SecureSettingsReadResult.Success(otherA),
+            AccessibilityKeepAlive.interpretRawEnabledServicesRead(otherA),
+        )
+        assertEquals(
+            SecureSettingsReadResult.Success(""),
+            AccessibilityKeepAlive.interpretRawEnabledServicesRead(""),
+        )
+        assertTrue(
+            "Unverifiable null must always return Failure (never infer empty list)",
+            AccessibilityKeepAlive.interpretRawEnabledServicesRead(null) is SecureSettingsReadResult.Failure,
+        )
+    }
+
+    @Test
+    fun unverifiableNullReadAndConcurrentModificationAreHandledSafelyWithoutClobbering() {
+        val scheduler = FakeKeepAliveScheduler()
+        val coordinator = AccessibilityKeepAliveCoordinator(
+            scheduler = scheduler,
+            clock = { scheduler.nowMs },
+        )
+
+        // 1. Initial read returning Success(null) must abort without writing anything
+        val nullStore = FakeKeepAliveStore(currentServices = null)
+        val nullResults = mutableListOf<Boolean>()
+        assertFalse(coordinator.healNow(pkg, cls, nullStore, bypassCircuitBreaker = true) { nullResults += it })
+        assertEquals(listOf(false), nullResults)
+        assertTrue(nullStore.putServicesCalls.isEmpty())
+        assertTrue(nullStore.putEnabledCalls.isEmpty())
+
+        // 2. Concurrent addition of otherB between initial read and pre-write verify re-merges and preserves otherB
+        val concurrentStore = FakeKeepAliveStore(currentServices = "$otherA:$fullName")
+        var readCalls = 0
+        concurrentStore.readResultProvider = {
+            readCalls++
+            when (readCalls) {
+                1 -> SecureSettingsReadResult.Success("$otherA:$fullName")
+                2 -> {
+                    // Another component enabled otherB before our Phase 1 write
+                    concurrentStore.currentServices = "$otherA:$otherB:$fullName"
+                    SecureSettingsReadResult.Success(concurrentStore.currentServices)
+                }
+                else -> SecureSettingsReadResult.Success(concurrentStore.currentServices)
+            }
+        }
+        val mergedResults = mutableListOf<Boolean>()
+        assertTrue(coordinator.healNow(pkg, cls, concurrentStore, bypassCircuitBreaker = true) { mergedResults += it })
+        assertEquals(
+            "Pre-write re-read must preserve concurrently added otherB",
+            listOf("$otherA:$otherB"),
+            concurrentStore.putServicesCalls,
+        )
+        assertTrue(concurrentStore.persistedSelfRemoveIntent)
+
+        scheduler.advanceBy(AccessibilityKeepAlive.ZOMBIE_REBIND_DELAY_MS)
+        assertEquals(listOf(true), mergedResults)
+        assertEquals(
+            listOf("$otherA:$otherB", "$otherA:$otherB:$fullName"),
+            concurrentStore.putServicesCalls,
+        )
+        assertFalse("Successful phase 2 clears self-remove intent", concurrentStore.persistedSelfRemoveIntent)
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+
+        // 3. Continuously changing list exceeding MAX_MERGE_RETRIES aborts cleanly without writing
+        val chaoticStore = FakeKeepAliveStore(currentServices = otherA)
+        var seq = 0
+        chaoticStore.readResultProvider = {
+            seq++
+            SecureSettingsReadResult.Success("com.example.s$seq/.Svc$seq")
+        }
+        val chaoticResults = mutableListOf<Boolean>()
+        assertFalse(coordinator.healNow(pkg, cls, chaoticStore, bypassCircuitBreaker = true) { chaoticResults += it })
+        assertEquals(listOf(false), chaoticResults)
+        assertTrue("Unstable concurrent list must abort without overwriting", chaoticStore.putServicesCalls.isEmpty())
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+
+        // 4. Persisted self-remove intent TTL check
+        assertTrue(AccessibilityKeepAlive.hasActivePersistedSelfRemoveIntent(1_000L, 1_000L))
+        assertTrue(
+            AccessibilityKeepAlive.hasActivePersistedSelfRemoveIntent(
+                1_000L,
+                1_000L + AccessibilityKeepAlive.PENDING_SELF_REMOVE_INTENT_TTL_MS,
+            ),
+        )
+        assertFalse(
+            AccessibilityKeepAlive.hasActivePersistedSelfRemoveIntent(
+                1_000L,
+                1_000L + AccessibilityKeepAlive.PENDING_SELF_REMOVE_INTENT_TTL_MS + 1L,
+            ),
+        )
+        assertFalse(AccessibilityKeepAlive.hasActivePersistedSelfRemoveIntent(0L, 10_000L))
+    }
+
+    @Test
+    fun disconnectDuringSelfUpdateGuardRunsCoalescedPostGuardCheckAfterGuardExpires() {
+        val scheduler = FakeKeepAliveScheduler(nowMs = 1_000L)
+        val coordinator = AccessibilityKeepAliveCoordinator(
+            scheduler = scheduler,
+            clock = { scheduler.nowMs },
+        )
+        val store = FakeKeepAliveStore(currentServices = otherA)
+
+        // t=0ms: DISABLED heal writes enabled list and arms 750ms self-update guard
+        assertTrue(coordinator.healNow(pkg, cls, store, bypassCircuitBreaker = false))
+        assertTrue(coordinator.isSelfUpdating)
+        assertEquals(listOf("$otherA:$fullName"), store.putServicesCalls)
+
+        // t=10ms: own write triggers ContentObserver -> queued, then t=50ms service connects -> recordHealthy clears noise
+        scheduler.advanceBy(10L)
+        var staleNoiseChecks = 0
+        coordinator.requestPostGuardCheck { staleNoiseChecks++ }
+        assertTrue(coordinator.hasPendingPostGuardCheck)
+
+        scheduler.advanceBy(40L)
+        coordinator.recordHealthy()
+        assertFalse("recordHealthy must clear pre-connect self-write noise", coordinator.hasPendingPostGuardCheck)
+
+        // t=150ms: service disconnects again while isSelfUpdating is STILL true!
+        scheduler.advanceBy(100L)
+        store.currentServices = otherA
+        var followUpCheckRuns = 0
+        val performWatchdogCheck = {
+            followUpCheckRuns++
+            coordinator.healNow(pkg, cls, store, bypassCircuitBreaker = false)
+            Unit
+        }
+        coordinator.requestPostGuardCheck(performWatchdogCheck)
+        // t=600ms: 450ms debounced disconnect also sees isSelfUpdating and coalesces into the same single pending check
+        scheduler.advanceBy(450L)
+        coordinator.requestPostGuardCheck(performWatchdogCheck)
+        assertTrue(coordinator.isSelfUpdating)
+        assertEquals(0, followUpCheckRuns)
+
+        // t=750ms: guard clears -> coalesced follow-up check runs ONCE and heals immediately!
+        scheduler.advanceBy(150L)
+        assertEquals(0, staleNoiseChecks)
+        assertEquals("Coalesced follow-up check must run once after guard clears", 1, followUpCheckRuns)
+        assertEquals(
+            "Second heal must succeed because recordHealthy had reset the circuit breaker",
+            listOf("$otherA:$fullName", "$otherA:$fullName"),
+            store.putServicesCalls,
+        )
+        assertTrue(coordinator.isSelfUpdating)
+
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+        assertFalse(coordinator.isSelfUpdating)
+    }
+
+    @Test
+    fun recoverPendingSelfRemovalIsAddOnlyRespectsDurabilityAndNeverReRemovesListedService() {
+        val scheduler = FakeKeepAliveScheduler(nowMs = 1_000L)
+        val coordinator = AccessibilityKeepAliveCoordinator(
+            scheduler = scheduler,
+            clock = { scheduler.nowMs },
+        )
+
+        // 1. If persisting self-remove intent fails in Phase 1, abort BEFORE removing self from settings!
+        val unpersistedStore = FakeKeepAliveStore(currentServices = "$otherA:$fullName").apply {
+            persistIntentResult = false
+        }
+        assertFalse(coordinator.healNow(pkg, cls, unpersistedStore, bypassCircuitBreaker = true))
+        assertTrue("Must not remove self if recovery intent failed to commit", unpersistedStore.putServicesCalls.isEmpty())
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+
+        // 2. Phase 2 puts service back, then putAccessibilityEnabled(1) fails -> service IS listed, intent stays true
+        val partialPhase2Store = FakeKeepAliveStore(currentServices = "$otherA:$fullName").apply {
+            putEnabledHandler = { false }
+        }
+        assertTrue(coordinator.healNow(pkg, cls, partialPhase2Store, bypassCircuitBreaker = true))
+        scheduler.advanceBy(AccessibilityKeepAlive.ZOMBIE_REBIND_DELAY_MS)
+        assertTrue(partialPhase2Store.persistedSelfRemoveIntent)
+        assertEquals("$otherA:$fullName", partialPhase2Store.currentServices)
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+
+        // Fresh coordinator (simulating process restart) runs recoverPendingSelfRemoval:
+        // service is already listed -> MUST NOT remove self again; only writes putAccessibilityEnabled(1)!
+        val restartedCoord = AccessibilityKeepAliveCoordinator(
+            scheduler = scheduler,
+            clock = { scheduler.nowMs },
+        )
+        partialPhase2Store.putServicesCalls.clear()
+        partialPhase2Store.putEnabledCalls.clear()
+        partialPhase2Store.putEnabledHandler = { true }
+        assertTrue(restartedCoord.recoverPendingSelfRemoval(pkg, cls, partialPhase2Store))
+        assertTrue("Add-only recovery must never remove an already-listed component", partialPhase2Store.putServicesCalls.isEmpty())
+        assertEquals(listOf(1), partialPhase2Store.putEnabledCalls)
+        assertFalse("Completed recovery must clear intent", partialPhase2Store.persistedSelfRemoveIntent)
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+
+        // 3. Process died right after Phase 1 remove (service missing from list) -> recoverPendingSelfRemoval merges & re-adds
+        val missingSelfStore = FakeKeepAliveStore(currentServices = "$otherA:$otherB").apply {
+            persistedSelfRemoveIntent = true
+        }
+        val restartedCoord2 = AccessibilityKeepAliveCoordinator(
+            scheduler = scheduler,
+            clock = { scheduler.nowMs },
+        )
+        assertTrue(restartedCoord2.recoverPendingSelfRemoval(pkg, cls, missingSelfStore))
+        assertEquals(listOf("$otherA:$otherB:$fullName"), missingSelfStore.putServicesCalls)
+        assertEquals(listOf(1), missingSelfStore.putEnabledCalls)
+        assertFalse(missingSelfStore.persistedSelfRemoveIntent)
+    }
+
+    @Test
+    fun postGuardCheckHittingCooldownWithoutReconnectSchedulesSingleCooldownRetry() {
+        val scheduler = FakeKeepAliveScheduler(nowMs = 1_000L)
+        val coordinator = AccessibilityKeepAliveCoordinator(
+            scheduler = scheduler,
+            clock = { scheduler.nowMs },
+        )
+        val store = FakeKeepAliveStore(currentServices = otherA)
+
+        // t=0: first heal succeeds (attempt #1 at t=1_000); service never connects (no recordHealthy!)
+        assertTrue(coordinator.healNow(pkg, cls, store, bypassCircuitBreaker = false))
+        assertEquals(1, store.putServicesCalls.size)
+
+        // t=100: system strips our service again while isSelfUpdating is true
+        scheduler.advanceBy(100L)
+        store.currentServices = otherA
+
+        var watchdogAttempts = 0
+        fun runWatchdog() {
+            watchdogAttempts++
+            val ok = coordinator.healNow(pkg, cls, store, bypassCircuitBreaker = false)
+            if (!ok) {
+                coordinator.scheduleCooldownRetryIfNeeded { runWatchdog() }
+            }
+        }
+        coordinator.requestPostGuardCheck { runWatchdog() }
+
+        // t=750ms: self-update guard clears -> runs watchdog -> hits COOLDOWN (1750ms remaining) -> schedules cooldown retry!
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS - 100L)
+        assertEquals(1, watchdogAttempts)
+        assertEquals("Attempt at t=750 must be blocked by 2500ms cooldown", 1, store.putServicesCalls.size)
+        assertTrue("Cooldown retry must be scheduled", coordinator.hasPendingCooldownRetry)
+
+        // Advance to t=2500 + 50ms buffer -> cooldown retry runs and heals cleanly (attempt #2)!
+        scheduler.advanceBy(1_750L + AccessibilityKeepAlive.COOLDOWN_RETRY_BUFFER_MS)
+        assertEquals(2, watchdogAttempts)
+        assertEquals(2, store.putServicesCalls.size)
+        assertFalse(coordinator.hasPendingCooldownRetry)
+
+        // recordHealthy cancels any scheduled cooldown retry cleanly
+        scheduler.advanceBy(AccessibilityKeepAlive.SELF_UPDATE_GUARD_MS)
+        assertTrue(coordinator.scheduleCooldownRetryIfNeeded { watchdogAttempts++ })
+        assertTrue(coordinator.hasPendingCooldownRetry)
+        coordinator.recordHealthy()
+        assertFalse(coordinator.hasPendingCooldownRetry)
+        scheduler.advanceBy(5_000L)
+        assertEquals(2, watchdogAttempts)
     }
 }

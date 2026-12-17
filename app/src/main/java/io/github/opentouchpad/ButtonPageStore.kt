@@ -48,7 +48,7 @@ internal class ButtonPageStore(private val sp: SharedPreferences) : ButtonPageSe
 
     /** 自选键位模式：4, 8, 12, 16, 18 键位。默认 16 键。 */
     override var buttonCount: Int
-        get() = ButtonLayoutMode.fromCount(sp.getInt("buttonCount", 16)).count
+        get() = ButtonLayoutMode.fromCount(sp.safeGetInt("buttonCount", 16)).count
         set(v) = sp.edit().putInt("buttonCount", ButtonLayoutMode.fromCount(v).count).apply()
 
     override var buttonLayoutMode: ButtonLayoutMode
@@ -89,7 +89,7 @@ internal class ButtonPageStore(private val sp: SharedPreferences) : ButtonPageSe
 
     /** 是否启用自定义弹性胶囊布局（与 4/8/12/16/18 并列的第 6 个选项）。默认关闭，老用户零影响。 */
     override var customLayoutEnabled: Boolean
-        get() = sp.getBoolean("customLayoutEnabled", false)
+        get() = sp.safeGetBoolean("customLayoutEnabled", false)
         set(v) = sp.edit().putBoolean("customLayoutEnabled", v).apply()
 
     private fun customLayoutKey(page: Int): String = if (page <= 0) "customLayout" else "customLayout_p$page"
@@ -100,7 +100,7 @@ internal class ButtonPageStore(private val sp: SharedPreferences) : ButtonPageSe
     /** 获取第 [page] 页的自定义布局配置；未独立保存的副页默认继承第 1 页。 */
     override fun customLayoutForPage(page: Int): CustomLayoutConfig {
         val p = page.coerceIn(0, BUTTON_PAGE_MAX - 1)
-        val raw = sp.getString(customLayoutKey(p), null)
+        val raw = sp.safeGetString(customLayoutKey(p), null)
         if (p > 0) {
             if (raw == null) return customLayoutForPage(0)
             val cached = cachedCustomLayouts[p]
@@ -137,7 +137,7 @@ internal class ButtonPageStore(private val sp: SharedPreferences) : ButtonPageSe
             for (q in 0 until pageCount) {
                 if (q == page) continue
                 val qKey = customLayoutKey(q)
-                val qRaw = sp.getString(qKey, null)
+                val qRaw = sp.safeGetString(qKey, null)
                 if (qRaw == null || CustomLayoutConfig.decode(qRaw) == null) {
                     val inherited = customLayoutForPage(q)
                     val inhEncoded = inherited.encode()
@@ -184,17 +184,17 @@ internal class ButtonPageStore(private val sp: SharedPreferences) : ButtonPageSe
 
     /** 键位页数 1..4。默认 1 页，对老用户零侵入。 */
     override var buttonPageCount: Int
-        get() = coerceButtonPageCount(sp.getInt("buttonPageCount", 1))
+        get() = coerceButtonPageCount(sp.safeGetInt("buttonPageCount", 1))
         set(v) = sp.edit().putInt("buttonPageCount", coerceButtonPageCount(v)).apply()
 
     /** 副页点击功能键后是否自动回到第 1 页。默认开启。 */
     override var buttonPageAutoReturn: Boolean
-        get() = sp.getBoolean("buttonPageAutoReturn", true)
+        get() = sp.safeGetBoolean("buttonPageAutoReturn", true)
         set(v) = sp.edit().putBoolean("buttonPageAutoReturn", v).apply()
 
     /** 锁定面板位置：开启后允许不放移动键，并拒绝拖动面板（设置页「重置位置」仍可归位）。 */
     override var panelPositionLocked: Boolean
-        get() = sp.getBoolean("panelPositionLocked", false)
+        get() = sp.safeGetBoolean("panelPositionLocked", false)
         set(v) = sp.edit().putBoolean("panelPositionLocked", v).apply()
 
     /**
@@ -210,8 +210,8 @@ internal class ButtonPageStore(private val sp: SharedPreferences) : ButtonPageSe
     private fun rawPage(page: Int, custom: Boolean, count: Int): String? {
         val key = pageKey(page, custom, count)
         return when {
-            sp.contains(key) -> sp.getString(key, null)
-            !custom && page == 0 && sp.contains("buttons") -> sp.getString("buttons", null)
+            sp.contains(key) -> sp.safeGetString(key, null)
+            !custom && page == 0 && sp.contains("buttons") -> sp.safeGetString("buttons", null)
             else -> null
         }
     }

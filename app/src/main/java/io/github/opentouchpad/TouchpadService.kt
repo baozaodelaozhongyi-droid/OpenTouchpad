@@ -39,6 +39,7 @@ import io.github.opentouchpad.service.ActionButtonInteractionHost
 import io.github.opentouchpad.service.ActiveButtonPresses
 import io.github.opentouchpad.service.BallHintPillController
 import io.github.opentouchpad.service.BallHintPillHost
+import io.github.opentouchpad.service.CursorLayoutCommitTracker
 import io.github.opentouchpad.service.DisplayStateSyncEngine
 import io.github.opentouchpad.service.DisplayStateSyncHost
 import io.github.opentouchpad.service.DisplaySyncSnapshot
@@ -79,6 +80,7 @@ import io.github.opentouchpad.service.TouchpadGestureHost
 import io.github.opentouchpad.service.WindowFlushOutcome
 import io.github.opentouchpad.service.eventRawX
 import io.github.opentouchpad.service.eventRawY
+import io.github.opentouchpad.service.isPointerUpCanceled
 import io.github.opentouchpad.service.TouchpadInputController
 import io.github.opentouchpad.service.TouchpadInputHost
 import io.github.opentouchpad.service.resolveOverlayDimensionPx
@@ -236,20 +238,30 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun updateCursorWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): Boolean {
         if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
+            cursorCommitTracker.onCommitted(p.x, p.y)
             return true
         }
         if (!v.isAttachedToWindow) {
+            if (cursorAddedToWm) {
+                runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
+                cursorAddedToWm = false
+            }
             if (runCatching { wm.addView(v, p) }.isSuccess) {
+                cursorAddedToWm = true
+                cursorCommitTracker.onCommitted(p.x, p.y)
                 windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
                 return true
             }
             if (cursorView === v) {
                 cursorView = null
                 cursorParams = null
+                cursorAddedToWm = false
+                cursorCommitTracker.reset()
                 windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
             }
             return true
         }
+        cursorCommitTracker.markDesynced()
         return false
     }
 
@@ -958,7 +970,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun flushPendingLayoutsNow() = layoutBatcher.flushNow()
 
-    private fun cancelPendingLayouts() = layoutBatcher.cancelAll()
+    private fun cancelPendingLayouts() {
+        if (layoutBatcher.hasPendingCursor()) {
+            cursorCommitTracker.markDesynced()
+        }
+        layoutBatcher.cancelAll()
+    }
 
     private fun resetPinholeRegionState() = pinholeRegion.reset()
 
@@ -1012,6 +1029,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private var cursorView: CursorArrowView? = null
     private var cursorParams: WindowManager.LayoutParams? = null
+    private var cursorAddedToWm = false
+    private val cursorCommitTracker = CursorLayoutCommitTracker()
 
     private var screenW = 0
     private var screenH = 0
@@ -1135,7 +1154,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun onScreenTurnedOn() {
         displayStateSync.onScreenOn()
-        if (isFullPanelVisible()) updateCursor()
+        if (isFullPanelVisible()) updateCursor(immediate = cursorCommitTracker.isDesynced)
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         windowRecovery.recoverMissingOnResume()
@@ -1298,6 +1317,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         gestureDispatch.cancelDrag()
         touchRingOverlay.clear()
         if (!powerThermal.isScreenOff) {
+            if (isFullPanelVisible() && cursorCommitTracker.isDesynced) {
+                updateCursor(immediate = true)
+            }
             flushPendingBoundsRebuild()
             windowRecovery.recoverMissingOnResume()
         }
@@ -1542,6 +1564,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (syncCursorSizeForCurrentDensity()) {
             cp.x = cursorWindowOriginForHotspot(cursorX, cv.windowHotspotPx)
             cp.y = cursorWindowOriginForHotspot(cursorY, cv.windowHotspotPx)
+            cursorCommitTracker.markDesynced()
             layoutBatcher.markCursorDirty()
             scheduleLayoutFlush()
         }
@@ -1577,6 +1600,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     override fun toggleMinimize() {
+        panelDragDeform.commitActiveInteractionIfAny()
         refreshScreenMetrics()
         val currentlyMinimized = when {
             isFullPanelVisible() -> false
@@ -1715,9 +1739,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun removeCursorWindow(immediate: Boolean = false) {
         layoutBatcher.clearCursorDirty()
+        cursorCommitTracker.reset()
         cursorView?.resetDynamics()
         cursorView?.let { v ->
-            if (::wm.isInitialized) {
+            if (::wm.isInitialized && (cursorAddedToWm || v.isAttachedToWindow)) {
                 if (immediate) {
                     runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
                 } else {
@@ -1725,6 +1750,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 }
             }
         }
+        cursorAddedToWm = false
         cursorView = null
         cursorParams = null
     }
@@ -1758,7 +1784,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            @SuppressLint("RtlHardcoded")
+            val topLeft = Gravity.TOP or Gravity.LEFT
+            gravity = topLeft
             x = cursorWindowOriginForHotspot(cursorX, v.windowHotspotPx)
             y = cursorWindowOriginForHotspot(cursorY, v.windowHotspotPx)
             windowAnimations = 0
@@ -1767,6 +1795,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (runCatching { wm.addView(v, lp) }.isFailure) {
             cursorView = null
             cursorParams = null
+            cursorAddedToWm = false
+            cursorCommitTracker.reset()
             if (!fromRecovery) {
                 windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
             }
@@ -1774,6 +1804,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         cursorView = v
         cursorParams = lp
+        cursorAddedToWm = true
+        cursorCommitTracker.onCommitted(lp.x, lp.y)
         if (!fromRecovery) {
             windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
         }
@@ -1826,6 +1858,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             syncAccessibilityEventSubscription()
             return true
         }
+        var reusedExistingCursor = false
         if (prefs.minimized) {
             // 最小化悬浮球态不需要光标：切为 GONE 释放窗口 Surface 并安全丢弃预渲染位图引用
             touchpadGesture.resetPointerTrackers()
@@ -1875,6 +1908,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
             if (cursorView != null && cursorParams != null) {
                 cursorView?.visibility = View.VISIBLE
+                cursorView?.windowHotspotPx?.let { hotspot ->
+                    cursorParams?.x = cursorWindowOriginForHotspot(cursorX, hotspot)
+                    cursorParams?.y = cursorWindowOriginForHotspot(cursorY, hotspot)
+                }
+                reusedExistingCursor = true
             } else if (!windowRecovery.isPending(OverlayRecoveryTarget.CURSOR)) {
                 if (buildCursor(fromRecovery = false)) {
                     updateCursor(immediate = true)
@@ -1883,7 +1921,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         syncAccessibilityEventSubscription()
         panelTransition.enteringWithTransition = false
-        if (!dismissDialog && activeDialog?.isShowing == true && isFullPanelVisible()) {
+        if (isFullPanelVisible() && (reusedExistingCursor || (!dismissDialog && activeDialog?.isShowing == true))) {
             raiseCursorAboveOverlays()
         }
         touchRingOverlay.clear()
@@ -1950,7 +1988,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
-        lp.gravity = Gravity.TOP or Gravity.START
+        @SuppressLint("RtlHardcoded")
+        val topLeft = Gravity.TOP or Gravity.LEFT
+        lp.gravity = topLeft
         // 关掉系统默认的窗口进出动画：它会给被移除的窗口拍一帧快照再淡出，
         // 和我们自己的缩放动画叠在一起就是「残影」。
         lp.windowAnimations = 0
@@ -2155,9 +2195,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private fun createSlotButton(slot: Int, action: PadAction): View? {
         val view = when (action) {
             PadAction.NONE -> return null
-            PadAction.MOVE_PANEL -> makeHandle(action.iconRes) { v, e -> panelDragDeform.handleMoveTouch(v, e) }
+            PadAction.MOVE_PANEL -> makeHandle(
+                iconRes = action.iconRes,
+                onRetire = { v -> panelDragDeform.cancelActiveMove(v) },
+            ) { v, e -> panelDragDeform.handleMoveTouch(v, e) }
                 .also { it.contentDescription = getString(R.string.act_move_panel) }
-            PadAction.RESIZE_PANEL -> makeHandle(action.iconRes) { v, e -> panelDragDeform.handleResizeTouch(v, e) }
+            PadAction.RESIZE_PANEL -> makeHandle(
+                iconRes = action.iconRes,
+                onRetire = { v -> panelDragDeform.cancelActiveResize(v) },
+            ) { v, e -> panelDragDeform.handleResizeTouch(v, e) }
                 .also { it.contentDescription = getString(R.string.act_resize_panel) }
             else -> makeActionButton(slot, action)
         }
@@ -2166,13 +2212,24 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun makeHandle(iconRes: Int, onTouch: (View, MotionEvent) -> Boolean): View =
+    private fun makeHandle(
+        iconRes: Int,
+        onRetire: (View) -> Unit,
+        onTouch: (View, MotionEvent) -> Boolean,
+    ): View =
         ImageView(this).apply {
             cameraDistance = 1400f * resources.displayMetrics.density
             setImageResource(iconRes)
             scaleType = ImageView.ScaleType.FIT_CENTER
             isClickable = true
             isHapticFeedbackEnabled = false
+            setTag(R.id.tag_action_button_retire, Runnable { onRetire(this) })
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    onRetire(v)
+                }
+            })
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -2189,7 +2246,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                         v.isPressed = false
                     }
                 }
-                onTouch(v, e)
+                val handled = onTouch(v, e)
+                if (e.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                    !panelDragDeform.isMovingPanel && !panelDragDeform.isResizingPanel
+                ) {
+                    v.isPressed = false
+                }
+                handled
             }
         }
 
@@ -2374,7 +2437,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     if (!engine.isDown || engine.activePointerId == INVALID_POINTER_ID) return@setOnTouchListener true
                     val actionIndex = event.actionIndex
                     if (event.getPointerId(actionIndex) != engine.activePointerId) return@setOnTouchListener true
-                    engine.onTouchUp(eventRawX(event, actionIndex), eventRawY(event, actionIndex))
+                    if (isPointerUpCanceled(event)) {
+                        engine.onTouchCancel()
+                    } else {
+                        engine.onTouchUp(eventRawX(event, actionIndex), eventRawY(event, actionIndex))
+                    }
                     true
                 }
 
@@ -2483,9 +2550,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun switchToNextButtonPage() {
-        cancelPageAutoReturn()
         val root = panel as? FrameLayout ?: return
         if (!isFullPanelVisible()) return
+        if (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel) return
+        cancelPageAutoReturn()
         val pageCount = prefs.buttonPageCount
         if (pageCount <= 1) return
         val target = nextButtonPage(activePage, pageCount)
@@ -2499,6 +2567,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!this::prefs.isInitialized) return
         val root = panel as? FrameLayout ?: return
         if (!isFullPanelVisible()) return
+        if (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel) return
         val pageCount = prefs.buttonPageCount
         if (pageCount <= 1) return
         val target = page.coerceIn(0, pageCount - 1)
@@ -2533,7 +2602,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         when (policy) {
             PageReturnPolicy.NONE -> Unit
-            PageReturnPolicy.IMMEDIATE -> returnToFirstButtonPage()
+            PageReturnPolicy.IMMEDIATE -> returnToFirstButtonPage(deferIfTouching = true)
             PageReturnPolicy.DEBOUNCED -> schedulePageAutoReturn()
         }
     }
@@ -2783,14 +2852,19 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val cp = cursorParams
         if (cv != null && cp != null && cv.visibility == View.VISIBLE) {
             layoutBatcher.clearCursorDirty()
-            if (cv.isAttachedToWindow) {
+            if (cursorAddedToWm || cv.isAttachedToWindow) {
                 runCatching { wm.removeViewImmediate(cv) }.onFailure { runCatching { wm.removeView(cv) } }
+                cursorAddedToWm = false
             }
             if (runCatching { wm.addView(cv, cp) }.isFailure) {
                 cursorView = null
                 cursorParams = null
+                cursorAddedToWm = false
+                cursorCommitTracker.reset()
                 windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
             } else {
+                cursorAddedToWm = true
+                cursorCommitTracker.onCommitted(cp.x, cp.y)
                 windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
             }
         } else if (cv == null && isFullPanelVisible() && shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape())) {
@@ -2963,7 +3037,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val hotspot = cursorView?.windowHotspotPx ?: return
         val ox = cursorWindowOriginForHotspot(cursorX, hotspot)
         val oy = cursorWindowOriginForHotspot(cursorY, hotspot)
-        if (!immediate && p.x == ox && p.y == oy) return
+        if (!immediate && !cursorCommitTracker.needsUpdate(p.x, p.y, ox, oy)) return
         p.x = ox
         p.y = oy
         if (immediate) {
@@ -2971,12 +3045,14 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             layoutBatcher.clearTouchableRegionDirty()
             cursorView?.let { v ->
                 if (!updateCursorWindowLayoutOrRecover(v, p)) {
+                    cursorCommitTracker.markDesynced()
                     layoutBatcher.markCursorDirty()
                     scheduleLayoutFlush()
                 }
             }
             flushPanelTouchableRegionNow(force = true)
         } else {
+            cursorCommitTracker.markDesynced()
             layoutBatcher.markCursorDirty()
             layoutBatcher.markTouchableRegionDirty()
             scheduleLayoutFlush()

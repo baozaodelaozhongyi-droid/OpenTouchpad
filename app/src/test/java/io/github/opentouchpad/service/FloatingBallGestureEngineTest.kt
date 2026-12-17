@@ -1349,4 +1349,30 @@ class FloatingBallGestureEngineTest {
         assertEquals(listOf(PadAction.HOME), release(800f, 500f, 930f))
         assertEquals(listOf(PadAction.RECENTS), release(920f, 500f, 800f))
     }
+
+    @Test
+    fun canceledActivePointerUpAbortsBothGestureAndSimpleModesWithoutTriggeringActions() {
+        // 1. Gesture mode: active pointer canceled during swipe -> NO action triggered
+        val h = Harness()
+        h.host.ballActionSingleTap = PadAction.BACK
+        h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchMove(0, 500f, 900f, (h.clock.nowMs + 10L) * 1_000_000L)
+        // Secondary pointer canceled -> ignored
+        h.engine.onPointerUp(pointerId = 1, rawX = 500f, rawY = 900f, eventTimeMs = h.clock.nowMs + 10L, canceled = true)
+        assertTrue(h.engine.isTouchDown)
+        // Active pointer canceled -> aborts swipe cleanly without performing HOME or BACK
+        h.engine.onPointerUp(pointerId = 0, rawX = 500f, rawY = 900f, eventTimeMs = h.clock.nowMs + 20L, canceled = true)
+        h.scheduler.advanceBy(1_000L)
+        assertFalse(h.engine.isTouchDown)
+        assertTrue("Canceled pointer-up must not execute swipe or tap action", h.host.performedActions.isEmpty())
+
+        // 2. Simple mode: active pointer canceled on tap -> must NOT expand panel via MINIMIZE
+        val simple = Harness()
+        simple.host.ballGesturesEnabled = false
+        simple.engine.onTouchDown(0, 500f, 1000f, simple.clock.nowMs)
+        simple.engine.onPointerUp(pointerId = 0, rawX = 500f, rawY = 1000f, eventTimeMs = simple.clock.nowMs + 20L, canceled = true)
+        assertFalse(simple.engine.isTouchDown)
+        assertTrue("Canceled pointer-up in simple mode must not perform MINIMIZE", simple.host.performedActions.isEmpty())
+    }
 }

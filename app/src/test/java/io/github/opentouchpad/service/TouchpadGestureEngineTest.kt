@@ -1382,4 +1382,61 @@ class TouchpadGestureEngineTest {
         assertEquals(0, host.cursorMovedCount)
         assertTrue(host.dragTrailPoints.isEmpty())
     }
+
+    @Test
+    fun canceledActivePointerUpAbortsWithoutClickOrSwipeAndIgnoresRemainingPointers() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. Secondary pointer canceled while primary stays down -> ignored, primary still clicks normally
+        downInsidePad(engine, clock, pointerId = 0)
+        engine.onPointerUp(pointerId = 1, eventTimeNs = clock.nowNs, canceled = true)
+        assertTrue(engine.isFingerDown)
+        assertEquals(1, scheduler.pendingCount())
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(1, host.tapClickCount)
+
+        // 2. Active pointer canceled (API 33+ FLAG_CANCELED) -> cancels timers & click, ignores subsequent secondary UP
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(10L)
+        engine.onTouchMove(0, 304f, 1500f, 204f, 200f, clock.nowNs)
+        assertEquals(544f, host.cursorX, 0f)
+        engine.onPointerUp(pointerId = 0, eventTimeNs = clock.nowNs, rawX = 304f, rawY = 1500f, canceled = true)
+        assertFalse(engine.isFingerDown)
+        assertTrue(engine.isTouchIgnored)
+        assertEquals(0, scheduler.pendingCount())
+        assertEquals("Canceled pointer-up must roll back tentative motion", 540f, host.cursorX, 0f)
+        assertEquals("Canceled pointer-up must NOT commit a click", 1, host.tapClickCount)
+
+        // Secondary pointer finally lifts -> must NOT commit a click either
+        engine.onTouchUp(clock.nowNs, 304f, 1500f)
+        assertFalse(engine.isTouchIgnored)
+        assertEquals(1, host.tapClickCount)
+
+        // 3. Active pointer canceled after custom swipe armed -> cancels swipe without dispatching
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        assertTrue(engine.isCustomSwipeArmed)
+        engine.onTouchMove(0, 350f, 1500f, 250f, 200f, clock.nowNs)
+        engine.onPointerUp(pointerId = 0, eventTimeNs = clock.nowNs, rawX = 350f, rawY = 1500f, canceled = true)
+        engine.onTouchUp(clock.nowNs)
+        assertTrue("Canceled active pointer-up must NOT dispatch custom swipe", host.customSwipes.isEmpty())
+        assertFalse(engine.isCustomSwipeArmed)
+
+        // 4. Active pointer canceled WHILE pass-through is armed -> must still cancel before pass-through aborts!
+        downInsidePad(engine, clock, pointerId = 0)
+        host.isPassThroughActive = true
+        engine.onPassThroughEntered()
+        assertTrue(engine.isFingerDown)
+        engine.onPointerUp(pointerId = 0, eventTimeNs = clock.nowNs, rawX = 300f, rawY = 1500f, canceled = true)
+        assertFalse("Canceled pointer-up during pass-through must clear active finger", engine.isFingerDown)
+        assertTrue(engine.isTouchIgnored)
+        // Pass-through fails/aborts before injecting, then secondary finger lifts -> must NOT click!
+        host.isPassThroughActive = false
+        engine.onTouchUp(clock.nowNs, 300f, 1500f)
+        assertFalse(engine.isTouchIgnored)
+        assertEquals("Secondary finger UP after pass-through cancel must NOT click", 1, host.tapClickCount)
+    }
 }

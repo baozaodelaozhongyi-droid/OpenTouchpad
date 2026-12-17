@@ -1,5 +1,6 @@
 package io.github.opentouchpad
 
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 // ───────────────────────── 兼容性与性能热路径纯逻辑 ─────────────────────────
@@ -12,6 +13,51 @@ internal fun clampGestureCoord(value: Float, screenSize: Int): Float {
     val maxCoord = (screenSize - 1).coerceAtLeast(0).toFloat()
     if (!value.isFinite()) return 0f
     return value.coerceIn(0f, maxCoord)
+}
+
+internal data class ClampedSwipeSegment(
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float,
+)
+
+/**
+ * Resolves an edge-safe swipe/scroll stroke inside `[0, screenW - 1] x [0, screenH - 1]`.
+ * When the cursor is on or near a screen boundary and clamping `(start + d)` collapses the
+ * travel below [minDistancePx] (turning a scroll/swipe into a stationary tap), shifts the
+ * starting point inward along the opposite direction to preserve scroll direction and span.
+ * Returns `null` if the requested delta or screen dimensions cannot produce a valid swipe.
+ */
+internal fun resolveClampedSwipeSegment(
+    cursorX: Float,
+    cursorY: Float,
+    dx: Float,
+    dy: Float,
+    screenW: Int,
+    screenH: Int,
+    minDistancePx: Float = MIN_DRAG_DISTANCE_PX,
+): ClampedSwipeSegment? {
+    if (!dx.isFinite() || !dy.isFinite() || !minDistancePx.isFinite() || screenW <= 0 || screenH <= 0) {
+        return null
+    }
+    val effectiveMin = minDistancePx.coerceAtLeast(MIN_DRAG_DISTANCE_PX)
+    if (hypot(dx, dy) < effectiveMin) return null
+
+    var x0 = clampGestureCoord(cursorX, screenW)
+    var y0 = clampGestureCoord(cursorY, screenH)
+    var x1 = clampGestureCoord(x0 + dx, screenW)
+    var y1 = clampGestureCoord(y0 + dy, screenH)
+
+    if (hypot(x1 - x0, y1 - y0) < effectiveMin) {
+        x0 = clampGestureCoord(x1 - dx, screenW)
+        y0 = clampGestureCoord(y1 - dy, screenH)
+        x1 = clampGestureCoord(x0 + dx, screenW)
+        y1 = clampGestureCoord(y0 + dy, screenH)
+    }
+
+    if (hypot(x1 - x0, y1 - y0) < effectiveMin) return null
+    return ClampedSwipeSegment(x0, y0, x1, y1)
 }
 
 /**

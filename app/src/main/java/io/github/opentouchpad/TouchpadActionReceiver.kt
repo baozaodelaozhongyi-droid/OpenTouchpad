@@ -3,8 +3,6 @@ package io.github.opentouchpad
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 
@@ -23,7 +21,6 @@ class TouchpadActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         val appCtx = context.applicationContext
-        val mainHandler = Handler(Looper.getMainLooper())
 
         when (action) {
             ACTION_TOGGLE_PANEL, ACTION_RECONNECT_ACCESSIBILITY -> {
@@ -36,42 +33,35 @@ class TouchpadActionReceiver : BroadcastReceiver() {
                             TouchpadTileService.requestTileUpdate(appCtx)
                         }
                     }
-                    AccessibilityAction.RECONNECT -> reconnect(appCtx, mainHandler)
+                    AccessibilityAction.RECONNECT -> reconnect(appCtx)
                     AccessibilityAction.OPEN_SETTINGS -> openSettings(appCtx)
                 }
             }
             ACTION_DISABLE_FORCE_KEEP_ALIVE -> {
                 Prefs(appCtx).forceKeepAccessibility = false
+                AccessibilityKeepAlive.clearPersistedSelfRemoveIntent(appCtx)
                 AccessibilityKeepAlive.pauseGuardHeal()
                 KeepAliveService.sync(appCtx)
                 Toast.makeText(appCtx, R.string.keepalive_guard_paused_toast, Toast.LENGTH_SHORT).show()
             }
             ACTION_ENSURE_KEEP_ALIVE -> {
                 val prefs = Prefs(appCtx)
-                if (prefs.keepAliveNotification || prefs.forceKeepAccessibility) {
-                    KeepAliveService.startAndCheckWatchdog(appCtx)
+                val hasPendingRecovery = AccessibilityKeepAlive.hasActivePersistedSelfRemoveIntent(appCtx)
+                if (prefs.keepAliveNotification || prefs.forceKeepAccessibility || hasPendingRecovery) {
+                    KeepAliveService.startAndCheckWatchdog(appCtx, receiver = this)
                 }
             }
         }
     }
 
-    private fun reconnect(appCtx: Context, mainHandler: Handler) {
+    private fun reconnect(appCtx: Context) {
         Toast.makeText(appCtx, R.string.keepalive_reconnecting_toast, Toast.LENGTH_SHORT).show()
-        val pendingResult = goAsync()
-        var finished = false
-        val finishOnce = Runnable {
-            if (!finished) {
-                finished = true
-                runCatching { pendingResult.finish() }
-            }
-        }
-        mainHandler.postDelayed(finishOnce, 1_000L)
-        AccessibilityKeepAlive.healNow(appCtx, bypassCircuitBreaker = true) {
-            KeepAliveService.sync(appCtx)
-            TouchpadTileService.requestTileUpdate(appCtx)
-            mainHandler.removeCallbacks(finishOnce)
-            finishOnce.run()
-        }
+        KeepAliveService.runFallbackHealForReceiver(
+            appCtx = appCtx,
+            receiver = this,
+            bypassCircuitBreaker = true,
+            onComplete = { KeepAliveService.sync(appCtx) },
+        )
         KeepAliveService.sync(appCtx)
     }
 

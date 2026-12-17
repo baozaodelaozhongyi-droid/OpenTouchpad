@@ -1,6 +1,7 @@
 package io.github.opentouchpad.service
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.PixelFormat
@@ -183,7 +184,9 @@ internal class TouchRingOverlayController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            @SuppressLint("RtlHardcoded")
+            val topLeft = Gravity.TOP or Gravity.LEFT
+            gravity = topLeft
             windowAnimations = 0
             applyCutoutMode(this)
             x = -size

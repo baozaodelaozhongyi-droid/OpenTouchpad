@@ -86,6 +86,7 @@ internal class TouchpadInputController(
                     rawX = eventRawX(e, actionIndex),
                     rawY = eventRawY(e, actionIndex),
                     eventTimeNs = motionEventTimeNs(e),
+                    canceled = isPointerUpCanceled(e),
                 )
             }
 

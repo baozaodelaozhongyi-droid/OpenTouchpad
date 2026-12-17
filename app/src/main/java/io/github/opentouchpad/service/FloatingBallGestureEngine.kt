@@ -577,8 +577,12 @@ internal class FloatingBallGestureEngine(
         }
     }
 
-    private fun handleSimplePointerUp(pointerId: Int) {
+    private fun handleSimplePointerUp(pointerId: Int, canceled: Boolean) {
         if (ballTouchDown && pointerId == ballActivePointerId) {
+            if (canceled) {
+                handleSimpleTouchCancel()
+                return
+            }
             ballTouchDown = false
             ballActivePointerId = INVALID_POINTER_ID
             visuals.setPressedVisual(false)
@@ -619,6 +623,7 @@ internal class FloatingBallGestureEngine(
         ballTouchDown = false
         ballActivePointerId = INVALID_POINTER_ID
         ballMoved = false
+        visuals.setPressedVisual(false)
         host.flushPendingLayoutsNow()
         host.keepInBounds()
         host.flushCancelledTapsIfIdle()
@@ -1103,15 +1108,25 @@ internal class FloatingBallGestureEngine(
         return true
     }
 
-    fun onPointerUp(pointerId: Int, rawX: Float, rawY: Float, eventTimeMs: Long): Boolean {
+    fun onPointerUp(
+        pointerId: Int,
+        rawX: Float,
+        rawY: Float,
+        eventTimeMs: Long,
+        canceled: Boolean = false,
+    ): Boolean {
         if (host.isPassThroughActive) return false
         if (!gestureMode) {
-            handleSimplePointerUp(pointerId)
+            handleSimplePointerUp(pointerId, canceled)
             return true
         }
         if (ballTouchDown && pointerId == ballActivePointerId) {
             visuals.setPressedVisual(false)
-            finishTouchUp(releaseRawX = rawX, releaseRawY = rawY, eventTimeMs = eventTimeMs)
+            if (canceled) {
+                onTouchCancel()
+            } else {
+                finishTouchUp(releaseRawX = rawX, releaseRawY = rawY, eventTimeMs = eventTimeMs)
+            }
         }
         return true
     }
