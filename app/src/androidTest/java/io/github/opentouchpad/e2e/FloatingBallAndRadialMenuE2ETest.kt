@@ -706,4 +706,113 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             waitUntil(timeoutMs = 4_000L) { !snapshotOnMain(service).radialOpen },
         )
     }
+
+    @Test
+    fun radialTitlePillUpdatesCancelPathsAndBallBoundRadialLongPressWorkCleanly() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballHeavyPressMs = 150
+            ballLongPressMs = 340
+            ballActionHeavyPress = PadAction.QUICK_TOOLS
+            ballActionLongPress = PadAction.MOVE_BALL
+            ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
+            ballRadialSlotCount = 4
+            setBallRadialSlotAction(0, PadAction.VOLUME_UP)
+            setBallRadialSlotAction(1, PadAction.VOLUME_DOWN)
+            setBallRadialSlotAction(2, PadAction.BACK)
+            setBallRadialSlotAction(3, PadAction.HOME)
+        }
+        val service = enableAccessibilityService()
+        assertTrue(
+            "Floating ball should attach cleanly",
+            waitUntil(timeoutMs = 5_000L) {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val s = service.snapshotOverlayStateForTest()
+                    val ball = service.floatingBallForTest()
+                    ready = s.floatingBallAttached && ball != null && ball.width > 20 && ball.alpha > 0.5f
+                }
+                ready
+            },
+        )
+
+        // 1. Trigger bound radial menu via real heavy-press drag session on floating ball -> exercises onRadialBoundOpenVisual
+        val ballLoc = IntArray(2)
+        val ballCenter = FloatArray(2)
+        var downTime = 0L
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            ball.getLocationOnScreen(ballLoc)
+            ballCenter[0] = ballLoc[0] + ball.width * 0.5f
+            ballCenter[1] = ballLoc[1] + ball.height * 0.5f
+            downTime = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, ballLoc, MotionEvent.ACTION_DOWN, downTime, downTime, ballCenter[0], ballCenter[1])
+        }
+        assertTrue(
+            "Heavy press bound to QUICK_TOOLS should open drag-session radial menu",
+            waitUntil(timeoutMs = 3_000L) {
+                val s = snapshotOnMain(service)
+                s.radialOpen && s.radialDragSession
+            },
+        )
+
+        // Hover item 0 (creates title pill) -> hover item 1 (updates title pill in place) -> return to center (hides pill) -> cancel
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val items = service.radialItemButtonViewsForTest()
+            assertTrue(items.size >= 2)
+            val loc0 = IntArray(2)
+            val loc1 = IntArray(2)
+            items[0].getLocationOnScreen(loc0)
+            items[1].getLocationOnScreen(loc1)
+            val t = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, ballLoc, MotionEvent.ACTION_MOVE, downTime, t, loc0[0] + items[0].width * 0.5f, loc0[1] + items[0].height * 0.5f)
+            dispatchScreenTouch(ball, ballLoc, MotionEvent.ACTION_MOVE, downTime, t + 24L, loc1[0] + items[1].width * 0.5f, loc1[1] + items[1].height * 0.5f)
+            dispatchScreenTouch(ball, ballLoc, MotionEvent.ACTION_MOVE, downTime, t + 48L, ballCenter[0], ballCenter[1])
+            dispatchScreenTouch(ball, ballLoc, MotionEvent.ACTION_CANCEL, downTime, t + 72L, ballCenter[0], ballCenter[1])
+        }
+        instrumentation.waitForIdleSync()
+
+        // 2. Open menu in HYBRID mode and exercise hub ACTION_CANCEL + item ACTION_CANCEL
+        instrumentation.runOnMainSync {
+            service.dismissRadialMenuForTest(immediate = true)
+            service.openRadialMenuForTest(dragSession = false)
+        }
+        assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).radialOpen })
+        instrumentation.runOnMainSync {
+            val hub = requireNotNull(service.radialHubViewForTest())
+            val item = service.radialItemButtonViewsForTest().first()
+            val hubLoc = IntArray(2)
+            val itemLoc = IntArray(2)
+            hub.getLocationOnScreen(hubLoc)
+            item.getLocationOnScreen(itemLoc)
+            val t = SystemClock.uptimeMillis()
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_DOWN, t, t, hubLoc[0] + hub.width * 0.5f, hubLoc[1] + hub.height * 0.5f)
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_MOVE, t, t + 20L, itemLoc[0] + item.width * 0.5f, itemLoc[1] + item.height * 0.5f)
+            dispatchScreenTouch(hub, hubLoc, MotionEvent.ACTION_CANCEL, t, t + 40L, itemLoc[0] + item.width * 0.5f, itemLoc[1] + item.height * 0.5f)
+
+            val t2 = t + 60L
+            dispatchScreenTouch(item, itemLoc, MotionEvent.ACTION_DOWN, t2, t2, itemLoc[0] + item.width * 0.5f, itemLoc[1] + item.height * 0.5f)
+            dispatchScreenTouch(item, itemLoc, MotionEvent.ACTION_CANCEL, t2, t2 + 20L, itemLoc[0] + item.width * 0.5f, itemLoc[1] + item.height * 0.5f)
+            service.dismissRadialMenuForTest(immediate = true)
+        }
+
+        // 3. Ball drag mode ACTION_CANCEL exercises animateExitDragModeOnCancel cleanly
+        Prefs(targetContext).ballGesturesEnabled = false
+        instrumentation.runOnMainSync { service.reload() }
+        assertTrue(waitUntil(timeoutMs = 3_000L) { snapshotOnMain(service).floatingBallAttached })
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val t = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 20L, cx, cy + 80f)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_CANCEL, t, t + 40L, cx, cy + 80f)
+        }
+        assertTrue(snapshotOnMain(service).floatingBallAttached)
+    }
 }

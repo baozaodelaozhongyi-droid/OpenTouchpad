@@ -1222,4 +1222,242 @@ class MainActivitySmokeTest {
             CustomBackgroundManager.clearTouchpadBg(targetContext)
         }
     }
+
+    @Test
+    fun allSettingsCardsSlidersSwitchesSelectionBarAndDialogsSweepCleanly() {
+        // Pre-enable 8-way diagonal swipes and repeatable long-swipe actions so every per-direction
+        // distance slider, hold slider, and repeat switch in FloatingBallSettingsSection is inflated and visible.
+        Prefs(targetContext).apply {
+            ballGesturesEnabled = true
+            ballDiagonalSwipesEnabled = true
+            ballLongSwipeMode = BallLongSwipeMode.HYBRID
+            ballActionLongSwipeUp = PadAction.VOLUME_UP
+            ballActionLongSwipeDown = PadAction.VOLUME_UP
+            ballActionLongSwipeLeft = PadAction.VOLUME_UP
+            ballActionLongSwipeRight = PadAction.VOLUME_UP
+            ballActionLongSwipeUpLeft = PadAction.VOLUME_UP
+            ballActionLongSwipeUpRight = PadAction.VOLUME_UP
+            ballActionLongSwipeDownLeft = PadAction.VOLUME_UP
+            ballActionLongSwipeDownRight = PadAction.VOLUME_UP
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // Expand all cards so every control in appearance, pad, cursor, ball_gestures, keep_alive, about is inflated
+            clickTag(scenario, "btn_expand_all")
+            waitForIdle()
+
+            fun findAllSeekBars(root: View, out: MutableList<SeekBar>) {
+                if (root is SeekBar && root.visibility == View.VISIBLE) out += root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) findAllSeekBars(root.getChildAt(i), out)
+                }
+            }
+
+            fun findAllSwitches(root: View, out: MutableList<android.widget.Switch>) {
+                if (root is android.widget.Switch && root.visibility == View.VISIBLE) out += root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) findAllSwitches(root.getChildAt(i), out)
+                }
+            }
+
+            fun findViewByText(root: View, text: String): View? {
+                if (root is TextView && root.text?.toString() == text && root.visibility == View.VISIBLE) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) {
+                        findViewByText(root.getChildAt(i), text)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            // 1. Custom button layout selection bar: select corner slot 0 -> claim/release corner, widen, narrow, equalize, change action
+            clickTag(scenario, "btn_layout_custom")
+            clickTag(scenario, "btn_slot_0")
+            waitForIdle()
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val cornerSuffixes = listOf(
+                    activity.getString(R.string.custom_corner_tl),
+                    activity.getString(R.string.custom_corner_tr),
+                    activity.getString(R.string.custom_corner_bl),
+                    activity.getString(R.string.custom_corner_br),
+                )
+                fun findCornerPill(v: View): View? {
+                    if (v is TextView && v.isClickable && v.visibility == View.VISIBLE) {
+                        val t = v.text?.toString().orEmpty()
+                        if (cornerSuffixes.any { t.contains(it) }) return v
+                    }
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) findCornerPill(v.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                findCornerPill(decor)?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_widen))?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_narrow))?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_equalize))?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_change_action))?.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val decor = requireNotNull(dialog.window?.decorView)
+                fun findActionCard(v: View): View? {
+                    val tag = v.tag as? String
+                    if (tag != null && tag.startsWith("action_picker_item_") && tag != "action_picker_item_movepanel") {
+                        return v
+                    }
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) findActionCard(v.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                findActionCard(decor)?.performClick() ?: dialog.dismiss()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+
+            // 2. Sweep all SeekBars across appearance, pad, cursor, ball_gestures (real touch drag triggers onPreview + onChange)
+            for (cardId in listOf("appearance", "pad", "cursor", "ball_gestures")) {
+                scenario.onActivity { activity ->
+                    val container = activity.window.decorView.findViewWithTag<View>("card_content_$cardId") ?: return@onActivity
+                    val bars = mutableListOf<SeekBar>()
+                    findAllSeekBars(container, bars)
+                    for (sb in bars) {
+                        if (sb.max <= 0) continue
+                        val orig = sb.progress
+                        val w = sb.width.takeIf { it > 0 } ?: 200
+                        val h = sb.height.takeIf { it > 0 } ?: 48
+                        val t = SystemClock.uptimeMillis()
+                        fun send(action: Int, x: Float, ts: Long) {
+                            val ev = MotionEvent.obtain(t, ts, action, x, h * 0.5f, 0)
+                            try {
+                                sb.dispatchTouchEvent(ev)
+                            } finally {
+                                ev.recycle()
+                            }
+                        }
+                        send(MotionEvent.ACTION_DOWN, w * 0.3f, t)
+                        send(MotionEvent.ACTION_MOVE, w * 0.7f, t + 16L)
+                        send(MotionEvent.ACTION_UP, w * 0.7f, t + 32L)
+                        sb.progress = if (orig < sb.max) orig + 1 else (orig - 1).coerceAtLeast(0)
+                        sb.progress = orig
+                    }
+                }
+                waitForIdle()
+            }
+
+            // 3. Sweep Switches in pad, cursor, ball_gestures (appearance switches run last to avoid delayed recreate mid-test)
+            for (cardId in listOf("pad", "cursor", "ball_gestures")) {
+                scenario.onActivity { activity ->
+                    val container = activity.window.decorView.findViewWithTag<View>("card_content_$cardId") ?: return@onActivity
+                    val switches = mutableListOf<android.widget.Switch>()
+                    findAllSwitches(container, switches)
+                    for (sw in switches) {
+                        val parentTag = (sw.parent as? View)?.tag
+                        if (parentTag == "row_ball_gestures_switch") continue
+                        val wasChecked = sw.isChecked
+                        sw.isChecked = !wasChecked
+                        sw.isChecked = wasChecked
+                    }
+                }
+                waitForIdle()
+            }
+
+            // 4. Open ball gesture action picker rows (all short & long swipe directions) and commit an action from ListView
+            val pickerRowTitles = mutableListOf<String>()
+            scenario.onActivity { activity ->
+                val container = activity.window.decorView.findViewWithTag<View>("card_content_ball_gestures") ?: return@onActivity
+                fun collectPickerTitles(v: View) {
+                    if (v is android.widget.LinearLayout && v.isClickable && v.visibility == View.VISIBLE &&
+                        v.tag != "btn_reset_ball_gestures" && v.tag != "row_ball_gestures_switch" &&
+                        v.childCount == 2 && v.getChildAt(0) is TextView && v.getChildAt(1) is android.widget.LinearLayout
+                    ) {
+                        val title = (v.getChildAt(0) as TextView).text?.toString().orEmpty()
+                        if (title.isNotEmpty()) pickerRowTitles += title
+                        return
+                    }
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) collectPickerTitles(v.getChildAt(i))
+                    }
+                }
+                collectPickerTitles(container)
+            }
+            for (title in pickerRowTitles) {
+                var clicked = false
+                scenario.onActivity { activity ->
+                    val container = activity.window.decorView.findViewWithTag<View>("card_content_ball_gestures") ?: return@onActivity
+                    val tv = findViewByText(container, title) ?: return@onActivity
+                    val row = tv.parent as? View ?: return@onActivity
+                    if (row.isClickable) {
+                        row.performClick()
+                        clicked = true
+                    }
+                }
+                if (!clicked) continue
+                if (waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest?.isShowing == true }) {
+                    scenario.onActivity { activity ->
+                        val dlg = activity.activeDialogForTest ?: return@onActivity
+                        val decor = dlg.window?.decorView
+                        fun findFirstItem(v: View): View? {
+                            val tag = v.tag as? String
+                            if (tag != null && tag.startsWith("action_picker_item_") && tag != "action_picker_item_none") {
+                                return v
+                            }
+                            if (v is ViewGroup) {
+                                for (i in 0 until v.childCount) findFirstItem(v.getChildAt(i))?.let { return it }
+                            }
+                            return null
+                        }
+                        if (decor != null) {
+                            findFirstItem(decor)?.performClick() ?: dlg.dismiss()
+                        } else {
+                            dlg.dismiss()
+                        }
+                    }
+                    waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest == null }
+                }
+            }
+
+            // 5. Reset ball gestures confirmation dialog + confirm POSITIVE
+            clickTag(scenario, "btn_reset_ball_gestures")
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+
+            // 6. Toggle master ball gestures switch OFF then ON cleanly
+            scenario.onActivity { activity ->
+                val masterRow = activity.window.decorView.findViewWithTag<View>("row_ball_gestures_switch")
+                masterRow?.performClick()
+                masterRow?.performClick()
+            }
+            waitForIdle()
+
+            // 7. Open usage steps info dialog in About card -> covers showInfoDialog
+            scenario.onActivity { activity ->
+                val stepsLabel = activity.getString(R.string.steps_title)
+                findViewByText(activity.window.decorView, stepsLabel)?.let { tv ->
+                    (tv.parent as? View)?.performClick() ?: tv.performClick()
+                }
+            }
+            if (waitForCondition(scenario, timeoutMs = 1_500L) { it.activeDialogForTest?.isShowing == true }) {
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
+            }
+
+            // 8. Toggle Switches in appearance card last (dynamicColor schedules a delayed recreate)
+            scenario.onActivity { activity ->
+                val container = activity.window.decorView.findViewWithTag<View>("card_content_appearance") ?: return@onActivity
+                val switches = mutableListOf<android.widget.Switch>()
+                findAllSwitches(container, switches)
+                for (sw in switches) {
+                    val wasChecked = sw.isChecked
+                    sw.isChecked = !wasChecked
+                    sw.isChecked = wasChecked
+                }
+            }
+            waitForIdle()
+        }
+    }
 }

@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -555,10 +557,30 @@ class CustomViewsRenderingTest {
                     density = targetContext.resources.displayMetrics.density,
                 )
                 bubble.setInteractiveTilt(0.7f, -0.5f)
+                bubble.alpha = 180
+                bubble.colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_ATOP)
                 bitmap.eraseColor(Color.TRANSPARENT)
                 bubble.draw(canvas)
                 assertTrue("Liquid Glass capsule should render visible center", Color.alpha(bitmap.getPixel(90, 40)) > 0)
                 assertEquals("Liquid Glass outer corner should remain transparent", 0, Color.alpha(bitmap.getPixel(0, 0)))
+
+                // Dark Liquid Glass + reset alpha/colorFilter + empty-bounds outline
+                bubble.alpha = 255
+                bubble.colorFilter = null
+                bubble.updateStyle(
+                    baseColor = 0xFF1E293B.toInt(),
+                    strokeColor = 0x55FFFFFF,
+                    strokeWidthPx = 2f,
+                    opacityPercent = 45,
+                    dark = true,
+                    glassTint = 0xFF334155.toInt(),
+                    density = targetContext.resources.displayMetrics.density,
+                )
+                bitmap.eraseColor(Color.TRANSPARENT)
+                bubble.draw(canvas)
+                assertTrue(hasVisiblePixel(bitmap))
+                bubble.bounds = Rect(0, 0, 0, 0)
+                bubble.getOutline(Outline())
 
                 // BubbleMaskDrawable
                 val mask = BubbleMaskDrawable()

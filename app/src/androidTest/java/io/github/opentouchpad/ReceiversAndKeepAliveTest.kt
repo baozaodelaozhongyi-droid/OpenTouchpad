@@ -249,6 +249,32 @@ class ReceiversAndKeepAliveTest {
                 cropped?.bitmap?.recycle()
             }
 
+            // Directly exercise BitmapFactory fallback decoders (used on pre-API-28 & ImageDecoder failure)
+            val factoryFull = CustomBackgroundManager.loadBackgroundBitmapViaFactory(
+                CustomBackgroundManager.getTouchpadBgFile(targetContext),
+                safeMaxDim = 200,
+            )
+            assertNotNull(factoryFull)
+            factoryFull?.recycle()
+
+            val factoryCropSmall = CustomBackgroundManager.loadBackgroundBitmapForCropViaFactory(
+                CustomBackgroundManager.getTouchpadBgFile(targetContext),
+                targetW = 140,
+                targetH = 100,
+                maxLongEdge = 240,
+            )
+            assertNotNull(factoryCropSmall)
+            factoryCropSmall?.bitmap?.recycle()
+
+            val factoryCropLarge = CustomBackgroundManager.loadBackgroundBitmapForCropViaFactory(
+                CustomBackgroundManager.getTouchpadBgFile(targetContext),
+                targetW = 1200,
+                targetH = 900,
+                maxLongEdge = 1200,
+            )
+            assertNotNull(factoryCropLarge)
+            factoryCropLarge?.bitmap?.recycle()
+
             // Missing / corrupted files return null/false cleanly
             val missing = File(targetContext.cacheDir, "nonexistent_bg.webp")
             assertEquals(null, CustomBackgroundManager.loadBackgroundBitmap(missing))

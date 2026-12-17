@@ -78,20 +78,24 @@ android {
         }
         managedDevices {
             localDevices {
-                create("pixel6Api35") {
-                    device = "Pixel 6"
-                    apiLevel = 35
-                    systemImageSource = "aosp-atd"
-                }
-                create("pixel6Api31") {
-                    device = "Pixel 6"
-                    apiLevel = 31
-                    systemImageSource = "aosp-atd"
-                }
-                create("pixelTabletApi35") {
-                    device = "Pixel Tablet"
-                    apiLevel = 35
-                    systemImageSource = "aosp-atd"
+                // Register only the selected GMD per invocation so AGP 8.7's single-provider
+                // managed_device_code_coverage output directory never collides across devices.
+                when (providers.gradleProperty("gmdDevice").orNull ?: "pixel6Api35") {
+                    "pixel6Api31" -> create("pixel6Api31") {
+                        device = "Pixel 6"
+                        apiLevel = 31
+                        systemImageSource = "aosp-atd"
+                    }
+                    "pixelTabletApi35" -> create("pixelTabletApi35") {
+                        device = "Pixel Tablet"
+                        apiLevel = 35
+                        systemImageSource = "aosp-atd"
+                    }
+                    else -> create("pixel6Api35") {
+                        device = "Pixel 6"
+                        apiLevel = 35
+                        systemImageSource = "aosp-atd"
+                    }
                 }
             }
         }

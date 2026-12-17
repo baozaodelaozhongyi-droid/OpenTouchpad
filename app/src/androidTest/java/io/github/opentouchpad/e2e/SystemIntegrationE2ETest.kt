@@ -311,4 +311,86 @@ class SystemIntegrationE2ETest : ServiceE2ETestBase() {
             }
         }
     }
+
+    @Test
+    fun keepAliveWatchdogTaskRemovedActionReceiverReconnectAndSettingsControllerWorkEndToEnd() {
+        val pkg = targetContext.packageName
+        val receiver = TouchpadActionReceiver()
+
+        // 1. ACTION_RECONNECT_ACCESSIBILITY without WRITE_SECURE_SETTINGS -> OPEN_SETTINGS branch (safe no-crash)
+        instrumentation.runOnMainSync {
+            receiver.onReceive(targetContext, Intent(TouchpadActionReceiver.ACTION_RECONNECT_ACCESSIBILITY))
+        }
+        instrumentation.waitForIdleSync()
+
+        // 2. Grant WRITE_SECURE_SETTINGS and POST_NOTIFICATIONS (on API 33+)
+        shell("pm grant $pkg android.permission.WRITE_SECURE_SETTINGS")
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            runCatching { shell("pm grant $pkg android.permission.POST_NOTIFICATIONS") }
+        }
+
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+
+                // 3. Exercise KeepAliveSettingsController with WRITE_SECURE_SETTINGS granted
+                scenario.onActivity { activity ->
+                    val ka = activity.keepAliveControllerForTest()
+                    ka.checkAndEnableKeepAliveNotification(true) {}
+                    ka.handleForceKeepAliveToggle(true)
+                    ka.buildKeepAliveSummary()
+                }
+                assertTrue(
+                    "KeepAliveService should promote cleanly when forceKeepAccessibility enabled",
+                    waitUntil(timeoutMs = 5_000L) { KeepAliveService.isRunningForTest },
+                )
+
+                // Exercise onTaskRemoved on the live KeepAliveService instance
+                instrumentation.runOnMainSync {
+                    KeepAliveService.instanceForTest()?.onTaskRemoved(null)
+                }
+
+                // 4. Empty disabled accessibility settings -> ACTION_RECONNECT_ACCESSIBILITY runs reconnect() & heals service
+                shell("settings put secure enabled_accessibility_services \"\"")
+                shell("settings put secure accessibility_enabled 0")
+                assertTrue(waitUntil(timeoutMs = 8_000L) { TouchpadService.instance == null })
+
+                // Exercise startAndCheckWatchdog with persisted self-remove intent & forceKeepAccessibility
+                Prefs(targetContext).commitPendingZombieRebindRecoveryMs(System.currentTimeMillis())
+                instrumentation.runOnMainSync {
+                    KeepAliveService.startAndCheckWatchdog(targetContext)
+                    receiver.onReceive(targetContext, Intent(TouchpadActionReceiver.ACTION_RECONNECT_ACCESSIBILITY))
+                }
+                assertTrue(
+                    "ACTION_RECONNECT_ACCESSIBILITY with WRITE_SECURE_SETTINGS must restore TouchpadService",
+                    waitUntil(timeoutMs = 15_000L) {
+                        val svc = TouchpadService.instance ?: return@waitUntil false
+                        snapshotOnMain(svc).panelAttached
+                    },
+                )
+
+                // 5. While connected: ACTION_RECONNECT_ACCESSIBILITY and triggerManualAccessibilityRepair hit CONNECTED branch
+                instrumentation.runOnMainSync {
+                    receiver.onReceive(targetContext, Intent(TouchpadActionReceiver.ACTION_RECONNECT_ACCESSIBILITY))
+                }
+                scenario.onActivity { activity ->
+                    val ka = activity.keepAliveControllerForTest()
+                    ka.triggerManualAccessibilityRepair()
+                    ka.handleForceKeepAliveToggle(false)
+                    ka.checkAndEnableKeepAliveNotification(false) {}
+                    ka.requestIgnoreBatteryOptimization()
+                    ka.openAppDetailsSettings()
+                }
+                assertTrue(waitUntil(timeoutMs = 5_000L) { !KeepAliveService.isRunningForTest })
+            }
+        } finally {
+            Prefs(targetContext).apply {
+                forceKeepAccessibility = false
+                keepAliveNotification = false
+            }
+            AccessibilityKeepAlive.clearPersistedSelfRemoveIntent(targetContext)
+            instrumentation.runOnMainSync { KeepAliveService.sync(targetContext) }
+            shell("pm revoke $pkg android.permission.WRITE_SECURE_SETTINGS")
+        }
+    }
 }

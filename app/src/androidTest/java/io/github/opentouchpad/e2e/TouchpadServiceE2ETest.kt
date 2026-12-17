@@ -862,4 +862,131 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             CustomBackgroundManager.clearTouchpadBg(targetContext)
         }
     }
+
+    @Test
+    fun panelFlickGlideCancelCustomLayoutPinholeAutoReturnAndAllActionsWorkEndToEnd() {
+        Prefs(targetContext).apply {
+            customLayoutEnabled = true
+            buttonPageCount = 2
+            buttonPageAutoReturn = true
+            setButtonPage(
+                0,
+                listOf(
+                    PadAction.MOVE_PANEL,
+                    PadAction.NEXT_PAGE,
+                    PadAction.NONE,
+                    PadAction.CLICK,
+                    PadAction.SCROLL_UP,
+                    PadAction.SCROLL_DOWN,
+                    PadAction.BACK,
+                    PadAction.HOME,
+                ),
+            )
+            setButtonPage(
+                1,
+                listOf(
+                    PadAction.MOVE_PANEL,
+                    PadAction.SCROLL_UP,
+                    PadAction.NONE,
+                    PadAction.CLICK,
+                    PadAction.BACK,
+                    PadAction.HOME,
+                    PadAction.RECENTS,
+                    PadAction.MINIMIZE,
+                ),
+            )
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        // 1. Fast flick on MOVE_PANEL triggers inertial panel glide + doFrame spring + cancelPanelGlide on pad touch
+        instrumentation.runOnMainSync {
+            val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
+            val loc = IntArray(2)
+            handle.getLocationOnScreen(loc)
+            val sx = loc[0] + handle.width * 0.5f
+            val sy = loc[1] + handle.height * 0.5f
+            val dy = if (sy > snapshotOnMain(service).screenH * 0.5f) -220f else 220f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 12L, sx + 40f, sy + dy * 0.4f)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 24L, sx + 90f, sy + dy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_UP, down, down + 32L, sx + 90f, sy + dy)
+        }
+        SystemClock.sleep(160L)
+        // Touching pad interrupts active glide and persists position
+        instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val loc = IntArray(2)
+            pad.getLocationOnScreen(loc)
+            val cx = loc[0] + pad.width * 0.5f
+            val cy = loc[1] + pad.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_CANCEL, down, down + 20L, cx, cy)
+        }
+
+        // 2. Start MOVE_PANEL drag and send ACTION_CANCEL -> exercises PanelDragDeformController.cancelActiveMove
+        instrumentation.runOnMainSync {
+            val handle = requireNotNull(service.actionButtonViewForTest(PadAction.MOVE_PANEL))
+            val loc = IntArray(2)
+            handle.getLocationOnScreen(loc)
+            val sx = loc[0] + handle.width * 0.5f
+            val sy = loc[1] + handle.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_DOWN, down, down, sx, sy)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_MOVE, down, down + 16L, sx + 50f, sy + 50f)
+            dispatchScreenTouch(handle, loc, MotionEvent.ACTION_CANCEL, down, down + 32L, sx + 50f, sy + 50f)
+        }
+
+        // 3. Switch to page 1 and click repeatable SCROLL_UP -> schedules timed page auto-return
+        instrumentation.runOnMainSync {
+            service.previewButtonPage(1, animate = false)
+        }
+        assertTrue(waitUntil { snapshotOnMain(service).activePage == 1 })
+        instrumentation.runOnMainSync {
+            val scrollBtn = requireNotNull(service.actionButtonViewForTest(PadAction.SCROLL_UP))
+            val loc = IntArray(2)
+            scrollBtn.getLocationOnScreen(loc)
+            val cx = loc[0] + scrollBtn.width * 0.5f
+            val cy = loc[1] + scrollBtn.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(scrollBtn, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(scrollBtn, loc, MotionEvent.ACTION_UP, down, down + 30L, cx, cy)
+        }
+        instrumentation.waitForIdleSync()
+
+        // 4. Exercise ServiceActionDispatcher platform paths (focusEditable, media, volume, flashlight, rotation, settings)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                content.addView(
+                    android.widget.EditText(activity).apply {
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                    },
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(150L)
+
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.KEYBOARD, withHaptic = false)
+                service.performAction(PadAction.MEDIA_PLAY_PAUSE, withHaptic = false)
+                service.performAction(PadAction.MEDIA_NEXT, withHaptic = false)
+                service.performAction(PadAction.MEDIA_PREVIOUS, withHaptic = false)
+                service.performAction(PadAction.VOLUME_UP, withHaptic = false)
+                service.performAction(PadAction.VOLUME_DOWN, withHaptic = false)
+                service.performAction(PadAction.VOLUME_MUTE, withHaptic = false)
+                service.performAction(PadAction.VOLUME_PANEL, withHaptic = false)
+                service.performAction(PadAction.FLASHLIGHT, withHaptic = false)
+                service.performAction(PadAction.ROTATE_CLOCKWISE, withHaptic = false)
+                service.performAction(PadAction.SETTINGS, withHaptic = false)
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("Service overlays must remain healthy after full action sweep", snapshotOnMain(service).panelAttached)
+        }
+    }
 }

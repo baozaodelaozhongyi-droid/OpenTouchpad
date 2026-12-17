@@ -52,6 +52,8 @@ class KeepAliveService : Service() {
         internal val isRunningForTest: Boolean
             get() = instance?.isForegroundPromoted == true
 
+        internal fun instanceForTest(): KeepAliveService? = instance
+
         private val staticMainHandler by lazy { Handler(Looper.getMainLooper()) }
 
         fun sync(context: Context) {

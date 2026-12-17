@@ -343,6 +343,10 @@ object CustomBackgroundManager {
             }.getOrNull()
             if (decoded != null) return decoded
         }
+        return loadBackgroundBitmapViaFactory(targetFile, safeMaxDim)
+    }
+
+    internal fun loadBackgroundBitmapViaFactory(targetFile: File, safeMaxDim: Int): Bitmap? {
         return runCatching {
             val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(targetFile.absolutePath, boundsOptions)
@@ -392,6 +396,15 @@ object CustomBackgroundManager {
                 return DecodedBackground(decoded, reachedCeiling)
             }
         }
+        return loadBackgroundBitmapForCropViaFactory(targetFile, targetW, targetH, maxLongEdge)
+    }
+
+    internal fun loadBackgroundBitmapForCropViaFactory(
+        targetFile: File,
+        targetW: Int,
+        targetH: Int,
+        maxLongEdge: Int = 1200,
+    ): DecodedBackground? {
         return runCatching {
             val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(targetFile.absolutePath, boundsOptions)

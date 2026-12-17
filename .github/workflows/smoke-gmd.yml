@@ -116,12 +116,15 @@ jobs:
       - name: Run GMD Suite (API 35 · ${{ matrix.label }})
         run: |
           ./gradlew --no-daemon pixel6Api35DebugAndroidTest \
+            -PgmdDevice=pixel6Api35 \
             ${{ matrix.runner_arg }} \
             -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
             -PenableAndroidTestCoverage=true \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             --stacktrace
-          ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
+          find app/build/outputs -name '*.ec' -ls
+          test -n "$(find app/build/outputs -name '*.ec' -print -quit)"
+          ./gradlew --no-daemon androidTestJacocoReport -PgmdDevice=pixel6Api35 -PenableAndroidTestCoverage=true || true
 
       - name: Upload GMD test & coverage report (${{ matrix.id }})
         if: always()
@@ -187,12 +190,15 @@ jobs:
       - name: Run GMD Suite (API 31 · ${{ matrix.label }})
         run: |
           ./gradlew --no-daemon pixel6Api31DebugAndroidTest \
+            -PgmdDevice=pixel6Api31 \
             ${{ matrix.runner_arg }} \
             -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
             -PenableAndroidTestCoverage=true \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             --stacktrace
-          ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
+          find app/build/outputs -name '*.ec' -ls
+          test -n "$(find app/build/outputs -name '*.ec' -print -quit)"
+          ./gradlew --no-daemon androidTestJacocoReport -PgmdDevice=pixel6Api31 -PenableAndroidTestCoverage=true || true
 
       - name: Upload GMD test & coverage report (${{ matrix.id }})
         if: always()
@@ -247,12 +253,15 @@ jobs:
       - name: Run GMD Suite (Pixel Tablet API 35 · Service E2E)
         run: |
           ./gradlew --no-daemon pixelTabletApi35DebugAndroidTest \
+            -PgmdDevice=pixelTabletApi35 \
             -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e \
             -PenableMotionTests=${{ github.event_name != 'workflow_dispatch' || inputs.enable_motion_tests }} \
             -PenableAndroidTestCoverage=true \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
             --stacktrace
-          ./gradlew --no-daemon androidTestJacocoReport -PenableAndroidTestCoverage=true || true
+          find app/build/outputs -name '*.ec' -ls
+          test -n "$(find app/build/outputs -name '*.ec' -print -quit)"
+          ./gradlew --no-daemon androidTestJacocoReport -PgmdDevice=pixelTabletApi35 -PenableAndroidTestCoverage=true || true
 
       - name: Upload GMD test & coverage report (tablet-api35-e2e)
         if: always()
