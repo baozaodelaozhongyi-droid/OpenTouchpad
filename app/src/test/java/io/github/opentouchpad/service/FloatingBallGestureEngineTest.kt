@@ -1027,6 +1027,55 @@ class FloatingBallGestureEngineTest {
 
     // ───────────────────────── 4. Long-Swipe Continuous Repeat ─────────────────────────
 
+    private fun repeatingVolumeDown(): Harness {
+        val h = Harness()
+        h.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+        h.host.longSwipeActions[SwipeDirection.UP] = PadAction.VOLUME_DOWN
+        h.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchMove(0, 500f, 820f, h.clock.nowMs * 1_000_000L)
+        assertEquals(1, h.host.performedActions.size)
+        assertTrue(h.host.windowY != h.host.anchorY)
+        return h
+    }
+
+    @Test
+    fun missingReleaseStopsRepeatAfterInactivityAndAllowsNextTouch() {
+        val h = repeatingVolumeDown()
+        h.scheduler.advanceBy(8_000L)
+        h.engine.onTouchMove(0, 500f, 819f, h.clock.nowMs * 1_000_000L)
+        h.scheduler.advanceBy(3_000L)
+        assertTrue(h.engine.isTouchDown)
+        h.scheduler.advanceBy(8_000L)
+        assertFalse(h.engine.isTouchDown)
+        assertEquals(h.host.anchorY, h.host.windowY)
+        assertEquals(0, h.scheduler.pendingCount())
+        val count = h.host.performedActions.size
+        h.engine.onTouchUp(500f, 819f, h.clock.nowMs)
+        assertEquals(count, h.host.performedActions.size)
+        assertTrue(h.engine.onTouchDown(1, 500f, 1000f, h.clock.nowMs))
+    }
+
+    @Test
+    fun detachPassThroughAndPointerReleaseStopActiveRepeat() {
+        for (path in 0..2) {
+            val h = repeatingVolumeDown()
+            when (path) {
+                0 -> h.engine.onWindowDetached()
+                1 -> h.engine.onEnterPassThrough()
+                else -> {
+                    h.host.isPassThroughActive = true
+                    assertTrue(h.engine.onPointerUp(0, 500f, 820f, h.clock.nowMs))
+                }
+            }
+            if (path != 0) assertEquals(h.host.anchorY, h.host.windowY)
+            assertFalse(h.engine.isTouchDown)
+            assertEquals(0, h.scheduler.pendingCount())
+            h.scheduler.advanceBy(2_000L)
+            assertEquals(1, h.host.performedActions.size)
+        }
+    }
+
     @Test
     fun longSwipeRepeatFiresInitialAndPeriodicRepeatsAndSuppressesReleaseDuplicate() {
         val h = Harness()

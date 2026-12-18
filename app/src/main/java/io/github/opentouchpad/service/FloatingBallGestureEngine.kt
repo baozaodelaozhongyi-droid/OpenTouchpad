@@ -249,6 +249,8 @@ internal class FloatingBallGestureEngine(
     private var lastBallSwipeDy = 0f
     private var ballLongSwipeScaleBoost = 1f
     private var ballSwipeVisualPulled = false
+    val shouldRestoreSwipePosition: Boolean get() = ballTouchDown && gestureMode && !isDraggingBall
+    private var lastSwipeInputMs = 0L
     private var ballCancelledOffsetX = 0f
     private var ballCancelledOffsetY = 0f
     private var ballCancelledLastTimeNs = 0L
@@ -400,6 +402,9 @@ internal class FloatingBallGestureEngine(
         }
     }
 
+    // A stationary finger and a lost UP are indistinguishable without new input.
+    private val repeatIdleTimeoutMs = 10_000L
+
     private val ballLongSwipeRepeatRunnable: Runnable = Runnable {
         if (!ballTouchDown ||
             host.isPassThroughActive ||
@@ -413,6 +418,10 @@ internal class FloatingBallGestureEngine(
         }
         val dir = ballSwipeTracker.activeDirection ?: return@Runnable
         val longAct = bindings.resolveBallLongSwipeAction(dir)
+        if (clock.uptimeMillis() - lastSwipeInputMs >= repeatIdleTimeoutMs) {
+            onTouchCancel()
+            return@Runnable
+        }
         if (!bindings.isBallLongSwipeRepeatEffective(dir, longAct)) return@Runnable
         ballLongSwipeRepeatFired = true
         val generation = touchGeneration
@@ -872,6 +881,7 @@ internal class FloatingBallGestureEngine(
             host.updateRadialDragHover(rawX, rawY)
             return true
         }
+        lastSwipeInputMs = clock.uptimeMillis()
         val dx = rawX - ballFromX
         val dy = rawY - ballFromY
         lastBallSwipeDx = dx
@@ -1115,7 +1125,7 @@ internal class FloatingBallGestureEngine(
         eventTimeMs: Long,
         canceled: Boolean = false,
     ): Boolean {
-        if (host.isPassThroughActive) return false
+        if (host.isPassThroughActive) return onTouchCancel()
         if (!gestureMode) {
             handleSimplePointerUp(pointerId, canceled)
             return true
@@ -1492,7 +1502,15 @@ internal class FloatingBallGestureEngine(
         ballHeavyPressCancelled = false
     }
 
+    fun onWindowDetached() {
+        onPanelRemoved()
+        visuals.setPressedVisual(false)
+        hints.hideHintPill(animated = false)
+        visuals.resetDeformation(animated = false)
+    }
+
     fun onEnterPassThrough() {
+        val restorePull = shouldRestoreSwipePosition
         cancelAllTimers()
         isDraggingBall = false
         ballLongPressTriggered = false
@@ -1518,6 +1536,10 @@ internal class FloatingBallGestureEngine(
             }
         }
         hints.hideHintPill(animated = false)
+        if (restorePull) {
+            ballSwipeVisualPulled = false
+            host.snapWindowToAnchorImmediately()
+        }
     }
 
     fun onPanelRemoved() {

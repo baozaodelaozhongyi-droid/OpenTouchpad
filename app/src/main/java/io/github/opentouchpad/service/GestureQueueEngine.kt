@@ -27,6 +27,7 @@ internal interface GestureExecutor<G> {
 internal interface GestureQueueHost {
     val isCleanedUp: Boolean
     val isApi33FullPanelVisible: Boolean
+    val isBallSnappingBack: Boolean get() = false
     val hasPanelWindow: Boolean
     val isPanelFlagNotTouchable: Boolean
     val pinholeLastCommitUptimeMs: Long
@@ -498,7 +499,8 @@ internal class GestureQueueEngine<G>(
             return
         }
 
-        val needsPassThroughNow = host.isAnyPointInsidePanel(item.checkPoints)
+        // The moving window can cover an injection start between this check and DOWN.
+        val needsPassThroughNow = host.isBallSnappingBack || host.isAnyPointInsidePanel(item.checkPoints)
 
         // 统一看门狗保护（覆盖穿透与直发两条路径）：若系统异常丢弃 GestureResultCallback，到期自动解锁队列并恢复面板可触摸
         cancelGestureWatchdog()

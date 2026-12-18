@@ -368,6 +368,34 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun mismatchedReleaseCancelsPulledBallWithoutCommittingLongSwipe() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+            ballLongSwipeDistanceDp = 64
+            ballActionLongSwipeUp = PadAction.MINIMIZE
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForBallReady(service))
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val x = loc[0] + ball.width * 0.5f
+            val y = loc[1] + ball.height * 0.5f
+            val end = y - 110f * targetContext.resources.displayMetrics.density
+            val t = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, x, y)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 16, x, end)
+            assertTrue(ball.isPressed)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, t + 1, t + 32, x, end)
+            assertFalse(ball.isPressed)
+            assertTrue(service.floatingBallForTest() === ball)
+        }
+    }
+
+    @Test
     fun floatingBallGestureModeSupportsDoubleTapLongSwipeAndLongPressMoveDrag() {
         Prefs(targetContext).apply {
             minimized = true

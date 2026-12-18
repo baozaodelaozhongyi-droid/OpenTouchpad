@@ -36,6 +36,7 @@ internal interface GestureDispatchHost {
     val panel: View?
     val panelParams: WindowManager.LayoutParams?
     val panelLocationOnScreen: IntArray
+    val isBallSnappingBack: Boolean
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
     val pinchTiming: PinchTiming
@@ -263,6 +264,7 @@ internal class GestureDispatchController(
         override val isCleanedUp: Boolean
             get() = host.isCleanedUp
 
+        override val isBallSnappingBack: Boolean get() = host.isBallSnappingBack
         override val isApi33FullPanelVisible: Boolean
             get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && host.isFullPanelVisible
 

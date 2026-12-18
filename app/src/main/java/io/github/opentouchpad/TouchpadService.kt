@@ -348,6 +348,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val panel: View? get() = this@TouchpadService.panel
             override val panelParams: WindowManager.LayoutParams? get() = this@TouchpadService.panelParams
             override val panelLocationOnScreen: IntArray get() = this@TouchpadService.panelLocationOnScreen
+            override val isBallSnappingBack: Boolean get() = floatingBall.isSnappingBack
             override val isFullPanelVisible: Boolean get() = this@TouchpadService.isFullPanelVisible()
             override val isTouchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs

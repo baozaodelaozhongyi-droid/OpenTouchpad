@@ -488,6 +488,7 @@ internal class FloatingBallController(
     )
 
     // 只读状态查询
+    val isSnappingBack: Boolean get() = ballSnapAnimator != null
     val isTouchDown: Boolean get() = gestureEngine.isTouchDown
     val isDragging: Boolean get() = gestureEngine.isDragging
     val isWaitingForDoubleTap: Boolean get() = gestureEngine.isWaitingForDoubleTap
@@ -661,18 +662,43 @@ internal class FloatingBallController(
             addView(hubContainer, hubLp)
             alpha = restingAlpha()
             isClickable = true
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (ballView !== v || !host.isPanelThisBall) return
+                    // The old input channel cannot finish the touch. Restore the params
+                    // used for reattachment without calling WindowManager during detach.
+                    if (gestureEngine.shouldRestoreSwipePosition || isSnappingBack) {
+                        host.panelParams?.let {
+                            it.x = ballAnchorX
+                            it.y = ballAnchorY
+                        }
+                    }
+                    gestureEngine.onWindowDetached()
+                }
+            })
             var streamDownTime = -1L
+            var streamStartTime = -1L
             setOnTouchListener { v, e ->
                 if (ballView !== v || !host.isPanelThisBall) return@setOnTouchListener false
                 // Pointer IDs can be reused. Only the owning window and input
                 // stream may move or release this contact. Use eventTime on
                 // ACTION_DOWN for dwell (a split stream can have older downTime).
-                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
-                    streamDownTime = e.downTime
-                } else if (!gestureEngine.isTouchDown ||
-                    (e.actionMasked != MotionEvent.ACTION_CANCEL && e.downTime != streamDownTime)
-                ) {
-                    return@setOnTouchListener true
+                if (e.actionMasked != MotionEvent.ACTION_DOWN) {
+                    if (!gestureEngine.isTouchDown) return@setOnTouchListener true
+                    if (e.actionMasked != MotionEvent.ACTION_CANCEL && e.downTime != streamDownTime) {
+                        // Never commit a mismatched release. A terminal event newer
+                        // than our DOWN can leave a live repeat with no further UP.
+                        if (e.eventTime >= streamStartTime &&
+                            (e.actionMasked == MotionEvent.ACTION_UP ||
+                                (e.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                                    e.getPointerId(e.actionIndex) == gestureEngine.activePointerId))
+                        ) {
+                            gestureEngine.onTouchCancel()
+                        }
+                        return@setOnTouchListener true
+                    }
                 }
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -687,7 +713,10 @@ internal class FloatingBallController(
                     }
                 }
                 val handled = handleTouch(e)
-                if (!handled && e.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (handled && e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    streamDownTime = e.downTime
+                    streamStartTime = e.eventTime
+                } else if (!handled && e.actionMasked == MotionEvent.ACTION_DOWN) {
                     v.isPressed = false
                     bg.isPressed = false
                 }

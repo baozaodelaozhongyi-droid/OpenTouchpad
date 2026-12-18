@@ -94,6 +94,7 @@ class GestureQueueEngineTest {
     private class FakeQueueHost : GestureQueueHost {
         override var isCleanedUp: Boolean = false
         override var isApi33FullPanelVisible: Boolean = false
+        override var isBallSnappingBack: Boolean = false
         override var hasPanelWindow: Boolean = true
         override var isPanelFlagNotTouchable: Boolean = false
         override var pinholeLastCommitUptimeMs: Long = 0L
@@ -214,6 +215,22 @@ class GestureQueueEngineTest {
         assertEquals(0, h.host.enterPassThroughCount)
         assertEquals(1, h.host.flushPendingBoundsCount)
         assertEquals(0, h.scheduler.pendingCount())
+    }
+
+    @Test
+    fun pageTurnDuringBallReturnWaitsForPassThroughEvenWhenPointsMissCurrentWindow() {
+        val h = newHarness()
+        h.host.isBallSnappingBack = true
+        h.engine.dispatch("page-left", floatArrayOf(200f, 500f, 500f, 500f, 800f, 500f),
+            floatArrayOf(200f, 500f), expectedMs = 220L)
+        assertTrue(h.host.isPanelFlagNotTouchable)
+        assertTrue(h.executor.dispatched.isEmpty())
+        h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+        assertEquals(listOf("page-left"), h.executor.dispatched.map { it.gesture })
+        h.host.isBallSnappingBack = false
+        h.executor.completeLast()
+        h.scheduler.advanceBy(100L)
+        assertFalse(h.host.isPanelFlagNotTouchable)
     }
 
     @Test
