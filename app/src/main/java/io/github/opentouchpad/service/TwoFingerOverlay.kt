@@ -208,6 +208,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         val above = y - extent - hand * 0.15f - 18 * d
         val below = y + extent + hand * 0.85f + 18 * d
         val cy = (if (above >= 16 * d) above else below).coerceIn(16 * d, maxOf(16 * d, height - 16 * d))
+        pen.style = Paint.Style.FILL
         pen.color = surface
         canvas.drawRoundRect(cx - w, cy - 14 * d, cx + w, cy + 14 * d, 14 * d, 14 * d, pen)
         pen.style = Paint.Style.STROKE

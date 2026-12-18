@@ -89,7 +89,8 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                     for (p in frame.first + frame.second) assertTrue(p.x in 0f..600f && p.y in 0f..400f)
                 }
                 checkStart(preview!!)
-                motion.move(if (x == 600f) -60f else 60f, -144f, 0f, 0f, true)
+                // At 2 px/dp, a 60 dp swipe rotates the pair through a quarter turn.
+                motion.move(if (x == 600f) -120f else 120f, -144f, 0f, 0f, true)
                 val frame = preview!!
                 checkStart(frame)
                 val a = frame.first.last()

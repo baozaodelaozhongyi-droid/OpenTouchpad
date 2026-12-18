@@ -163,6 +163,7 @@ class CustomViewsRenderingTest {
     fun extendedHandsShareHotspotRasterAndYieldToSymmetricPreviews() {
         instrumentation.runOnMainSync {
             val cursor = CursorArrowView(targetContext).apply { dynamicsEnabled = false }
+            cursor.handOpacityPercent = 0
             val size = cursor.fitCursor(300, 120, 120)
             layoutView(cursor, size, size)
             val h = cursor.windowHotspotPx
@@ -249,7 +250,7 @@ class CustomViewsRenderingTest {
     fun largeDualHandsKeepTheirFullConfiguredSizeAndClearTheWindowBorder() {
         instrumentation.runOnMainSync {
             val cursor = CursorArrowView(targetContext).apply { dynamicsEnabled = false }
-            for (requested in listOf(60, 120, 240, 480)) {
+            for (requested in listOf(60, 120, 240, 480, 640)) {
                 val side = cursor.fitCursor(24, 16, requested)
                 layoutView(cursor, side, side)
                 val h = cursor.windowHotspotPx

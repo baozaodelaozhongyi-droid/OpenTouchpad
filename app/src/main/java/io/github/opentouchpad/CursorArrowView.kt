@@ -139,7 +139,7 @@ class CursorArrowView(context: Context) : View(context) {
             if (field == clamped) return
             field = clamped
             arrowPaint.alpha = (clamped * 255 + 50) / 100
-            if (!isShowingHand) invalidate()
+            if (!isShowingHand || twoFingerState != null) invalidate()
         }
 
     internal var handOpacityPercent: Int = DRAG_HAND_OPACITY_DEFAULT_PERCENT
@@ -518,14 +518,16 @@ class CursorArrowView(context: Context) : View(context) {
             val leftPair = hotspot - unit * 17.5f
             indexDst.set(leftIndex, top, leftIndex + size, top + size)
             pairedDst.set(leftPair, top, leftPair + size, top + size)
-            if (indexHand == null) indexHand = createCursorBitmap(size, size)?.also { drawExtendedHand(it, false) }
-            if (pairedHand == null) pairedHand = createCursorBitmap(size, size)?.also { drawExtendedHand(it, true) }
+            // Preserve 2x up to 160 dp at xxxhdpi. Both contacts share one index bitmap.
+            val cap = CURSOR_MAX_DP * 4 * CURSOR_SUPERSAMPLE_FACTOR
+            if (indexHand == null) indexHand = createCursorBitmap(size, size, cap)?.also { drawExtendedHand(it, false) }
+            if (pairedHand == null) pairedHand = createCursorBitmap(size, size, cap)?.also { drawExtendedHand(it, true) }
         }
         cachedColor = pointerColor
     }
 
-    private fun createCursorBitmap(w: Int, h: Int): Bitmap? {
-        val targetScale = cursorSupersampleScale(w, h)
+    private fun createCursorBitmap(w: Int, h: Int, cap: Int = CURSOR_MAX_BITMAP_DIM_PX): Bitmap? {
+        val targetScale = cursorSupersampleScale(w, h, maxBitmapDimPx = cap)
         val bw = (w * targetScale).roundToInt().coerceAtLeast(w)
         val bh = (h * targetScale).roundToInt().coerceAtLeast(h)
         val bmp = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull()
@@ -605,7 +607,7 @@ class CursorArrowView(context: Context) : View(context) {
 
     /** Share the exact raster and contact pixel with the active index finger. */
     internal fun drawPinnedHand(canvas: Canvas) {
-        canvas.drawBitmap(indexHand ?: return, null, indexDst, handPaint)
+        canvas.drawBitmap(indexHand ?: return, null, indexDst, arrowPaint)
     }
 
     internal fun drawContactHand(canvas: Canvas, point: TrailPoint) {
@@ -714,7 +716,8 @@ class CursorArrowView(context: Context) : View(context) {
         if (width <= 0 || height <= 0) return
         if (previewOccluded) return
         val showHand = isShowingHand
-        val paint = if (showHand) handPaint else arrowPaint
+        // Hiding the single-finger drag grip must not hide both injected contacts.
+        val paint = if (showHand && twoFingerState == null) handPaint else arrowPaint
         if (paint.alpha <= 0) return
         val bmp = when {
             twoFingerState == TwoFingerState.ANCHOR -> indexHand
