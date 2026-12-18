@@ -37,6 +37,7 @@ internal enum class PageReturnPolicy {
 /** 音量、滚动、翻页、滑动这类适合连按 / 连续调节的动作。 */
 internal fun isContinuousPageAction(action: PadAction): Boolean = when (action) {
     PadAction.VOLUME_UP, PadAction.VOLUME_DOWN,
+    PadAction.ZOOM_IN, PadAction.ZOOM_OUT,
     PadAction.SCROLL_UP, PadAction.SCROLL_DOWN, PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT,
     PadAction.PAGE_UP, PadAction.PAGE_DOWN, PadAction.PAGE_LEFT, PadAction.PAGE_RIGHT,
     PadAction.SWIPE_UP, PadAction.SWIPE_DOWN, PadAction.SWIPE_LEFT, PadAction.SWIPE_RIGHT,
@@ -81,12 +82,23 @@ internal fun reachableButtonPages(pages: List<List<PadAction>>): List<Int> {
     return out
 }
 
-internal fun hasDragLockOnReachablePages(pages: List<List<PadAction>>): Boolean =
-    reachableButtonPages(pages).any { PadAction.DRAG_LOCK in pages[it] }
-
-/** 可达页上有「拖拽锁定」键，或开启了触控板二阶长按拖拽，才能结束拖拽锁定。 */
-internal fun canFinishDragLock(pages: List<List<PadAction>>, padDragLockGestureEnabled: Boolean): Boolean =
-    canFinishDragLock(hasDragLockOnReachablePages(pages), padDragLockGestureEnabled)
+/** During a drag only explicit NEXT_PAGE links can lead to a drop button. */
+internal fun canFinishDragLock(
+    pages: List<List<PadAction>>,
+    padDragLockGestureEnabled: Boolean,
+    startPage: Int = 0,
+): Boolean {
+    if (padDragLockGestureEnabled) return true
+    if (startPage !in pages.indices) return false
+    var page = startPage
+    do {
+        val actions = pages[page]
+        if (PadAction.DRAG_LOCK in actions) return true
+        if (PadAction.NEXT_PAGE !in actions) return false
+        page = (page + 1) % pages.size
+    } while (page != startPage)
+    return false
+}
 
 /**
  * 移动键守卫（纯函数）：
@@ -170,4 +182,144 @@ internal fun repairButtonPages(pages: List<List<PadAction>>, positionLocked: Boo
         }
     }
     return out
+}
+
+/** 动作选择器打开瞬间捕获的页面布局快照，用于在提交前检测模式、预设键数或自定义布局变更。 */
+internal data class ButtonPageLayoutSnapshot(
+    val customLayoutEnabled: Boolean,
+    val presetButtonCount: Int,
+    val customLayout: CustomLayoutConfig?,
+)
+
+/** 动作选择器打开瞬间捕获的编辑目标（页、布局、槽、原动作）。 */
+internal data class ButtonSlotEditTarget(
+    val page: Int,
+    val layout: ButtonPageLayoutSnapshot,
+    val slot: Int,
+    val originalAction: PadAction,
+)
+
+internal enum class ButtonSlotCommitStatus {
+    APPLIED,
+    STALE_TARGET,
+    MOVE_KEY_GUARD_VIOLATED,
+    INACTIVE_SESSION,
+}
+
+internal data class ButtonSlotCommitResult(
+    val status: ButtonSlotCommitStatus,
+    val targetPage: Int = -1,
+    val updatedPages: List<List<PadAction>>? = null,
+)
+
+/**
+ * 纯 JVM 可测的面板长按编辑会话状态机：
+ * 1. 打开弹窗时捕获精确编辑目标（页、布局、槽、原动作）并暂停自动回页；
+ * 2. 提交时校验目标是否仍然有效，失效则取消提交并回报 [ButtonSlotCommitStatus.STALE_TARGET]；
+ * 3. 始终写回捕获的 `target.page`，绝不以当前 `activePage` 覆盖其他页；
+ * 4. 弹窗结束（含取消、外部关闭、强关、show 失败、迟到回调）通过单调 `sessionId` 防竞态并按需恢复自动回页。
+ */
+internal class ButtonSlotEditSession {
+    var activeTarget: ButtonSlotEditTarget? = null
+        private set
+
+    var activeSessionId: Int = 0
+        private set
+
+    private var committed: Boolean = false
+    private var deferredAutoReturn: Boolean = false
+
+    val isEditing: Boolean
+        get() = activeTarget != null
+
+    val hasDeferredAutoReturn: Boolean
+        get() = deferredAutoReturn
+
+    fun begin(target: ButtonSlotEditTarget, hadPendingAutoReturn: Boolean): Int {
+        activeTarget = target
+        committed = false
+        deferredAutoReturn = deferredAutoReturn || hadPendingAutoReturn
+        return ++activeSessionId
+    }
+
+    /** 编辑弹窗打开期间暂停自动回页；若原本需要自动回页则记录以便弹窗结束后恢复。 */
+    fun interceptAutoReturn(policy: PageReturnPolicy): Boolean {
+        if (!isEditing) return false
+        if (policy != PageReturnPolicy.NONE) {
+            deferredAutoReturn = true
+        }
+        return true
+    }
+
+    /** 已排队的延迟回页回调在弹窗期间触发时保持暂停，待弹窗结束后再恢复。 */
+    fun shouldDeferScheduledPageReturn(): Boolean {
+        if (!isEditing) return false
+        deferredAutoReturn = true
+        return true
+    }
+
+    fun validateAndCommit(
+        sessionId: Int,
+        picked: PadAction,
+        currentPages: List<List<PadAction>>,
+        currentLayoutForTargetPage: ButtonPageLayoutSnapshot?,
+        positionLocked: Boolean,
+    ): ButtonSlotCommitResult {
+        val target = activeTarget
+        if (target == null || committed || sessionId != activeSessionId) {
+            return ButtonSlotCommitResult(ButtonSlotCommitStatus.INACTIVE_SESSION)
+        }
+        if (target.page !in currentPages.indices ||
+            currentLayoutForTargetPage != target.layout ||
+            target.slot !in currentPages[target.page].indices ||
+            currentPages[target.page][target.slot] != target.originalAction
+        ) {
+            return ButtonSlotCommitResult(ButtonSlotCommitStatus.STALE_TARGET, targetPage = target.page)
+        }
+        val updated = replacePageSlot(
+            pages = currentPages,
+            page = target.page,
+            slot = target.slot,
+            picked = picked,
+            positionLocked = positionLocked,
+        ) ?: return ButtonSlotCommitResult(ButtonSlotCommitStatus.MOVE_KEY_GUARD_VIOLATED, targetPage = target.page)
+
+        committed = true
+        return ButtonSlotCommitResult(
+            status = ButtonSlotCommitStatus.APPLIED,
+            targetPage = target.page,
+            updatedPages = updated,
+        )
+    }
+
+    /**
+     * 结束当前编辑会话。
+     * @param sessionId 非 null 时校验会话代数，忽略过期弹窗的迟到 dismiss 回调。
+     * @param allowResumeAutoReturn 是否允许在结束时恢复之前被暂停的自动回页。
+     * @return 若本次结束应恢复自动回页则返回 `true`。
+     */
+    fun end(sessionId: Int? = null, allowResumeAutoReturn: Boolean): Boolean {
+        if (sessionId != null && sessionId != activeSessionId) {
+            return false
+        }
+        if (!isEditing) {
+            if (!allowResumeAutoReturn) {
+                deferredAutoReturn = false
+            }
+            return false
+        }
+        activeTarget = null
+        committed = false
+        activeSessionId++
+        val shouldResume = allowResumeAutoReturn && deferredAutoReturn
+        deferredAutoReturn = false
+        return shouldResume
+    }
+
+    fun reset() {
+        activeTarget = null
+        committed = false
+        activeSessionId++
+        deferredAutoReturn = false
+    }
 }

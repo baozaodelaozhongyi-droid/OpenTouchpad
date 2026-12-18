@@ -14,8 +14,135 @@ import android.view.accessibility.AccessibilityNodeInfo
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.R
 import io.github.opentouchpad.ScreenRotationLockMode
+import io.github.opentouchpad.ScreenStroke
 import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.computePageTurnStroke
+
+internal interface ServiceActionPlatform {
+    val sdkInt: Int
+    fun getString(resId: Int): String
+    fun postDelayed(runnable: Runnable, delayMs: Long)
+    fun removeCallbacks(runnable: Runnable)
+    fun dispatchPageTurnStroke(
+        stroke: ScreenStroke,
+        checkPoints: FloatArray,
+        startPoints: FloatArray,
+        durationMs: Long,
+    )
+    fun dispatchMediaKey(keyCode: Int)
+    fun adjustMusicVolume(direction: Int)
+    fun focusEditable(root: AccessibilityNodeInfo?, showNoFieldToast: () -> Unit)
+    fun openSettingsActivity(activityClass: Class<*>, excludeFromRecents: Boolean)
+}
+
+internal class AndroidServiceActionPlatform(
+    private val context: Context,
+    private val handler: Handler,
+    private val host: ServiceActionHost,
+) : ServiceActionPlatform {
+    override val sdkInt: Int get() = Build.VERSION.SDK_INT
+
+    override fun getString(resId: Int): String = context.getString(resId)
+
+    override fun postDelayed(runnable: Runnable, delayMs: Long) {
+        handler.postDelayed(runnable, delayMs)
+    }
+
+    override fun removeCallbacks(runnable: Runnable) {
+        handler.removeCallbacks(runnable)
+    }
+
+    override fun dispatchPageTurnStroke(
+        stroke: ScreenStroke,
+        checkPoints: FloatArray,
+        startPoints: FloatArray,
+        durationMs: Long,
+    ) {
+        val path = Path().apply {
+            moveTo(stroke.startX, stroke.startY)
+            lineTo(stroke.endX, stroke.endY)
+        }
+        host.dispatchPageTurnGesture(
+            GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+                .build(),
+            checkPoints = checkPoints,
+            startPoints = startPoints,
+            expectedMs = durationMs,
+        )
+    }
+
+    override fun dispatchMediaKey(keyCode: Int) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val now = SystemClock.uptimeMillis()
+        runCatching {
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+        }
+    }
+
+    override fun adjustMusicVolume(direction: Int) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI) }
+    }
+
+    override fun focusEditable(root: AccessibilityNodeInfo?, showNoFieldToast: () -> Unit) {
+        if (root == null) {
+            showNoFieldToast()
+            return
+        }
+        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        val focusedEditable = focused != null && runCatching { focused.isEditable }.getOrDefault(false)
+        val target = if (focusedEditable) {
+            focused
+        } else {
+            recycleNodeLegacy(focused)
+            findEditableBounded(root, maxNodes = 250, maxDepth = 24)
+        }
+        if (target == null) {
+            recycleNodeLegacy(root)
+            showNoFieldToast()
+            return
+        }
+        runCatching {
+            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        if (target !== root) recycleNodeLegacy(target)
+        recycleNodeLegacy(root)
+    }
+
+    private fun findEditableBounded(
+        root: AccessibilityNodeInfo,
+        maxNodes: Int,
+        maxDepth: Int,
+    ): AccessibilityNodeInfo? = findEditableNodeBounded(
+        root = root,
+        maxNodes = maxNodes,
+        maxDepth = maxDepth,
+        isEditableVisible = { it.isEditable && it.isVisibleToUser },
+        childCount = { it.childCount },
+        getChild = { node, idx -> node.getChild(idx) },
+        recycle = { recycleNodeLegacy(it) },
+    )
+
+    private fun recycleNodeLegacy(node: AccessibilityNodeInfo?) {
+        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            @Suppress("DEPRECATION")
+            runCatching { node.recycle() }
+        }
+    }
+
+    override fun openSettingsActivity(activityClass: Class<*>, excludeFromRecents: Boolean) {
+        val intent = Intent(context, activityClass).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (excludeFromRecents) {
+                addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            }
+        }
+        runCatching { context.startActivity(intent) }
+    }
+}
 
 internal interface ServiceActionHost {
     val screenW: Int
@@ -30,6 +157,7 @@ internal interface ServiceActionHost {
     fun tapAtCursor()
     fun longPressAtCursor()
     fun toggleDragLock()
+    fun pinchAtCursor(zoomIn: Boolean)
     fun swipeBy(dx: Float, dy: Float, durationMs: Long)
     fun dispatchPageTurnGesture(
         gesture: GestureDescription,
@@ -53,17 +181,22 @@ internal interface ServiceActionHost {
  * 承载 [PadAction] 全量路由、翻页手势构造、媒体键/音量调节、切换上一应用、焦点寻址唤起输入法及打开设置页，
  * 仅依赖窄接口 [ServiceActionHost]，不直接引用具体服务类。
  */
-internal class ServiceActionDispatcher(
-    private val context: Context,
-    private val handler: Handler,
+internal class ServiceActionDispatcher internal constructor(
     private val host: ServiceActionHost,
+    private val platform: ServiceActionPlatform,
 ) {
+    constructor(
+        context: Context,
+        handler: Handler,
+        host: ServiceActionHost,
+    ) : this(host, AndroidServiceActionPlatform(context, handler, host))
+
     private val lastAppSecondRecentsRunnable: Runnable = Runnable {
         global(AccessibilityService.GLOBAL_ACTION_RECENTS)
     }
 
     fun cancelPendingActions() {
-        handler.removeCallbacks(lastAppSecondRecentsRunnable)
+        platform.removeCallbacks(lastAppSecondRecentsRunnable)
     }
 
     fun performAction(action: PadAction, withHaptic: Boolean = true) {
@@ -72,6 +205,7 @@ internal class ServiceActionDispatcher(
             PadAction.CLICK -> host.tapAtCursor()
             PadAction.LONG_PRESS -> host.longPressAtCursor()
             PadAction.DRAG_LOCK -> host.toggleDragLock()
+            PadAction.ZOOM_IN, PadAction.ZOOM_OUT -> host.pinchAtCursor(action == PadAction.ZOOM_IN)
 
             PadAction.SCROLL_UP -> host.swipeBy(0f, -host.dpToPx(host.scrollDistanceDp).toFloat(), 150)
             PadAction.SCROLL_DOWN -> host.swipeBy(0f, host.dpToPx(host.scrollDistanceDp).toFloat(), 150)
@@ -98,10 +232,10 @@ internal class ServiceActionDispatcher(
             PadAction.RECENTS -> global(AccessibilityService.GLOBAL_ACTION_RECENTS)
             PadAction.LAST_APP -> switchToLastApp()
             PadAction.SCREENSHOT -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (platform.sdkInt >= Build.VERSION_CODES.P) {
                     global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
                 } else {
-                    host.showToast(context.getString(R.string.screenshot_needs_p))
+                    host.showToast(platform.getString(R.string.screenshot_needs_p))
                 }
             }
             PadAction.VOLUME_UP -> adjustVolume(AudioManager.ADJUST_RAISE)
@@ -138,108 +272,48 @@ internal class ServiceActionDispatcher(
     }
 
     private fun lockScreen() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (platform.sdkInt >= Build.VERSION_CODES.P) {
             global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
         } else {
-            host.showToast(context.getString(R.string.lock_screen_needs_p))
+            host.showToast(platform.getString(R.string.lock_screen_needs_p))
         }
     }
 
     fun performPageTurn(direction: SwipeDirection) {
         val stroke = computePageTurnStroke(direction, host.screenW, host.screenH) ?: return
-        val path = Path().apply {
-            moveTo(stroke.startX, stroke.startY)
-            lineTo(stroke.endX, stroke.endY)
-        }
         val midX = (stroke.startX + stroke.endX) * 0.5f
         val midY = (stroke.startY + stroke.endY) * 0.5f
-        host.dispatchPageTurnGesture(
-            GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 220L))
-                .build(),
+        platform.dispatchPageTurnStroke(
+            stroke = stroke,
             checkPoints = floatArrayOf(stroke.startX, stroke.startY, midX, midY, stroke.endX, stroke.endY),
             startPoints = floatArrayOf(stroke.startX, stroke.startY),
-            expectedMs = 220L,
+            durationMs = 220L,
         )
     }
 
     fun dispatchMediaKey(keyCode: Int) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val now = SystemClock.uptimeMillis()
-        runCatching {
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
-        }
+        platform.dispatchMediaKey(keyCode)
     }
 
     fun switchToLastApp() {
-        handler.removeCallbacks(lastAppSecondRecentsRunnable)
+        platform.removeCallbacks(lastAppSecondRecentsRunnable)
         global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-        handler.postDelayed(lastAppSecondRecentsRunnable, 160L)
+        platform.postDelayed(lastAppSecondRecentsRunnable, 160L)
     }
 
     fun adjustVolume(dir: Int) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI) }
+        platform.adjustMusicVolume(dir)
     }
 
     /** 让输入法弹出来：把焦点交给当前界面里的输入框（限深限节点数遍历防大型 WebView 卡顿）。 */
     fun focusEditable() {
-        val root = host.rootInActiveWindow
-        if (root == null) {
-            host.showToast(context.getString(R.string.no_input_field))
-            return
-        }
-        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
-        val focusedEditable = focused != null && runCatching { focused.isEditable }.getOrDefault(false)
-        val target = if (focusedEditable) {
-            focused
-        } else {
-            recycleNodeLegacy(focused)
-            findEditableBounded(root, maxNodes = 250, maxDepth = 24)
-        }
-        if (target == null) {
-            recycleNodeLegacy(root)
-            host.showToast(context.getString(R.string.no_input_field))
-            return
-        }
-        runCatching {
-            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
-        if (target !== root) recycleNodeLegacy(target)
-        recycleNodeLegacy(root)
-    }
-
-    fun findEditableBounded(
-        root: AccessibilityNodeInfo,
-        maxNodes: Int,
-        maxDepth: Int,
-    ): AccessibilityNodeInfo? = findEditableNodeBounded(
-        root = root,
-        maxNodes = maxNodes,
-        maxDepth = maxDepth,
-        isEditableVisible = { it.isEditable && it.isVisibleToUser },
-        childCount = { it.childCount },
-        getChild = { node, idx -> node.getChild(idx) },
-        recycle = { recycleNodeLegacy(it) },
-    )
-
-    fun recycleNodeLegacy(node: AccessibilityNodeInfo?) {
-        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            @Suppress("DEPRECATION")
-            runCatching { node.recycle() }
+        platform.focusEditable(host.rootInActiveWindow) {
+            host.showToast(platform.getString(R.string.no_input_field))
         }
     }
 
     fun openSettings() {
-        val intent = Intent(context, host.settingsActivityClass).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (host.excludeFromRecents) {
-                addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-            }
-        }
-        runCatching { context.startActivity(intent) }
+        platform.openSettingsActivity(host.settingsActivityClass, host.excludeFromRecents)
     }
 }
 

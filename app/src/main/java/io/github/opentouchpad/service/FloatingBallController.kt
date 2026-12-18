@@ -23,16 +23,14 @@ import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import io.github.opentouchpad.BALL_RADIAL_DISMISS_DURATION_MS
-import io.github.opentouchpad.BallLongSwipeMode
-import io.github.opentouchpad.BallRadialInteractionMode
-import io.github.opentouchpad.BallSwipeTrackMode
 import io.github.opentouchpad.COLOR_DYNAMIC
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
 import io.github.opentouchpad.PanelPosition
+import io.github.opentouchpad.PanelWindowLayout
 import io.github.opentouchpad.R
-import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.clampCoordToScreen
 import io.github.opentouchpad.clampFloatingBallPosition
 import io.github.opentouchpad.computeBallDeformationInto
@@ -42,6 +40,33 @@ import io.github.opentouchpad.resolveBallRestingAlpha
 import io.github.opentouchpad.resolveDynamicAccentColor
 import io.github.opentouchpad.resolveFloatingBallColor
 import kotlin.math.roundToInt
+
+internal fun shouldResubmitBallLayoutAfterSuspension(
+    hadPendingPanelLayout: Boolean,
+    isPanelThisBall: Boolean,
+    prevX: Int?,
+    prevY: Int?,
+    currentX: Int?,
+    currentY: Int?,
+): Boolean = hadPendingPanelLayout &&
+    isPanelThisBall &&
+    prevX != null &&
+    prevY != null &&
+    currentX == prevX &&
+    currentY == prevY
+
+internal interface BallRadialMenu {
+    val isOpen: Boolean
+    val isBoundToBall: Boolean
+    val isDragSession: Boolean
+    fun showForBall(dragSession: Boolean, action: PadAction)
+    fun dismiss(immediate: Boolean = false, selectedIndex: Int = -1)
+    fun updateDragHover(rawX: Float, rawY: Float)
+    fun finishDragSessionOnRelease(
+        onSessionConsumed: () -> Unit = {},
+        onResetUnboundBall: () -> Unit = {},
+    ): Boolean
+}
 
 internal interface FloatingBallHost {
     // Window/panel & metrics
@@ -81,18 +106,7 @@ internal interface FloatingBallHost {
     fun flushPendingLayoutsNow()
     fun clearBallHubPull()
 
-    // Radial menu coordination hooks (no direct RadialMenuController reference)
-    val isRadialOpen: Boolean
-    val isRadialBoundToBall: Boolean
-    val isRadialDragSession: Boolean
-
-    fun showRadialForAction(dragSession: Boolean, action: PadAction)
-    fun dismissRadial(immediate: Boolean)
-    fun updateRadialDragHover(rawX: Float, rawY: Float)
-    fun finishRadialDragSessionOnRelease(
-        onSessionConsumed: () -> Unit,
-        onResetUnboundBall: () -> Unit,
-    ): Boolean
+    val radial: BallRadialMenu
 
     // Actions & haptics
     fun performAction(action: PadAction, withHaptic: Boolean)
@@ -104,6 +118,14 @@ internal interface FloatingBallHost {
     // Panel registration
     fun onBallAttached(ballView: View, lp: WindowManager.LayoutParams)
     fun onBallHidden()
+    fun updateBallWindow(view: View, params: WindowManager.LayoutParams)
+    fun onBallWindowConfigurationChanged() = Unit
+}
+
+internal enum class FloatingBallAttachResult {
+    ATTACHED,
+    HIDDEN_BY_PREF,
+    FAILED,
 }
 
 /**
@@ -163,8 +185,8 @@ internal class FloatingBallController(
         override val density: Float get() = host.density
         override val scaledTouchSlopPx: Float get() = host.scaledTouchSlopPx
         override val isPassThroughActive: Boolean get() = host.isPassThroughActive
-        override val isRadialBoundToBall: Boolean get() = host.isRadialBoundToBall
-        override val isRadialDragSession: Boolean get() = host.isRadialDragSession
+        override val isRadialBoundToBall: Boolean get() = host.radial.isBoundToBall
+        override val isRadialDragSession: Boolean get() = host.radial.isDragSession
 
         override fun currentFrameSizePx(): Int = this@FloatingBallController.currentFrameSizePx()
         override fun dpToPx(dp: Int): Int = host.dpToPx(dp)
@@ -193,6 +215,7 @@ internal class FloatingBallController(
             host.panelParams?.y ?: host.resolveBallPos(host.isLandscape(), currentFrameSizePx())?.y ?: 0
 
         override fun snapWindowToAnchorImmediately() {
+            if (!host.isPanelThisBall) return
             host.panelParams?.let { lp ->
                 if (lp.x != ballAnchorX || lp.y != ballAnchorY) {
                     lp.x = ballAnchorX
@@ -220,35 +243,42 @@ internal class FloatingBallController(
             ballSnapAnimator = null
         }
 
-        override val ballGesturesEnabled: Boolean get() = hotPrefs.ballGesturesEnabled
-        override val ballActionSingleTap: PadAction get() = hotPrefs.ballActionSingleTap
-        override val ballActionDoubleTap: PadAction get() = hotPrefs.ballActionDoubleTap
-        override val ballActionHeavyPress: PadAction get() = hotPrefs.ballActionHeavyPress
-        override val ballActionLongPress: PadAction get() = hotPrefs.ballActionLongPress
-        override val ballScheduledHeavyPressMs: Long get() = hotPrefs.ballScheduledHeavyPressMs
-        override val ballScheduledLongPressMs: Long get() = hotPrefs.ballScheduledLongPressMs
-        override val ballDiagonalSwipesEnabled: Boolean get() = hotPrefs.ballDiagonalSwipesEnabled
-        override val ballSwipeTrackMode: BallSwipeTrackMode get() = hotPrefs.ballSwipeTrackMode
-        override val ballSwipeCancelOnReturn: Boolean get() = hotPrefs.ballSwipeCancelOnReturn
-        override val ballSwipeCancelOnOtherDirection: Boolean get() = hotPrefs.ballSwipeCancelOnOtherDirection
-        override val ballSwipeSmartSectors: Boolean get() = hotPrefs.ballSwipeSmartSectors
-        override val ballActiveDirectionMask: Int get() = hotPrefs.ballActiveDirectionMask
-        override val ballSwipeCardinalSectorDeg: Int get() = hotPrefs.ballSwipeCardinalSectorDeg
-        override val ballLongSwipeMode: BallLongSwipeMode get() = hotPrefs.ballLongSwipeMode
-        override val ballRadialInteractionMode: BallRadialInteractionMode get() = hotPrefs.ballRadialInteractionMode
-        override val ballLongSwipeRepeatIntervalMs: Int get() = hotPrefs.ballLongSwipeRepeatIntervalMs
+        override fun showRadialForAction(dragSession: Boolean, action: PadAction) {
+            host.radial.showForBall(dragSession = dragSession, action = action)
+        }
 
-        override fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction =
-            hotPrefs.resolveBallShortSwipeAction(dir)
-        override fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction =
-            hotPrefs.resolveBallLongSwipeAction(dir)
-        override fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int =
-            hotPrefs.resolveBallLongSwipeHoldMs(dir)
-        override fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int =
-            hotPrefs.resolveBallLongSwipeDistanceDp(dir)
-        override fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean =
-            hotPrefs.isBallLongSwipeRepeatEffective(dir, action)
+        override fun dismissRadial(immediate: Boolean) {
+            host.radial.dismiss(immediate = immediate)
+        }
 
+        override fun updateRadialDragHover(rawX: Float, rawY: Float) {
+            host.radial.updateDragHover(rawX, rawY)
+        }
+
+        override fun finishRadialDragSessionOnRelease(
+            onSessionConsumed: () -> Unit,
+            onResetUnboundBall: () -> Unit,
+        ): Boolean = host.radial.finishDragSessionOnRelease(
+            onSessionConsumed = {
+                ballSwipePopAnimating = false
+                onSessionConsumed()
+            },
+            onResetUnboundBall = onResetUnboundBall,
+        )
+
+        override fun performAction(action: PadAction, withHaptic: Boolean) {
+            host.performAction(action, withHaptic = withHaptic)
+        }
+
+        override fun haptic() = host.haptic(ballView)
+        override fun hapticLatch() = host.hapticLatch(ballView)
+        override fun hapticRelease() = host.hapticRelease(ballView)
+        override fun hapticEdgeTick() = host.hapticEdgeTick(ballView)
+        override fun hapticLongPress() = ballHapticLongPress()
+        override fun hapticCancel() = this@FloatingBallController.hapticCancel()
+    }
+
+    private val gestureVisuals = object : BallGestureVisuals {
         override fun setPressedVisual(pressed: Boolean) {
             ballView?.isPressed = pressed
             ballBgView?.isPressed = pressed
@@ -264,7 +294,8 @@ internal class FloatingBallController(
             setBallIconRes(R.drawable.ic_lu_plus)
             if (ValueAnimator.areAnimatorsEnabled()) {
                 boundBallDot.animate().cancel()
-                boundBallDot.animate().alpha(1f).setDuration(130L).start()
+                boundBallDot.animate().alpha(1f).setStartDelay(0L).setDuration(130L)
+                    .setInterpolator(TRANSITION_INTERPOLATOR).start()
 
                 ballBgView?.let { bg ->
                     bg.animate().cancel()
@@ -445,86 +476,19 @@ internal class FloatingBallController(
         override fun onClickPerformed() {
             ballView?.performClick()
         }
-
-        override fun showHeavyPressHint(action: PadAction) {
-            hintPill.show("", action.iconRes, context.getString(action.labelRes), BallHintPillController.STAGE_HEAVY)
-        }
-
-        override fun showLongPressHint(action: PadAction) {
-            hintPill.show("", action.iconRes, context.getString(action.labelRes), BallHintPillController.STAGE_LONG)
-        }
-
-        override fun showSwipeShortHint(dir: SwipeDirection, shortAct: PadAction, longAct: PadAction) {
-            hintPill.showSwipeShort(dir, shortAct, longAct)
-        }
-
-        override fun showSwipeLongHint(dir: SwipeDirection, longAct: PadAction) {
-            hintPill.showSwipeLong(dir, longAct)
-        }
-
-        override fun showCancelledHint() {
-            hintPill.showCancelled()
-        }
-
-        override fun hideHintPill(animated: Boolean, durationMs: Long) {
-            hintPill.hide(animated = animated, durationMs = durationMs)
-        }
-
-        override fun hideHintPillIfNotCancelled(animated: Boolean, durationMs: Long) {
-            if (hintPill.currentStage != BallHintPillController.STAGE_CANCELLED) {
-                hintPill.hide(animated = animated, durationMs = durationMs)
-            }
-        }
-
-        override fun updateHintPillPositionIfVisible(x: Int, y: Int, size: Int) {
-            val hintDir = hintPill.currentDirection
-            if (hintPill.isVisible && hintDir != null) {
-                hintPill.updatePositionFor(x, y, size, hintDir, immediate = false)
-            }
-        }
-
-        override fun showRadialForAction(dragSession: Boolean, action: PadAction) {
-            host.showRadialForAction(dragSession = dragSession, action = action)
-        }
-
-        override fun dismissRadial(immediate: Boolean) {
-            host.dismissRadial(immediate = immediate)
-        }
-
-        override fun updateRadialDragHover(rawX: Float, rawY: Float) {
-            host.updateRadialDragHover(rawX, rawY)
-        }
-
-        override fun finishRadialDragSessionOnRelease(
-            onSessionConsumed: () -> Unit,
-            onResetUnboundBall: () -> Unit,
-        ): Boolean = host.finishRadialDragSessionOnRelease(
-            onSessionConsumed = {
-                ballSwipePopAnimating = false
-                onSessionConsumed()
-            },
-            onResetUnboundBall = onResetUnboundBall,
-        )
-
-        override fun performAction(action: PadAction, withHaptic: Boolean) {
-            host.performAction(action, withHaptic = withHaptic)
-        }
-
-        override fun haptic() = host.haptic(ballView)
-        override fun hapticLatch() = host.hapticLatch(ballView)
-        override fun hapticRelease() = host.hapticRelease(ballView)
-        override fun hapticEdgeTick() = host.hapticEdgeTick(ballView)
-        override fun hapticLongPress() = ballHapticLongPress()
-        override fun hapticCancel() = this@FloatingBallController.hapticCancel()
     }
 
     private val gestureEngine: FloatingBallGestureEngine = FloatingBallGestureEngine(
         host = gestureHost,
+        bindings = hotPrefs,
+        visuals = gestureVisuals,
+        hints = hintPill,
         scheduler = HandlerGestureDispatchScheduler(handler),
         clock = GestureClock { SystemClock.uptimeMillis() },
     )
 
     // 只读状态查询
+    val isSnappingBack: Boolean get() = ballSnapAnimator != null
     val isTouchDown: Boolean get() = gestureEngine.isTouchDown
     val isDragging: Boolean get() = gestureEngine.isDragging
     val isWaitingForDoubleTap: Boolean get() = gestureEngine.isWaitingForDoubleTap
@@ -583,43 +547,10 @@ internal class FloatingBallController(
         }
     }
 
-    private fun motionEventTimeNs(e: MotionEvent): Long =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            e.eventTimeNanos
-        } else {
-            e.eventTime * 1_000_000L
-        }
-
-    private fun eventRawX(e: MotionEvent, pointerIndex: Int): Float =
-        if (pointerIndex <= 0) {
-            e.rawX
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            e.getRawX(pointerIndex)
-        } else {
-            e.rawX + (e.getX(pointerIndex) - e.getX(0))
-        }
-
-    private fun eventRawY(e: MotionEvent, pointerIndex: Int): Float =
-        if (pointerIndex <= 0) {
-            e.rawY
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            e.getRawY(pointerIndex)
-        } else {
-            e.rawY + (e.getY(pointerIndex) - e.getY(0))
-        }
-
     private fun updateBallWindowLayoutNow(lp: WindowManager.LayoutParams) {
         if (!host.isPanelThisBall) return
         val dot = ballView ?: return
-        val wm = host.windowManager ?: return
-        if (runCatching { wm.updateViewLayout(dot, lp) }.isFailure) {
-            if (!dot.isAttachedToWindow) {
-                runCatching { wm.addView(dot, lp) }
-            } else {
-                host.markPanelLayoutDirty()
-                host.scheduleLayoutFlush()
-            }
-        }
+        host.updateBallWindow(dot, lp)
     }
 
     private fun ballHapticLongPress() {
@@ -646,7 +577,7 @@ internal class FloatingBallController(
 
     // ───────────────────────── 窗口构建与外观更新 ─────────────────────────
 
-    private fun ballLayoutParams(size: Int): WindowManager.LayoutParams {
+    private fun ballLayoutParams(size: Int, landscape: Boolean): WindowManager.LayoutParams {
         val lp = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -656,24 +587,29 @@ internal class FloatingBallController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
-        lp.gravity = Gravity.TOP or Gravity.START
+        @SuppressLint("RtlHardcoded")
+        val gravityTopLeft = Gravity.TOP or Gravity.LEFT
+        lp.gravity = gravityTopLeft
         lp.windowAnimations = 0
         applyCutoutMode(lp)
-        val land = host.isLandscape()
-        val position = host.resolveBallPos(land, size)
+        val rawPosition = host.resolveBallPos(landscape, size)
             ?: PanelPosition(host.screenW - size - host.dpToPx(18), host.screenH / 2 - size / 2)
+        val position = clampFloatingBallPosition(rawPosition.x, rawPosition.y, size, host.screenW, host.screenH)
         lp.x = position.x
         lp.y = position.y
         return lp
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun attachMiniDot(enteringWithTransition: Boolean) {
+    fun attachMiniDot(
+        enteringWithTransition: Boolean,
+        landscape: Boolean = host.isLandscape(),
+    ): FloatingBallAttachResult {
         if (host.hideFloatingBall) {
             host.onBallHidden()
-            return
+            return FloatingBallAttachResult.HIDDEN_BY_PREF
         }
-        val wm = host.windowManager ?: return
+        val wm = host.windowManager ?: return FloatingBallAttachResult.FAILED
         val size = host.dpToPx(host.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP))
         val ballColor = currentFloatingBallColor(host.isDarkTheme())
         val light = Color.luminance(ballColor) > 0.55f
@@ -681,36 +617,8 @@ internal class FloatingBallController(
         val ballSize = (size * 0.86f).roundToInt()
         val halo = (ballSize * 0.06f).roundToInt().coerceAtLeast(host.dpToPx(1))
 
-        // 外圈一道半透明光晕，在深/浅背景上都能看清；内圈是带细描边的实色圆
-        val ring = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor((ballColor and 0x00FFFFFF) or 0x40000000)
-        }
-        ballDiscColors[0] = lightenColor(ballColor, 0.18f)
-        ballDiscColors[1] = ballColor
-        ballDiscColors[2] = darkenColor(ballColor, 0.06f)
-        val disc = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            ballDiscColors,
-        ).apply {
-            shape = GradientDrawable.OVAL
-            setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
-        }
-        val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
-        val layer = LayerDrawable(arrayOf(ring, disc)).apply { setLayerInset(1, halo, halo, halo, halo) }
-        val rippleBg = RippleDrawable(
-            ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5),
-            layer,
-            mask,
-        )
-        ballRingDrawable = ring
-        ballDiscDrawable = disc
-        ballLayerDrawable = layer
-        ballRippleDrawable = rippleBg
-        ballCachedColor = ballColor
+        val rippleBg = buildBallBackgroundDrawables(ballColor, light, halo)
         ballCachedSize = size
-        ballCachedHalo = halo
-        ballCurrentRingAlpha = BALL_RING_ALPHA_REST
         ballDisplayedIconRes = R.drawable.ic_lu_touchpad
 
         val bg = View(context).apply {
@@ -744,15 +652,54 @@ internal class FloatingBallController(
             addView(bg, bgLp)
             addView(icon, iconLp)
         }
-        val hubLp = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+        @SuppressLint("RtlHardcoded")
+        val hubLp = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT)
 
-        val dot = FrameLayout(context).apply {
+        val dot = PanelWindowLayout(context).apply {
             clipChildren = false
             clipToPadding = false
+            onWindowConfigChanged = { host.onBallWindowConfigurationChanged() }
             addView(hubContainer, hubLp)
             alpha = restingAlpha()
             isClickable = true
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (ballView !== v || !host.isPanelThisBall) return
+                    // The old input channel cannot finish the touch. Restore the params
+                    // used for reattachment without calling WindowManager during detach.
+                    if (gestureEngine.shouldRestoreSwipePosition || isSnappingBack) {
+                        host.panelParams?.let {
+                            it.x = ballAnchorX
+                            it.y = ballAnchorY
+                        }
+                    }
+                    gestureEngine.onWindowDetached()
+                }
+            })
+            var streamDownTime = -1L
+            var streamStartTime = -1L
             setOnTouchListener { v, e ->
+                if (ballView !== v || !host.isPanelThisBall) return@setOnTouchListener false
+                // Pointer IDs can be reused. Only the owning window and input
+                // stream may move or release this contact. Use eventTime on
+                // ACTION_DOWN for dwell (a split stream can have older downTime).
+                if (e.actionMasked != MotionEvent.ACTION_DOWN) {
+                    if (!gestureEngine.isTouchDown) return@setOnTouchListener true
+                    if (e.actionMasked != MotionEvent.ACTION_CANCEL && e.downTime != streamDownTime) {
+                        // Never commit a mismatched release. A terminal event newer
+                        // than our DOWN can leave a live repeat with no further UP.
+                        if (e.eventTime >= streamStartTime &&
+                            (e.actionMasked == MotionEvent.ACTION_UP ||
+                                (e.actionMasked == MotionEvent.ACTION_POINTER_UP &&
+                                    e.getPointerId(e.actionIndex) == gestureEngine.activePointerId))
+                        ) {
+                            gestureEngine.onTouchCancel()
+                        }
+                        return@setOnTouchListener true
+                    }
+                }
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         if (!host.isPassThroughActive) {
@@ -765,18 +712,27 @@ internal class FloatingBallController(
                         bg.isPressed = false
                     }
                 }
-                handleTouch(e)
+                val handled = handleTouch(e)
+                if (handled && e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    streamDownTime = e.downTime
+                    streamStartTime = e.eventTime
+                } else if (!handled && e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    v.isPressed = false
+                    bg.isPressed = false
+                }
+                handled
             }
             contentDescription = context.getString(R.string.floating_ball_content_description)
         }
-        val lp = ballLayoutParams(size)
+        val lp = ballLayoutParams(size, landscape)
         if (enteringWithTransition) dot.alpha = 0f
         if (runCatching { wm.addView(dot, lp) }.isFailure) {
+            dot.onWindowConfigChanged = null
             ballRingDrawable = null
             ballDiscDrawable = null
             ballLayerDrawable = null
             ballRippleDrawable = null
-            return
+            return FloatingBallAttachResult.FAILED
         }
         ballView = dot
         ballHubContainer = hubContainer
@@ -785,18 +741,52 @@ internal class FloatingBallController(
         ballAnchorX = lp.x
         ballAnchorY = lp.y
         host.onBallAttached(dot, lp)
-        keepInBounds()
+        return FloatingBallAttachResult.ATTACHED
+    }
+
+    private fun buildBallBackgroundDrawables(ballColor: Int, light: Boolean, halo: Int): RippleDrawable {
+        // 外圈一道半透明光晕，在深/浅背景上都能看清；内圈是带细描边的实色圆
+        val ring = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor((ballColor and 0x00FFFFFF) or 0x40000000)
+        }
+        ballDiscColors[0] = lightenColor(ballColor, 0.18f)
+        ballDiscColors[1] = ballColor
+        ballDiscColors[2] = darkenColor(ballColor, 0.06f)
+        val disc = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            ballDiscColors,
+        ).apply {
+            shape = GradientDrawable.OVAL
+            setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
+        }
+        val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+        val layer = LayerDrawable(arrayOf(ring, disc)).apply { setLayerInset(1, halo, halo, halo, halo) }
+        val rippleBg = RippleDrawable(
+            ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5),
+            layer,
+            mask,
+        )
+        ballRingDrawable = ring
+        ballDiscDrawable = disc
+        ballLayerDrawable = layer
+        ballRippleDrawable = rippleBg
+        ballCachedColor = ballColor
+        ballCachedHalo = halo
+        ballCurrentRingAlpha = BALL_RING_ALPHA_REST
+        return rippleBg
     }
 
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
     fun updateAppearance() {
         if (!host.isPrefsReady) return
-        if (host.isRadialOpen) {
-            host.dismissRadial(immediate = true)
+        if (host.radial.isOpen) {
+            host.radial.dismiss(immediate = true)
         }
         val dot = ballView ?: return
         val lp = host.panelParams ?: return
         if (!host.isPanelThisBall) return
+        dot.animate().cancel()
         dot.alpha = restingAlpha()
 
         val size = host.dpToPx(host.floatingBallSizeDp.coerceIn(FLOATING_BALL_MIN_DP, FLOATING_BALL_MAX_DP))
@@ -841,34 +831,7 @@ internal class FloatingBallController(
                 layer.invalidateSelf()
             }
         } else {
-            val newRing = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor((ballColor and 0x00FFFFFF) or 0x40000000)
-            }
-            ballDiscColors[0] = lightenColor(ballColor, 0.18f)
-            ballDiscColors[1] = ballColor
-            ballDiscColors[2] = darkenColor(ballColor, 0.06f)
-            val newDisc = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                ballDiscColors,
-            ).apply {
-                shape = GradientDrawable.OVAL
-                setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
-            }
-            val mask = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
-            val newLayer = LayerDrawable(arrayOf(newRing, newDisc)).apply { setLayerInset(1, halo, halo, halo, halo) }
-            val newRipple = RippleDrawable(
-                ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5),
-                newLayer,
-                mask,
-            )
-            ballRingDrawable = newRing
-            ballDiscDrawable = newDisc
-            ballLayerDrawable = newLayer
-            ballRippleDrawable = newRipple
-            ballCachedColor = ballColor
-            ballCachedHalo = halo
-            ballCurrentRingAlpha = BALL_RING_ALPHA_REST
+            val newRipple = buildBallBackgroundDrawables(ballColor, light, halo)
             ballBgView?.background = newRipple
             ballIconView?.imageTintList = ColorStateList.valueOf(if (light) 0xFF141413.toInt() else 0xFFFAF9F5.toInt())
         }
@@ -878,8 +841,9 @@ internal class FloatingBallController(
             ballSnapAnimator = null
             ballCachedSize = size
             ballHubContainer?.let { hub ->
+                @SuppressLint("RtlHardcoded")
                 val hubLp = (hub.layoutParams as? FrameLayout.LayoutParams)
-                    ?: FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START)
+                    ?: FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT)
                 hubLp.width = size
                 hubLp.height = size
                 hub.layoutParams = hubLp
@@ -993,7 +957,7 @@ internal class FloatingBallController(
                     .setDuration(95L)
                     .setInterpolator(TRANSITION_INTERPOLATOR)
                     .withEndAction {
-                        if (!host.isRadialBoundToBall) {
+                        if (!host.radial.isBoundToBall) {
                             setBallIconRes(R.drawable.ic_lu_touchpad)
                             iv.animate().cancel()
                             iv.animate()
@@ -1051,16 +1015,17 @@ internal class FloatingBallController(
     }
 
     fun onRadialBoundHubDragStart() {
+        ballHubContainer?.animate()?.cancel()
         setBallRingHighlight(BALL_RING_ALPHA_STAGE2)
     }
 
     fun onRadialBoundHubDragEnd(animated: Boolean) {
         host.clearBallHubPull()
         ballBgView?.isPressed = false
+        ballBgView?.animate()?.cancel()
+        ballHubContainer?.animate()?.cancel()
         if (animated && ValueAnimator.areAnimatorsEnabled()) {
-            ballBgView?.animate()?.cancel()
             ballBgView?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(100L)?.start()
-            ballHubContainer?.animate()?.cancel()
             ballHubContainer?.animate()?.translationX(0f)?.translationY(0f)?.setDuration(120L)?.start()
         } else {
             ballBgView?.scaleX = 1f
@@ -1071,12 +1036,7 @@ internal class FloatingBallController(
     }
 
     fun onRadialBoundHubDragCancel(wasDragged: Boolean) {
-        host.clearBallHubPull()
-        ballBgView?.isPressed = false
-        ballBgView?.scaleX = 1f
-        ballBgView?.scaleY = 1f
-        ballHubContainer?.translationX = 0f
-        ballHubContainer?.translationY = 0f
+        onRadialBoundHubDragEnd(animated = false)
         if (wasDragged) {
             setBallRingHighlight(BALL_RING_ALPHA_STAGE1)
         }
@@ -1107,7 +1067,7 @@ internal class FloatingBallController(
     fun resetDeformation(animated: Boolean = true, duration: Long = 220L) {
         gestureEngine.resetVisualScaleBoost()
         ballSwipePopAnimating = false
-        if (!host.isRadialBoundToBall) {
+        if (!host.radial.isBoundToBall) {
             setBallIconRes(R.drawable.ic_lu_touchpad)
             setBallRingHighlight(BALL_RING_ALPHA_REST)
         }
@@ -1221,7 +1181,7 @@ internal class FloatingBallController(
         val targetX = ballAnchorX
         val targetY = ballAnchorY
 
-        if (!host.isRadialBoundToBall) {
+        if (!host.radial.isBoundToBall) {
             resetDeformation(animated = ValueAnimator.areAnimatorsEnabled(), duration = 220L)
         }
 
@@ -1314,7 +1274,7 @@ internal class FloatingBallController(
                     0
                 }
                 if (ptrIdx < 0) {
-                    true
+                    gestureEngine.onTouchCancel()
                 } else {
                     gestureEngine.onTouchMove(
                         pointerId = e.getPointerId(ptrIdx),
@@ -1332,20 +1292,21 @@ internal class FloatingBallController(
                 rawX = eventRawX(e, actionIndex),
                 rawY = eventRawY(e, actionIndex),
                 eventTimeMs = e.eventTime,
+                canceled = isPointerUpCanceled(e),
             )
         }
         MotionEvent.ACTION_UP -> {
             val activeId = gestureEngine.activePointerId
-            val ptrIdx = if (activeId != FloatingBallGestureEngine.INVALID_POINTER_ID) {
-                e.findPointerIndex(activeId).coerceAtLeast(0)
+            val index = e.findPointerIndex(activeId)
+            if (index < 0) {
+                gestureEngine.onTouchCancel()
             } else {
-                0
+                gestureEngine.onTouchUp(
+                    rawX = eventRawX(e, index),
+                    rawY = eventRawY(e, index),
+                    eventTimeMs = e.eventTime,
+                )
             }
-            gestureEngine.onTouchUp(
-                rawX = eventRawX(e, ptrIdx),
-                rawY = eventRawY(e, ptrIdx),
-                eventTimeMs = e.eventTime,
-            )
         }
         MotionEvent.ACTION_CANCEL -> gestureEngine.onTouchCancel()
         else -> !host.isPassThroughActive
@@ -1358,6 +1319,10 @@ internal class FloatingBallController(
     }
 
     fun onPanelRemoved() {
+        (ballView as? PanelWindowLayout)?.onWindowConfigChanged = null
+        ballHubContainer?.animate()?.cancel()
+        ballBgView?.animate()?.cancel()
+        ballIconView?.animate()?.cancel()
         ballView = null
         ballHubContainer = null
         ballBgView = null
@@ -1375,12 +1340,26 @@ internal class FloatingBallController(
         gestureEngine.onPanelRemoved()
     }
 
-    fun onScreenOff() {
+    fun onSuspension(hadPendingPanelLayout: Boolean = false) {
+        val params = host.panelParams
+        val prevX = params?.x
+        val prevY = params?.y
         gestureEngine.onSuspension()
-    }
-
-    fun onInterrupt() {
-        gestureEngine.onSuspension()
+        val currentParams = host.panelParams
+        // 若合帧任务被提前取消且 suspension 未改变 lp.x/y（因而未主动提交窗口），补提交一次落位。
+        if (params != null &&
+            currentParams === params &&
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = hadPendingPanelLayout,
+                isPanelThisBall = host.isPanelThisBall,
+                prevX = prevX,
+                prevY = prevY,
+                currentX = currentParams.x,
+                currentY = currentParams.y,
+            )
+        ) {
+            updateBallWindowLayoutNow(currentParams)
+        }
     }
 
     fun destroy() {

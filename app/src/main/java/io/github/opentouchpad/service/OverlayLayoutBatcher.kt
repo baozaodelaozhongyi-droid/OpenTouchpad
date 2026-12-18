@@ -29,6 +29,10 @@ internal class ChoreographerFrameScheduler : OverlayFrameScheduler {
     }
 }
 
+internal fun interface PanelResizeConsumer {
+    fun apply(widthPx: Int, extraHeightDp: Int): Boolean
+}
+
 internal enum class WindowFlushOutcome {
     APPLIED,
     NO_OP,
@@ -49,6 +53,7 @@ internal class OverlayLayoutBatcher(
     private val shouldFlushTouchableRegion: (hasPendingRegion: Boolean, panelMovedOrResized: Boolean) -> Boolean,
     private val onFlushTouchableRegion: (panelMovedOrResized: Boolean) -> Unit,
     private val frameScheduler: OverlayFrameScheduler = ChoreographerFrameScheduler(),
+    private val onResize: PanelResizeConsumer = PanelResizeConsumer { _, _ -> false },
 ) {
     companion object {
         const val MAX_RETRY_FRAMES = 3
@@ -57,6 +62,8 @@ internal class OverlayLayoutBatcher(
     private var pendingCursorLayout = false
     private var pendingRingLayout = false
     private var pendingPanelLayout = false
+    private var pendingWidthPx = 0
+    private var pendingExtraHeightDp = 0
     private var pendingHintPillLayout = false
     private var pendingTouchableRegionUpdate = false
     private var pendingBallHubPull = false
@@ -84,6 +91,8 @@ internal class OverlayLayoutBatcher(
         cursorRetryCount = 0
     }
 
+    fun hasPendingCursor(): Boolean = pendingCursorLayout
+
     fun markRingDirty() {
         pendingRingLayout = true
         ringRetryCount = 0
@@ -94,17 +103,24 @@ internal class OverlayLayoutBatcher(
         ringRetryCount = 0
     }
 
+    fun scheduleResize(widthPx: Int, extraHeightDp: Int) {
+        pendingWidthPx = widthPx
+        pendingExtraHeightDp = extraHeightDp
+        scheduleFlush()
+    }
+
     fun markPanelDirty() {
         pendingPanelLayout = true
         panelRetryCount = 0
     }
 
     fun clearPanelDirty() {
+        pendingWidthPx = 0
         pendingPanelLayout = false
         panelRetryCount = 0
     }
 
-    fun hasPendingPanel(): Boolean = pendingPanelLayout
+    fun hasPendingPanel(): Boolean = pendingPanelLayout || pendingWidthPx > 0
 
     fun consumePanelDirty(): Boolean {
         val hadPending = pendingPanelLayout
@@ -185,6 +201,12 @@ internal class OverlayLayoutBatcher(
                 ringRetryCount = 0
             }
         }
+        // 同批次先生成最后一次缩放的布局，再提交窗口和触摸区域，不额外延迟一帧。
+        if (pendingWidthPx > 0) {
+            val width = pendingWidthPx
+            pendingWidthPx = 0
+            if (onResize.apply(width, pendingExtraHeightDp)) markPanelDirty()
+        }
         if (pendingPanelLayout) {
             pendingPanelLayout = false
             when (onFlushPanel()) {
@@ -237,6 +259,7 @@ internal class OverlayLayoutBatcher(
         }
         pendingCursorLayout = false
         pendingRingLayout = false
+        pendingWidthPx = 0
         pendingPanelLayout = false
         pendingHintPillLayout = false
         pendingTouchableRegionUpdate = false
@@ -248,4 +271,37 @@ internal class OverlayLayoutBatcher(
         panelRetryCount = 0
         hintPillRetryCount = 0
     }
+}
+
+/**
+ * Pure-JVM tracker comparing the last cursor window origin successfully committed to WindowManager
+ * against the desired logical cursor origin. Prevents visual/logical cursor desynchronization when
+ * a batched Choreographer layout flush is cancelled by screen-off or `onInterrupt()`.
+ */
+internal class CursorLayoutCommitTracker {
+    private var committedX: Int = Int.MIN_VALUE
+    private var committedY: Int = Int.MIN_VALUE
+    private var desynced: Boolean = false
+
+    val isDesynced: Boolean
+        get() = desynced
+
+    fun reset() {
+        committedX = Int.MIN_VALUE
+        committedY = Int.MIN_VALUE
+        desynced = false
+    }
+
+    fun onCommitted(x: Int, y: Int) {
+        committedX = x
+        committedY = y
+        desynced = false
+    }
+
+    fun markDesynced() {
+        desynced = true
+    }
+
+    fun needsUpdate(paramX: Int, paramY: Int, targetX: Int, targetY: Int): Boolean =
+        desynced || paramX != targetX || paramY != targetY || committedX != targetX || committedY != targetY
 }

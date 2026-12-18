@@ -2,7 +2,6 @@ package io.github.opentouchpad.service
 
 import android.animation.ValueAnimator
 import android.graphics.drawable.RippleDrawable
-import android.os.Build
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -39,31 +38,6 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-internal fun motionEventTimeNs(e: MotionEvent): Long =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        e.eventTimeNanos
-    } else {
-        e.eventTime * 1_000_000L
-    }
-
-internal fun eventRawX(e: MotionEvent, pointerIndex: Int): Float =
-    if (pointerIndex <= 0) {
-        e.rawX
-    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        e.getRawX(pointerIndex)
-    } else {
-        e.getX(pointerIndex) + (e.rawX - e.x)
-    }
-
-internal fun eventRawY(e: MotionEvent, pointerIndex: Int): Float =
-    if (pointerIndex <= 0) {
-        e.rawY
-    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        e.getRawY(pointerIndex)
-    } else {
-        e.getY(pointerIndex) + (e.rawY - e.y)
-    }
-
 internal interface PanelDragDeformHost {
     val screenW: Int
     val screenH: Int
@@ -73,6 +47,7 @@ internal interface PanelDragDeformHost {
     val padArea: View?
     val isPrefsReady: Boolean
     val isPanelPositionLocked: Boolean
+    val ambientGlassIntervalMs: Long
     val isPadFingerDown: Boolean
     val panelWidthDp: Int
     val padWidthPercent: Int
@@ -90,6 +65,7 @@ internal interface PanelDragDeformHost {
     fun maybeUpsampleTouchpadBg()
     fun keepPanelInBounds()
     fun notifyPanelResized(widthDp: Int, extraHeightDp: Int)
+    fun scheduleResize(widthPx: Int, extraHeightDp: Int)
     fun markPanelLayoutDirty()
     fun hasPendingPanelLayout(): Boolean
     fun markTouchableRegionDirty()
@@ -125,6 +101,7 @@ internal class PanelDragDeformController(
     // 面板拖动状态
     private var movingPanel = false
     private var moveActivePointerId = INVALID_POINTER_ID
+    private var activeMoveHandleView: View? = null
     private var movingFromX = 0f
     private var movingFromY = 0f
     private var movingPanelX = 0
@@ -153,6 +130,7 @@ internal class PanelDragDeformController(
     // 面板缩放状态
     private var resizingPanel = false
     private var resizeActivePointerId = INVALID_POINTER_ID
+    private var resizingHandleView: View? = null
     private var resizingFromX = 0f
     private var resizingFromY = 0f
     private var resizingPanelWidth = 0
@@ -234,9 +212,14 @@ internal class PanelDragDeformController(
                 computePanelDragTargetInto(panelDragTargetOut, moveSmoothedVx, moveSmoothedVy, density)
                 targetX = panelDragTargetOut[0]
                 targetY = panelDragTargetOut[1]
-                val baseTorque = moveAnchorX * targetY - moveAnchorY * targetX
-                val whipTorque = moveAnchorX * (targetY - panelSpringState.y) - moveAnchorY * (targetX - panelSpringState.x)
-                targetSwing = (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
+                targetSwing = computePanelDragTorque(
+                    anchorX = moveAnchorX,
+                    anchorY = moveAnchorY,
+                    targetX = targetX,
+                    targetY = targetY,
+                    springX = panelSpringState.x,
+                    springY = panelSpringState.y,
+                )
             } else if (panelGlideActive) {
                 val lp = host.panelParams
                 val panelW = root.width.takeIf { it > 0 } ?: (lp?.width ?: 0)
@@ -255,16 +238,7 @@ internal class PanelDragDeformController(
                 )
                 if (hits != 0) {
                     val maxGlideSpeed = (PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)).coerceAtLeast(1f)
-                    val hitAxisX = when {
-                        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
-                        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
-                        else -> 0f
-                    }
-                    val hitAxisY = when {
-                        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
-                        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
-                        else -> 0f
-                    }
+                    val (hitAxisX, hitAxisY) = computeWallBumpAxes(hits)
                     val impactSpeed = hypot(
                         if (hitAxisX != 0f) prevVx else 0f,
                         if (hitAxisY != 0f) prevVy else 0f,
@@ -364,7 +338,7 @@ internal class PanelDragDeformController(
             val shouldPause = movingPanel && !hasRecentMotion &&
                 abs(moveSmoothedVx) < 0.5f && abs(moveSmoothedVy) < 0.5f &&
                 panelSpringState.isAtRestForTarget(targetX, targetY, targetGrab, targetSwing)
-            if (shouldPause || shouldUpdateAmbientGlassShaders(nowMs, lastMoveHandleTiltMs, 1f, 1f, 13L)) {
+            if (shouldPause || shouldUpdateAmbientGlassShaders(nowMs, lastMoveHandleTiltMs, 1f, 1f, host.ambientGlassIntervalMs)) {
                 lastMoveHandleTiltMs = nowMs
                 movingHandleView?.let { setBubbleViewTilt(it, tiltX, tiltY) }
             }
@@ -443,37 +417,79 @@ internal class PanelDragDeformController(
     fun onScreenOff() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = true)
     }
 
     fun onInterrupt() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = true)
     }
 
     fun onPanelRemoved() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = false)
     }
 
     fun destroy() {
         movingPanel = false
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         resizingPanel = false
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         stopPanelDeformation(resetVisuals = false)
+    }
+
+    fun cancelActiveMove(handleView: View? = null) {
+        if (handleView != null && activeMoveHandleView !== handleView) return
+        moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
+        if (!movingPanel) return
+        movingPanel = false
+        moveSmoothedVx = 0f
+        moveSmoothedVy = 0f
+        moveSubPixelX = 0f
+        moveSubPixelY = 0f
+        host.panelParams?.let { lp ->
+            val panelW = host.panel?.width?.takeIf { it > 0 } ?: lp.width
+            val panelH = host.panel?.height?.takeIf { it > 0 } ?: lp.height
+            host.setPadPosition(host.isLandscape(), lp.x, lp.y, panelW, panelH)
+        }
+        host.markTouchableRegionDirty()
+        host.flushPendingLayoutsNow()
+        stopPanelDeformation(resetVisuals = true)
+        host.flushCancelledTapsIfIdle()
+        host.flushPendingBoundsRebuild()
+    }
+
+    fun cancelActiveResize(handleView: View? = null) {
+        if (handleView != null && resizingHandleView !== handleView) return
+        finishResizePanel()
+    }
+
+    /** 在整窗退场或最小化前显式提交并收尾当前正在进行的移动/缩放，避免丢失最新位置或尺寸。 */
+    fun commitActiveInteractionIfAny() {
+        if (movingPanel) cancelActiveMove(handleView = null)
+        if (resizingPanel) cancelActiveResize(handleView = null)
     }
 
     fun finishMovePanel(e: MotionEvent, isUp: Boolean) {
         moveActivePointerId = INVALID_POINTER_ID
+        activeMoveHandleView = null
         if (movingPanel) {
             movingPanel = false
             moveSmoothedVx = 0f
@@ -522,10 +538,11 @@ internal class PanelDragDeformController(
     fun handleMoveTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (movingPanel || resizingPanel) return true
                 if (host.isPanelPositionLocked) {
                     // 已锁定面板位置：拒绝拖动并给出温和提示（限频，避免连按刷屏）
                     val now = SystemClock.uptimeMillis()
-                    if (now - lastPositionLockedToastMs > POSITION_LOCKED_TOAST_INTERVAL_MS) {
+                    if (shouldEmitPositionLockedToast(now, lastPositionLockedToastMs, POSITION_LOCKED_TOAST_INTERVAL_MS)) {
                         lastPositionLockedToastMs = now
                         host.showPositionLockedToast()
                     }
@@ -535,6 +552,7 @@ internal class PanelDragDeformController(
                 host.syncScreenBoundsIfChanged(rebuildNow = false)
                 movingPanel = true
                 moveActivePointerId = e.getPointerId(0)
+                activeMoveHandleView = v
                 if (movingHandleView !== v) {
                     movingHandleView?.let { setBubbleViewTilt(it, 0f, 0f) }
                     movingHandleView = v
@@ -576,7 +594,7 @@ internal class PanelDragDeformController(
                     stopPanelDeformation(resetVisuals = true)
                 }
             }
-            MotionEvent.ACTION_MOVE -> if (movingPanel && moveActivePointerId != INVALID_POINTER_ID) {
+            MotionEvent.ACTION_MOVE -> if (movingPanel && activeMoveHandleView === v && moveActivePointerId != INVALID_POINTER_ID) {
                 val ptrIdx = e.findPointerIndex(moveActivePointerId)
                 if (ptrIdx < 0) return true
                 val rawX = eventRawX(e, ptrIdx)
@@ -616,24 +634,49 @@ internal class PanelDragDeformController(
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (movingPanel && moveActivePointerId != INVALID_POINTER_ID &&
+                if (movingPanel && activeMoveHandleView === v && moveActivePointerId != INVALID_POINTER_ID &&
                     e.getPointerId(e.actionIndex) == moveActivePointerId
                 ) {
-                    finishMovePanel(e, isUp = true)
+                    finishMovePanel(e, isUp = !isPointerUpCanceled(e))
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                finishMovePanel(e, isUp = e.actionMasked == MotionEvent.ACTION_UP)
+                if (movingPanel && activeMoveHandleView === v) {
+                    finishMovePanel(e, isUp = e.actionMasked == MotionEvent.ACTION_UP)
+                }
             }
         }
         return true
     }
 
+    /** 在合帧提交前执行。输入采样再密集，每帧也只重排一次子控件。 */
+    fun applyResize(width: Int, extraDp: Int): Boolean {
+        if (!resizingPanel) return false
+        val root = host.panel as? FrameLayout ?: return false
+        val window = host.panelParams ?: return false
+        val height = host.panelHeightFor(width, extraDp)
+        if (width == resizingLastAppliedWidth && height == resizingLastAppliedHeight) return false
+        resizingLastAppliedWidth = width
+        resizingLastAppliedHeight = height
+        resizingCurrentWidthDp = pixelsToDp(width, host.density)
+        resizingCurrentWidthPercent = computePanelWidthPercent(width, host.screenW)
+        resizingCurrentExtraHeightDp = extraDp
+        window.x = clampCoordToScreen(window.x, width, host.screenW)
+        window.y = clampCoordToScreen(window.y, height, host.screenH)
+        window.width = width
+        window.height = height
+        root.layoutParams = window
+        host.layoutControlChildrenForResize(root, width, height)
+        host.notifyPanelResized(resizingCurrentWidthDp, extraDp)
+        return true
+    }
+
     fun finishResizePanel() {
         resizeActivePointerId = INVALID_POINTER_ID
+        resizingHandleView = null
         if (resizingPanel) {
-            resizingPanel = false
             host.flushPendingLayoutsNow()
+            resizingPanel = false
             host.setPanelSize(
                 resizingCurrentWidthDp,
                 resizingCurrentWidthPercent,
@@ -650,77 +693,128 @@ internal class PanelDragDeformController(
     fun handleResizeTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (movingPanel || resizingPanel) return true
                 cancelPanelGlide(persistPosition = true)
                 host.syncScreenBoundsIfChanged(rebuildNow = false)
                 stopPanelDeformation(resetVisuals = true)
                 resizingPanel = true
                 resizeActivePointerId = e.getPointerId(0)
+                resizingHandleView = v
                 resizingFromX = e.rawX
                 resizingFromY = e.rawY
                 resizingPanelWidth = host.panel?.width ?: host.dpToPx(host.panelWidthDp.coerceAtLeast(PANEL_MIN_WIDTH_DP))
                 // 旋转后保存的额外高度可能超出屏幕，从当前可见高度开始拖动。
                 val gridHeight = host.panelHeightFor(resizingPanelWidth, 0)
-                val visibleExtra = ((host.screenH - gridHeight) / host.density).roundToInt().coerceAtLeast(0)
-                resizingPanelHeight = host.extraHeightDp.coerceAtMost(visibleExtra)
+                resizingPanelHeight = computeVisibleStartExtraHeightDp(
+                    savedExtraDp = host.extraHeightDp,
+                    screenH = host.screenH,
+                    gridHeightPx = gridHeight,
+                    density = host.density,
+                )
                 resizingCurrentWidthDp = host.panelWidthDp
                 resizingCurrentWidthPercent = host.padWidthPercent
                 resizingCurrentExtraHeightDp = host.extraHeightDp
                 resizingLastAppliedWidth = host.panelParams?.width ?: resizingPanelWidth
                 resizingLastAppliedHeight = host.panelParams?.height ?: -1
             }
-            MotionEvent.ACTION_MOVE -> if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID) {
+            MotionEvent.ACTION_MOVE -> if (resizingPanel && resizingHandleView === v && resizeActivePointerId != INVALID_POINTER_ID) {
                 val ptrIdx = e.findPointerIndex(resizeActivePointerId)
                 if (ptrIdx < 0) return true
                 val rawX = eventRawX(e, ptrIdx)
                 val rawY = eventRawY(e, ptrIdx)
-                val density = host.density
-                val widthRange = controlWidthRange(host.screenW, density)
-                val width = resizePanelWidth(
-                    resizingPanelWidth,
-                    (rawX - resizingFromX).roundToInt(),
-                    widthRange.first,
-                    widthRange.last,
+                val (width, extraDp) = computePanelResizeTarget(
+                    startWidthPx = resizingPanelWidth,
+                    startExtraDp = resizingPanelHeight,
+                    deltaX = rawX - resizingFromX,
+                    deltaY = rawY - resizingFromY,
+                    screenW = host.screenW,
+                    screenH = host.screenH,
+                    density = host.density,
                 )
-                // 横向拖动改宽度（按钮跟着缩放），纵向拖动只改触控板的额外高度
-                val extraDp = (resizingPanelHeight +
-                    ((rawY - resizingFromY) / density).roundToInt())
-                    .coerceIn(0, panelExtraHeightLimitDp(host.screenW, host.screenH, density))
-                val height = host.panelHeightFor(width, extraDp)
-                if (width == resizingLastAppliedWidth && height == resizingLastAppliedHeight) {
-                    return true
-                }
-                resizingLastAppliedWidth = width
-                resizingLastAppliedHeight = height
-                val widthDp = pixelsToDp(width, density)
-                resizingCurrentWidthDp = widthDp
-                resizingCurrentWidthPercent = if (host.screenW > 0) (width * 100 / host.screenW).coerceIn(10, 100) else 96
-                resizingCurrentExtraHeightDp = extraDp
-                host.panel?.let { panelView ->
-                    val root = panelView as? FrameLayout ?: return@let
-                    val window = host.panelParams ?: return@let
-                    window.x = clampCoordToScreen(window.x, width, host.screenW)
-                    window.y = clampCoordToScreen(window.y, height, host.screenH)
-                    window.width = width
-                    window.height = height
-                    root.layoutParams = window
-                    // 缩放过程中颜色与透明度未变，跳过 Drawable 重建，仅原地更新布局参数与边距
-                    host.layoutControlChildrenForResize(root, width, height)
-                    host.markPanelLayoutDirty()
-                    host.scheduleLayoutFlush()
-                }
-                host.notifyPanelResized(widthDp, extraDp)
+                host.scheduleResize(width, extraDp)
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (resizingPanel && resizeActivePointerId != INVALID_POINTER_ID &&
+                if (resizingPanel && resizingHandleView === v && resizeActivePointerId != INVALID_POINTER_ID &&
                     e.getPointerId(e.actionIndex) == resizeActivePointerId
                 ) {
                     finishResizePanel()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                finishResizePanel()
+                if (resizingPanel && resizingHandleView === v) {
+                    finishResizePanel()
+                }
             }
         }
         return true
     }
+}
+
+internal fun shouldEmitPositionLockedToast(
+    nowMs: Long,
+    lastToastMs: Long,
+    intervalMs: Long = 2000L,
+): Boolean = nowMs - lastToastMs > intervalMs
+
+internal fun computePanelDragTorque(
+    anchorX: Float,
+    anchorY: Float,
+    targetX: Float,
+    targetY: Float,
+    springX: Float,
+    springY: Float,
+): Float {
+    val baseTorque = anchorX * targetY - anchorY * targetX
+    val whipTorque = anchorX * (targetY - springY) - anchorY * (targetX - springX)
+    return (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
+}
+
+internal fun computeWallBumpAxes(hits: Int): Pair<Float, Float> {
+    val hitAxisX = when {
+        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
+        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
+        else -> 0f
+    }
+    val hitAxisY = when {
+        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
+        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
+        else -> 0f
+    }
+    return hitAxisX to hitAxisY
+}
+
+internal fun computePanelWidthPercent(widthPx: Int, screenW: Int): Int =
+    if (screenW > 0) (widthPx * 100 / screenW).coerceIn(10, 100) else 96
+
+internal fun computeVisibleStartExtraHeightDp(
+    savedExtraDp: Int,
+    screenH: Int,
+    gridHeightPx: Int,
+    density: Float,
+): Int {
+    val safeDensity = density.coerceAtLeast(0.5f)
+    val visibleExtra = ((screenH - gridHeightPx) / safeDensity).roundToInt().coerceAtLeast(0)
+    return savedExtraDp.coerceAtMost(visibleExtra)
+}
+
+internal fun computePanelResizeTarget(
+    startWidthPx: Int,
+    startExtraDp: Int,
+    deltaX: Float,
+    deltaY: Float,
+    screenW: Int,
+    screenH: Int,
+    density: Float,
+): Pair<Int, Int> {
+    val safeDensity = density.coerceAtLeast(0.5f)
+    val widthRange = controlWidthRange(screenW, safeDensity)
+    val width = resizePanelWidth(
+        startWidthPx,
+        deltaX.roundToInt(),
+        widthRange.first,
+        widthRange.last,
+    )
+    val extraDp = (startExtraDp + (deltaY / safeDensity).roundToInt())
+        .coerceIn(0, panelExtraHeightLimitDp(screenW, screenH, safeDensity))
+    return width to extraDp
 }

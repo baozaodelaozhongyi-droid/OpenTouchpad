@@ -20,6 +20,90 @@ class TouchpadMathTest {
     }
 
     @Test
+    fun grabbingHandClearsAllEdgesAtMaximumTiltAndSharesTheArrowInjectionPixel() {
+        val angle = Math.toRadians(CURSOR_DYNAMICS_MAX_ANGLE_DEG.toDouble())
+        val span = CURSOR_DYNAMICS_MAX_SCALE * (kotlin.math.cos(angle) + kotlin.math.sin(angle))
+        val coordinates = floatArrayOf(-0.5f, 0f, 0.49f, 0.5f, 21.75f, 1079f, 2399.5f)
+        for (dpi in 120..640) {
+            val density = dpi / 160f
+            for (dp in CURSOR_MIN_DP..CURSOR_MAX_DP) {
+                val arrow = (dp * density).roundToInt()
+                val inset = cursorWindowInsetPx(arrow, density)
+                val size = cursorWindowSizePx(arrow, inset)
+                val hotspot = cursorWindowHotspotPx(size, inset)
+                assertTrue(inset >= 0)
+                assertEquals(arrow, size - inset)
+                assertEquals(cursorHotspotOffset(arrow.toFloat()).toInt() + inset, hotspot)
+                // Check the entire bitmap, including its transparent shadow margin.
+                val hand = cursorHandSizePx(size, inset)
+                assertEquals(arrow, hand)
+                val reach = hand * span / 2.0
+                assertTrue(hotspot >= reach && size - hotspot >= reach)
+                for (x in coordinates) {
+                    val origin = cursorWindowOriginCoord(x, size, inset)
+                    assertEquals(x.roundToInt(), origin + hotspot)
+                    assertEquals(cursorViewOriginCoord(x, arrow.toFloat()), origin + inset)
+                }
+            }
+        }
+        assertEquals(51, cursorWindowInsetPx(108, 3f))
+        assertEquals(159, cursorWindowSizePx(108, 51))
+        assertEquals(61, cursorWindowHotspotPx(159, 51))
+    }
+
+    @Test
+    fun standaloneHandFitsAroundTheOriginalHotspotWithoutWindowPadding() {
+        assertEquals(0, cursorHandSizePx(0, 0))
+        for (size in 6..640) {
+            val hotspot = cursorHotspotOffset(size.toFloat()).toInt()
+            val hand = cursorHandSizePx(size, 0)
+            assertTrue(hand in 1..size)
+            assertTrue(hand * 0.55 <= minOf(hotspot, size - hotspot) + 0.0001)
+            assertEquals(cursorViewOriginCoord(73.5f, size.toFloat()), cursorWindowOriginCoord(73.5f, size, 0))
+        }
+    }
+
+    @Test
+    fun independentArrowAndHandSizesPreserveHotspotAndClearanceAtEveryCombination() {
+        val angle = Math.toRadians(CURSOR_DYNAMICS_MAX_ANGLE_DEG.toDouble())
+        val span = CURSOR_DYNAMICS_MAX_SCALE * (kotlin.math.cos(angle) + kotlin.math.sin(angle))
+        val sampleDps = listOf(CURSOR_MIN_DP, 16, 24, 36, 48, 72, 120, CURSOR_MAX_DP)
+        val coordinates = floatArrayOf(-0.5f, 0f, 0.49f, 0.5f, 321.6f, 1079f)
+        for (density in listOf(1f, 2f, 2.75f, 3f, 4f)) {
+            for (arrowDp in sampleDps) {
+                val arrow = (arrowDp * density).roundToInt()
+                val arrowHotspot = cursorHotspotOffset(arrow.toFloat()).toInt()
+                for (handDp in sampleDps) {
+                    val hand = (handDp * density).roundToInt()
+                    val spec = computeCursorWindowSpec(arrow, hand, density)
+                    assertTrue(spec.insetPx >= 0)
+                    assertEquals(arrow, spec.arrowSizePx)
+                    assertEquals(hand, spec.handSizePx)
+                    assertEquals(spec.insetPx + arrowHotspot, spec.hotspotPx)
+                    assertTrue(spec.insetPx + arrow <= spec.windowSizePx)
+                    assertEquals(hand, cursorFittedHandSizePx(spec.windowSizePx, spec.hotspotPx, hand))
+                    val reach = hand * span / 2.0
+                    assertTrue(spec.hotspotPx >= reach && spec.windowSizePx - spec.hotspotPx >= reach)
+                    for (x in coordinates) {
+                        val origin = cursorWindowOriginForHotspot(x, spec.hotspotPx)
+                        assertEquals(x.roundToInt(), origin + spec.hotspotPx)
+                        assertEquals(cursorViewOriginCoord(x, arrow.toFloat()), origin + spec.insetPx)
+                    }
+                }
+            }
+        }
+        // Extreme asymmetric specs: small arrow with giant hand, and giant arrow with small hand.
+        val hugeHand = computeCursorWindowSpec(arrowSizePx = 24, handSizePx = 480, density = 3f)
+        assertEquals(264, hugeHand.insetPx)
+        assertEquals(266, hugeHand.hotspotPx)
+        assertEquals(532, hugeHand.windowSizePx)
+        val tinyHand = computeCursorWindowSpec(arrowSizePx = 480, handSizePx = 24, density = 3f)
+        assertEquals(0, tinyHand.insetPx)
+        assertEquals(43, tinyHand.hotspotPx)
+        assertEquals(480, tinyHand.windowSizePx)
+    }
+
+    @Test
     fun customSwipeNeedsARealPath() {
         assertEquals(null, customSwipeFrom(10f, 20f, 15f, 23f, minDistancePx = 8f))
         assertEquals(
@@ -38,7 +122,7 @@ class TouchpadMathTest {
         )
         assertEquals(null, belowMin)
 
-        // 慢速移动（无惯性）：终点不变，耗时固定 300ms
+        // 慢速移动（无惯性）：终点不变，耗时随距离变化
         val slowDrag = planCustomSwipe(
             startX = 100f, startY = 500f, endX = 100f, endY = 400f,
             velocityX = 0f, velocityY = -100f, minDistancePx = 6f, density = 2f,
@@ -556,7 +640,9 @@ class TouchpadMathTest {
 
     @Test
     fun dragMoveDurationIsClamped() {
-        assertEquals(250L, dragMoveDurationMs(10f))
+        assertEquals(110L, dragMoveDurationMs(10f))
+        assertEquals(250L, dragMoveDurationMs(150f))
+        assertEquals(250L, dragMoveDurationMs(300f))
         assertEquals(500L, dragMoveDurationMs(600f))
         assertEquals(1500L, dragMoveDurationMs(100000f))
         assertEquals(10f, trailLength(listOf(TrailPoint(0f, 0f), TrailPoint(6f, 8f))), 0.001f)
@@ -629,17 +715,17 @@ class TouchpadMathTest {
     }
 
     @Test
-    fun onPanelResizedCallbackDispatchesDimensions() {
-        var receivedW = 0
-        var receivedH = 0
-        TouchpadService.onPanelResized = { w, h ->
-            receivedW = w
-            receivedH = h
-        }
-        TouchpadService.onPanelResized?.invoke(320, 45)
-        assertEquals(320, receivedW)
-        assertEquals(45, receivedH)
-        TouchpadService.onPanelResized = null
+    fun panelSizeSubscriptionSurvivesPublisherReplacementAndOldScreenStop() {
+        val events = PanelSizeEvents()
+        val sizes = mutableListOf<Pair<Int, Int>>()
+        val stopOld = events.subscribe { w, h -> sizes += w to h }
+        events.publish(320, 45)
+        val stopNew = events.subscribe { w, h -> sizes += w to h }
+        stopOld()
+        events.publish(260, 10)
+        stopNew()
+        events.publish(350, 20)
+        assertEquals(listOf(320 to 45, 260 to 10), sizes)
     }
 
     @Test
@@ -778,9 +864,9 @@ class TouchpadMathTest {
     }
 
     @Test
-    fun swipeVelocityTrackerRingBufferGrowsCapsAndWrapsCleanly() {
+    fun swipeVelocityTrackerCoalescesDuplicatesAndWrapsCleanly() {
         val tracker = SwipeVelocityTracker(maxAgeMs = 100L)
-        // 200 samples within 100ms (> initial 64 capacity -> tests dynamic growth)
+        // Duplicate samples share the same timestamp.
         for (i in 0 until 200) {
             val t = i / 2L // 0..99ms
             tracker.addMovement(t, t * 0.6f, -t * 0.4f) // 600 px/s, -400 px/s
@@ -789,7 +875,7 @@ class TouchpadMathTest {
         assertEquals(600f, vx1, 15f)
         assertEquals(-400f, vy1, 15f)
 
-        // Exceed 512 hard cap in a tight window (800 samples in 80ms -> tests circular overwrite)
+        // 800 samples in 80ms exercise repeated circular overwrite.
         tracker.reset()
         for (i in 0 until 800) {
             val t = i / 10L // 0..79ms
@@ -849,99 +935,91 @@ class TouchpadMathTest {
     }
 
     @Test
-    fun computeMicroHoldEndpointGuaranteesNonZeroShiftAcrossCenterEdgesCornersAndTinyScreens() {
-        val w = 1080
-        val h = 2400
-
-        fun assertValidShift(anchorX: Float, anchorY: Float, towardX: Float, towardY: Float, shiftPx: Float, screenW: Int = w, screenH: Int = h) {
-            val ax = clampGestureCoord(anchorX, screenW)
-            val ay = clampGestureCoord(anchorY, screenH)
-            val pt = computeMicroHoldEndpoint(anchorX, anchorY, towardX, towardY, shiftPx, screenW, screenH)
-            assertTrue("X=${pt.x} out of [0, ${screenW - 1}]", pt.x in 0f..(screenW - 1).coerceAtLeast(0).toFloat())
-            assertTrue("Y=${pt.y} out of [0, ${screenH - 1}]", pt.y in 0f..(screenH - 1).coerceAtLeast(0).toFloat())
-            val dist = kotlin.math.hypot(pt.x - ax, pt.y - ay)
-            if (shiftPx > 0f && (screenW > 1 || screenH > 1)) {
-                assertTrue("Expected non-zero shift from ($ax,$ay), got (${pt.x},${pt.y}) dist=$dist", dist > 0f)
-                assertTrue("Expected shift <= ${shiftPx + 1e-4f}, got $dist", dist <= shiftPx + 1e-4f)
-            } else {
-                assertEquals(ax, pt.x, 1e-5f)
-                assertEquals(ay, pt.y, 1e-5f)
+    fun settleCanBeDisabledOrExtendedWithoutChangingMovementHoldOrFlick() {
+        val trail = listOf(TrailPoint(50f, 20f), TrailPoint(52f, 20f))
+        for (settle in listOf(-10, 0, 8, 48, 96, 160, 1000)) {
+            val expected = settle.coerceIn(0, 160).toLong()
+            val swipe = planCustomSwipe(50f, 20f, 52f, 20f, 0f, 0f, 1f, 2f, 800, 900, settle)!!
+            assertEquals(expected, swipe.settleDurationMs)
+            assertEquals(52f, swipe.targetX, 0f)
+            assertEquals(100L, swipe.durationMs)
+            val flick = planCustomSwipe(50f, 20f, 200f, 20f, 2000f, 0f, 1f, 2f, 800, 900, settle)!!
+            assertTrue(flick.isInertial)
+            assertEquals(0L, flick.settleDurationMs)
+            for (hold in listOf(0, 600)) {
+                val drag = planDragLockGesture(trail, hold, 1f, 800, 900, settleMs = settle)!!
+                assertEquals(expected, drag.settleDurationMs)
+                assertEquals(hold.toLong(), drag.holdDurationMs)
+                assertEquals(dragMoveDurationMs(2f), drag.moveDurationMs)
+                assertEquals(trail, drag.movePoints)
             }
         }
-
-        // Center rightward & diagonal
-        val right = computeMicroHoldEndpoint(500f, 800f, 900f, 800f, DRAG_LOCK_MICRO_SHIFT_PX, w, h)
-        assertEquals(502f, right.x, 1e-4f)
-        assertEquals(800f, right.y, 1e-4f)
-        assertValidShift(500f, 800f, 900f, 1200f, DRAG_LOCK_MICRO_SHIFT_PX)
-
-        // All 4 edges & 4 corners (including outward toward points that clamp back onto anchor)
-        assertValidShift(0f, 500f, -50f, 500f, DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift((w - 1).toFloat(), 500f, (w + 50).toFloat(), 500f, DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift(500f, 0f, 500f, -50f, DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift(500f, (h - 1).toFloat(), 500f, (h + 50).toFloat(), DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift(0f, 0f, -10f, -10f, DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift((w - 1).toFloat(), 0f, (w + 10).toFloat(), -10f, DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift(0f, (h - 1).toFloat(), -10f, (h + 10).toFloat(), DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift((w - 1).toFloat(), (h - 1).toFloat(), (w + 10).toFloat(), (h + 10).toFloat(), DRAG_LOCK_MICRO_SHIFT_PX)
-
-        // Degenerate identical toward point or non-finite toward point
-        assertValidShift(300f, 400f, 300f, 400f, DRAG_LOCK_MICRO_SHIFT_PX)
-        assertValidShift(300f, 400f, Float.NaN, 400f, DRAG_LOCK_SETTLE_SHIFT_PX)
-
-        // shiftPx <= 0 -> exact clamped anchor
-        assertValidShift(300f, 400f, 600f, 400f, 0f)
-        assertValidShift(300f, 400f, 600f, 400f, -2f)
-
-        // Tiny screens: 1x1 returns anchor; 2x1 and 1x2 and 2x2 guarantee non-zero shift
-        assertValidShift(0f, 0f, 10f, 10f, DRAG_LOCK_MICRO_SHIFT_PX, screenW = 1, screenH = 1)
-        assertValidShift(1f, 0f, 10f, 0f, DRAG_LOCK_MICRO_SHIFT_PX, screenW = 2, screenH = 1)
-        assertValidShift(0f, 1f, 0f, 10f, DRAG_LOCK_MICRO_SHIFT_PX, screenW = 1, screenH = 2)
-        assertValidShift(1f, 1f, 10f, 10f, DRAG_LOCK_SETTLE_SHIFT_PX, screenW = 2, screenH = 2)
     }
 
     @Test
-    fun planDragLockGestureSupportsZeroHoldDirectDragAndMultiStageHoldSlideSettle() {
-        val w = 1080
-        val h = 2400
-        val minDist = 24f
+    fun microDragsUseTheVisiblePixelAtEveryDensityAndNeverFling() {
+        for (density in listOf(1f, 2.75f, 4f)) {
+            for (pixels in 1..5) {
+                val swipe = planCustomSwipe(
+                    20f, 15f, 20f - pixels, 15f, -5000f, 0f,
+                    MIN_DRAG_DISTANCE_PX, density, 1080, 2400,
+                )!!
+                assertFalse(swipe.isInertial)
+                assertEquals(20f - pixels, swipe.targetX, 0f)
+                assertEquals(15f, swipe.targetY, 0f)
+                assertEquals(DRAG_END_SETTLE_MS, swipe.settleDurationMs)
+            }
+            val fast = planCustomSwipe(0f, 0f, 100f, 0f, 5000f, 0f, 1f, density, 1080, 2400)!!
+            assertTrue(fast.isInertial)
+            assertEquals(0L, fast.settleDurationMs)
+        }
+        assertNull(planCustomSwipe(0f, 0f, 0f, 0f, 1f, 1f, 0f, 1f, 2, 2))
+        val badSpeed = planCustomSwipe(0f, 0f, 60f, 0f, Float.NaN, 0f, 1f, 1f, 200, 200)!!
+        assertFalse(badSpeed.isInertial)
+    }
 
-        // 1. holdMs == 0: direct drag without start hold or end settle
-        val directTrail = listOf(TrailPoint(200f, 300f), TrailPoint(400f, 600f))
-        val directPlan = planDragLockGesture(directTrail, holdMs = 0, minDistancePx = minDist, screenWidth = w, screenHeight = h)
-        assertNotNull(directPlan)
-        directPlan!!
-        assertFalse(directPlan.hasHold)
-        assertFalse(directPlan.hasSettle)
-        assertEquals(0L, directPlan.holdDurationMs)
-        assertEquals(0L, directPlan.settleDurationMs)
-        assertEquals(TrailPoint(200f, 300f), TrailPoint(directPlan.holdEndX, directPlan.holdEndY))
-        assertEquals(TrailPoint(200f, 300f), directPlan.movePoints.first())
-        assertEquals(TrailPoint(400f, 600f), directPlan.movePoints.last())
-        assertEquals(TrailPoint(400f, 600f), TrailPoint(directPlan.settleEndX, directPlan.settleEndY))
-        assertEquals(dragMoveDurationMs(trailLength(directTrail)), directPlan.moveDurationMs)
+    @Test
+    fun dragLockUsesExactAnchorsWithAndWithoutHold() {
+        for (hold in listOf(-100, 0, 600, 1200, 5000)) {
+            for (pixels in 1..5) {
+                val start = TrailPoint(0f, 0f)
+                val end = TrailPoint(pixels.toFloat(), 0f)
+                val plan = planDragLockGesture(
+                    listOf(start, end), hold, MIN_DRAG_DISTANCE_PX, pixels + 1, 1,
+                )!!
+                assertEquals(hold.coerceIn(0, 3000).toLong(), plan.holdDurationMs)
+                assertEquals(DRAG_END_SETTLE_MS, plan.settleDurationMs)
+                assertEquals(listOf(start, end), plan.movePoints)
+                assertTrue(plan.checkPoints.contentEquals(floatArrayOf(0f, 0f, end.x, 0f)))
+                assertTrue(plan.startPoints.contentEquals(floatArrayOf(0f, 0f)))
+                assertEquals(dragMoveDurationMs(end.x), plan.moveDurationMs)
+            }
+        }
+    }
 
-        // 2. holdMs > 0 (600, 1200, clamped 5000 -> 3000): 3-stage hold -> slide -> settle
-        for ((rawHold, expectedHold) in listOf(600 to 600L, 1200 to 1200L, 5000 to 3000L)) {
-            val trail = listOf(TrailPoint(200f, 300f), TrailPoint(350f, 450f), TrailPoint(600f, 800f))
-            val plan = planDragLockGesture(trail, holdMs = rawHold, minDistancePx = minDist, screenWidth = w, screenHeight = h)
-            assertNotNull(plan)
-            plan!!
-            assertTrue(plan.hasHold)
-            assertTrue(plan.hasSettle)
-            assertEquals(expectedHold, plan.holdDurationMs)
-            assertEquals(DRAG_LOCK_END_SETTLE_MS, plan.settleDurationMs)
+    @Test
+    fun dragLockCleansLocalHuntingButKeepsRealCornersAndReturnTrips() {
+        val start = TrailPoint(100f, 100f)
+        val corner = TrailPoint(400f, 100f)
+        val end = TrailPoint(400f, 200f)
+        fun plan(vararg points: TrailPoint) = planDragLockGesture(points.toList(), 600, 1f, 600, 800, 12f)
+        val hunt = listOf(TrailPoint(405f, 209f), TrailPoint(397f, 194f))
+        assertEquals(listOf(start, corner, end), plan(start, corner, hunt[0], hunt[1], end)!!.movePoints)
+        assertEquals(listOf(start, corner, start), plan(start, corner, start)!!.movePoints)
+        assertNull(plan(start, TrailPoint(103f, 100f), start))
+        assertNull(plan(start, TrailPoint(Float.NaN, 100f)))
+        assertNull(plan(start, TrailPoint(100.4f, 100f)))
+        val boundary = plan(TrailPoint(100.49f, 100f), TrailPoint(100.51f, 100f))!!
+        assertEquals(listOf(start, TrailPoint(101f, 100f)), boundary.movePoints)
+    }
 
-            val holdDist = kotlin.math.hypot(plan.holdEndX - plan.startX, plan.holdEndY - plan.startY)
-            assertTrue("Expected hold micro-shift in [1.5, 2.01], got $holdDist", holdDist in 1.5f..2.01f)
-            assertEquals(TrailPoint(plan.holdEndX, plan.holdEndY), plan.movePoints.first())
-            assertEquals(TrailPoint(600f, 800f), plan.movePoints.last())
-
-            val settleDist = kotlin.math.hypot(plan.settleEndX - 600f, plan.settleEndY - 800f)
-            assertTrue("Expected settle micro-shift in (0, 0.51], got $settleDist", settleDist > 0f && settleDist <= 0.51f)
-            assertTrue(plan.checkPoints.size >= 8)
-            assertEquals(plan.startX, plan.startPoints[0], 1e-5f)
-            assertEquals(plan.startY, plan.startPoints[1], 1e-5f)
+    @Test
+    fun cursorOriginAndInjectionRoundTheSamePixelAtFractionalSizes() {
+        for (size in listOf(8f, 32f, 72f, 96f, 159f)) {
+            for (x in listOf(0f, 0.49f, 0.5f, 95.51f, 1079f)) {
+                val center = cursorViewOriginCoord(x, size) + cursorHotspotOffset(size)
+                assertEquals(x.roundToInt().toFloat(), center, 0f)
+            }
         }
     }
 
@@ -961,7 +1039,7 @@ class TouchpadMathTest {
         // Below minDistancePx
         assertNull(planDragLockGesture(listOf(TrailPoint(100f, 100f), TrailPoint(110f, 110f)), 600, minDist, w, h))
 
-        // Trail with out-of-bounds endpoints, duplicates, and interior points inside micro-shift radius
+        // Trail with out-of-bounds endpoints, duplicates, and interior points near the anchor
         val messyTrail = listOf(
             TrailPoint(-20f, 500f),
             TrailPoint(-5f, 500f), // clamps to identical (0, 500) -> deduplicated
@@ -974,18 +1052,16 @@ class TouchpadMathTest {
         val plan = planDragLockGesture(messyTrail, holdMs = 600, minDistancePx = minDist, screenWidth = w, screenHeight = h)
         assertNotNull(plan)
         plan!!
-        assertEquals(0f, plan.startX, 1e-5f)
-        assertEquals(500f, plan.startY, 1e-5f)
-        assertEquals(TrailPoint(plan.holdEndX, plan.holdEndY), plan.movePoints.first())
+        assertEquals(TrailPoint(0f, 500f), plan.movePoints.first())
         assertEquals(TrailPoint(1079f, 500f), plan.movePoints.last())
         assertEquals(3, plan.movePoints.size)
-        // Monotonic forward X progression (no backward jump past holdEnd)
+        // Monotonic forward X progression (no backward jump past the start)
         for (i in 1 until plan.movePoints.size) {
             assertTrue(plan.movePoints[i].x > plan.movePoints[i - 1].x)
         }
         assertTrue(plan.checkPoints.all { it.isFinite() })
 
-        // Trailing micro-jitter point (< 0.5px from penultimate) keeps settleEnd anchored strictly at movePoints.last()
+        // Trailing micro-jitter point (< 0.5px from penultimate) rounds to the same endpoint
         val trailingJitter = listOf(
             TrailPoint(100f, 500f),
             TrailPoint(500f, 500f),
@@ -996,8 +1072,7 @@ class TouchpadMathTest {
         jitterPlan!!
         val moveEnd = jitterPlan.movePoints.last()
         assertEquals(TrailPoint(500f, 500f), moveEnd)
-        val settleFromMoveEnd = kotlin.math.hypot(jitterPlan.settleEndX - moveEnd.x, jitterPlan.settleEndY - moveEnd.y)
-        assertEquals(DRAG_LOCK_SETTLE_SHIFT_PX, settleFromMoveEnd, 1e-4f)
+        assertEquals(2, jitterPlan.movePoints.size)
     }
 
     @Test
@@ -1188,5 +1263,47 @@ class TouchpadMathTest {
         assertEquals("ballXFrac_landscape", floatingBallFracPrefKey(isLandscape = true, isY = false))
         assertEquals("ballYFrac_portrait", floatingBallFracPrefKey(isLandscape = false, isY = true))
         assertEquals("ballYFrac_landscape", floatingBallFracPrefKey(isLandscape = true, isY = true))
+    }
+
+    @Test
+    fun swipeVelocityTracksTheLastDirectionAcrossSamplingRatesAndPauses() {
+        val tracker = SwipeVelocityTracker()
+        listOf(100, 130, 160, 190, 220, 210, 200).forEachIndexed { i, x ->
+            tracker.addMovement(i * 20L, x.toFloat(), 100f)
+        }
+        val (vx, vy) = tracker.computeVelocity(120L)
+        assertEquals(-500f, vx, 0.1f)
+        val plan = planCustomSwipe(100f, 100f, 200f, 100f, vx, vy, 2f, 1f, 1080, 1920)
+        assertFalse(plan!!.isInertial)
+        for (step in listOf(4L, 8L, 16L)) {
+            tracker.reset()
+            for (i in 0L..96L step step) tracker.addMovement(i, 100f + i.toFloat(), 10f)
+            assertEquals(1000f, tracker.computeVelocity(96L).first, 0.1f)
+            tracker.addMovement(210L, 260f, 10f)
+            assertEquals(0f, tracker.computeVelocity(210L).first, 0f)
+            tracker.addMovement(226L, 284f, 10f)
+            assertEquals(1500f, tracker.computeVelocity(226L).first, 0.1f)
+            assertEquals(0f, tracker.computeVelocity(307L).first, 0f)
+        }
+        tracker.reset()
+        for (i in 0..4) tracker.addMovement(i * 10L, 10f * i, 0f)
+        tracker.addMovement(50L, 25f, 0f)
+        assertTrue(tracker.computeVelocity(50L).first <= 0f)
+    }
+
+    @Test
+    fun longDragPreservesCornersAndReversalsWithinBudget() {
+        val trail = mutableListOf<TrailPoint>()
+        for (i in 0..420) {
+            appendTrailPoint(trail, 100f + 4 * minOf(i, 32), 100f + 4 * maxOf(i - 32, 0), 4f)
+        }
+        assertTrue(TrailPoint(228f, 100f) in trail)
+        assertEquals(1680f, trailLength(trail), 0.01f)
+        for (i in 1..200) appendTrailPoint(trail, 228f, 1652f - 4 * i, 4f)
+        assertTrue(TrailPoint(228f, 1652f) in trail)
+        assertEquals(2480f, trailLength(trail), 0.01f)
+        assertTrue(trail.size <= DRAG_TRAIL_MAX_POINTS)
+        assertEquals(TrailPoint(100f, 100f), trail.first())
+        assertEquals(TrailPoint(228f, 852f), trail.last())
     }
 }

@@ -14,6 +14,7 @@ import io.github.opentouchpad.BALL_RADIAL_SLOT_DEFAULT_COUNT
 import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.BallSwipeTrackMode
+import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
@@ -27,9 +28,12 @@ import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.isBallLongSwipeRepeatEffective as isActionLongSwipeRepeatEffective
 import io.github.opentouchpad.resolveBallLongSwipeAction as resolveBallLongSwipeActionForDir
+import io.github.opentouchpad.pointerMinPercentRange
 import io.github.opentouchpad.resolveBallPressSchedule
 import io.github.opentouchpad.resolveBallSwipeAction
 import io.github.opentouchpad.swipeDirectionBit
+
+internal fun pointerMinMultiplier(percent: Int): Float = percent.coerceIn(pointerMinPercentRange) / 100f
 
 internal enum class HotPrefKeyGroup {
     ALL,
@@ -44,6 +48,7 @@ internal enum class HotPrefKeyGroup {
 internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
     key == null -> HotPrefKeyGroup.ALL
     key == "sensitivity" ||
+        key == CursorTuning.DRAG_ONLY_KEY || key in CursorTuning.sliders ||
         key == "pointerAccelEnabled" ||
         key == "pointerAccelMinPercent" ||
         key == "pointerAccelMaxPercent" ||
@@ -70,77 +75,91 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
  */
 internal class HotPrefsCache(
     private val onPointerAccelDisabled: () -> Unit = {},
+    private val onSmoothingChanged: () -> Unit = {},
     private val onEdgeHapticsDisabled: () -> Unit = {},
     private val onPressFeedbackChanged: (Boolean) -> Unit = {},
     private val onBallGestureHintDisabled: () -> Unit = {},
     private val onPadDragLockPrefsChanged: () -> Unit = {},
-) {
-    var sensitivity: Float = 1.4f
+) : BallGestureBindings, TouchpadGesturePrefs {
+    override var sensitivity: Float = 1.4f
         private set
-    var pointerAccelEnabled: Boolean = false
+    override var pointerAccelEnabled: Boolean = false
         private set
-    var pointerAccelMinMul: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
+    override var pointerAccelMinMul: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
         private set
-    var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
+    override var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
         private set
-    var pointerAccelThresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+    override var pointerAccelThresholdDpPerSec: Float = POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
         private set
 
-    var pressFeedback: Boolean = true
+    override var cursorStartDeadzoneDp: Int = CursorTuning.startDeadzone.default
         private set
-    var touchRingEnabled: Boolean = true
+    override var pointerSmoothingMs: Int = CursorTuning.smoothing.default
         private set
-    var padEdgeDeadZoneDp: Int = PAD_EDGE_DEAD_ZONE_DEFAULT_DP
+    override var pointerSmoothingDragOnly: Boolean = CursorTuning.DRAG_ONLY_DEFAULT
         private set
-    var longPressMs: Int = 600
+    override var dragPrecisionFloor: Float = CursorTuning.defaultFloor
         private set
-    var padDragLockGestureEnabled: Boolean = true
+    override var dragLockDropGuardMs: Int = CursorTuning.dropGuard.default
         private set
-    var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+    var dragEndSettleMs: Int = CursorTuning.endSettle.default
+        private set
+
+    override var pressFeedback: Boolean = true
+        private set
+    override var touchRingEnabled: Boolean = true
+        private set
+    override var padEdgeDeadZoneDp: Int = PAD_EDGE_DEAD_ZONE_DEFAULT_DP
+        private set
+    override var longPressMs: Int = 600
+        private set
+    override var padDragLockGestureEnabled: Boolean = true
+        private set
+    override var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
         private set
     var dragLockTimeoutMs: Int = DRAG_LOCK_TIMEOUT_DEFAULT_MS
         private set
-    var haptics: Boolean = true
+    override var haptics: Boolean = true
         private set
-    var edgeHaptics: Boolean = true
+    override var edgeHaptics: Boolean = true
         private set
 
     var floatingBallSizeDp: Int = 64
         private set
-    var ballGesturesEnabled: Boolean = true
+    override var ballGesturesEnabled: Boolean = true
         private set
-    var ballDiagonalSwipesEnabled: Boolean = false
+    override var ballDiagonalSwipesEnabled: Boolean = false
         private set
-    var ballSwipeTrackMode: BallSwipeTrackMode = BallSwipeTrackMode.MAGNETIC
+    override var ballSwipeTrackMode: BallSwipeTrackMode = BallSwipeTrackMode.MAGNETIC
         private set
-    var ballSwipeCancelOnReturn: Boolean = true
+    override var ballSwipeCancelOnReturn: Boolean = true
         private set
-    var ballSwipeCancelOnOtherDirection: Boolean = true
+    override var ballSwipeCancelOnOtherDirection: Boolean = true
         private set
-    var ballSwipeSmartSectors: Boolean = true
+    override var ballSwipeSmartSectors: Boolean = true
         private set
-    var ballSwipeCardinalSectorDeg: Int = BALL_CARDINAL_SECTOR_DEFAULT_DEG
+    override var ballSwipeCardinalSectorDeg: Int = BALL_CARDINAL_SECTOR_DEFAULT_DEG
         private set
     var ballGestureHintEnabled: Boolean = true
         private set
-    var ballActiveDirectionMask: Int = BALL_CARDINAL_DIR_MASK
+    override var ballActiveDirectionMask: Int = BALL_CARDINAL_DIR_MASK
         private set
 
-    var ballActionSingleTap: PadAction = PadAction.BACK
+    override var ballActionSingleTap: PadAction = PadAction.BACK
         private set
-    var ballActionDoubleTap: PadAction = PadAction.MINIMIZE
+    override var ballActionDoubleTap: PadAction = PadAction.MINIMIZE
         private set
-    var ballActionHeavyPress: PadAction = PadAction.NONE
+    override var ballActionHeavyPress: PadAction = PadAction.NONE
         private set
     var ballHeavyPressMs: Int = BALL_HEAVY_PRESS_DEFAULT_MS
         private set
-    var ballActionLongPress: PadAction = PadAction.MOVE_BALL
+    override var ballActionLongPress: PadAction = PadAction.MOVE_BALL
         private set
     var ballLongPressMs: Int = BALL_LONG_PRESS_DEFAULT_MS
         private set
-    var ballScheduledHeavyPressMs: Long = 0L
+    override var ballScheduledHeavyPressMs: Long = 0L
         private set
-    var ballScheduledLongPressMs: Long = BALL_LONG_PRESS_DEFAULT_MS.toLong()
+    override var ballScheduledLongPressMs: Long = BALL_LONG_PRESS_DEFAULT_MS.toLong()
         private set
 
     var ballActionSwipeUp: PadAction = PadAction.HOME
@@ -177,7 +196,7 @@ internal class HotPrefsCache(
     var ballActionLongSwipeDownRight: PadAction = PadAction.NONE
         private set
 
-    var ballLongSwipeMode: BallLongSwipeMode = BallLongSwipeMode.HYBRID
+    override var ballLongSwipeMode: BallLongSwipeMode = BallLongSwipeMode.HYBRID
         private set
     var ballLongSwipeHoldMsUp: Int = BALL_LONG_SWIPE_HOLD_DEFAULT_MS
         private set
@@ -229,10 +248,10 @@ internal class HotPrefsCache(
         private set
     var ballLongSwipeRepeatDownRight: Boolean = false
         private set
-    var ballLongSwipeRepeatIntervalMs: Int = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
+    override var ballLongSwipeRepeatIntervalMs: Int = BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS
         private set
 
-    var ballRadialInteractionMode: BallRadialInteractionMode = BallRadialInteractionMode.HYBRID
+    override var ballRadialInteractionMode: BallRadialInteractionMode = BallRadialInteractionMode.HYBRID
         private set
     var ballRadialRadiusDp: Int = BALL_RADIAL_RADIUS_DEFAULT_DP
         private set
@@ -249,12 +268,24 @@ internal class HotPrefsCache(
         private set
 
     fun refreshPointer(prefs: Prefs) {
+        val wasAccelerated = pointerAccelEnabled
         sensitivity = prefs.sensitivity
+        cursorStartDeadzoneDp = prefs.cursorStartDeadzoneDp
+        val strength = prefs.pointerSmoothingMs
+        val dragOnly = prefs.pointerSmoothingDragOnly
+        if (pointerSmoothingMs != strength || pointerSmoothingDragOnly != dragOnly) {
+            pointerSmoothingMs = strength
+            pointerSmoothingDragOnly = dragOnly
+            onSmoothingChanged()
+        }
+        dragPrecisionFloor = prefs.dragPrecisionPercent / 100f
+        dragLockDropGuardMs = prefs.dragLockDropGuardMs
+        dragEndSettleMs = prefs.dragEndSettleMs
         pointerAccelEnabled = prefs.pointerAccelEnabled
-        pointerAccelMinMul = prefs.pointerAccelMinPercent / 100f
+        pointerAccelMinMul = pointerMinMultiplier(prefs.pointerAccelMinPercent)
         pointerAccelMaxMul = prefs.pointerAccelMaxPercent / 100f
         pointerAccelThresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec.toFloat()
-        if (!pointerAccelEnabled) {
+        if (wasAccelerated && !pointerAccelEnabled) {
             onPointerAccelDisabled()
         }
     }
@@ -389,7 +420,7 @@ internal class HotPrefsCache(
         }
     }
 
-    fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction =
+    override fun resolveBallShortSwipeAction(dir: SwipeDirection): PadAction =
         resolveBallSwipeAction(
             direction = dir,
             upAction = ballActionSwipeUp,
@@ -402,7 +433,7 @@ internal class HotPrefsCache(
             downRightAction = ballActionSwipeDownRight,
         )
 
-    fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction =
+    override fun resolveBallLongSwipeAction(dir: SwipeDirection): PadAction =
         resolveBallLongSwipeActionForDir(
             direction = dir,
             upAction = ballActionLongSwipeUp,
@@ -415,7 +446,7 @@ internal class HotPrefsCache(
             downRightAction = ballActionLongSwipeDownRight,
         )
 
-    fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
+    override fun resolveBallLongSwipeHoldMs(dir: SwipeDirection): Int = when (dir) {
         SwipeDirection.UP -> ballLongSwipeHoldMsUp
         SwipeDirection.DOWN -> ballLongSwipeHoldMsDown
         SwipeDirection.LEFT -> ballLongSwipeHoldMsLeft
@@ -426,7 +457,7 @@ internal class HotPrefsCache(
         SwipeDirection.DOWN_RIGHT -> ballLongSwipeHoldMsDownRight
     }
 
-    fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
+    override fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int = when (dir) {
         SwipeDirection.UP -> ballLongSwipeDistanceDpUp
         SwipeDirection.DOWN -> ballLongSwipeDistanceDpDown
         SwipeDirection.LEFT -> ballLongSwipeDistanceDpLeft
@@ -437,7 +468,7 @@ internal class HotPrefsCache(
         SwipeDirection.DOWN_RIGHT -> ballLongSwipeDistanceDpDownRight
     }
 
-    fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
+    override fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean {
         val enabled = when (dir) {
             SwipeDirection.UP -> ballLongSwipeRepeatUp
             SwipeDirection.DOWN -> ballLongSwipeRepeatDown

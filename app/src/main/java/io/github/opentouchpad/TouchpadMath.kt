@@ -10,6 +10,13 @@ internal const val FLOATING_BALL_MIN_DP = 16
 internal const val FLOATING_BALL_MAX_DP = 140
 internal const val CURSOR_MIN_DP = 8
 internal const val CURSOR_MAX_DP = 160
+internal const val CURSOR_DEFAULT_DP = 36
+internal const val DRAG_HAND_MIN_DP = CURSOR_MIN_DP
+internal const val DRAG_HAND_MAX_DP = CURSOR_MAX_DP
+internal const val DRAG_HAND_DEFAULT_DP = CURSOR_DEFAULT_DP
+internal const val DRAG_HAND_OPACITY_MIN_PERCENT = 0
+internal const val DRAG_HAND_OPACITY_MAX_PERCENT = 100
+internal const val DRAG_HAND_OPACITY_DEFAULT_PERCENT = 100
 internal const val CURSOR_SUPERSAMPLE_FACTOR = 2
 internal const val CURSOR_MAX_BITMAP_DIM_PX = 1024
 internal const val BUTTON_SPACING_MAX_DP = 24
@@ -23,9 +30,7 @@ internal const val DRAG_LOCK_HOLD_MIN_MS = 0
 internal const val DRAG_LOCK_HOLD_MAX_MS = 3000
 internal const val DRAG_LOCK_HOLD_DEFAULT_MS = 600
 internal const val DRAG_LOCK_HOLD_STEP_MS = 50
-internal const val DRAG_LOCK_END_SETTLE_MS = 160L
-internal const val DRAG_LOCK_MICRO_SHIFT_PX = 2f
-internal const val DRAG_LOCK_SETTLE_SHIFT_PX = 0.5f
+internal const val DRAG_END_SETTLE_MS = 96L
 internal const val PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS = 200
 internal const val PAD_DRAG_LOCK_EXTRA_HOLD_MAX_MS = 1500
 internal const val PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS = 400
@@ -38,7 +43,8 @@ internal const val DRAG_TRAIL_MAX_POINTS = 120
 internal const val PAD_EDGE_DEAD_ZONE_DEFAULT_DP = 10
 internal const val PAD_EDGE_DEAD_ZONE_MAX_DP = 32
 
-internal const val CUSTOM_SWIPE_MIN_DISTANCE_DP = 2
+internal const val MIN_DRAG_DISTANCE_PX = 1f
+private const val MIN_FLING_DISTANCE_DP = 10f
 
 internal data class PanelPosition(val x: Int, val y: Int)
 
@@ -47,93 +53,25 @@ internal data class CustomSwipe(val startX: Float, val startY: Float, val endX: 
         get() = kotlin.math.hypot(endX - startX, endY - startY)
 }
 
-internal data class SwipeSample(val timeMs: Long, val x: Float, val y: Float)
+/** Estimate release velocity from a short continuous window, independently of the panel glide settings. */
+internal class SwipeVelocityTracker(private val maxAgeMs: Long = 50L) {
+    private val samples = PanelDragVelocityTracker()
+    private val velocity = FloatArray(2)
 
-internal class SwipeVelocityTracker(
-    private val maxAgeMs: Long = 140L,
-) {
-    private var times = LongArray(INITIAL_CAPACITY)
-    private var xs = FloatArray(INITIAL_CAPACITY)
-    private var ys = FloatArray(INITIAL_CAPACITY)
-    private var head = 0
-    private var count = 0
+    fun reset() = samples.reset()
 
-    fun reset() {
-        head = 0
-        count = 0
-    }
+    fun addMovement(timeMs: Long, x: Float, y: Float) =
+        samples.addSample(timeMs * 1_000_000L, x, y)
 
-    fun addMovement(timeMs: Long, x: Float, y: Float) {
-        val cap = times.size
-        if (count == cap) {
-            if (cap < MAX_CAPACITY) {
-                grow()
-            } else {
-                // 极端高采样爆发达到上限时丢弃最旧样本
-                head = (head + 1) % cap
-                count--
-            }
-        }
-        val idx = (head + count) % times.size
-        times[idx] = timeMs
-        xs[idx] = x
-        ys[idx] = y
-        count++
-        prune(timeMs)
-    }
-
-    private fun grow() {
-        val oldCap = times.size
-        val newCap = minOf(oldCap * 2, MAX_CAPACITY)
-        val newTimes = LongArray(newCap)
-        val newXs = FloatArray(newCap)
-        val newYs = FloatArray(newCap)
-        val firstPart = minOf(count, oldCap - head)
-        System.arraycopy(times, head, newTimes, 0, firstPart)
-        System.arraycopy(xs, head, newXs, 0, firstPart)
-        System.arraycopy(ys, head, newYs, 0, firstPart)
-        val remaining = count - firstPart
-        if (remaining > 0) {
-            System.arraycopy(times, 0, newTimes, firstPart, remaining)
-            System.arraycopy(xs, 0, newXs, firstPart, remaining)
-            System.arraycopy(ys, 0, newYs, firstPart, remaining)
-        }
-        times = newTimes
-        xs = newXs
-        ys = newYs
-        head = 0
-    }
-
-    private fun prune(nowMs: Long) {
-        val cap = times.size
-        while (count > 2 && (nowMs - times[head]) > maxAgeMs) {
-            head = (head + 1) % cap
-            count--
-        }
-    }
-
-    /**
-     * 计算当前的释放速度（像素 / 秒）。
-     * 若最后一次采样距离抬手时间已超过静止门限（80ms），判定用户已停顿，速度归零。
-     */
     fun computeVelocity(nowMs: Long, stopThresholdMs: Long = 80L): Pair<Float, Float> {
-        prune(nowMs)
-        if (count < 2) return 0f to 0f
-        val lastIdx = (head + count - 1) % times.size
-        val lastTime = times[lastIdx]
-        if (nowMs - lastTime > stopThresholdMs) {
-            return 0f to 0f
-        }
-        val firstTime = times[head]
-        val dt = (lastTime - firstTime).coerceAtLeast(12L)
-        val vx = (xs[lastIdx] - xs[head]) / dt * 1000f
-        val vy = (ys[lastIdx] - ys[head]) / dt * 1000f
-        return vx to vy
-    }
-
-    companion object {
-        private const val INITIAL_CAPACITY = 64
-        private const val MAX_CAPACITY = 512
+        samples.computeVelocityInto(
+            velocity, nowMs * 1_000_000L,
+            windowNs = maxAgeMs * 1_000_000L,
+            stopTimeoutNs = stopThresholdMs * 1_000_000L,
+            minDtNs = 12_000_000L,
+            suppressReversedTail = true,
+        )
+        return velocity[0] to velocity[1]
     }
 }
 
@@ -146,6 +84,7 @@ internal data class CustomSwipePlan(
     val targetY: Float,
     val durationMs: Long,
     val isInertial: Boolean,
+    val settleDurationMs: Long,
 )
 
 internal fun planCustomSwipe(
@@ -159,11 +98,12 @@ internal fun planCustomSwipe(
     density: Float,
     screenWidth: Int,
     screenHeight: Int,
+    settleMs: Int = CursorTuning.endSettle.default,
 ): CustomSwipePlan? {
     val dx = endX - startX
     val dy = endY - startY
     val distance = kotlin.math.hypot(dx, dy)
-    if (distance < minDistancePx) return null
+    if (!distance.isFinite() || distance < maxOf(MIN_DRAG_DISTANCE_PX, minDistancePx)) return null
 
     val dirX = dx / distance
     val dirY = dy / distance
@@ -172,7 +112,7 @@ internal fun planCustomSwipe(
     val projSpeed = velocityX * dirX + velocityY * dirY
     val minFlingVelocity = 180f * density // 相当于 180 dp/s 轻扫初速度
 
-    if (projSpeed < minFlingVelocity) {
+    if (!projSpeed.isFinite() || projSpeed < minFlingVelocity || distance < MIN_FLING_DISTANCE_DP * density) {
         // 微操与慢速拖动：手势耗时根据移动距离动态计算，微操（几像素）可在 ~100ms 内干脆执行完毕，
         // 避免固定 300ms 匀速拖拽导致底层微调控件因瞬时位移过慢而无法灵敏响应。
         val nonInertialDuration = (100L + (distance / (1.5f * density)).coerceIn(0f, 150f).toLong()).coerceIn(100L, 250L)
@@ -185,6 +125,7 @@ internal fun planCustomSwipe(
             targetY = endY,
             durationMs = nonInertialDuration,
             isInertial = false,
+            settleDurationMs = settleMs.coerceIn(CursorTuning.endSettle.range).toLong(),
         )
     }
 
@@ -206,6 +147,7 @@ internal fun planCustomSwipe(
         targetY = targetY,
         durationMs = durationMs,
         isInertial = true,
+        settleDurationMs = 0L,
     )
 }
 
@@ -221,7 +163,74 @@ internal fun customSwipeFrom(
 }
 
 internal fun cursorHotspotOffset(sizePx: Float): Float =
-    if (sizePx > 0f) (sizePx * 0.09f).coerceAtLeast(2f) else 0f
+    if (sizePx > 0f) (sizePx * 0.09f).roundToInt().coerceAtLeast(2).toFloat() else 0f
+
+// A rotated square spans scale * (cos(angle) + sin(angle)) times its side.
+// 1.10 covers the full bitmap, including shadow, at 1.03x scale and 3.5 degrees.
+private const val CURSOR_HAND_MOTION_FACTOR = 1.10f
+
+internal data class CursorWindowSpec(
+    val arrowSizePx: Int,
+    val handSizePx: Int,
+    val insetPx: Int,
+    val hotspotPx: Int,
+    val windowSizePx: Int,
+)
+
+/**
+ * Compute cursor overlay window bounds accommodating an independent arrow size and
+ * centered grabbing hand size (including decorative motion and shadow clearance) while
+ * keeping the arrow tip and hand grip aligned to the exact same screen pixel.
+ */
+internal fun computeCursorWindowSpec(
+    arrowSizePx: Int,
+    handSizePx: Int = arrowSizePx,
+    density: Float = 1f,
+): CursorWindowSpec {
+    val arrow = arrowSizePx.coerceAtLeast(0)
+    val hand = handSizePx.coerceAtLeast(0)
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(0f) else 0f
+    val arrowHotspot = cursorHotspotOffset(arrow.toFloat()).toInt()
+    val handReach = if (hand > 0) {
+        kotlin.math.ceil((hand * CURSOR_HAND_MOTION_FACTOR + safeDensity) * 0.5f).toInt()
+    } else 0
+    val inset = (handReach - arrowHotspot).coerceAtLeast(0)
+    val hotspot = inset + arrowHotspot
+    val tail = maxOf((arrow - arrowHotspot).coerceAtLeast(0), handReach)
+    return CursorWindowSpec(
+        arrowSizePx = arrow,
+        handSizePx = hand,
+        insetPx = inset,
+        hotspotPx = hotspot,
+        windowSizePx = hotspot + tail,
+    )
+}
+
+/** The arrow already has clearance to the right and below. Pad only the top and left. */
+internal fun cursorWindowInsetPx(arrowSizePx: Int, density: Float): Int =
+    computeCursorWindowSpec(arrowSizePx, arrowSizePx, density).insetPx
+
+internal fun cursorWindowSizePx(arrowSizePx: Int, insetPx: Int): Int = arrowSizePx + insetPx
+
+internal fun cursorWindowHotspotPx(windowSizePx: Int, insetPx: Int): Int =
+    insetPx + cursorHotspotOffset((windowSizePx - insetPx).toFloat()).toInt()
+
+internal fun cursorFittedHandSizePx(windowSizePx: Int, hotspotPx: Int, desiredHandSizePx: Int): Int {
+    val available = (2f * minOf(hotspotPx, windowSizePx - hotspotPx) / CURSOR_HAND_MOTION_FACTOR).toInt().coerceAtLeast(0)
+    return minOf(desiredHandSizePx.coerceAtLeast(0), available)
+}
+
+/** Standalone views have no inset. Shrink the hand there without shifting the grip. */
+internal fun cursorHandSizePx(windowSizePx: Int, insetPx: Int): Int {
+    val hotspot = cursorWindowHotspotPx(windowSizePx, insetPx)
+    return cursorFittedHandSizePx(windowSizePx, hotspot, windowSizePx - insetPx)
+}
+
+internal fun cursorWindowOriginCoord(coord: Float, windowSizePx: Int, insetPx: Int): Int =
+    coord.roundToInt() - cursorWindowHotspotPx(windowSizePx, insetPx)
+
+internal fun cursorWindowOriginForHotspot(coord: Float, hotspotPx: Int): Int =
+    coord.roundToInt() - hotspotPx
 
 /** 计算光标离屏缓存的超采样倍率：常规尺寸固定 2×，极端超大尺寸按上限封顶防止显存暴涨，且永不低于 1×。 */
 internal fun cursorSupersampleScale(
@@ -238,8 +247,7 @@ internal fun cursorSupersampleScale(
 }
 
 internal fun cursorViewOrigin(cursorX: Float, cursorY: Float, sizePx: Float = 0f): PanelPosition {
-    val o = cursorHotspotOffset(sizePx)
-    return PanelPosition((cursorX - o).roundToInt(), (cursorY - o).roundToInt())
+    return PanelPosition(cursorViewOriginCoord(cursorX, sizePx), cursorViewOriginCoord(cursorY, sizePx))
 }
 
 internal fun clampPanelPosition(
@@ -360,7 +368,10 @@ internal fun controlMinPadHeight(b: Int, gap: Int, buttonCount: Int = 16): Int =
 
 /** 网格最紧凑时的面板高度（上下按键 + 间距 + 最低触控板高度）。 */
 internal fun controlGridHeight(width: Int, density: Float, gapPx: Int, buttonCount: Int = 16): Int {
-    val metrics = resolveControlGridMetrics(width, density, gapPx)
+    return presetGridHeightFor(resolveControlGridMetrics(width, density, gapPx), buttonCount)
+}
+
+internal fun presetGridHeightFor(metrics: ControlGridMetrics, buttonCount: Int): Int {
     val minPadH = controlMinPadHeight(metrics.button, metrics.gap, buttonCount)
     return 2 * metrics.edge + 2 * metrics.button + 2 * metrics.gap + minPadH
 }
@@ -386,8 +397,8 @@ internal fun computeControlLayout(
     density: Float,
     spacingPx: Int,
     buttonCount: Int = 16,
+    metrics: ControlGridMetrics = resolveControlGridMetrics(width, density, spacingPx),
 ): ControlLayout {
-    val metrics = resolveControlGridMetrics(width, density, spacingPx)
     val edge = metrics.edge
     val gap = metrics.gap
     val b = metrics.button
@@ -474,24 +485,51 @@ internal fun computeActionPickerMaxListHeight(screenHeightPx: Int, density: Floa
 
 internal data class TrailPoint(val x: Float, val y: Float)
 
-/** 记录拖拽轨迹：离上一个点超过 [minStepPx] 才追加，点数超过上限时隔一个删一个（保留首尾）。 */
+/** Squared distance to the finite segment. Clamping the projection protects U-turns. */
+private fun removalErrorSquared(a: TrailPoint, p: TrailPoint, b: TrailPoint): Float {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val px = p.x - a.x
+    val py = p.y - a.y
+    val length2 = dx * dx + dy * dy
+    val t = if (length2 > 0f) ((px * dx + py * dy) / length2).coerceIn(0f, 1f) else 0f
+    val ex = px - t * dx
+    val ey = py - t * dy
+    return ex * ex + ey * ey
+}
+
+/** At capacity, remove the least significant interior point without allocating a second list. */
 internal fun appendTrailPoint(trail: MutableList<TrailPoint>, x: Float, y: Float, minStepPx: Float) {
     val last = trail.lastOrNull()
     if (last != null && kotlin.math.hypot(x - last.x, y - last.y) < minStepPx) return
     trail += TrailPoint(x, y)
-    if (trail.size > DRAG_TRAIL_MAX_POINTS) {
-        val kept = trail.filterIndexed { i, _ -> i == 0 || i == trail.lastIndex || i % 2 == 0 }
-        trail.clear()
-        trail += kept
+    if (trail.size <= DRAG_TRAIL_MAX_POINTS) return
+    var drop = 1
+    var best = Float.POSITIVE_INFINITY
+    for (i in 1 until trail.lastIndex) {
+        val error = removalErrorSquared(trail[i - 1], trail[i], trail[i + 1])
+        if (error < best) {
+            best = error
+            drop = i
+            if (best == 0f) break
+        }
     }
+    trail.removeAt(drop)
 }
 
-internal fun trailLength(trail: List<TrailPoint>): Float =
-    trail.zipWithNext { a, b -> kotlin.math.hypot(b.x - a.x, b.y - a.y) }.sum()
+internal fun trailLength(trail: List<TrailPoint>): Float {
+    var length = 0f
+    for (i in 1 until trail.size) {
+        length += kotlin.math.hypot(trail[i].x - trail[i - 1].x, trail[i].y - trail[i - 1].y)
+    }
+    return length
+}
 
-/** 拖拽移动段时长：按路径长度 ≈ 1.2 px/ms，限制在 250–1500 ms。 */
-internal fun dragMoveDurationMs(lengthPx: Float): Long =
-    (lengthPx * 5f / 6f).roundToLong().coerceIn(250L, 1500L)
+/** Short moves need room for a stationary release without a long dwell. */
+internal fun dragMoveDurationMs(lengthPx: Float): Long {
+    val minimum = (100f + lengthPx).roundToLong().coerceIn(100L, 250L)
+    return (lengthPx * 5f / 6f).roundToLong().coerceIn(minimum, 1500L)
+}
 
 internal fun resolveDragLockHoldMs(rawMs: Int): Int =
     rawMs.coerceIn(DRAG_LOCK_HOLD_MIN_MS, DRAG_LOCK_HOLD_MAX_MS)
@@ -502,219 +540,64 @@ internal fun resolvePadDragLockExtraHoldMs(rawMs: Int): Int =
 internal fun resolveDragLockTimeoutMs(rawMs: Int): Int =
     rawMs.coerceIn(DRAG_LOCK_TIMEOUT_MIN_MS, DRAG_LOCK_TIMEOUT_MAX_MS)
 
-internal fun computeMicroHoldEndpoint(
-    anchorX: Float,
-    anchorY: Float,
-    towardX: Float,
-    towardY: Float,
-    shiftPx: Float,
-    screenWidth: Int,
-    screenHeight: Int,
-): TrailPoint {
-    val ax = clampGestureCoord(anchorX, screenWidth)
-    val ay = clampGestureCoord(anchorY, screenHeight)
-    if (!shiftPx.isFinite() || shiftPx <= 0f || (screenWidth <= 1 && screenHeight <= 1)) {
-        return TrailPoint(ax, ay)
-    }
-    val minShift = minOf(0.25f, shiftPx * 0.5f)
-    val candidates = ArrayList<TrailPoint>(5)
-    if (towardX.isFinite() && towardY.isFinite()) {
-        val dx = towardX - ax
-        val dy = towardY - ay
-        val dist = kotlin.math.hypot(dx, dy)
-        if (dist > 1e-4f) {
-            val ux = dx / dist
-            val uy = dy / dist
-            candidates += TrailPoint(
-                clampGestureCoord(ax + ux * shiftPx, screenWidth),
-                clampGestureCoord(ay + uy * shiftPx, screenHeight),
-            )
-        }
-    }
-    candidates += TrailPoint(clampGestureCoord(ax + shiftPx, screenWidth), ay)
-    candidates += TrailPoint(clampGestureCoord(ax - shiftPx, screenWidth), ay)
-    candidates += TrailPoint(ax, clampGestureCoord(ay + shiftPx, screenHeight))
-    candidates += TrailPoint(ax, clampGestureCoord(ay - shiftPx, screenHeight))
-
-    var best = TrailPoint(ax, ay)
-    var bestDist = 0f
-    for (candidate in candidates) {
-        val dist = kotlin.math.hypot(candidate.x - ax, candidate.y - ay)
-        if (dist >= minShift) return candidate
-        if (dist > bestDist) {
-            bestDist = dist
-            best = candidate
-        }
-    }
-    return best
-}
-
 internal data class DragLockGesturePlan(
-    val startX: Float,
-    val startY: Float,
-    val holdEndX: Float,
-    val holdEndY: Float,
-    val holdDurationMs: Long,
     val movePoints: List<TrailPoint>,
+    val holdDurationMs: Long,
     val moveDurationMs: Long,
-    val settleEndX: Float,
-    val settleEndY: Float,
     val settleDurationMs: Long,
-    val checkPoints: FloatArray,
-    val startPoints: FloatArray,
 ) {
-    val hasHold: Boolean get() = holdDurationMs > 0L
-    val hasSettle: Boolean get() = settleDurationMs > 0L
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is DragLockGesturePlan) return false
-        return startX == other.startX &&
-            startY == other.startY &&
-            holdEndX == other.holdEndX &&
-            holdEndY == other.holdEndY &&
-            holdDurationMs == other.holdDurationMs &&
-            movePoints == other.movePoints &&
-            moveDurationMs == other.moveDurationMs &&
-            settleEndX == other.settleEndX &&
-            settleEndY == other.settleEndY &&
-            settleDurationMs == other.settleDurationMs &&
-            checkPoints.contentEquals(other.checkPoints) &&
-            startPoints.contentEquals(other.startPoints)
-    }
-
-    override fun hashCode(): Int {
-        var result = startX.hashCode()
-        result = 31 * result + startY.hashCode()
-        result = 31 * result + holdEndX.hashCode()
-        result = 31 * result + holdEndY.hashCode()
-        result = 31 * result + holdDurationMs.hashCode()
-        result = 31 * result + movePoints.hashCode()
-        result = 31 * result + moveDurationMs.hashCode()
-        result = 31 * result + settleEndX.hashCode()
-        result = 31 * result + settleEndY.hashCode()
-        result = 31 * result + settleDurationMs.hashCode()
-        result = 31 * result + checkPoints.contentHashCode()
-        result = 31 * result + startPoints.contentHashCode()
-        return result
+    val startPoints = floatArrayOf(movePoints.first().x, movePoints.first().y)
+    val checkPoints = FloatArray(movePoints.size * 2) { i ->
+        val pt = movePoints[i / 2]
+        if (i % 2 == 0) pt.x else pt.y
     }
 }
 
+/**
+ * Snap once at the injection boundary, matching the cursor and Android's integer
+ * gesture samples. Collapse only contiguous corrections near each anchor. A real
+ * excursion (even one that returns to the start) must survive as a curved path.
+ */
 internal fun planDragLockGesture(
     rawTrail: List<TrailPoint>,
     holdMs: Int,
     minDistancePx: Float,
     screenWidth: Int,
     screenHeight: Int,
+    aimRadiusPx: Float = 4f,
+    settleMs: Int = CursorTuning.endSettle.default,
 ): DragLockGesturePlan? {
     if (rawTrail.size < 2 || screenWidth <= 0 || screenHeight <= 0) return null
-
-    val clamped = ArrayList<TrailPoint>(rawTrail.size)
+    val points = ArrayList<TrailPoint>(rawTrail.size)
     for (pt in rawTrail) {
-        val cx = clampGestureCoord(pt.x, screenWidth)
-        val cy = clampGestureCoord(pt.y, screenHeight)
-        val prev = clamped.lastOrNull()
-        if (prev == null || cx != prev.x || cy != prev.y) {
-            clamped += TrailPoint(cx, cy)
-        }
-    }
-    if (clamped.size < 2 || trailLength(clamped) < minDistancePx) return null
-
-    val resolvedHoldMs = resolveDragLockHoldMs(holdMs)
-    val start = clamped.first()
-    val end = clamped.last()
-    val startPoints = floatArrayOf(start.x, start.y)
-
-    if (resolvedHoldMs == 0) {
-        val checkPoints = FloatArray(clamped.size * 2)
-        clamped.forEachIndexed { idx, pt ->
-            checkPoints[idx * 2] = pt.x
-            checkPoints[idx * 2 + 1] = pt.y
-        }
-        return DragLockGesturePlan(
-            startX = start.x,
-            startY = start.y,
-            holdEndX = start.x,
-            holdEndY = start.y,
-            holdDurationMs = 0L,
-            movePoints = clamped,
-            moveDurationMs = dragMoveDurationMs(trailLength(clamped)),
-            settleEndX = end.x,
-            settleEndY = end.y,
-            settleDurationMs = 0L,
-            checkPoints = checkPoints,
-            startPoints = startPoints,
+        if (!pt.x.isFinite() || !pt.y.isFinite()) return null
+        val pixel = TrailPoint(
+            clampGestureCoord(pt.x, screenWidth).roundToInt().toFloat(),
+            clampGestureCoord(pt.y, screenHeight).roundToInt().toFloat(),
         )
+        if (points.lastOrNull() != pixel) points += pixel
     }
-
-    val holdEnd = computeMicroHoldEndpoint(
-        anchorX = start.x,
-        anchorY = start.y,
-        towardX = clamped[1].x,
-        towardY = clamped[1].y,
-        shiftPx = DRAG_LOCK_MICRO_SHIFT_PX,
-        screenWidth = screenWidth,
-        screenHeight = screenHeight,
-    )
-
-    val movePoints = ArrayList<TrailPoint>(clamped.size)
-    movePoints += holdEnd
-    for (idx in 1..clamped.lastIndex) {
-        val pt = clamped[idx]
-        val distFromLast = kotlin.math.hypot(pt.x - movePoints.last().x, pt.y - movePoints.last().y)
-        if (idx < clamped.lastIndex) {
-            val distFromStart = kotlin.math.hypot(pt.x - start.x, pt.y - start.y)
-            if (distFromStart <= DRAG_LOCK_MICRO_SHIFT_PX || distFromLast < 0.5f) {
-                continue
-            }
-            movePoints += pt
-        } else {
-            if (distFromLast >= 0.5f) {
-                movePoints += pt
-            } else if (movePoints.size == 1) {
-                return null
-            }
-        }
+    if (points.size < 2) return null
+    val start = points.first()
+    while (points.size > 2) {
+        val next = points[1]
+        if (kotlin.math.hypot(next.x - start.x, next.y - start.y) > aimRadiusPx) break
+        points.removeAt(1)
     }
-    if (movePoints.size < 2) return null
-
-    val moveDurationMs = dragMoveDurationMs(trailLength(movePoints))
-    val moveEnd = movePoints.last()
-    val prevBeforeEnd = movePoints[movePoints.lastIndex - 1]
-    val settleEnd = computeMicroHoldEndpoint(
-        anchorX = moveEnd.x,
-        anchorY = moveEnd.y,
-        towardX = prevBeforeEnd.x,
-        towardY = prevBeforeEnd.y,
-        shiftPx = DRAG_LOCK_SETTLE_SHIFT_PX,
-        screenWidth = screenWidth,
-        screenHeight = screenHeight,
-    )
-
-    val checkPoints = FloatArray((1 + movePoints.size + 1) * 2)
-    var ci = 0
-    checkPoints[ci++] = start.x
-    checkPoints[ci++] = start.y
-    for (pt in movePoints) {
-        checkPoints[ci++] = pt.x
-        checkPoints[ci++] = pt.y
+    val end = points.last()
+    while (points.size > 2) {
+        val prev = points[points.lastIndex - 1]
+        if (kotlin.math.hypot(prev.x - end.x, prev.y - end.y) > aimRadiusPx) break
+        points.removeAt(points.lastIndex - 1)
     }
-    checkPoints[ci++] = settleEnd.x
-    checkPoints[ci] = settleEnd.y
-
+    if (points.size == 2 && points.first() == end) return null
+    val length = trailLength(points)
+    if (length < minDistancePx) return null
     return DragLockGesturePlan(
-        startX = start.x,
-        startY = start.y,
-        holdEndX = holdEnd.x,
-        holdEndY = holdEnd.y,
-        holdDurationMs = resolvedHoldMs.toLong(),
-        movePoints = movePoints,
-        moveDurationMs = moveDurationMs,
-        settleEndX = settleEnd.x,
-        settleEndY = settleEnd.y,
-        settleDurationMs = DRAG_LOCK_END_SETTLE_MS,
-        checkPoints = checkPoints,
-        startPoints = startPoints,
+        movePoints = points,
+        holdDurationMs = resolveDragLockHoldMs(holdMs).toLong(),
+        moveDurationMs = dragMoveDurationMs(length),
+        settleDurationMs = settleMs.coerceIn(CursorTuning.endSettle.range).toLong(),
     )
 }
 

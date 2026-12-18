@@ -7,6 +7,8 @@
 
     <!-- 状态 / 引导 -->
     <string name="status_on">无障碍服务运行中</string>
+    <string name="accessibility_state_unknown">状态未知</string>
+    <string name="status_unknown">无法读取无障碍服务状态 · 点击查看设置</string>
     <string name="status_off">无障碍服务未开启</string>
     <string name="open_a11y_settings">前往系统无障碍设置</string>
     <string name="cannot_open_settings">无法自动跳转至无障碍设置，请手动前往系统设置开启</string>
@@ -25,6 +27,8 @@
     <string name="act_click">单击</string>
     <string name="act_long_press">原地长按</string>
     <string name="act_drag_lock">拖拽锁定</string>
+    <string name="act_zoom_in">双指放大</string>
+    <string name="act_zoom_out">双指缩小</string>
     <string name="act_scroll_up">向上滚动</string>
     <string name="act_scroll_down">向下滚动</string>
     <string name="act_scroll_left">向左滚动</string>
@@ -84,6 +88,19 @@
     <string name="sec_cursor">屏幕光标</string>
     <string name="cursor_group_appearance">外观与点击特效</string>
     <string name="cursor_group_motion">移动与操控</string>
+    <string name="cursor_group_precision">精细拖动与防抖</string>
+    <string name="set_cursor_start_deadzone">光标起步死区</string>
+    <string name="set_cursor_start_deadzone_hint">忽略滑动起步时的细小位移。关闭后光标立即跟手，轻点和长按仍以按下时的位置为准。</string>
+    <string name="set_pointer_smoothing">低速防抖</string>
+    <string name="set_pointer_smoothing_hint">数值越高，微调时越平稳，跟手也会稍慢。</string>
+    <string name="switch_smoothing_drag_only">仅拖动时防抖</string>
+    <string name="switch_smoothing_drag_only_hint">仅在长按滑动和拖拽锁定时生效。关闭后，普通移动也会防抖。</string>
+    <string name="set_drag_precision">拖动慢移倍率</string>
+    <string name="set_drag_precision_hint">仅在长按滑动和拖拽锁定时生效，不影响平时移动光标。开启「动态指针倍率」时取两者更低值（不叠乘），快滑仍正常提速；设为 1.00× 则直接沿用普通光标速度。</string>
+    <string name="set_drag_end_settle">拖动结束停留时间</string>
+    <string name="set_drag_end_settle_hint">在拖动终点短暂停留，减少松手后的惯性滑动。快速甩动仍会立即松手。</string>
+    <string name="set_drag_drop_guard">拖拽锁定落点保护</string>
+    <string name="set_drag_drop_guard_hint">轻点放下时忽略手指的细小偏移。时间越短，再次触摸后越快可以微调。</string>
     <string name="sec_buttons">功能按键</string>
     <string name="buttons_group_layout">按键布局与动作</string>
     <string name="buttons_group_behavior">按键行为与调节</string>
@@ -106,16 +123,20 @@
     <string name="set_ball_hold">二阶长按识别时长</string>
     <string name="ball_hold_hint">二阶长按（如拖拽移动悬浮球）所需的按住时长；启用一阶长按时自动保持至少 +240ms 阶梯间隔防冲突。</string>
     <string name="set_cursor_size">光标尺寸</string>
+    <string name="set_drag_hand_size">拖动抓手尺寸</string>
+    <string name="set_drag_hand_size_hint">长按滑动与拖拽锁定期间显示的握紧抓手尺寸，调节时实时预览。</string>
+    <string name="set_drag_hand_opacity">拖动抓手不透明度</string>
+    <string name="set_drag_hand_opacity_hint" formatted="false">拖动时握紧抓手的不透明度；调低可半透明看清下方目标，设为 0% 可隐藏抓手。</string>
     <string name="set_cursor_color">光标颜色</string>
     <string name="set_sensitivity">光标移动灵敏度</string>
     <string name="switch_pointer_accel">动态指针倍率</string>
-    <string name="switch_pointer_accel_hint">根据手指滑动快慢平滑缩放灵敏度；关闭时保持纯粹 1:1 线性移动</string>
+    <string name="switch_pointer_accel_hint">作用于平时移动与拖动，按手指滑动速度动态调速。关闭后，下方的「拖动慢移倍率」仍可单独在拖动时生效。</string>
     <string name="set_pointer_accel_min">慢移最低倍率</string>
-    <string name="set_pointer_accel_min_hint">设为 1.00× 时关闭慢移减速区，仅保留快滑提速</string>
+    <string name="set_pointer_accel_min_hint">平时慢移光标时的最低倍率：0.25× 适合精细定位，1.00× 保持原速；拖动时若「拖动慢移倍率」更低则优先按后者生效。</string>
     <string name="set_pointer_accel_max">快滑最高倍率</string>
-    <string name="set_pointer_accel_max_hint">快速拨动触控板时的最高灵敏度放大倍数</string>
+    <string name="set_pointer_accel_max_hint">滑动越快，倍率越接近此上限。设为 1.00× 可关闭快滑提速。</string>
     <string name="set_pointer_accel_threshold">提速触发速度</string>
-    <string name="set_pointer_accel_threshold_hint">手指超过此速率后开始平滑提速；数值越高日常滑动越稳重</string>
+    <string name="set_pointer_accel_threshold_hint">普通移动时，手指滑动超过此速度才会额外提速。慢移最低倍率设为 1.00× 时，阈值内保持原有灵敏度。</string>
     <string name="set_long_press">触控板长按手势识别时长</string>
     <string name="switch_pad_drag_lock_gesture">触控板二阶长按触发拖拽锁定</string>
     <string name="switch_pad_drag_lock_gesture_hint">在触控板触发一阶长按后原地继续按住，待第二次震动反馈即进入拖拽锁定；移动光标后在触控板原地轻点即可落位松手，无需绑定拖拽锁定按键也能使用。</string>
@@ -123,6 +144,9 @@
     <string name="pad_drag_lock_extra_hold_hint">一阶长按触发后继续原地按住进入拖拽锁定所需的额外时长；一阶触发后直接滑动仍执行自定义滑动。</string>
     <string name="set_drag_lock_timeout">拖拽锁定无操作自动取消</string>
     <string name="drag_lock_timeout_hint">拖拽锁定期间抬手后若超过设定时长无任何触控板操作，将自动取消锁定以防误卡在拖拽模式；设为「已关闭」则永不超时。</string>
+    <string name="set_pinch_duration">单次缩放时长</string>
+    <string name="set_pinch_gap">连续缩放间隔</string>
+    <string name="pinch_speed_hint">按住时预计每秒缩放 %1$.1f 次。单次时长对点按和长按都生效，间隔仅用于长按连发。</string>
     <string name="set_scroll_distance">单次滚动模拟距离</string>
     <string name="scroll_distance_hint">控制面板滚动按键（↑ / ↓ / ← / →）单次点击时在屏幕上模拟滚动的距离。</string>
     <string name="set_button_spacing">按键间距</string>
@@ -145,11 +169,13 @@
     <string name="config_import_confirm_title">确认导入配置</string>
     <string name="config_import_confirm_action">继续导入</string>
     <string name="config_import_partial_message">该配置文件包含 %1$d 项有效设置，另有 %2$d 项无效或不支持的条目将被忽略。继续导入将覆盖当前的可迁移设置。</string>
+    <string name="config_import_repaired_message">该配置文件包含 %1$d 项有效设置，其中 %2$d 项按键列表存在部分损坏或超长（%3$s），无效动作将被清空。继续导入将覆盖当前的可迁移设置。</string>
+    <string name="config_import_partial_repaired_message">该配置文件包含 %1$d 项有效设置、%2$d 项将被忽略的无效条目，以及 %3$d 项将被修复的按键列表（%4$s）。继续导入将覆盖当前的可迁移设置。</string>
     <string name="config_import_empty_message">该配置快照不包含任何自定义设置。继续导入会将当前可迁移设置恢复为默认值。</string>
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
     <string name="btn_github">开源代码仓库 (GitHub)</string>
-    <string name="btn_edit_buttons">点击按键槽位配置动作（亦可在悬浮面板上长按直接更改）</string>
+    <string name="btn_edit_buttons">点击槽位配置动作。面板上的双指放大、缩小键可长按，围绕光标连续缩放。</string>
 
     <string name="screenshot_needs_p">系统截屏功能需要 Android 9 (API 28) 及以上系统版本支持</string>
     <string name="lock_screen_needs_p">锁屏功能需要 Android 9 (API 28) 及以上系统版本支持</string>
@@ -327,7 +353,7 @@
     <string name="set_pad_dead_zone">触控板边缘防误触死区</string>
     <string name="pad_dead_zone_hint">触控板四周边缘的防误触缓冲区。起始落在此区域内的触摸事件将被直接忽略，以避免操作相邻按键时产生误触。设为 0 表示关闭防误触保护。</string>
     <string name="switch_long_press_customize">长按按键自定义功能</string>
-    <string name="switch_long_press_customize_hint">开启后，长按触控板面板上的任意按键即可直接弹出功能选择菜单重新配置。</string>
+    <string name="switch_long_press_customize_hint">开启后，长按普通功能键可更改动作。缩放键长按时会围绕光标连续缩放，请在设置中更改这两个键的动作。</string>
     <string name="set_button_layout_mode">按键布局方案</string>
     <string name="btn_mode_4">4 键布局</string>
     <string name="btn_mode_8">8 键布局</string>
@@ -347,7 +373,9 @@
     <string name="slot_bottom_indexed">下 %d</string>
     <string name="slot_left_indexed">左 %d</string>
     <string name="slot_right_indexed">右 %d</string>
+    <string name="drag_exit_unreachable">请先结束拖拽，目标页无法返回拖拽锁定键。</string>
     <string name="need_move_key_pages">必须至少保留一个从第 1 页可达的「移动触控板」按键。请先在其他可达页设置移动键，或开启「锁定面板位置」。</string>
+    <string name="action_picker_target_stale">按键布局已变更，本次动作修改已取消</string>
     <string name="panel_position_locked_toast">面板位置已锁定（可在设置中解锁后移动）</string>
     <string name="switch_panel_position_lock">锁定面板位置（可隐藏移动键）</string>
     <string name="switch_panel_position_lock_hint">开启后禁止拖动面板，防止误触滑出固定顺手区域；同时允许移除全部「移动触控板」按键，把槽位全让给高频功能。</string>
@@ -377,7 +405,7 @@
     <string name="button_page_count_plural_fmt">%d 页</string>
     <string name="button_page_tab_fmt">第 %d 页</string>
     <string name="switch_button_page_auto_return">执行后自动返回第 1 页</string>
-    <string name="switch_button_page_auto_return_hint">在副页点击单次功能后立即切回第 1 页；连按滚动 / 翻屏 / 音量键将在停止操作 1.5 秒后自动回首页。</string>
+    <string name="switch_button_page_auto_return_hint">在副页点击单次功能后立即回到第 1 页。滚动、翻屏、缩放和音量键在停止操作 1.5 秒后返回。</string>
     <string name="button_page_repaired_toast">已自动补全可达的「移动触控板」与翻页键</string>
     <string name="custom_slot_map_hint">单击选中胶囊调宽或再点一次更换动作；拖动胶囊间手柄可挤占调宽（空槽位可极小压缩），拖动或轻点角落手柄可互挤占角。</string>
     <string name="custom_selected_slot_fmt">%1$s · %2$s</string>
@@ -394,7 +422,7 @@
     <string name="custom_corner_claim_fmt">占%s</string>
     <string name="custom_corner_release_fmt">让%s</string>
     <string name="switch_touch_ring">光标点击光弧特效</string>
-    <string name="switch_touch_ring_hint">在光标执行点击、长按或拖拽手势时，在屏幕落点显示旋转渐变光弧与三角火花反馈。</string>
+    <string name="switch_touch_ring_hint">点击和长按时显示光环。精细拖动时，用一条线连接起点和光标。</string>
     <string name="set_touch_ring_color">点击特效颜色</string>
     <string name="set_button_customize_hold">长按按键触发菜单时长</string>
     <string name="button_customize_hold_hint">长按面板按键达到设定时长后触发动作选择菜单，支持设置 200ms 至 3000ms 以避免误触。</string>
@@ -421,13 +449,12 @@
     <string name="set_touchpad_bg_focus_x">底图水平焦点 (宽度对齐)</string>
     <string name="set_touchpad_bg_focus_x_hint" formatted="false">0% 左侧 · 50% 居中 · 100% 右侧</string>
 
-    <!-- 后台加锁与防杀保活 -->
-    <string name="sec_keep_alive">后台保活与防杀加锁</string>
+    <!-- 后台保活 -->
+    <string name="sec_keep_alive">后台保活</string>
     <string name="summary_keep_alive_active_fmt">已开启 %1$d/%2$d</string>
     <string name="summary_keep_alive_paused">守护暂停</string>
     <string name="summary_keep_alive_suggested">建议配置</string>
     <string name="status_zombie">无障碍服务已异常断开 · 点击一键修复</string>
-    <string name="keep_alive_explain_hint">【为什么系统提示「不支持加锁」？】\n系统设置里的「应用锁」是隐私密码锁（用来输密码防别人偷看），国内定制系统限制无障碍工具加密码锁故提示不支持，且应用锁无法防止被杀！\n真正防止被杀的方式是：在多任务界面长按或下拉卡片进行「后台加锁」🔒，配合下方的「常驻通知」与「忽略电池优化」。</string>
     <string name="switch_keep_alive_notification">开启常驻通知栏保活</string>
     <string name="switch_keep_alive_notification_hint">启动独立前台保活服务并在状态栏显示一条静音通知，显著降低被系统一键清理误杀的概率，同时提供一键收起/展开面板或重连无障碍快捷操作。</string>
     <string name="switch_force_keep_alive">强制保持无障碍运行</string>
@@ -458,8 +485,8 @@
     <string name="btn_request_battery_whitelist">电池优化白名单：未加入（点击一键申请）</string>
     <string name="battery_already_whitelisted">当前应用已加入电池优化白名单，后台不会受系统深度休眠限制</string>
     <string name="btn_open_app_details">前往系统应用设置（开启自启动 / 无限制）</string>
-    <string name="btn_vendor_keep_alive_guide">主流手机品牌后台加锁与防杀步骤指南</string>
-    <string name="vendor_guide_title">主流机型后台加锁与防杀完整指南</string>
+    <string name="btn_vendor_keep_alive_guide">各机型保活指南</string>
+    <string name="vendor_guide_title">各机型保活指南</string>
     <string name="vendor_guide_body">【1. 小米 / 红米 (HyperOS / 澎湃OS / MIUI)】\n• 多任务加锁：底部上滑悬停进入多任务，长按 OpenTouchpad 卡片点击「小锁」图标（或在手机管家→加速设定→锁定任务中勾选）。\n• 自启动：点击上方「前往系统应用设置」→ 开启「自启动」与「允许关联启动」。\n• 省电策略：应用信息页中点击「省电策略」修改为「无限制」。\n• 提醒：请勿使用系统设置里的「应用锁」，那是隐私密码锁。\n\n【2. vivo / iQOO (OriginOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动，出现锁定小锁即成功。\n• 后台高耗电：系统设置→电池→后台耗电管理→将 OpenTouchpad 设为「允许后台高耗电」。\n• 自启动：在系统权限管理中开启「自启动」。\n\n【3. OPPO / 一加 / realme (ColorOS)】\n• 多任务加锁：多任务界面点击 OpenTouchpad 卡片右上角「⋮」或向下拉动，点击「锁定」。\n• 耗电管理：前往系统应用设置→「耗电管理」→ 开启「允许完全后台行为」与「允许自启动」。\n\n【4. 华为 / 荣耀 (HarmonyOS / MagicOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动加锁。\n• 启动管理：应用设置→应用启动管理→找到本应用关闭「自动管理」，手动开启「允许自启动」、「允许后台活动」。\n• 电池优化：系统设置搜索「电池优化」设为「不允许优化」。\n\n【5. 重要通用设置】\n• 请勿开启本分组中的「隐藏后台」，开启后多任务卡片将不可见导致无法加锁。\n• 按返回键退出本设置界面时，应用会自动退至后台保持存活，确保多任务卡片可随时加锁。</string>
     <string name="notification_channel_name">后台运行保活服务</string>
     <string name="notification_channel_desc">用于保持 OpenTouchpad 在后台稳定运行并提供快捷面板操作</string>
@@ -469,6 +496,9 @@
     <string name="notification_keepalive_disconnected_title">OpenTouchpad 无障碍已断开</string>
     <string name="notification_keepalive_disconnected_desc">无障碍服务未连接 · 点击「立即重连」或进入设置恢复</string>
     <string name="notification_keepalive_disconnected_guarding_desc">正在守护无障碍服务 · 可点击重连或暂停守护</string>
+    <string name="notification_status_unknown">无法读取无障碍服务状态</string>
+    <string name="notification_action_settings">打开设置</string>
+    <string name="notification_check_settings">请在系统设置中检查无障碍服务</string>
     <string name="notification_action_toggle">收起/展开面板</string>
     <string name="notification_action_reconnect">立即重连</string>
     <string name="notification_action_pause_guard">暂停守护</string>

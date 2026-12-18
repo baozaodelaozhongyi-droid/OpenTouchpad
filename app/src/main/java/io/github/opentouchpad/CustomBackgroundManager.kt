@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import android.annotation.SuppressLint
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,23 +9,22 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * 自定义背景图片管理：支持触控板面板与主设置界面选取本地图片作为背景。
- * - 纯本地离线处理，零网络请求，零危险权限；
- * - 优先采用 Android 9+ (API 28+) ImageDecoder，原生支持 HEIC/HEIF/WebP/PNG/JPEG 及自动 EXIF 矫正；
- * - 兼容低版本与单次流读取降级方案（含系统原生 ExifInterface 旋转矫正），杜绝 ContentProvider 二次开流异常；
- * - 自动进行安全下采样（Downsampling），防止大图导致 OOM；
- * - 采用高效率 WebP（质量 90）持久化存储在应用私有文件目录，同时无缝兼容读取旧版 PNG 文件。
- */
-/**
  * Pure-JVM per-slot epoch guard ensuring an in-flight background save cannot write stale pixels
  * back to disk after a clear or a newer image selection has occurred.
  */
-internal class BackgroundSlotEpoch {
+internal class BackgroundSlotEpoch(private val postChange: () -> Unit = {}) {
+    // Readers keep using the last successful file while a newer selection is in flight.
+    @Volatile
+    var committed: Long = 0L
+        private set
+
     private var currentEpoch: Long = 0L
 
     @Synchronized
@@ -34,18 +34,26 @@ internal class BackgroundSlotEpoch {
     fun current(): Long = currentEpoch
 
     @Synchronized
-    fun <T> commitIfCurrent(expectedEpoch: Long, action: () -> T): T? {
+    fun commitIfCurrent(expectedEpoch: Long, action: () -> Boolean): Boolean? {
         if (currentEpoch != expectedEpoch) return null
-        return action()
+        if (!action()) return false
+        committed = currentEpoch
+        postChange()
+        return true
     }
 
     @Synchronized
-    fun <T> runClear(action: () -> T): T {
-        currentEpoch++
-        return action()
-    }
+    fun runClear(action: () -> Boolean): Boolean = commitIfCurrent(++currentEpoch, action) == true
 }
 
+/**
+ * 自定义背景图片管理：支持触控板面板与主设置界面选取本地图片作为背景。
+ * - 纯本地离线处理，零网络请求，零危险权限；
+ * - 优先采用 Android 9+ (API 28+) ImageDecoder，原生支持 HEIC/HEIF/WebP/PNG/JPEG 及自动 EXIF 矫正；
+ * - 兼容低版本与单次流读取降级方案（含系统原生 ExifInterface 旋转矫正），杜绝 ContentProvider 二次开流异常；
+ * - 自动进行安全下采样（Downsampling），防止大图导致 OOM；
+ * - 采用高效率 WebP（质量 90）持久化存储在应用私有文件目录，同时无缝兼容读取旧版 PNG 文件。
+ */
 object CustomBackgroundManager {
     private const val TAG = "CustomBgManager"
     private const val TOUCHPAD_BG_WEBP = "touchpad_custom_bg.webp"
@@ -54,7 +62,20 @@ object CustomBackgroundManager {
     private const val SETTINGS_BG_LEGACY_PNG = "settings_custom_bg.png"
 
     private val touchpadBgEpoch = BackgroundSlotEpoch()
-    private val settingsBgEpoch = BackgroundSlotEpoch()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val settingsListeners = mutableSetOf<() -> Unit>()
+    private val settingsBgEpoch = BackgroundSlotEpoch {
+        // Resolve listeners at delivery time. Never capture the activity that started the save.
+        mainHandler.post { settingsListeners.toList().forEach { it() } }
+    }
+
+    internal val settingsRevision: Long get() = settingsBgEpoch.committed
+
+    /** Main thread only. A returning screen also checks settingsRevision in onStart. */
+    internal fun observeSettingsBackground(listener: () -> Unit): () -> Unit {
+        settingsListeners.add(listener)
+        return { settingsListeners.remove(listener) }
+    }
 
     fun beginTouchpadBgSave(): Long = touchpadBgEpoch.beginSave()
 
@@ -154,42 +175,8 @@ object CustomBackgroundManager {
             // 2. 降级方案（API < 28 或 ImageDecoder 解码失败时）：
             // 先将输入流单次拷贝到应用内部沙箱临时缓存文件中，再通过本地文件路径安全探测尺寸、解码并应用 EXIF 旋转。
             if (decodedBitmap == null) {
-                val tempCacheFile = File.createTempFile("bg_decode_", ".tmp", context.cacheDir)
-                try {
-                    cr.openInputStream(uri)?.use { input ->
-                        FileOutputStream(tempCacheFile).use { output ->
-                            input.copyTo(output)
-                        }
-                    } ?: return false
-
-                    if (!tempCacheFile.exists() || tempCacheFile.length() == 0L) return false
-
-                    val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(tempCacheFile.absolutePath, boundsOptions)
-                    val srcW = boundsOptions.outWidth
-                    val srcH = boundsOptions.outHeight
-                    if (srcW <= 0 || srcH <= 0) return false
-
-                    var inSample = 1
-                    val maxSrc = maxOf(srcW, srcH)
-                    while (maxSrc / (inSample * 2) >= maxDim) {
-                        inSample *= 2
-                    }
-
-                    val decodeOptions = BitmapFactory.Options().apply {
-                        inSampleSize = inSample
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val rawBmp = BitmapFactory.decodeFile(tempCacheFile.absolutePath, decodeOptions)
-                    decodedBitmap = if (rawBmp != null) {
-                        val oriented = applyExifOrientationIfNeeded(rawBmp, tempCacheFile.absolutePath)
-                        downscaleIfExceedsMaxDim(oriented, maxDim)
-                    } else {
-                        null
-                    }
-                } finally {
-                    tempCacheFile.delete()
-                }
+                decodedBitmap = decodeFromTempStreamViaBitmapFactory(cr, uri, context.cacheDir, maxDim)
+                    ?: return false
             }
 
             val bmp = decodedBitmap ?: return false
@@ -252,7 +239,51 @@ object CustomBackgroundManager {
         }
     }
 
-    private fun downscaleIfExceedsMaxDim(bitmap: Bitmap, maxDim: Int): Bitmap {
+    internal fun decodeFromTempStreamViaBitmapFactory(
+        cr: ContentResolver,
+        uri: Uri,
+        cacheDir: File,
+        maxDim: Int,
+    ): Bitmap? {
+        val tempCacheFile = File.createTempFile("bg_decode_", ".tmp", cacheDir)
+        try {
+            cr.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempCacheFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+
+            if (!tempCacheFile.exists() || tempCacheFile.length() == 0L) return null
+
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tempCacheFile.absolutePath, boundsOptions)
+            val srcW = boundsOptions.outWidth
+            val srcH = boundsOptions.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var inSample = 1
+            val maxSrc = maxOf(srcW, srcH)
+            while (maxSrc / (inSample * 2) >= maxDim) {
+                inSample *= 2
+            }
+
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val rawBmp = BitmapFactory.decodeFile(tempCacheFile.absolutePath, decodeOptions)
+            return if (rawBmp != null) {
+                val oriented = applyExifOrientationIfNeeded(rawBmp, tempCacheFile.absolutePath)
+                downscaleIfExceedsMaxDim(oriented, maxDim)
+            } else {
+                null
+            }
+        } finally {
+            tempCacheFile.delete()
+        }
+    }
+
+    internal fun downscaleIfExceedsMaxDim(bitmap: Bitmap, maxDim: Int): Bitmap {
         val srcW = bitmap.width
         val srcH = bitmap.height
         val maxSrc = maxOf(srcW, srcH)
@@ -270,7 +301,7 @@ object CustomBackgroundManager {
     }
 
     @SuppressLint("ExifInterface")
-    private fun applyExifOrientationIfNeeded(bitmap: Bitmap, filePath: String): Bitmap {
+    internal fun applyExifOrientationIfNeeded(bitmap: Bitmap, filePath: String): Bitmap {
         val degrees = runCatching {
             val exif = android.media.ExifInterface(filePath)
             val orientation = exif.getAttributeInt(
@@ -323,6 +354,10 @@ object CustomBackgroundManager {
             }.getOrNull()
             if (decoded != null) return decoded
         }
+        return loadBackgroundBitmapViaFactory(targetFile, safeMaxDim)
+    }
+
+    internal fun loadBackgroundBitmapViaFactory(targetFile: File, safeMaxDim: Int): Bitmap? {
         return runCatching {
             val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(targetFile.absolutePath, boundsOptions)
@@ -372,6 +407,15 @@ object CustomBackgroundManager {
                 return DecodedBackground(decoded, reachedCeiling)
             }
         }
+        return loadBackgroundBitmapForCropViaFactory(targetFile, targetW, targetH, maxLongEdge)
+    }
+
+    internal fun loadBackgroundBitmapForCropViaFactory(
+        targetFile: File,
+        targetW: Int,
+        targetH: Int,
+        maxLongEdge: Int = 1200,
+    ): DecodedBackground? {
         return runCatching {
             val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(targetFile.absolutePath, boundsOptions)

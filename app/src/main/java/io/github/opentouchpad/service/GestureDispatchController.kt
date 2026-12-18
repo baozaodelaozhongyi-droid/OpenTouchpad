@@ -8,18 +8,22 @@ import android.os.Handler
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
-import io.github.opentouchpad.CUSTOM_SWIPE_MIN_DISTANCE_DP
+import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
 import io.github.opentouchpad.MAX_COALESCED_TAPS
 import io.github.opentouchpad.TAP_STROKE_DURATION_MS
+import io.github.opentouchpad.PinchTiming
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.appendTrailPoint
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCoalescedTapStartTimeMs
 import io.github.opentouchpad.computeCoalescedTapTotalDurationMs
 import io.github.opentouchpad.isPointInsidePanelBounds
+import io.github.opentouchpad.planCursorPinch
 import io.github.opentouchpad.planCustomSwipe
 import io.github.opentouchpad.planDragLockGesture
+import io.github.opentouchpad.resolveClampedSwipeSegment
 import io.github.opentouchpad.resolveDragLockTimeoutMs
+import kotlin.math.roundToInt
 
 internal interface GestureDispatchHost {
     val isCleanedUp: Boolean
@@ -32,10 +36,13 @@ internal interface GestureDispatchHost {
     val panel: View?
     val panelParams: WindowManager.LayoutParams?
     val panelLocationOnScreen: IntArray
+    val isBallSnappingBack: Boolean
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
+    val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
+    val dragEndSettleMs: Int
     val dragLockTimeoutMs: Int
 
     fun dpToPx(dp: Int): Int
@@ -212,11 +219,11 @@ internal class GestureDispatchController(
     private val touchRingOverlay: TouchRingOverlayController,
     private val pinholeRegion: PinholeRegionController,
     private val host: GestureDispatchHost,
-) {
+) : TouchpadDrag {
     // 拖拽锁定：第一次按记下起点，之后正常移动光标，第二次按一次性注入「按住→拖到终点→松开」。
     // 不在两次按键之间保持注入的手指按下：真实手指一碰屏幕，系统就会取消正在注入的手势，
     // 结果只剩一次点击（旧版本的问题）。
-    var dragging: Boolean = false
+    override var dragging: Boolean = false
         private set
 
     private val dragTrail = mutableListOf<TrailPoint>()
@@ -257,6 +264,7 @@ internal class GestureDispatchController(
         override val isCleanedUp: Boolean
             get() = host.isCleanedUp
 
+        override val isBallSnappingBack: Boolean get() = host.isBallSnappingBack
         override val isApi33FullPanelVisible: Boolean
             get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && host.isFullPanelVisible
 
@@ -364,6 +372,9 @@ internal class GestureDispatchController(
         engine.onPanelReattached()
     }
 
+    val hasPinholePoints: Boolean
+        get() = (dragging && dragTrail.isNotEmpty()) || engine.activeGestureStartPoints != null || engine.queueSize > 0
+
     fun collectPinholePointsInto(pinhole: PinholeRegionController, startIndex: Int): Int {
         var count = startIndex
         if (dragging && dragTrail.isNotEmpty()) {
@@ -430,26 +441,6 @@ internal class GestureDispatchController(
         )
     }
 
-    fun dispatchFront(
-        gesture: GestureDescription,
-        checkPoints: FloatArray,
-        startPoints: FloatArray,
-        expectedMs: Long = 500L,
-        keepPassThroughAfterComplete: Boolean = false,
-        onCancel: (() -> Unit)? = null,
-        onComplete: (() -> Unit)? = null,
-    ) {
-        engine.dispatchFront(
-            gesture = gesture,
-            checkPoints = checkPoints,
-            startPoints = startPoints,
-            expectedMs = expectedMs,
-            keepPassThroughAfterComplete = keepPassThroughAfterComplete,
-            onCancel = onCancel,
-            onComplete = onComplete,
-        )
-    }
-
     private fun dispatchCoalescedTaps(count: Int) {
         if (count <= 0) return
         val builder = GestureDescription.Builder()
@@ -484,6 +475,15 @@ internal class GestureDispatchController(
         if (count >= 1) {
             dispatchCoalescedTaps(count)
         }
+    }
+
+    internal fun dispatchCoalescedTapsForTest(coords: FloatArray) {
+        val count = minOf(coords.size / 2, coalescedTapCoordsScratch.size / 2)
+        if (count <= 0) return
+        for (i in 0 until count * 2) {
+            coalescedTapCoordsScratch[i] = coords[i]
+        }
+        dispatchCoalescedTaps(count)
     }
 
     fun tapAt(x: Float, y: Float, ms: Long = TAP_STROKE_DURATION_MS, showFeedbackRing: Boolean = true) {
@@ -533,18 +533,18 @@ internal class GestureDispatchController(
         velocityX: Float = 0f,
         velocityY: Float = 0f,
     ) {
-        val minDistance = host.dpToPx(CUSTOM_SWIPE_MIN_DISTANCE_DP).toFloat()
         val plan = planCustomSwipe(
-            startX = clampGestureCoord(startX, host.screenW),
-            startY = clampGestureCoord(startY, host.screenH),
-            endX = clampGestureCoord(endX, host.screenW),
-            endY = clampGestureCoord(endY, host.screenH),
+            startX = clampGestureCoord(startX, host.screenW).roundToInt().toFloat(),
+            startY = clampGestureCoord(startY, host.screenH).roundToInt().toFloat(),
+            endX = clampGestureCoord(endX, host.screenW).roundToInt().toFloat(),
+            endY = clampGestureCoord(endY, host.screenH).roundToInt().toFloat(),
             velocityX = velocityX,
             velocityY = velocityY,
-            minDistancePx = minDistance,
+            minDistancePx = MIN_DRAG_DISTANCE_PX,
             density = host.density,
             screenWidth = host.screenW,
             screenHeight = host.screenH,
+            settleMs = host.dragEndSettleMs,
         ) ?: return
 
         val checkPoints = floatArrayOf(
@@ -556,30 +556,38 @@ internal class GestureDispatchController(
 
         val path = Path().apply {
             moveTo(plan.startX, plan.startY)
-            if (plan.isInertial && (plan.targetX != plan.endX || plan.targetY != plan.endY)) {
-                lineTo(plan.endX, plan.endY)
-                lineTo(plan.targetX, plan.targetY)
-            } else {
-                lineTo(plan.endX, plan.endY)
-            }
+            lineTo(plan.endX, plan.endY)
+            if (plan.isInertial) lineTo(plan.targetX, plan.targetY)
         }
-
-        dispatch(
-            GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, plan.durationMs))
-                .build(),
-            checkPoints = checkPoints,
-            startPoints = floatArrayOf(plan.startX, plan.startY),
-            expectedMs = plan.durationMs,
+        engine.dispatchDragPath(
+            path, checkPoints, floatArrayOf(plan.startX, plan.startY),
+            endX = plan.endX, endY = plan.endY,
+            holdMs = 0L, moveMs = plan.durationMs, settleMs = plan.settleDurationMs,
         )
         host.hapticRelease()
     }
 
+    fun pinchAtCursor(zoomIn: Boolean, canContinue: (() -> Boolean)? = null) {
+        val plan = planCursorPinch(
+            host.cursorX, host.cursorY, host.screenW, host.screenH, host.density, zoomIn,
+        ) ?: return
+        engine.pinch(plan, host.pinchTiming, canContinue)
+    }
+
     fun swipeBy(dx: Float, dy: Float, ms: Long) {
-        val x0 = clampGestureCoord(host.cursorX, host.screenW)
-        val y0 = clampGestureCoord(host.cursorY, host.screenH)
-        val x1 = clampGestureCoord(x0 + dx, host.screenW)
-        val y1 = clampGestureCoord(y0 + dy, host.screenH)
+        val seg = resolveClampedSwipeSegment(
+            cursorX = host.cursorX,
+            cursorY = host.cursorY,
+            dx = dx,
+            dy = dy,
+            screenW = host.screenW,
+            screenH = host.screenH,
+            minDistancePx = maxOf(MIN_DRAG_DISTANCE_PX, host.dpToPx(24).toFloat()),
+        ) ?: return
+        val x0 = seg.startX
+        val y0 = seg.startY
+        val x1 = seg.endX
+        val y1 = seg.endY
         val path = Path().apply {
             moveTo(x0, y0)
             lineTo(x1, y1)
@@ -594,22 +602,26 @@ internal class GestureDispatchController(
         )
     }
 
-    fun appendDragTrailPoint(x: Float, y: Float) {
+    override fun appendDragTrailPoint(x: Float, y: Float) {
         if (!dragging) return
+        if (host.isTouchRingEnabled) {
+            val start = dragTrail.first()
+            touchRingOverlay.previewDrag(start.x, start.y, x, y)
+        }
         appendTrailPoint(dragTrail, x, y, host.dpToPx(4).toFloat())
     }
 
-    fun pauseDragTimeout() = dragLockTimeout.pause()
+    override fun pauseDragTimeout() = dragLockTimeout.pause()
 
-    fun refreshDragTimeout() = dragLockTimeout.refresh()
+    override fun refreshDragTimeout() = dragLockTimeout.refresh()
 
-    fun startDrag(armTimeout: Boolean = true) {
+    override fun startDrag(armTimeout: Boolean) {
         dragging = true
         dragTrail.clear()
         dragTrail += TrailPoint(host.cursorX, host.cursorY)
         host.flushPinholeRegionNow(force = true)
         if (host.isTouchRingEnabled) {
-            touchRingOverlay.show(host.cursorX, host.cursorY, 180)
+            touchRingOverlay.previewDrag(host.cursorX, host.cursorY, host.cursorX, host.cursorY)
         }
         host.onCursorDragArmedChanged(armed = true, triggerPop = true)
         host.hapticLatch()
@@ -622,7 +634,7 @@ internal class GestureDispatchController(
     }
 
     /** 结束拖拽状态（不注入任何手势），圆环在当前位置收缩。 */
-    fun cancelDrag() {
+    override fun cancelDrag() {
         dragLockTimeout.pause()
         dragging = false
         dragTrail.clear()
@@ -632,147 +644,42 @@ internal class GestureDispatchController(
         host.onDragStateChanged()
     }
 
-    /**
-     * 第二次按下拖拽锁定：在起点按住 [GestureDispatchHost.dragLockHoldMs]（带微移终点确保 AOSP MotionEventInjector 持续派发按压事件），
-     * 再沿记录的轨迹拖到目标点并短暂停留落位后松开；若设定的长按时长为 0 ms，则直接平滑滑动拖拽。
-     */
-    fun endDrag() {
-        appendTrailPoint(dragTrail, host.cursorX, host.cursorY, 0.5f)
-        val trail = dragTrail.toList()
+    override fun endDrag() {
+        // The final sample is authoritative even when less than half a pixel
+        // from the last waypoint (it may have crossed a rounding boundary).
+        appendTrailPoint(dragTrail, host.cursorX, host.cursorY, 0f)
+        val plan = planDragLockGesture(
+            dragTrail, host.dragLockHoldMs, MIN_DRAG_DISTANCE_PX, host.screenW, host.screenH,
+            aimRadiusPx = host.dpToPx(5).toFloat(),
+            settleMs = host.dragEndSettleMs,
+        )
         cancelDrag()
         host.hapticRelease()
-        val plan = planDragLockGesture(trail, host.dragLockHoldMs, host.dpToPx(8).toFloat(), host.screenW, host.screenH)
         if (plan == null) {
-            if (host.isTouchRingEnabled) {
-                touchRingOverlay.show(host.cursorX, host.cursorY, 0L)
-            }
+            if (host.isTouchRingEnabled) touchRingOverlay.show(host.cursorX, host.cursorY, 0L)
             return
         }
-        val movePath = Path().apply {
-            val first = plan.movePoints.first()
-            moveTo(first.x, first.y)
+
+        val start = plan.movePoints.first()
+        val end = plan.movePoints.last()
+        val path = Path().apply {
+            moveTo(start.x, start.y)
             for (i in 1 until plan.movePoints.size) {
                 val pt = plan.movePoints[i]
                 lineTo(pt.x, pt.y)
             }
         }
-        val endPoint = plan.movePoints.last()
-        if (!plan.hasHold) {
-            if (host.isTouchRingEnabled) {
-                touchRingOverlay.show(endPoint.x, endPoint.y, 0L)
-            }
-            dispatch(
-                GestureDescription.Builder()
-                    .addStroke(GestureDescription.StrokeDescription(movePath, 0, plan.moveDurationMs, false))
-                    .build(),
-                checkPoints = plan.checkPoints,
-                startPoints = plan.startPoints,
-                expectedMs = plan.moveDurationMs,
-            )
-            return
+        if (host.isTouchRingEnabled && plan.holdDurationMs > 0L) {
+            touchRingOverlay.show(start.x, start.y, plan.holdDurationMs)
         }
-
-        val holdPath = Path().apply {
-            moveTo(plan.startX, plan.startY)
-            lineTo(plan.holdEndX, plan.holdEndY)
-        }
-        val holdStroke = GestureDescription.StrokeDescription(holdPath, 0, plan.holdDurationMs, true)
-        val settlePath = Path().apply {
-            moveTo(endPoint.x, endPoint.y)
-            lineTo(plan.settleEndX, plan.settleEndY)
-        }
-        if (host.isTouchRingEnabled) {
-            touchRingOverlay.show(plan.startX, plan.startY, plan.holdDurationMs)
-        }
-        val moveStroke = runCatching {
-            holdStroke.continueStroke(movePath, 0, plan.moveDurationMs, plan.hasSettle)
-        }.getOrNull()
-        val settleStroke = if (moveStroke != null && plan.hasSettle) {
-            runCatching {
-                moveStroke.continueStroke(settlePath, 0, plan.settleDurationMs, false)
-            }.getOrNull()
-        } else {
-            null
-        }
-
-        if (moveStroke != null && settleStroke != null) {
-            dispatch(
-                GestureDescription.Builder().addStroke(holdStroke).build(),
-                checkPoints = plan.checkPoints,
-                startPoints = plan.startPoints,
-                expectedMs = plan.holdDurationMs,
-                keepPassThroughAfterComplete = true,
-                onCancel = { touchRingOverlay.release() },
-            ) {
-                dispatchFront(
-                    GestureDescription.Builder().addStroke(moveStroke).build(),
-                    checkPoints = plan.checkPoints,
-                    startPoints = plan.startPoints,
-                    expectedMs = plan.moveDurationMs,
-                    keepPassThroughAfterComplete = true,
-                    onCancel = { touchRingOverlay.release() },
-                ) {
-                    dispatchFront(
-                        GestureDescription.Builder().addStroke(settleStroke).build(),
-                        checkPoints = plan.checkPoints,
-                        startPoints = plan.startPoints,
-                        expectedMs = plan.settleDurationMs,
-                        keepPassThroughAfterComplete = false,
-                        onCancel = { touchRingOverlay.release() },
-                        onComplete = {
-                            if (host.isTouchRingEnabled) {
-                                touchRingOverlay.show(endPoint.x, endPoint.y, 0L)
-                            }
-                        },
-                    )
-                }
-            }
-        } else if (moveStroke != null) {
-            val moveFinal = runCatching {
-                holdStroke.continueStroke(movePath, 0, plan.moveDurationMs, false)
-            }.getOrNull() ?: moveStroke
-            dispatch(
-                GestureDescription.Builder().addStroke(holdStroke).build(),
-                checkPoints = plan.checkPoints,
-                startPoints = plan.startPoints,
-                expectedMs = plan.holdDurationMs,
-                keepPassThroughAfterComplete = true,
-                onCancel = { touchRingOverlay.release() },
-            ) {
-                dispatchFront(
-                    GestureDescription.Builder().addStroke(moveFinal).build(),
-                    checkPoints = plan.checkPoints,
-                    startPoints = plan.startPoints,
-                    expectedMs = plan.moveDurationMs,
-                    keepPassThroughAfterComplete = false,
-                    onCancel = { touchRingOverlay.release() },
-                    onComplete = {
-                        if (host.isTouchRingEnabled) {
-                            touchRingOverlay.show(endPoint.x, endPoint.y, 0L)
-                        }
-                    },
-                )
-            }
-        } else {
-            val fullPath = Path().apply {
-                moveTo(plan.startX, plan.startY)
-                plan.movePoints.forEach { lineTo(it.x, it.y) }
-            }
-            dispatch(
-                GestureDescription.Builder()
-                    .addStroke(
-                        GestureDescription.StrokeDescription(
-                            fullPath,
-                            0,
-                            plan.holdDurationMs + plan.moveDurationMs,
-                        ),
-                    )
-                    .build(),
-                checkPoints = plan.checkPoints,
-                startPoints = plan.startPoints,
-                expectedMs = plan.holdDurationMs + plan.moveDurationMs,
-                onCancel = { touchRingOverlay.release() },
-            )
-        }
+        engine.dispatchDragPath(
+            path, plan.checkPoints, plan.startPoints,
+            endX = end.x, endY = end.y,
+            holdMs = plan.holdDurationMs, moveMs = plan.moveDurationMs, settleMs = plan.settleDurationMs,
+            onCancel = { touchRingOverlay.release() },
+            onComplete = {
+                if (host.isTouchRingEnabled) touchRingOverlay.show(end.x, end.y, 0L)
+            },
+        )
     }
 }

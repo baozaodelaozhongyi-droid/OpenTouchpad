@@ -31,15 +31,20 @@ import io.github.opentouchpad.CURSOR_HOLD_MAX_MS
 import io.github.opentouchpad.CURSOR_HOLD_MIN_MS
 import io.github.opentouchpad.CURSOR_MAX_DP
 import io.github.opentouchpad.CURSOR_MIN_DP
+import io.github.opentouchpad.DRAG_HAND_MAX_DP
+import io.github.opentouchpad.DRAG_HAND_MIN_DP
+import io.github.opentouchpad.DRAG_HAND_OPACITY_MAX_PERCENT
+import io.github.opentouchpad.DRAG_HAND_OPACITY_MIN_PERCENT
+import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.R
 import io.github.opentouchpad.SwipeDirection
-import io.github.opentouchpad.TouchpadService
 import io.github.opentouchpad.defaultBallLongSwipeRepeatEnabled
 import io.github.opentouchpad.isBallLongSwipeRepeatEffective
 import io.github.opentouchpad.isBallLongSwipeRepeatableAction
+import io.github.opentouchpad.pointerMinPercentRange
 import io.github.opentouchpad.shouldAllowBallLongSwipeDistance
 import kotlin.math.roundToInt
 
@@ -73,11 +78,11 @@ internal fun buildFloatingBallCard(
                 unit = "dp",
                 onPreview = {
                     prefs.previewFloatingBallSizeDp(it)
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
                 onChange = {
                     prefs.floatingBallSizeDp = it
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
             ),
             colorRow(
@@ -86,7 +91,7 @@ internal fun buildFloatingBallCard(
                 palette = BALL_COLORS,
                 get = { prefs.floatingBallColor },
                 set = { prefs.floatingBallColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updateBallAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateBallAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ),
@@ -99,11 +104,11 @@ internal fun buildFloatingBallCard(
                 unit = "%",
                 onPreview = {
                     prefs.previewFloatingBallOpacityPercent(it)
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
                 onChange = {
                     prefs.floatingBallOpacityPercent = it
-                    TouchpadService.instance?.updateBallAppearance()
+                    scope.touchpad()?.updateBallAppearance()
                 },
             ),
             switchRow(
@@ -725,7 +730,7 @@ internal fun buildBallGesturesCard(
                     palette = TOUCHPAD_COLORS,
                     get = { prefs.ballRadialColor },
                     set = { prefs.ballRadialColor = it },
-                    onServiceUpdate = { TouchpadService.instance?.updateRadialMenuAppearance() },
+                    onServiceUpdate = { scope.touchpad()?.updateRadialMenuAppearance() },
                     allowCustomHex = true,
                     recreateOnChange = false,
                 ),
@@ -738,11 +743,11 @@ internal fun buildBallGesturesCard(
                     unit = "%",
                     onPreview = {
                         prefs.previewBallRadialOpacityPercent(it)
-                        TouchpadService.instance?.updateRadialMenuAppearance()
+                        scope.touchpad()?.updateRadialMenuAppearance()
                     },
                     onChange = {
                         prefs.ballRadialOpacityPercent = it
-                        TouchpadService.instance?.updateRadialMenuAppearance()
+                        scope.touchpad()?.updateRadialMenuAppearance()
                     },
                 ),
                 switchRow(
@@ -854,12 +859,12 @@ internal fun buildCursorCard(
                 onPreview = {
                     prefs.previewCursorSizeDp(it)
                     updateCursorSummary(sizeDp = it)
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
                 onChange = {
                     prefs.cursorSizeDp = it
                     updateCursorSummary(sizeDp = it)
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
             ),
             slider(
@@ -871,20 +876,54 @@ internal fun buildCursorCard(
                 unit = "%",
                 onPreview = {
                     prefs.previewCursorOpacityPercent(it)
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
                 onChange = {
                     prefs.cursorOpacityPercent = it
-                    TouchpadService.instance?.updateCursorAppearance()
+                    scope.touchpad()?.updateCursorAppearance()
                 },
             ),
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_drag_hand_size),
+                min = DRAG_HAND_MIN_DP,
+                max = DRAG_HAND_MAX_DP,
+                value = prefs.dragHandSizeDp,
+                unit = "dp",
+                hint = scope.getString(R.string.set_drag_hand_size_hint),
+                onPreview = {
+                    prefs.previewDragHandSizeDp(it)
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+                onChange = {
+                    prefs.dragHandSizeDp = it
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+            ).apply { tag = "dragHandSize" },
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_drag_hand_opacity),
+                min = DRAG_HAND_OPACITY_MIN_PERCENT,
+                max = DRAG_HAND_OPACITY_MAX_PERCENT,
+                value = prefs.dragHandOpacityPercent,
+                unit = "%",
+                hint = scope.getString(R.string.set_drag_hand_opacity_hint),
+                onPreview = {
+                    prefs.previewDragHandOpacityPercent(it)
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+                onChange = {
+                    prefs.dragHandOpacityPercent = it
+                    scope.touchpad()?.updateCursorAppearance(previewHand = true)
+                },
+            ).apply { tag = "dragHandOpacity" },
             colorRow(
                 scope = scope,
                 title = scope.getString(R.string.set_cursor_color),
                 palette = CURSOR_COLORS,
                 get = { prefs.cursorColor },
                 set = { prefs.cursorColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updateCursorAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateCursorAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ),
@@ -895,7 +934,7 @@ internal fun buildCursorCard(
                 hint = scope.getString(R.string.switch_touch_ring_hint),
                 onChange = { enabled ->
                     prefs.touchRingEnabled = enabled
-                    TouchpadService.instance?.updateTouchRingAppearance()
+                    scope.touchpad()?.updateTouchRingAppearance()
                     ringColorRow?.let { setCardRowVisibility(it, enabled) }
                 },
             ),
@@ -905,7 +944,7 @@ internal fun buildCursorCard(
                 palette = RING_COLORS,
                 get = { prefs.touchRingColor },
                 set = { prefs.touchRingColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updateTouchRingAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateTouchRingAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ).also { ringColorRow = it }.apply {
@@ -941,9 +980,9 @@ internal fun buildCursorCard(
             slider(
                 scope = scope,
                 title = scope.getString(R.string.set_pointer_accel_min),
-                min = 10,
-                max = 20,
-                value = (prefs.pointerAccelMinPercent / 5).coerceIn(10, 20),
+                min = pointerMinPercentRange.first / 5,
+                max = pointerMinPercentRange.last / 5,
+                value = prefs.pointerAccelMinPercent / 5,
                 hint = scope.getString(R.string.set_pointer_accel_min_hint),
                 format = { String.format(java.util.Locale.US, "%.2f×", it * 5 / 100f) },
                 onChange = { prefs.pointerAccelMinPercent = it * 5 },
@@ -993,6 +1032,68 @@ internal fun buildCursorCard(
             ).also { bindings.edgeHapticsRow = it }.apply {
                 visibility = if (prefs.haptics) View.VISIBLE else View.GONE
             },
-        )
+        ) + precisionDragRows(scope)
     }
+}
+
+private fun precisionDragRows(scope: SettingsUiScope): List<View> {
+    val prefs = scope.prefs
+    val off = scope.getString(R.string.label_off)
+    val dragOnly = switchRow(
+        scope = scope,
+        title = scope.getString(R.string.switch_smoothing_drag_only),
+        hint = scope.getString(R.string.switch_smoothing_drag_only_hint),
+        checked = prefs.pointerSmoothingDragOnly,
+        viewTag = CursorTuning.DRAG_ONLY_KEY,
+        onChange = { prefs.pointerSmoothingDragOnly = it },
+    ).apply {
+        visibility = if (prefs.pointerSmoothingMs > 0) View.VISIBLE else View.GONE
+    }
+
+    fun control(
+        spec: CursorTuning.Slider,
+        title: Int,
+        hint: Int,
+        value: Int,
+        format: (Int) -> String = { "$it ms" },
+        commit: (Int) -> Unit,
+    ): View = slider(
+        scope = scope,
+        title = scope.getString(title),
+        hint = scope.getString(hint),
+        min = spec.range.first / spec.step,
+        max = spec.range.last / spec.step,
+        value = value / spec.step,
+        offLabel = off,
+        format = { format(it * spec.step) },
+        onChange = { commit(it * spec.step) },
+    ).apply { tag = spec.key }
+
+    return listOf(
+        cardSubHeaderRow(scope, scope.getString(R.string.cursor_group_precision)),
+        control(
+            CursorTuning.startDeadzone, R.string.set_cursor_start_deadzone, R.string.set_cursor_start_deadzone_hint,
+            prefs.cursorStartDeadzoneDp, format = { "$it dp" },
+        ) { prefs.cursorStartDeadzoneDp = it },
+        control(
+            CursorTuning.smoothing, R.string.set_pointer_smoothing, R.string.set_pointer_smoothing_hint,
+            prefs.pointerSmoothingMs,
+        ) {
+            prefs.pointerSmoothingMs = it
+            setCardRowVisibility(dragOnly, it > 0)
+        },
+        dragOnly,
+        control(
+            CursorTuning.precision, R.string.set_drag_precision, R.string.set_drag_precision_hint,
+            prefs.dragPrecisionPercent, format = { String.format(java.util.Locale.US, "%.2f×", it / 100f) },
+        ) { prefs.dragPrecisionPercent = it },
+        control(
+            CursorTuning.endSettle, R.string.set_drag_end_settle, R.string.set_drag_end_settle_hint,
+            prefs.dragEndSettleMs,
+        ) { prefs.dragEndSettleMs = it },
+        control(
+            CursorTuning.dropGuard, R.string.set_drag_drop_guard, R.string.set_drag_drop_guard_hint,
+            prefs.dragLockDropGuardMs,
+        ) { prefs.dragLockDropGuardMs = it },
+    )
 }

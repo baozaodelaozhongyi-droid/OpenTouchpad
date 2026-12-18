@@ -19,11 +19,12 @@ import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_MIN_MS
 import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_STEP_MS
 import io.github.opentouchpad.PAD_EDGE_DEAD_ZONE_MAX_DP
 import io.github.opentouchpad.PANEL_MIN_WIDTH_DP
+import io.github.opentouchpad.PINCH_DURATION_MS
+import io.github.opentouchpad.PINCH_GAP_MS
+import io.github.opentouchpad.PinchTiming
 import io.github.opentouchpad.R
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MAX_PERCENT
 import io.github.opentouchpad.TOUCHPAD_OPACITY_MIN_PERCENT
-import io.github.opentouchpad.TouchpadService
-import io.github.opentouchpad.isButtonPageGuardSatisfied
 import io.github.opentouchpad.panelExtraHeightLimitDp
 import kotlin.math.roundToInt
 
@@ -74,7 +75,7 @@ internal fun buildAppearanceCard(
                 onChange = {
                     prefs.dynamicColor = it
                     host.invalidateThemeCache()
-                    TouchpadService.instance?.let { svc ->
+                    scope.touchpad()?.let { svc ->
                         svc.reload()
                         svc.updateTouchRingAppearance()
                     }
@@ -88,7 +89,7 @@ internal fun buildAppearanceCard(
                 get = { prefs.uiAccentColor },
                 set = { prefs.uiAccentColor = it; host.invalidateThemeCache() },
                 onServiceUpdate = {
-                    TouchpadService.instance?.let { svc ->
+                    scope.touchpad()?.let { svc ->
                         svc.reload()
                         svc.updateTouchRingAppearance()
                     }
@@ -186,12 +187,12 @@ internal fun buildPadCard(
                 onPreview = {
                     prefs.previewPanelWidthDp(it)
                     updatePadSummary(widthDp = it)
-                    TouchpadService.instance?.updatePanelGeometry()
+                    scope.touchpad()?.updatePanelGeometry()
                 },
                 onChange = {
                     prefs.panelWidthDp = it
                     updatePadSummary(widthDp = it)
-                    TouchpadService.instance?.updatePanelGeometry()
+                    scope.touchpad()?.updatePanelGeometry()
                 },
             ),
             slider(
@@ -205,11 +206,11 @@ internal fun buildPadCard(
                 bind = { bindings.heightSliderController = it },
                 onPreview = {
                     prefs.previewExtraHeightDp(it)
-                    TouchpadService.instance?.updatePanelGeometry()
+                    scope.touchpad()?.updatePanelGeometry()
                 },
                 onChange = {
                     prefs.extraHeightDp = it
-                    TouchpadService.instance?.updatePanelGeometry()
+                    scope.touchpad()?.updatePanelGeometry()
                 },
             ),
             colorRow(
@@ -218,7 +219,7 @@ internal fun buildPadCard(
                 palette = TOUCHPAD_COLORS,
                 get = { prefs.touchpadColor },
                 set = { prefs.touchpadColor = it },
-                onServiceUpdate = { TouchpadService.instance?.updatePanelAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updatePanelAppearance() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ),
@@ -243,11 +244,11 @@ internal fun buildPadCard(
                     hint = scope.getString(R.string.set_touchpad_bg_focus_y_hint),
                     onPreview = {
                         prefs.previewTouchpadBgFocusYPercent(it)
-                        TouchpadService.instance?.updatePanelAppearance()
+                        scope.touchpad()?.updatePanelAppearance()
                     },
                     onChange = {
                         prefs.touchpadBgFocusYPercent = it
-                        TouchpadService.instance?.updatePanelAppearance()
+                        scope.touchpad()?.updatePanelAppearance()
                     },
                 ),
             )
@@ -262,11 +263,11 @@ internal fun buildPadCard(
                     hint = scope.getString(R.string.set_touchpad_bg_focus_x_hint),
                     onPreview = {
                         prefs.previewTouchpadBgFocusXPercent(it)
-                        TouchpadService.instance?.updatePanelAppearance()
+                        scope.touchpad()?.updatePanelAppearance()
                     },
                     onChange = {
                         prefs.touchpadBgFocusXPercent = it
-                        TouchpadService.instance?.updatePanelAppearance()
+                        scope.touchpad()?.updatePanelAppearance()
                     },
                 ),
             )
@@ -283,12 +284,12 @@ internal fun buildPadCard(
                 onPreview = {
                     prefs.previewTouchpadOpacityPercent(it)
                     updatePadSummary(padOpacity = it)
-                    TouchpadService.instance?.updatePanelAppearance()
+                    scope.touchpad()?.updatePanelAppearance()
                 },
                 onChange = {
                     prefs.touchpadOpacityPercent = it
                     updatePadSummary(padOpacity = it)
-                    TouchpadService.instance?.updatePanelAppearance()
+                    scope.touchpad()?.updatePanelAppearance()
                 },
             ),
         )
@@ -303,12 +304,12 @@ internal fun buildPadCard(
                 onPreview = {
                     prefs.previewOpacityPercent(it)
                     updatePadSummary(buttonOpacity = it)
-                    TouchpadService.instance?.updatePanelAppearance()
+                    scope.touchpad()?.updatePanelAppearance()
                 },
                 onChange = {
                     prefs.opacityPercent = it
                     updatePadSummary(buttonOpacity = it)
-                    TouchpadService.instance?.updatePanelAppearance()
+                    scope.touchpad()?.updatePanelAppearance()
                 },
             ),
         )
@@ -413,7 +414,7 @@ internal fun buildPadCard(
                 hint = scope.getString(R.string.switch_show_panel_hint),
                 bind = { bindings.showPanelSwitch = it },
             ) { show ->
-                val svc = TouchpadService.instance
+                val svc = scope.touchpad()
                 if (svc == null) {
                     scope.toast(scope.getString(R.string.status_off))
                 } else if (show == prefs.minimized) {
@@ -436,7 +437,7 @@ internal fun buildPadCard(
                 checked = prefs.minimizeOnKeyboard,
                 onChange = {
                     prefs.minimizeOnKeyboard = it
-                    TouchpadService.instance?.syncKeyboardMinimize()
+                    scope.touchpad()?.syncKeyboardMinimize()
                 },
             ),
         )
@@ -475,6 +476,11 @@ internal fun buildButtonsCard(
         var customEditorRow: View? = null
         var autoReturnRow: View? = null
         var holdSlider: View? = null
+        val pinchSpeed = hintText(scope, "")
+        fun updatePinchSpeed(duration: Int = prefs.pinchDurationMs, gap: Int = prefs.pinchGapMs) {
+            pinchSpeed.text = scope.getString(R.string.pinch_speed_hint, PinchTiming(duration, gap).perSecond)
+        }
+        updatePinchSpeed()
         var refreshCustomEditorUi: (() -> Unit)? = null
         var refreshLayoutModeDesc: (() -> Unit)? = null
         var refreshPageTabsUi: (() -> Unit)? = null
@@ -591,18 +597,10 @@ internal fun buildButtonsCard(
                 checked = prefs.panelPositionLocked,
                 hint = scope.getString(R.string.switch_panel_position_lock_hint),
                 onChange = { locked ->
-                    val needsRepairToast = !locked && !isButtonPageGuardSatisfied(
-                        prefs.allStoredButtonPages().take(prefs.buttonPageCount),
-                        positionLocked = false,
-                    )
-                    prefs.panelPositionLocked = locked
-                    if (!locked) {
-                        if (needsRepairToast) {
-                            prefs.setButtonPages(prefs.buttonPages())
-                            scope.toast(scope.getString(R.string.button_page_repaired_toast))
-                        }
-                        refreshSlotMap()
+                    if (prefs.applyPanelPositionLock(locked)) {
+                        scope.toast(scope.getString(R.string.button_page_repaired_toast))
                     }
+                    if (!locked) refreshSlotMap()
                     scope.reloadService()
                 },
             ),
@@ -615,11 +613,11 @@ internal fun buildButtonsCard(
                 unit = "dp",
                 onPreview = {
                     prefs.previewButtonSpacingDp(it)
-                    TouchpadService.instance?.updatePanelGeometry()
+                    scope.touchpad()?.updatePanelGeometry()
                 },
                 onChange = {
                     prefs.buttonSpacingDp = it
-                    TouchpadService.instance?.updatePanelGeometry()
+                    scope.touchpad()?.updatePanelGeometry()
                 },
             ),
             slider(
@@ -634,6 +632,36 @@ internal fun buildButtonsCard(
                 format = { "${it * DRAG_LOCK_HOLD_STEP_MS} ms" },
                 onChange = { prefs.dragLockHoldMs = it * DRAG_LOCK_HOLD_STEP_MS },
             ),
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_pinch_duration),
+                min = PINCH_DURATION_MS.first,
+                max = PINCH_DURATION_MS.last,
+                value = prefs.pinchDurationMs,
+                unit = "ms",
+                onPreview = { updatePinchSpeed(duration = it) },
+                onChange = {
+                    prefs.pinchDurationMs = it
+                    updatePinchSpeed()
+                },
+            ),
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_pinch_gap),
+                min = PINCH_GAP_MS.first,
+                max = PINCH_GAP_MS.last,
+                value = prefs.pinchGapMs,
+                unit = "ms",
+                onPreview = { updatePinchSpeed(gap = it) },
+                onChange = {
+                    prefs.pinchGapMs = it
+                    updatePinchSpeed()
+                },
+            ),
+            FrameLayout(ctx).apply {
+                setPadding(scope.dp(16), 0, scope.dp(16), scope.dp(10))
+                addView(pinchSpeed)
+            },
             slider(
                 scope = scope,
                 title = scope.getString(R.string.set_scroll_distance),

@@ -2094,5 +2094,32 @@ class FloatingBallMathTest {
         )
         assertEquals(SwipeDirection.RIGHT, tracker.activeDirection)
         assertFalse(tracker.isCancelled)
+
+        // 3. Long stage with hasLongAction=false retracts to SHORT; coord-less cancel and default turn threshold
+        tracker.reset()
+        assertEquals(
+            BallSwipeTransition.ENTERED_LONG_BY_DISTANCE,
+            tracker.updateMove(110f, SwipeDirection.UP, true, true, 0f, -110f, SwipeDirection.UP, false, 0f),
+        )
+        assertEquals(
+            BallSwipeTransition.RETRACTED_TO_SHORT,
+            tracker.updateMove(110f, SwipeDirection.UP, false, true, 0f, -110f, SwipeDirection.UP, false, 0f),
+        )
+        assertEquals(BallSwipeStage.SHORT, tracker.stage)
+
+        // Coord-less updateMove cancels immediately on direction change when cancelOnDirectionChange=true
+        tracker.reset()
+        tracker.updateMove(35f, SwipeDirection.UP, false, false, Float.NaN, Float.NaN, SwipeDirection.UP, true, 0f)
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            tracker.updateMove(35f, SwipeDirection.RIGHT, false, false, Float.NaN, Float.NaN, SwipeDirection.RIGHT, true, 0f),
+        )
+        // Default turn threshold (cancelTurnThresholdPx = 0f -> uses swipeThresholdPx * 1.25f)
+        tracker.reset()
+        tracker.updateMove(35f, SwipeDirection.UP, false, false, 0f, -35f, SwipeDirection.UP, true, 0f)
+        assertEquals(
+            BallSwipeTransition.CANCELLED_BY_DIRECTION_CHANGE,
+            tracker.updateMove(90f, SwipeDirection.UP, false, false, 60f, -45f, SwipeDirection.UP, true, 0f),
+        )
     }
 }

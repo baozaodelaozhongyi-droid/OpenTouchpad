@@ -613,7 +613,7 @@ class RepoPolicyTest {
     }
 
     @Test
-    fun settingsModulesDoNotReferenceMainActivityConcreteClass() {
+    fun settingsModulesDoNotReferenceConcreteActivityOrTouchpadService() {
         val root = repoRoot()
         val settingsDir = File(root, "app/src/main/java/io/github/opentouchpad/settings")
         assertTrue("Expected settings modules directory at ${settingsDir.path}", settingsDir.isDirectory)
@@ -623,7 +623,7 @@ class RepoPolicyTest {
             .toList()
         assertTrue("Expected Kotlin files under ${settingsDir.path}", ktFiles.isNotEmpty())
 
-        val forbidden = Regex("""\bMainActivity\b""")
+        val forbidden = Regex("""\b(MainActivity|TouchpadService)\b""")
         val violations = mutableListOf<String>()
         for (file in ktFiles) {
             val stripped = stripKotlinComments(file.readText())
@@ -632,7 +632,7 @@ class RepoPolicyTest {
             }
         }
         assertTrue(
-            "Settings modules must follow strict layered DAG and never reference concrete MainActivity; violations: $violations",
+            "Settings modules must follow strict layered DAG and never reference concrete MainActivity or TouchpadService; violations: $violations",
             violations.isEmpty(),
         )
     }
@@ -653,24 +653,31 @@ class RepoPolicyTest {
     fun pureStateEnginesHaveZeroAndroidImports() {
         val root = repoRoot()
         val pureEngineFiles = listOf(
+            "app/src/main/java/io/github/opentouchpad/PadAction.kt",
+            "app/src/main/java/io/github/opentouchpad/ButtonSlots.kt",
             "app/src/main/java/io/github/opentouchpad/ConfigBackupCodec.kt",
+            "app/src/main/java/io/github/opentouchpad/PrefsTypeSanitizer.kt",
             "app/src/main/java/io/github/opentouchpad/service/GestureQueueEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/FloatingBallGestureEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/RadialMenuStateEngine.kt",
             "app/src/main/java/io/github/opentouchpad/service/TouchpadGestureEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/OverlayWindowRecoveryEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/ActionButtonInteractionEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/service/DisplayStateSyncEngine.kt",
         )
         val androidImportRegex = Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE)
+        val resourceRegex = Regex("""\bR\.|\.(labelRes|iconRes)\b""")
         val violations = mutableListOf<String>()
         for (relPath in pureEngineFiles) {
             val file = File(root, relPath)
             assertTrue("Expected pure state engine file at $relPath", file.isFile)
             val stripped = stripKotlinComments(file.readText())
-            if (androidImportRegex.containsMatchIn(stripped)) {
+            if (androidImportRegex.containsMatchIn(stripped) || resourceRegex.containsMatchIn(stripped)) {
                 violations += relPath
             }
         }
         assertTrue(
-            "Pure JVM state engines must contain zero 'import android.' declarations; violations: $violations",
+            "Pure engines and action definitions must avoid Android imports and resources; violations: $violations",
             violations.isEmpty(),
         )
     }
@@ -786,5 +793,118 @@ class RepoPolicyTest {
         assertTrue("release.yml must run koverVerify", releaseYml.contains("koverVerify"))
         assertTrue("release.yml must run lintDebug", releaseYml.contains("lintDebug"))
         assertTrue("release.yml must generate .sha256 release checksum", releaseYml.contains(".sha256") && releaseYml.contains("sha256sum"))
+    }
+
+    @Test
+    fun actionButtonsUseStandardOnClickListenerAndTouchUpOnlyPerformsClick() {
+        val root = repoRoot()
+        val serviceSrc = File(root, "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val attachBody = extractMethodBody(serviceSrc, "private fun attachActionButtonBehavior(")
+        assertTrue(
+            "Normal action buttons must register standard button.setOnClickListener",
+            attachBody.contains("button.setOnClickListener"),
+        )
+        assertTrue(
+            "Touch up path must invoke button.performClick()",
+            attachBody.contains("button.performClick()"),
+        )
+        val retireBody = extractMethodBody(serviceSrc, "private fun retireActionButtonViewState(")
+        assertTrue(
+            "Retiring buttons must detach OnTouchListener and OnClickListener",
+            retireBody.contains("view.setOnTouchListener(null)") && retireBody.contains("view.setOnClickListener(null)"),
+        )
+
+        val engineSrc = File(root, "app/src/main/java/io/github/opentouchpad/service/ActionButtonInteractionEngine.kt").readText()
+        val touchUpBody = extractMethodBody(engineSrc, "fun onTouchUp(")
+        assertTrue("onTouchUp must delegate to host.onPerformClick()", touchUpBody.contains("host.onPerformClick()"))
+        assertFalse(
+            "onTouchUp must never execute business action directly (must go through standard OnClickListener)",
+            touchUpBody.contains("onExecuteClickAction"),
+        )
+    }
+
+    @Test
+    fun releaseWorkflowChecksOutExistingInputTagAndVerifiesHeadCommit() {
+        val releaseYml = File(repoRoot(), ".github/workflows/release.yml").readText()
+        assertTrue("release.yml must keep push tags trigger", releaseYml.contains("tags:") && releaseYml.contains("- 'v*'"))
+        assertTrue("release.yml must keep workflow_dispatch tag input", releaseYml.contains("workflow_dispatch:") && releaseYml.contains("tag:"))
+        assertTrue(
+            "release.yml checkout must target refs/tags/<inputs.tag> on workflow_dispatch and github.ref on tag push",
+            releaseYml.contains("github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref"),
+        )
+        assertTrue(
+            "release.yml must verify tag existence and dereference tag to commit",
+            releaseYml.contains("refs/tags/\${TAG}") && releaseYml.contains("refs/tags/\${TAG}^{commit}"),
+        )
+        assertTrue(
+            "release.yml must verify checked out HEAD matches tag commit",
+            releaseYml.contains("git rev-parse --verify HEAD") && releaseYml.contains("\"\$HEAD_COMMIT\" != \"\$TAG_COMMIT\""),
+        )
+        assertTrue(
+            "release.yml must preserve versionName and CHANGELOG checks",
+            releaseYml.contains("versionName") && releaseYml.contains("CHANGELOG/CHANGELOG-\${TAG}.md"),
+        )
+    }
+
+    @Test
+    fun interruptMustKeepPanelTimersAndCancelAllButtonPresses() {
+        val src = File(repoRoot(), "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText()
+        val body = extractMethodBody(stripKotlinComments(src), "override fun onInterrupt()")
+        assertFalse(body.contains("removeCallbacksAndMessages(null)"))
+        assertFalse(body.contains("cancelPageAutoReturn()"))
+        assertTrue(body.contains("activePresses.cancelAll()"))
+    }
+
+    @Test
+    fun floatingBallScreenOffOrientationGuardsStayIntact() {
+        val root = repoRoot()
+
+        val serviceSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/TouchpadService.kt").readText(),
+        )
+        val configChangedBody = extractMethodBody(serviceSrc, "override fun onConfigurationChanged(")
+        assertTrue(
+            "TouchpadService.onConfigurationChanged must delegate through displayStateSync.onConfigurationChanged",
+            configChangedBody.contains("displayStateSync.onConfigurationChanged("),
+        )
+        assertFalse(
+            "TouchpadService.onConfigurationChanged must not bypass screen-off guard with direct buildPanel/rebuildPanelForRotation calls",
+            configChangedBody.contains("buildPanel(") || configChangedBody.contains("rebuildPanelForRotation("),
+        )
+        val refreshBody = extractMethodBody(serviceSrc, "private fun refreshScreenMetrics(")
+        assertTrue(
+            "refreshScreenMetrics must consult live DisplayManager via resolveServiceDisplay() and resolveDisplayMetrics()",
+            refreshBody.contains("resolveServiceDisplay()") && refreshBody.contains("resolveDisplayMetrics("),
+        )
+
+        val syncEngineSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/service/DisplayStateSyncEngine.kt").readText(),
+        )
+        val engineConfigBody = extractMethodBody(syncEngineSrc, "fun onConfigurationChanged(")
+        val screenOffGuardIdx = engineConfigBody.indexOf("if (host.isScreenOff)")
+        val refreshIdx = engineConfigBody.indexOf("refreshWithNewConfig()")
+        assertTrue(
+            "DisplayStateSyncEngine.onConfigurationChanged must short-circuit when screen is off before rebuilding",
+            screenOffGuardIdx in 0 until refreshIdx,
+        )
+
+        val ballSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/service/FloatingBallController.kt").readText(),
+        )
+        val attachBody = extractMethodBody(ballSrc, "fun attachMiniDot(")
+        assertFalse(
+            "FloatingBallController.attachMiniDot must not persist transient bounds via keepInBounds() or setBallPos()",
+            attachBody.contains("keepInBounds(") || attachBody.contains("setBallPos("),
+        )
+
+        val powerSrc = stripKotlinComments(
+            File(root, "app/src/main/java/io/github/opentouchpad/service/PowerThermalController.kt").readText(),
+        )
+        assertTrue(
+            "PowerThermalController must register ACTION_SCREEN_OFF, ACTION_SCREEN_ON, and ACTION_USER_PRESENT",
+            powerSrc.contains("Intent.ACTION_SCREEN_OFF") &&
+                powerSrc.contains("Intent.ACTION_SCREEN_ON") &&
+                powerSrc.contains("Intent.ACTION_USER_PRESENT"),
+        )
     }
 }

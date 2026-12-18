@@ -655,4 +655,51 @@ class PanelPhysicsMathTest {
         assertTrue("Rebound scale must recover smoothly without wall-bonk dip (> 0.005), maxDip=$maxScaleDip", maxScaleDip <= 0.005f)
         assertTrue("Crisp release rebound must settle within 48 frames (< 800ms), settledFrame=$settledFrame", settledFrame in 1..48)
     }
+
+    @Test
+    fun panelPhysicsEdgeGuardsBottomWallAndSpringRestHelpersBehaveDeterministically() {
+        val out = FloatArray(2)
+        val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+
+        // 1. Invalid child / zero lag returns zero parallax cleanly
+        computePanelChildParallaxInto(out, 10f, 10f, 0f, 40f, 50f, 50f, 300f, 300f, 0.5f, 0.5f, 12f, 1f, identity)
+        assertEquals(0f, out[0], 0f)
+        assertEquals(0f, out[1], 0f)
+
+        // Child flush against left panel edge pushed further left -> maxT == 0 returns zero offset
+        computePanelChildParallaxInto(out, 0f, 10f, 40f, 40f, 200f, 200f, 300f, 300f, 1f, 0f, 18f, 1f, identity)
+        assertEquals(0f, out[0], 0f)
+        assertEquals(0f, out[1], 0f)
+
+        // 2. Non-finite release velocity rejected safely
+        assertFalse(computePanelReleaseGlideVelocityInto(out, Float.NaN, 500f, 2f))
+        assertFalse(computePanelReleaseGlideVelocityInto(out, 500f, Float.POSITIVE_INFINITY, 2f))
+
+        // 3. Bottom wall hit during glide sets PANEL_GLIDE_HIT_BOTTOM and zeroes vy
+        val bottomState = floatArrayOf(200f, 995f, 600f, 1500f)
+        val bottomHits = stepPanelGlideInPlace(bottomState, dtSec = 1f / 60f, maxX = 1000f, maxY = 1000f, density = 2f)
+        assertEquals(PANEL_GLIDE_HIT_BOTTOM, bottomHits)
+        assertEquals(1000f, bottomState[1], 1e-4f)
+        assertEquals(0f, bottomState[3], 1e-4f)
+
+        // 4. Drag target below deadzone zeroes output
+        computePanelDragTargetInto(out, 10f, 10f, density = 3f)
+        assertEquals(0f, out[0], 0f)
+        assertEquals(0f, out[1], 0f)
+
+        // 5. MutablePanelSpringState isAtRestForTarget, applyGrabImpulse, applyWallBumpImpulse
+        val mut = MutablePanelSpringState()
+        assertTrue(mut.isAtRestForTarget(0f, 0f, 0f, 0f))
+        mut.vy = 0.5f
+        assertFalse(mut.isAtRestForTarget(0f, 0f, 0f, 0f))
+        mut.reset()
+        mut.applyGrabImpulse()
+        assertTrue(mut.grabVel >= 6.0f)
+        assertFalse(mut.isAtRestForTarget(0f, 0f, 0f, 0f))
+        mut.reset()
+        mut.applyWallBumpImpulse(hitAxisX = 1f, hitAxisY = -1f, speedRatio = 0f)
+        assertEquals(0f, mut.vx, 0f)
+        mut.applyWallBumpImpulse(hitAxisX = 1f, hitAxisY = -1f, speedRatio = 0.8f)
+        assertTrue(mut.vx < 0f && mut.vy > 0f)
+    }
 }

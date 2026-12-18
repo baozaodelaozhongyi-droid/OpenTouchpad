@@ -1,5 +1,6 @@
 package io.github.opentouchpad.settings
 
+import io.github.opentouchpad.TouchpadSettingsTarget
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -37,6 +38,8 @@ import android.widget.TextView
 import io.github.opentouchpad.ActionPicker
 import io.github.opentouchpad.COLOR_DYNAMIC
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
+import io.github.opentouchpad.labelRes
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.R
 import io.github.opentouchpad.SettingsTheme
@@ -102,6 +105,13 @@ internal class UiBindings(
     var heightSliderController: SliderController? = null
     val cardControllers = mutableListOf<CollapsibleCardController>()
 
+    var expandAllButton: TextView? = null
+
+    fun updateExpandAllText() {
+        val expanded = cardControllers.isNotEmpty() && cardControllers.all { it.isExpanded() }
+        expandAllButton?.setText(if (expanded) R.string.collapse_all else R.string.expand_all)
+    }
+
     fun cancelAllCardAnimations() {
         cardControllers.forEach { it.cancelAnimation() }
     }
@@ -115,6 +125,7 @@ internal class SettingsUiScope(
     val context: Context,
     val prefs: Prefs,
     val bindings: UiBindings,
+    val activeBindings: () -> List<UiBindings>,
     val theme: SettingsTheme,
     val isDark: Boolean,
     val colors: UiColorStateLists,
@@ -123,12 +134,14 @@ internal class SettingsUiScope(
     val sansMedium: Typeface,
     val getDynamicAccent: (Boolean) -> Int,
     val showTrackedDialog: (AlertDialog) -> Unit,
-    val reloadService: () -> Unit,
+    val touchpad: () -> TouchpadSettingsTarget?,
     val recreateKeepingScroll: () -> Unit,
     val toast: (String) -> Unit,
     val registerSliderFlusher: (() -> Unit) -> Unit,
     val unregisterSliderFlusher: (() -> Unit) -> Unit,
 ) {
+    fun reloadService() { touchpad()?.reload() }
+
     val cardBgColor: Int = if (hasCustomSettingsBg) {
         Color.argb(230, Color.red(theme.surfaceColor), Color.green(theme.surfaceColor), Color.blue(theme.surfaceColor))
     } else {
@@ -482,10 +495,12 @@ internal fun categoriesBar(
             scope.haptic(it)
             val isAllExpanded = controllers.isNotEmpty() && controllers.all { c -> c.isExpanded() }
             val targetExpand = !isAllExpanded
-            controllers.forEachIndexed { index, c ->
-                c.setExpanded(targetExpand, animate = true, startDelay = (index * 20L).coerceAtMost(160L))
+            scope.activeBindings().forEach { tree ->
+                tree.cardControllers.forEachIndexed { index, c ->
+                    c.setExpanded(targetExpand, startDelay = (index * 20L).coerceAtMost(160L))
+                }
+                tree.updateExpandAllText()
             }
-            text = scope.getString(if (targetExpand) R.string.collapse_all else R.string.expand_all)
         }
     }
     bindBtn?.invoke(btn)
@@ -509,7 +524,7 @@ internal fun collapsibleCard(
     val ctx = scope.context
     val theme = scope.theme
     val cardBindings = scope.bindings
-    val isExpanded = SettingsUiKit.ensureCardDefault(cardId, defaultExpanded)
+    var isExpanded = SettingsUiKit.ensureCardDefault(cardId, defaultExpanded)
 
     val box = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -637,152 +652,97 @@ internal fun collapsibleCard(
 
     var currentAnimator: ValueAnimator? = null
 
+    fun finishExpansion(expand: Boolean) {
+        val visibility = if (expand) View.VISIBLE else View.GONE
+        chevron.rotation = if (expand) 0f else -90f
+        headerDivider.visibility = visibility
+        contentBox.visibility = visibility
+        contentBox.alpha = 1f
+        headerDivider.alpha = 1f
+        if (contentBox.layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+            contentBox.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            contentBox.requestLayout()
+        }
+    }
+
     val controller = CollapsibleCardController(
         id = cardId,
         handler = { expand, animate, startDelay ->
-            // 如果当前状态与目标状态一致且没有动画在运行，直接返回
-            if (currentAnimator == null && expand == SettingsUiKit.expandedCardIds.contains(cardId)) {
-                return@CollapsibleCardController
-            }
-
-            currentAnimator?.cancel()
+            // 每棵树独立记录已应用的目标，共享集合只用于新树初始化。
+            if (expand == isExpanded) return@CollapsibleCardController
+            isExpanded = expand
+            val previous = currentAnimator
             currentAnimator = null
-
-            if (expand) {
-                SettingsUiKit.expandedCardIds.add(cardId)
-                ensureInflated()
-            } else {
-                SettingsUiKit.expandedCardIds.remove(cardId)
-            }
+            previous?.cancel()
+            if (expand) SettingsUiKit.expandedCardIds.add(cardId) else SettingsUiKit.expandedCardIds.remove(cardId)
             header.contentDescription = "$title, ${scope.getString(if (expand) R.string.a11y_expanded else R.string.a11y_collapsed)}"
 
-            val targetRotation = if (expand) 0f else -90f
-            if (!animate) {
-                chevron.rotation = targetRotation
-                headerDivider.visibility = if (expand) View.VISIBLE else View.GONE
-                headerDivider.alpha = 1f
-                contentBox.visibility = if (expand) View.VISIBLE else View.GONE
-                contentBox.alpha = 1f
-                contentBox.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            val visible = contentBox.visibility == View.VISIBLE
+            if (!animate || !ValueAnimator.areAnimatorsEnabled() || (!expand && !visible)) {
+                if (expand) ensureInflated()
+                finishExpansion(expand)
                 return@CollapsibleCardController
             }
 
-            chevron.animate()
-                .rotation(targetRotation)
-                .setDuration(if (expand) 260 else 220)
-                .setInterpolator(CARD_INTERPOLATOR)
-                .setStartDelay(startDelay)
-                .start()
+            // 延迟的卡片到自己的起始帧才构建、测量。快速反向时从已提交的高度和透明度继续。
+            val startHeight = if (!visible) 0 else contentBox.layoutParams.height.takeIf { it >= 0 }
+                ?: contentBox.height.takeIf { it > 0 } ?: contentBox.measuredHeight
+            val startAlpha = if (visible) contentBox.alpha else 0f
+            val startRotation = chevron.rotation
+            val endRotation = if (expand) 0f else -90f
+            val endAlpha = if (expand) 1f else 0f
+            var endHeight = 0
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = if (expand) 260L else 220L
+                interpolator = CARD_INTERPOLATOR
+                this.startDelay = startDelay
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationStart(animation: Animator) {
+                        if (!expand || currentAnimator !== animation) return
+                        ensureInflated()
+                        val width = box.width.takeIf { it > 0 }
+                            ?: ((cardBindings.content.width.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels)
+                                - scope.dp(32)).coerceAtLeast(scope.dp(200))
+                        contentBox.measure(
+                            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                        )
+                        endHeight = contentBox.measuredHeight
+                        contentBox.layoutParams.height = startHeight
+                        contentBox.visibility = View.VISIBLE
+                        headerDivider.visibility = View.VISIBLE
+                    }
 
-            val availableWidth = if (box.width > 0) {
-                box.width
-            } else if (cardBindings.content.width > 0) {
-                (cardBindings.content.width - scope.dp(32)).coerceAtLeast(scope.dp(200))
-            } else {
-                (ctx.resources.displayMetrics.widthPixels - scope.dp(32)).coerceAtLeast(scope.dp(200))
-            }
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (currentAnimator === animation) currentAnimator = null
+                    }
 
-            if (expand) {
-                headerDivider.visibility = View.VISIBLE
-                contentBox.visibility = View.VISIBLE
-
-                val startHeight = if (contentBox.height > 0) contentBox.height else 0
-                val startAlpha = if (contentBox.alpha in 0f..1f) contentBox.alpha else 0f
-
-                // 临时将高度设置为 WRAP_CONTENT 进行测量，获得无拘束状态下的完整内容高度
-                contentBox.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                val widthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
-                val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-                contentBox.measure(widthSpec, heightSpec)
-                val targetHeight = contentBox.measuredHeight
-
-                // 恢复起始高度与透明度
-                contentBox.layoutParams.height = startHeight
-                contentBox.alpha = startAlpha
-                headerDivider.alpha = startAlpha
-
-                val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 260
-                    interpolator = CARD_INTERPOLATOR
-                    this.startDelay = startDelay
-                    addUpdateListener { va ->
-                        val frac = va.animatedValue as Float
-                        val h = (startHeight + (targetHeight - startHeight) * frac).roundToInt()
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (currentAnimator !== animation) return
+                        currentAnimator = null
+                        finishExpansion(expand)
+                    }
+                })
+                addUpdateListener { va ->
+                    val f = va.animatedFraction
+                    val h = (startHeight + (endHeight - startHeight) * f).roundToInt()
+                    if (contentBox.layoutParams.height != h) {
                         contentBox.layoutParams.height = h
-                        val currentAlpha = startAlpha + (1f - startAlpha) * frac
-                        contentBox.alpha = currentAlpha
-                        headerDivider.alpha = currentAlpha
                         contentBox.requestLayout()
                     }
-                    addListener(object : AnimatorListenerAdapter() {
-                        var wasCancelled = false
-                        override fun onAnimationCancel(animation: Animator) {
-                            wasCancelled = true
-                        }
-                        override fun onAnimationEnd(animation: Animator) {
-                            if (!wasCancelled) {
-                                contentBox.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                                contentBox.alpha = 1f
-                                headerDivider.alpha = 1f
-                                currentAnimator = null
-                                contentBox.requestLayout()
-                            }
-                        }
-                    })
+                    chevron.rotation = startRotation + (endRotation - startRotation) * f
+                    contentBox.alpha = startAlpha + (endAlpha - startAlpha) * f
+                    headerDivider.alpha = contentBox.alpha
                 }
-                currentAnimator = anim
-                anim.start()
-            } else {
-                // 折叠
-                val startHeight = if (contentBox.height > 0) contentBox.height else contentBox.measuredHeight
-                val startAlpha = if (contentBox.alpha in 0f..1f) contentBox.alpha else 1f
-
-                if (startHeight <= 0) {
-                    contentBox.visibility = View.GONE
-                    headerDivider.visibility = View.GONE
-                    contentBox.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                    return@CollapsibleCardController
-                }
-
-                val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 220
-                    interpolator = CARD_INTERPOLATOR
-                    this.startDelay = startDelay
-                    addUpdateListener { va ->
-                        val frac = va.animatedValue as Float
-                        val h = (startHeight * (1f - frac)).roundToInt()
-                        contentBox.layoutParams.height = h
-                        val currentAlpha = startAlpha * (1f - frac)
-                        contentBox.alpha = currentAlpha
-                        headerDivider.alpha = currentAlpha
-                        contentBox.requestLayout()
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        var wasCancelled = false
-                        override fun onAnimationCancel(animation: Animator) {
-                            wasCancelled = true
-                        }
-                        override fun onAnimationEnd(animation: Animator) {
-                            if (!wasCancelled) {
-                                contentBox.visibility = View.GONE
-                                headerDivider.visibility = View.GONE
-                                contentBox.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
-                                contentBox.alpha = 1f
-                                headerDivider.alpha = 1f
-                                currentAnimator = null
-                            }
-                        }
-                    })
-                }
-                currentAnimator = anim
-                anim.start()
             }
+            currentAnimator = anim
+            anim.start()
         },
-        isExpanded = { SettingsUiKit.expandedCardIds.contains(cardId) },
+        isExpanded = { isExpanded },
         cancelHandler = {
-            currentAnimator?.cancel()
+            val old = currentAnimator
             currentAnimator = null
-            chevron.animate().cancel()
+            old?.cancel()
         },
     )
     controllers?.add(controller)
@@ -791,6 +751,11 @@ internal fun collapsibleCard(
         scope.haptic(it)
         val willExpand = !controller.isExpanded()
         controller.setExpanded(willExpand)
+        scope.activeBindings().forEach { tree ->
+            if (tree !== cardBindings) {
+                tree.cardControllers.firstOrNull { it.id == cardId }?.setExpanded(willExpand)
+            }
+        }
         onToggle?.invoke()
     }
 

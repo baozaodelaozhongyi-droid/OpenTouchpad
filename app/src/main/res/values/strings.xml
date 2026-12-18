@@ -7,6 +7,8 @@
 
     <!-- 状态 / 引导 -->
     <string name="status_on">Accessibility service is running</string>
+    <string name="accessibility_state_unknown">Status unknown</string>
+    <string name="status_unknown">Cannot read accessibility status · Tap to check settings</string>
     <string name="status_off">Accessibility service is inactive</string>
     <string name="open_a11y_settings">Open Accessibility Settings</string>
     <string name="cannot_open_settings">Unable to open system settings automatically. Please navigate to Accessibility manually.</string>
@@ -25,6 +27,8 @@
     <string name="act_click">Tap</string>
     <string name="act_long_press">Long Press</string>
     <string name="act_drag_lock">Drag Lock</string>
+    <string name="act_zoom_in">Pinch to Zoom In</string>
+    <string name="act_zoom_out">Pinch to Zoom Out</string>
     <string name="act_scroll_up">Scroll Up</string>
     <string name="act_scroll_down">Scroll Down</string>
     <string name="act_scroll_left">Scroll Left</string>
@@ -84,6 +88,19 @@
     <string name="sec_cursor">Screen Cursor</string>
     <string name="cursor_group_appearance">Appearance &amp; Click Effect</string>
     <string name="cursor_group_motion">Movement &amp; Control</string>
+    <string name="cursor_group_precision">Precision Drag &amp; Smoothing</string>
+    <string name="set_cursor_start_deadzone">Cursor Start Deadzone</string>
+    <string name="set_cursor_start_deadzone_hint">Ignore small movements at the start of a swipe. When disabled, the cursor moves immediately. Taps and holds stay at the starting point.</string>
+    <string name="set_pointer_smoothing">Low-Speed Smoothing</string>
+    <string name="set_pointer_smoothing_hint">Higher values steady small movements but add a little delay.</string>
+    <string name="switch_smoothing_drag_only">Smooth Only During Drags</string>
+    <string name="switch_smoothing_drag_only_hint">Limit smoothing to long-press swipes and Drag Lock. Turn off to smooth all cursor movement.</string>
+    <string name="set_drag_precision">Slow Drag Speed</string>
+    <string name="set_drag_precision_hint">Applies only during long-press swipes and Drag Lock, leaving ordinary cursor motion unchanged. When Dynamic Pointer Multiplier is on, slow drags use the lower of the two minimums (never multiplied together) while fast flicks still boost; set to 1.00× to match normal pointer speed.</string>
+    <string name="set_drag_end_settle">Pause Before Release</string>
+    <string name="set_drag_end_settle_hint">Hold the endpoint briefly to reduce coasting after a drag. Flicks still release immediately.</string>
+    <string name="set_drag_drop_guard">Drag Lock Tap Protection</string>
+    <string name="set_drag_drop_guard_hint">Ignore small movements when tapping to drop. A shorter window lets you start fine adjustments sooner.</string>
     <string name="sec_buttons">Control Buttons</string>
     <string name="buttons_group_layout">Layout &amp; Assignments</string>
     <string name="buttons_group_behavior">Behavior &amp; Tuning</string>
@@ -106,16 +123,20 @@
     <string name="set_ball_hold">Stage 2 Long-Press Duration</string>
     <string name="ball_hold_hint">Hold duration for Stage 2 long press (e.g. drag floating ball). When Stage 1 Long Press is assigned, automatically keeps at least +240ms separation.</string>
     <string name="set_cursor_size">Cursor Size</string>
+    <string name="set_drag_hand_size">Drag Hand Size</string>
+    <string name="set_drag_hand_size_hint">Size of the closed grabbing hand shown during long-press swipes and Drag Lock, with live preview while adjusting.</string>
+    <string name="set_drag_hand_opacity">Drag Hand Opacity</string>
+    <string name="set_drag_hand_opacity_hint" formatted="false">Opacity of the closed grabbing hand during drags. Lower values let you see the target underneath; 0% hides the hand.</string>
     <string name="set_cursor_color">Cursor Color</string>
     <string name="set_sensitivity">Cursor Sensitivity</string>
     <string name="switch_pointer_accel">Dynamic Pointer Multiplier</string>
-    <string name="switch_pointer_accel_hint">Smoothly scales cursor speed with finger velocity; keeps pure 1:1 linear motion when off</string>
+    <string name="switch_pointer_accel_hint">Adjusts speed for both ordinary cursor movement and drags based on finger speed. When off, Slow Drag Speed below still works independently during drags.</string>
     <string name="set_pointer_accel_min">Slow-Move Min Multiplier</string>
-    <string name="set_pointer_accel_min_hint">Set to 1.00× to disable slow-down zone and only boost fast flicks</string>
+    <string name="set_pointer_accel_min_hint">Lowest multiplier for slow ordinary movement: 0.25× for fine aiming, 1.00× for steady speed. During drags, a lower Slow Drag Speed takes precedence.</string>
     <string name="set_pointer_accel_max">Fast-Flick Max Multiplier</string>
-    <string name="set_pointer_accel_max_hint">Maximum sensitivity multiplier during rapid thumb flicks</string>
+    <string name="set_pointer_accel_max_hint">Faster flicks approach this limit. Choose 1.00× to turn off the boost.</string>
     <string name="set_pointer_accel_threshold">Boost Trigger Speed</string>
-    <string name="set_pointer_accel_threshold_hint">Finger speed where acceleration begins; higher values keep everyday motion steady at 1:1</string>
+    <string name="set_pointer_accel_threshold_hint">For ordinary movement, boost starts above this speed. A 1.00× minimum keeps sensitivity unchanged up to this point.</string>
     <string name="set_long_press">Touchpad Long-Press Threshold</string>
     <string name="switch_pad_drag_lock_gesture">Touchpad Two-Stage Long-Press Drag Lock</string>
     <string name="switch_pad_drag_lock_gesture_hint">Keep holding on the touchpad past Stage 1 (custom swipe) for a second haptic latch to enter Drag Lock, then move the cursor and tap the touchpad in place to drop. Works even without a Drag Lock button.</string>
@@ -123,6 +144,9 @@
     <string name="pad_drag_lock_extra_hold_hint">Extra hold time after Stage 1 long-press before locking Drag Lock; sliding after Stage 1 still triggers Custom Swipe.</string>
     <string name="set_drag_lock_timeout">Drag Lock Auto-Cancel Timeout</string>
     <string name="drag_lock_timeout_hint">Automatically cancels Drag Lock if there is no touchpad activity for this duration after lifting your finger. Set to Disabled to keep locked indefinitely.</string>
+    <string name="set_pinch_duration">Pinch duration</string>
+    <string name="set_pinch_gap">Pause between pinches</string>
+    <string name="pinch_speed_hint">About %1$.1f pinches per second while held. Duration also applies to taps. The pause only applies while held.</string>
     <string name="set_scroll_distance">Scroll Step Distance</string>
     <string name="scroll_distance_hint">Controls simulated scroll distance per click for panel scroll buttons (↑ / ↓ / ← / →).</string>
     <string name="set_button_spacing">Button Spacing</string>
@@ -145,11 +169,13 @@
     <string name="config_import_confirm_title">Confirm Settings Import</string>
     <string name="config_import_confirm_action">Import Anyway</string>
     <string name="config_import_partial_message">This configuration contains %1$d valid settings and %2$d unsupported or invalid entries that will be skipped. Continuing will replace your current portable settings.</string>
+    <string name="config_import_repaired_message">This configuration contains %1$d valid settings, including %2$d partially repaired button lists (%3$s) whose invalid or excess actions will be cleared. Continuing will replace your current portable settings.</string>
+    <string name="config_import_partial_repaired_message">This configuration contains %1$d valid settings, %2$d skipped invalid entries, and %3$d partially repaired button lists (%4$s). Continuing will replace your current portable settings.</string>
     <string name="config_import_empty_message">This configuration snapshot contains no custom settings. Continuing will reset your portable settings to their defaults.</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>
     <string name="btn_github">Source Code Repository (GitHub)</string>
-    <string name="btn_edit_buttons">Tap a slot below to configure action (or long-press buttons on the floating panel)</string>
+    <string name="btn_edit_buttons">Tap a slot to assign an action. Hold a zoom button on the panel to keep zooming at the cursor.</string>
 
     <string name="screenshot_needs_p">Screenshot capture requires Android 9 (API 28) or newer</string>
     <string name="lock_screen_needs_p">Lock screen requires Android 9 (API 28) or newer</string>
@@ -327,7 +353,7 @@
     <string name="set_pad_dead_zone">Edge Palm/Touch Rejection Band</string>
     <string name="pad_dead_zone_hint">Touch events starting within this perimeter margin are rejected to prevent accidental touches when reaching for adjacent buttons. Set to 0 to disable.</string>
     <string name="switch_long_press_customize">Long-Press Button to Customize Action</string>
-    <string name="switch_long_press_customize_hint">When enabled, long-pressing any button on the floating panel opens the action picker to reassign its function.</string>
+    <string name="switch_long_press_customize_hint">Hold a button on the panel to change its action. Zoom buttons use a hold for continuous zoom at the cursor. Reassign them in the button editor.</string>
     <string name="set_button_layout_mode">Button Layout Scheme</string>
     <string name="btn_mode_4">4-Button Scheme</string>
     <string name="btn_mode_8">8-Button Scheme</string>
@@ -347,7 +373,9 @@
     <string name="slot_bottom_indexed">Bottom %d</string>
     <string name="slot_left_indexed">Left %d</string>
     <string name="slot_right_indexed">Right %d</string>
+    <string name="drag_exit_unreachable">Finish dragging first. The drag lock button is unreachable from that page.</string>
     <string name="need_move_key_pages">Keep at least one "Move Touchpad" handle reachable from Page 1, or turn on "Lock Panel Position" to remove all move handles.</string>
+    <string name="action_picker_target_stale">Button layout changed; action edit was cancelled</string>
     <string name="panel_position_locked_toast">Panel position is locked (unlock in Settings to move)</string>
     <string name="switch_panel_position_lock">Lock Panel Position</string>
     <string name="switch_panel_position_lock_hint">Prevents accidental dragging out of your comfortable zone and lets you remove all "Move Touchpad" handles to free up button slots.</string>
@@ -377,7 +405,7 @@
     <string name="button_page_count_plural_fmt">%d Pages</string>
     <string name="button_page_tab_fmt">Page %d</string>
     <string name="switch_button_page_auto_return">Auto-Return to Page 1</string>
-    <string name="switch_button_page_auto_return_hint">One-tap actions snap back immediately; continuous actions (scroll, swipe, volume) return after 1.5s of inactivity.</string>
+    <string name="switch_button_page_auto_return_hint">Single actions return immediately. Scrolling, swiping, zooming and volume changes return after 1.5 seconds of inactivity.</string>
     <string name="button_page_repaired_toast">Added a reachable Move handle / Next Page key to keep the panel movable</string>
     <string name="custom_slot_map_hint">Tap a capsule to select &amp; resize, tap again to assign action; drag dividers between capsules or corner seams to resize &amp; claim corners.</string>
     <string name="custom_selected_slot_fmt">%1$s · %2$s</string>
@@ -394,7 +422,7 @@
     <string name="custom_corner_claim_fmt">Claim %s</string>
     <string name="custom_corner_release_fmt">Yield %s</string>
     <string name="switch_touch_ring">Cursor Click Spark Effect</string>
-    <string name="switch_touch_ring_hint">Displays rotating luminous arcs and triangle sparks at cursor coordinates during clicks, long presses, and drags.</string>
+    <string name="switch_touch_ring_hint">Show a ring for taps and holds. During fine drags, a line connects the starting point to the cursor.</string>
     <string name="set_touch_ring_color">Click Effect Color</string>
     <string name="set_button_customize_hold">Button Long-Press Trigger Duration</string>
     <string name="button_customize_hold_hint">Hold duration required on a panel button to trigger the action assignment menu (200ms to 3000ms to prevent accidental triggers).</string>
@@ -421,13 +449,12 @@
     <string name="set_touchpad_bg_focus_x">Background Horizontal Focus</string>
     <string name="set_touchpad_bg_focus_x_hint" formatted="false">0% Left · 50% Center · 100% Right</string>
 
-    <!-- Background Keep-Alive & Anti-Kill Lock -->
-    <string name="sec_keep_alive">Background Keep-Alive &amp; Task Lock</string>
+    <!-- Background Keep-Alive -->
+    <string name="sec_keep_alive">Background Keep-Alive</string>
     <string name="summary_keep_alive_active_fmt">%1$d/%2$d active</string>
     <string name="summary_keep_alive_paused">Guard paused</string>
     <string name="summary_keep_alive_suggested">Not set</string>
     <string name="status_zombie">Accessibility service disconnected · Tap to repair</string>
-    <string name="keep_alive_explain_hint">【Why does the system say "Lock not supported"?】\nThe "App Lock" in system settings is a privacy password lock (requiring password to open). Many OEM systems restrict accessibility tools from privacy locking, and it does not prevent background termination!\nThe real way to prevent being killed is: lock the app card in the Recent Tasks overview 🔒, combined with the ongoing notification and battery whitelist below.</string>
     <string name="switch_keep_alive_notification">Ongoing Notification Keep-Alive</string>
     <string name="switch_keep_alive_notification_hint">Runs a real foreground keep-alive service with a silent status bar notification. Prevents OEM cleaners from terminating OpenTouchpad and provides quick panel toggle or reconnect controls.</string>
     <string name="switch_force_keep_alive">Force Keep Accessibility Running</string>
@@ -458,8 +485,8 @@
     <string name="btn_request_battery_whitelist">Battery Optimization: Not Whitelisted (Tap to request)</string>
     <string name="battery_already_whitelisted">Battery optimization is already ignored for OpenTouchpad</string>
     <string name="btn_open_app_details">Open System App Info (Auto-start &amp; Unrestricted battery)</string>
-    <string name="btn_vendor_keep_alive_guide">Brand-Specific Background Lock &amp; Keep-Alive Guide</string>
-    <string name="vendor_guide_title">Device Keep-Alive &amp; Task Lock Guide</string>
+    <string name="btn_vendor_keep_alive_guide">Device Keep-Alive Guide</string>
+    <string name="vendor_guide_title">Device Keep-Alive Guide</string>
     <string name="vendor_guide_body">1. Xiaomi / Redmi (HyperOS / MIUI):\n• Lock task: In Recent Tasks, long press the OpenTouchpad card and tap the Lock icon (or in Security app → Speed up settings → Lock apps).\n• Auto-start: Open App Info above → Enable "Auto-start".\n• Battery Saver: In App Info, set Battery saver to "No restrictions".\n• Note: Do not use the "App Lock" in system settings, which is a privacy password lock.\n\n2. vivo / iQOO (OriginOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down until the lock icon appears.\n• High background power: Settings → Battery → High background power consumption → Allow OpenTouchpad.\n• Auto-start: Enable "Auto-start" in permission management.\n\n3. OPPO / OnePlus / realme (ColorOS):\n• Lock task: In Recent Tasks, tap "⋮" on the card or pull down and select "Lock".\n• Battery: In App Info → Battery usage → Allow background activity and auto-launch.\n\n4. Huawei / Honor (HarmonyOS / MagicOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down to lock.\n• Launch management: Settings → Apps → App launch → Disable auto-manage, enable "Auto-launch" and "Run in background".\n• Battery optimization: Search "Battery optimization" in Settings and set to "Don\'t allow".\n\n5. General Tips:\n• Keep "Hide from Recent Tasks" disabled in this section, otherwise the card will not appear in Recent Tasks.\n• Pressing the Back key will now move the app to background instead of finishing, ensuring the task stays lockable in Recent Tasks.</string>
     <string name="notification_channel_name">Background Keep-Alive Service</string>
     <string name="notification_channel_desc">Keeps OpenTouchpad running reliably in background and provides quick panel controls</string>
@@ -469,6 +496,9 @@
     <string name="notification_keepalive_disconnected_title">OpenTouchpad Disconnected</string>
     <string name="notification_keepalive_disconnected_desc">Accessibility service stopped · Tap Reconnect to restore</string>
     <string name="notification_keepalive_disconnected_guarding_desc">Guarding accessibility service · Tap Reconnect or Pause Guard</string>
+    <string name="notification_status_unknown">Unable to read accessibility service status</string>
+    <string name="notification_action_settings">Open settings</string>
+    <string name="notification_check_settings">Check the accessibility service in system settings</string>
     <string name="notification_action_toggle">Toggle Panel</string>
     <string name="notification_action_reconnect">Reconnect</string>
     <string name="notification_action_pause_guard">Pause Guard</string>

@@ -637,4 +637,85 @@ class CustomButtonLayoutTest {
         assertFalse(canFinishDragLock(listOf(p0NoNextLock, p1, p2NoMove), padDragLockGestureEnabled = false))
         assertTrue(canFinishDragLock(listOf(p0, p1, p2NoMove), padDragLockGestureEnabled = false))
     }
+
+    @Test
+    fun dragExitMustBeReachableFromTargetPageIncludingWrapAround() {
+        val first = listOf(PadAction.DRAG_LOCK, PadAction.NEXT_PAGE)
+        val last = listOf(PadAction.HOME)
+        val pages = listOf(first, last)
+        assertTrue(canFinishDragLock(pages, false, 0))
+        assertFalse(canFinishDragLock(pages, false, 1))
+        assertTrue(canFinishDragLock(pages, true, 1))
+        assertTrue(canFinishDragLock(listOf(first, last + PadAction.NEXT_PAGE), false, 1))
+        assertTrue(canFinishDragLock(listOf(first, last + PadAction.DRAG_LOCK), false, 1))
+        val loop = List(4) { listOf(PadAction.NEXT_PAGE) }
+        assertFalse(canFinishDragLock(loop, false, 3))
+    }
+
+    @Test
+    fun landscapeGridFitsEveryPageWithSharedButtonSizeAndPreservesNormalLayouts() {
+        val dense = CustomLayoutConfig(3, 3, 5, 5)
+        val sparse = CustomLayoutConfig(0, 2, 0, 2)
+        val pages = listOf(sparse, dense)
+        assertEquals(468, customControlGridHeight(400, 1f, 24, dense))
+        val normal = fitControlGrid(400, 800, 1f, 24, 16, pages)
+        assertEquals(resolveControlGridMetrics(400, 1f, 24), normal.metrics)
+        assertEquals(468, normal.minHeight)
+        val landscape = fitControlGrid(400, 360, 1f, 24, 16, pages)
+        assertEquals(46, landscape.metrics.button)
+        assertEquals(6, landscape.metrics.gap)
+        assertEquals(360, landscape.minHeight)
+
+        // Exercise locate bounds, all-edge withCount/withWeights, adjacentCornersForSlot on all edges, and OPEN drag deadzone
+        assertNull(dense.locate(-1))
+        assertNull(dense.locate(999))
+        val modified = dense
+            .withCount(CustomEdge.BOTTOM, 2)
+            .withCount(CustomEdge.LEFT, 2)
+            .withCount(CustomEdge.RIGHT, 2)
+            .withWeights(CustomEdge.BOTTOM, listOf(1.5f, 0.5f))
+            .withWeights(CustomEdge.LEFT, listOf(0.8f, 1.2f))
+            .withWeights(CustomEdge.RIGHT, listOf(1.2f, 0.8f))
+        assertEquals(listOf(CustomCorner.BOTTOM_LEFT), adjacentCornersForSlot(modified, CustomEdge.BOTTOM, 0))
+        assertEquals(listOf(CustomCorner.BOTTOM_RIGHT), adjacentCornersForSlot(modified, CustomEdge.BOTTOM, 1))
+        assertEquals(listOf(CustomCorner.TOP_LEFT), adjacentCornersForSlot(modified, CustomEdge.LEFT, 0))
+        assertEquals(listOf(CustomCorner.BOTTOM_LEFT), adjacentCornersForSlot(modified, CustomEdge.LEFT, 1))
+        assertEquals(listOf(CustomCorner.TOP_RIGHT), adjacentCornersForSlot(modified, CustomEdge.RIGHT, 0))
+        assertEquals(listOf(CustomCorner.BOTTOM_RIGHT), adjacentCornersForSlot(modified, CustomEdge.RIGHT, 1))
+        assertEquals(emptyList<CustomCorner>(), adjacentCornersForSlot(modified, CustomEdge.TOP, 99))
+        assertEquals(
+            CornerOwner.OPEN,
+            resolveCornerDragOwner(CustomCorner.TOP_LEFT, CornerOwner.OPEN, dx = 1f, dy = 1f, threshold = 20f),
+        )
+        assertEquals(
+            CornerOwner.VERTICAL,
+            resolveCornerDragOwner(CustomCorner.TOP_LEFT, CornerOwner.OPEN, dx = 2f, dy = 40f, threshold = 20f),
+        )
+        assertEquals(
+            CornerOwner.HORIZONTAL,
+            resolveCornerDragOwner(CustomCorner.TOP_LEFT, CornerOwner.OPEN, dx = 40f, dy = 2f, threshold = 20f),
+        )
+
+        for (height in listOf(160, 240, 320, 360, 800)) {
+            for (count in listOf(4, 8, 12, 16, 18)) {
+                for (configs in listOf(emptyList(), pages)) {
+                    val fitted = fitControlGrid(400, height, 1f, 24, count, configs)
+                    assertTrue(fitted.minHeight <= height)
+                    if (height == 160) assertEquals(0, fitted.metrics.gap)
+                    for (page in 0 until maxOf(1, configs.size)) {
+                        val layout = computeControlLayoutFor(
+                            400, fitted.minHeight, 1f, 24, count, configs.getOrNull(page),
+                            metrics = fitted.metrics,
+                        )
+                        assertEquals(fitted.metrics.button, layout.button)
+                        assertZeroOverlap(layout)
+                        for (r in layout.slots + layout.pad) {
+                            assertTrue(r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0)
+                            assertTrue(r.x + r.w <= 400 && r.y + r.h <= fitted.minHeight)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

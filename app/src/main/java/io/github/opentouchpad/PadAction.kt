@@ -1,7 +1,5 @@
 package io.github.opentouchpad
 
-import android.accessibilityservice.AccessibilityService
-
 /**
  * 触控板按钮可以绑定的动作。
  *
@@ -10,75 +8,76 @@ import android.accessibilityservice.AccessibilityService
  */
 enum class PadAction(
     val id: String,
-    val labelRes: Int,
     /** 纯文本场景（无障碍朗读、旧版列表）用的字符图标。 */
     val icon: String,
-    /** 面板按钮和设置页用的线条图标（Lucide 风格，运行时着色）。 */
-    val iconRes: Int,
 ) {
-    CLICK("click", R.string.act_click, "●", R.drawable.ic_lu_mouse_pointer_click),
-    LONG_PRESS("longpress", R.string.act_long_press, "◎", R.drawable.ic_lu_pointer),
-    DRAG_LOCK("drag", R.string.act_drag_lock, "✥", R.drawable.ic_lu_hand),
+    CLICK("click", "●"),
+    LONG_PRESS("longpress", "◎"),
+    DRAG_LOCK("drag", "✥"),
+    ZOOM_IN("zoomin", "⊕"),
+    ZOOM_OUT("zoomout", "⊖"),
 
-    SCROLL_UP("scrollup", R.string.act_scroll_up, "↑", R.drawable.ic_lu_chevron_up),
-    SCROLL_DOWN("scrolldown", R.string.act_scroll_down, "↓", R.drawable.ic_lu_chevron_down),
-    SCROLL_LEFT("scrollleft", R.string.act_scroll_left, "←", R.drawable.ic_lu_chevron_left),
-    SCROLL_RIGHT("scrollright", R.string.act_scroll_right, "→", R.drawable.ic_lu_chevron_right),
+    SCROLL_UP("scrollup", "↑"),
+    SCROLL_DOWN("scrolldown", "↓"),
+    SCROLL_LEFT("scrollleft", "←"),
+    SCROLL_RIGHT("scrollright", "→"),
 
-    SWIPE_UP("swipeup", R.string.act_swipe_up, "⤒", R.drawable.ic_lu_arrow_up_to_line),
-    SWIPE_DOWN("swipedown", R.string.act_swipe_down, "⤓", R.drawable.ic_lu_arrow_down_to_line),
-    SWIPE_LEFT("swipeleft", R.string.act_swipe_left, "⇤", R.drawable.ic_lu_arrow_left_to_line),
-    SWIPE_RIGHT("swiperight", R.string.act_swipe_right, "⇥", R.drawable.ic_lu_arrow_right_to_line),
+    SWIPE_UP("swipeup", "⤒"),
+    SWIPE_DOWN("swipedown", "⤓"),
+    SWIPE_LEFT("swipeleft", "⇤"),
+    SWIPE_RIGHT("swiperight", "⇥"),
 
-    NOTIFICATIONS("notifications", R.string.act_notifications, "☰", R.drawable.ic_lu_bell),
-    QUICK_SETTINGS("quicksettings", R.string.act_quick_settings, "☷", R.drawable.ic_lu_sliders_horizontal),
-    LOCK_SCREEN("lockscreen", R.string.act_lock_screen, "🔒", R.drawable.ic_lu_lock),
-    POWER("power", R.string.act_power, "⏻", R.drawable.ic_lu_power),
-    FLASHLIGHT("flashlight", R.string.act_flashlight, "☀", R.drawable.ic_lu_flashlight),
-    VOLUME_UP("volup", R.string.act_volume_up, "＋", R.drawable.ic_lu_volume_2),
-    VOLUME_DOWN("voldown", R.string.act_volume_down, "－", R.drawable.ic_lu_volume_1),
-    VOLUME_MUTE("volmute", R.string.act_volume_mute, "🔇", R.drawable.ic_lu_volume_x),
-    VOLUME_PANEL("volpanel", R.string.act_volume_panel, "🔊", R.drawable.ic_lu_audio_lines),
-    MEDIA_PLAY_PAUSE("mediaplaypause", R.string.act_media_play_pause, "⏯", R.drawable.ic_lu_play),
-    MEDIA_PREVIOUS("mediaprev", R.string.act_media_previous, "⏮", R.drawable.ic_lu_skip_back),
-    MEDIA_NEXT("medianext", R.string.act_media_next, "⏭", R.drawable.ic_lu_skip_forward),
-    SCREENSHOT("screenshot", R.string.act_screenshot, "▣", R.drawable.ic_lu_scan),
-    KEYBOARD("keyboard", R.string.act_keyboard, "⌨", R.drawable.ic_lu_keyboard),
-    ROTATION_CONTROL("rotcontrol", R.string.act_rotation_control, "↻", R.drawable.ic_lu_smartphone),
-    ROTATE_CLOCKWISE("rotatecw", R.string.act_rotate_cw, "⟳", R.drawable.ic_lu_rotate_cw),
-    ROTATE_PORTRAIT("rotportrait", R.string.act_rotate_portrait, "▯", R.drawable.ic_lu_rot_portrait),
-    ROTATE_LANDSCAPE("rotlandleft", R.string.act_rotate_landscape, "▭", R.drawable.ic_lu_rot_landscape_left),
-    ROTATE_REVERSE_LANDSCAPE("rotlandright", R.string.act_rotate_reverse_landscape, "▭", R.drawable.ic_lu_rot_landscape_right),
-    ROTATE_REVERSE_PORTRAIT("rotportrev", R.string.act_rotate_reverse_portrait, "▯", R.drawable.ic_lu_rot_portrait_rev),
-    ROTATE_FULL_SENSOR("rotfullsensor", R.string.act_rotate_full_sensor, "⟲", R.drawable.ic_lu_rot_full_sensor),
-    ROTATE_SYSTEM("rotsystem", R.string.act_rotate_system, "↺", R.drawable.ic_lu_rot_system),
+    NOTIFICATIONS("notifications", "☰"),
+    QUICK_SETTINGS("quicksettings", "☷"),
+    LOCK_SCREEN("lockscreen", "🔒"),
+    POWER("power", "⏻"),
+    FLASHLIGHT("flashlight", "☀"),
+    VOLUME_UP("volup", "＋"),
+    VOLUME_DOWN("voldown", "－"),
+    VOLUME_MUTE("volmute", "🔇"),
+    VOLUME_PANEL("volpanel", "🔊"),
+    MEDIA_PLAY_PAUSE("mediaplaypause", "⏯"),
+    MEDIA_PREVIOUS("mediaprev", "⏮"),
+    MEDIA_NEXT("medianext", "⏭"),
+    SCREENSHOT("screenshot", "▣"),
+    KEYBOARD("keyboard", "⌨"),
+    ROTATION_CONTROL("rotcontrol", "↻"),
+    ROTATE_CLOCKWISE("rotatecw", "⟳"),
+    ROTATE_PORTRAIT("rotportrait", "▯"),
+    ROTATE_LANDSCAPE("rotlandleft", "▭"),
+    ROTATE_REVERSE_LANDSCAPE("rotlandright", "▭"),
+    ROTATE_REVERSE_PORTRAIT("rotportrev", "▯"),
+    ROTATE_FULL_SENSOR("rotfullsensor", "⟲"),
+    ROTATE_SYSTEM("rotsystem", "↺"),
 
-    PAGE_UP("pageup", R.string.act_page_up, "⇞", R.drawable.ic_lu_chevrons_up),
-    PAGE_DOWN("pagedown", R.string.act_page_down, "⇟", R.drawable.ic_lu_chevrons_down),
-    PAGE_LEFT("pageleft", R.string.act_page_left, "⇇", R.drawable.ic_lu_chevrons_left),
-    PAGE_RIGHT("pageright", R.string.act_page_right, "⇉", R.drawable.ic_lu_chevrons_right),
+    PAGE_UP("pageup", "⇞"),
+    PAGE_DOWN("pagedown", "⇟"),
+    PAGE_LEFT("pageleft", "⇇"),
+    PAGE_RIGHT("pageright", "⇉"),
 
-    BACK("back", R.string.act_back, "◀", R.drawable.ic_lu_undo_2),
-    HOME("home", R.string.act_home, "⌂", R.drawable.ic_lu_house),
-    RECENTS("recents", R.string.act_recents, "▢", R.drawable.ic_lu_layers_2),
-    LAST_APP("lastapp", R.string.act_last_app, "⇄", R.drawable.ic_lu_arrow_left_right),
+    BACK("back", "◀"),
+    HOME("home", "⌂"),
+    RECENTS("recents", "▢"),
+    LAST_APP("lastapp", "⇄"),
 
     /** 触控板键位翻页：循环切到下一页按键（页数在设置里配置，仅触控板按钮可用）。 */
-    NEXT_PAGE("nextpage", R.string.act_next_page, "⇄", R.drawable.ic_lu_repeat_2),
+    NEXT_PAGE("nextpage", "⇄"),
 
     /** 按住拖动这个键移动整个触控板（不是点一下触发）。至少要保留一个。 */
-    MOVE_PANEL("movepanel", R.string.act_move_panel, "✥", R.drawable.ic_lu_move),
+    MOVE_PANEL("movepanel", "✥"),
     /** 按住拖动这个键缩放触控板。 */
-    RESIZE_PANEL("resizepanel", R.string.act_resize_panel, "⤡", R.drawable.ic_lu_move_diagonal_2),
+    RESIZE_PANEL("resizepanel", "⤡"),
     /** 拖动悬浮球。 */
-    MOVE_BALL("moveball", R.string.act_move_ball, "⊙", R.drawable.ic_lu_circle_dot),
+    MOVE_BALL("moveball", "⊙"),
 
-    SETTINGS("settings", R.string.act_settings, "⚙", R.drawable.ic_lu_settings),
-    GESTURE_SHORTCUT("gesture_shortcut", R.string.assist_draw_mode, "⌁", R.drawable.ic_lu_gesture),
-    MINIMIZE("minimize", R.string.act_minimize, "✕", R.drawable.ic_lu_chevrons_down_up),
-    QUICK_TOOLS("quicktools", R.string.act_quick_tools, "✦", R.drawable.ic_lu_layout_grid),
-    NONE("none", R.string.act_none, "·", R.drawable.ic_lu_plus),
+    SETTINGS("settings", "⚙"),
+    GESTURE_SHORTCUT("gesture_shortcut", "⌁"),
+    MINIMIZE("minimize", "✕"),
+    QUICK_TOOLS("quicktools", "✦"),
+    NONE("none", "·"),
     ;
+
+    val isZoom: Boolean get() = this == ZOOM_IN || this == ZOOM_OUT
 
     companion object {
         private val BY_ID: Map<String, PadAction> = entries.associateBy { it.id }
@@ -140,15 +139,4 @@ enum class PadAction(
         /** 拖动型按键：按下后跟手拖动，而不是点击触发。 */
         fun isGrip(a: PadAction) = a == MOVE_PANEL || a == RESIZE_PANEL || a == MOVE_BALL
     }
-}
-
-/** 环形快捷工具栏与设置页环形预览共用的紧凑动作标签资源。 */
-internal fun radialItemLabelRes(action: PadAction): Int = when (action) {
-    PadAction.ROTATE_PORTRAIT -> R.string.rotation_btn_portrait
-    PadAction.ROTATE_LANDSCAPE -> R.string.rotation_btn_landscape
-    PadAction.ROTATE_REVERSE_LANDSCAPE -> R.string.rotation_btn_reverse_landscape
-    PadAction.ROTATE_REVERSE_PORTRAIT -> R.string.rotation_btn_reverse_portrait
-    PadAction.ROTATE_FULL_SENSOR -> R.string.rotation_btn_full_sensor
-    PadAction.ROTATE_SYSTEM -> R.string.rotation_btn_system
-    else -> action.labelRes
 }

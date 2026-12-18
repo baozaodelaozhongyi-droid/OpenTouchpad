@@ -22,6 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.opentouchpad.AccessibilityKeepAlive
+import io.github.opentouchpad.AccessibilityAction
 import io.github.opentouchpad.AccessibilityRunState
 import io.github.opentouchpad.KeepAliveService
 import io.github.opentouchpad.Prefs
@@ -247,8 +248,9 @@ internal class KeepAliveSettingsController(
             host.prefs.forceKeepAccessibility = false
             KeepAliveService.sync(ctx)
         }
+        val state = AccessibilityKeepAlive.getRunState(ctx)
         bindingsList.forEach { b ->
-            updateStatus(b.statusView, b.isDark)
+            updateStatus(b.statusView, b.isDark, state)
         }
         bindingsList.mapNotNull { it.keepAliveSwitch }.forEach { sw ->
             if (sw.isChecked != host.prefs.keepAliveNotification) {
@@ -286,6 +288,7 @@ internal class KeepAliveSettingsController(
         val ctx = host.context
         if (!enable) {
             host.prefs.forceKeepAccessibility = false
+            AccessibilityKeepAlive.clearPersistedSelfRemoveIntent(ctx)
             AccessibilityKeepAlive.pauseGuardHeal()
             KeepAliveService.sync(ctx)
             refreshKeepAliveUi()
@@ -317,15 +320,18 @@ internal class KeepAliveSettingsController(
 
     fun triggerManualAccessibilityRepair() {
         val ctx = host.context
-        if (!AccessibilityKeepAlive.hasWriteSecureSettings(ctx)) {
-            openAccessibilitySettings()
-            return
-        }
-        if (AccessibilityKeepAlive.getRunState(ctx) == AccessibilityRunState.RUNNING) {
-            host.toast(ctx.getString(R.string.keepalive_already_running_toast))
-            KeepAliveService.sync(ctx)
-            refreshKeepAliveUi()
-            return
+        when (AccessibilityKeepAlive.manualAction(ctx)) {
+            AccessibilityAction.OPEN_SETTINGS -> {
+                openAccessibilitySettings()
+                return
+            }
+            AccessibilityAction.CONNECTED -> {
+                host.toast(ctx.getString(R.string.keepalive_already_running_toast))
+                KeepAliveService.sync(ctx)
+                refreshKeepAliveUi()
+                return
+            }
+            AccessibilityAction.RECONNECT -> Unit
         }
         host.toast(ctx.getString(R.string.keepalive_reconnecting_toast))
         var callbackHandled = false
@@ -418,6 +424,7 @@ internal class KeepAliveSettingsController(
                 when (runState) {
                     AccessibilityRunState.RUNNING -> R.string.secure_settings_state_running
                     AccessibilityRunState.ZOMBIE -> R.string.secure_settings_state_zombie
+                    AccessibilityRunState.UNKNOWN -> R.string.accessibility_state_unknown
                     AccessibilityRunState.DISABLED -> R.string.secure_settings_state_disabled
                 },
             )
@@ -523,14 +530,18 @@ internal class KeepAliveSettingsController(
         host.showTrackedDialog(dialog)
     }
 
-    fun updateStatus(targetView: TextView, isDark: Boolean = host.activeThemeDark) {
+    fun updateStatus(
+        targetView: TextView,
+        isDark: Boolean = host.activeThemeDark,
+        state: AccessibilityRunState = AccessibilityKeepAlive.getRunState(host.context),
+    ) {
         val ctx = host.context
-        val state = AccessibilityKeepAlive.getRunState(ctx)
         val theme = host.getThemeFor(isDark)
         targetView.text = ctx.getString(
             when (state) {
                 AccessibilityRunState.RUNNING -> R.string.status_on
                 AccessibilityRunState.ZOMBIE -> R.string.status_zombie
+                AccessibilityRunState.UNKNOWN -> R.string.status_unknown
                 AccessibilityRunState.DISABLED -> R.string.status_off
             },
         )
@@ -547,7 +558,7 @@ internal class KeepAliveSettingsController(
         }
         val dotColor = when (state) {
             AccessibilityRunState.RUNNING -> 0xFF7A9A5B.toInt()
-            AccessibilityRunState.ZOMBIE -> 0xFFD49A3A.toInt()
+            AccessibilityRunState.ZOMBIE, AccessibilityRunState.UNKNOWN -> 0xFFD49A3A.toInt()
             AccessibilityRunState.DISABLED -> theme.accentColor
         }
         targetView.setCompoundDrawablesRelativeWithIntrinsicBounds(
@@ -569,7 +580,7 @@ internal class KeepAliveSettingsController(
                 targetView.isClickable = true
                 targetView.setOnClickListener { triggerManualAccessibilityRepair() }
             }
-            AccessibilityRunState.DISABLED -> {
+            AccessibilityRunState.DISABLED, AccessibilityRunState.UNKNOWN -> {
                 targetView.isClickable = true
                 targetView.setOnClickListener { openAccessibilitySettings() }
             }

@@ -6,6 +6,8 @@ import io.github.opentouchpad.BALL_LONG_SWIPE_HOLD_DEFAULT_MS
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.StrictFakeSharedPreferences
 import io.github.opentouchpad.SwipeDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +93,12 @@ class ServiceOptimizationControllersTest {
             "pointerAccelMinPercent",
             "pointerAccelMaxPercent",
             "pointerAccelThresholdDpPerSec",
+            "cursorStartDeadzoneDp",
+            "pointerSmoothingMs",
+            "pointerSmoothingDragOnly",
+            "dragPrecisionPercent",
+            "dragEndSettleMs",
+            "dragLockDropGuardMs",
         )) {
             assertEquals("key=$k", HotPrefKeyGroup.POINTER, classifyHotPrefKey(k))
         }
@@ -146,6 +154,19 @@ class ServiceOptimizationControllersTest {
     fun hotPrefsCacheDefaultsAndResolversMatchContract() {
         val cache = HotPrefsCache()
         assertTrue(cache.padDragLockGestureEnabled)
+        assertFalse(cache.pointerAccelEnabled)
+        assertEquals(0, cache.cursorStartDeadzoneDp)
+        assertEquals(14, cache.pointerSmoothingMs)
+        assertTrue(cache.pointerSmoothingDragOnly)
+        assertEquals(0.35f, cache.dragPrecisionFloor, 0f)
+        assertEquals(96, cache.dragEndSettleMs)
+        assertEquals(140, cache.dragLockDropGuardMs)
+        assertEquals(1f, cache.pointerAccelMinMul, 0f)
+        assertEquals(0.25f, pointerMinMultiplier(0), 0f)
+        assertEquals(0.25f, pointerMinMultiplier(25), 0f)
+        assertEquals(0.45f, pointerMinMultiplier(45), 0f)
+        assertEquals(0.5f, pointerMinMultiplier(50), 0f)
+        assertEquals(1f, pointerMinMultiplier(101), 0f)
         assertTrue(cache.ballSwipeCancelOnReturn)
         assertTrue(cache.ballSwipeCancelOnOtherDirection)
         assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, cache.padDragLockExtraHoldMs)
@@ -258,6 +279,41 @@ class ServiceOptimizationControllersTest {
         scheduler.advanceBy(1)
         assertEquals(3, timeoutCount)
         assertFalse(dragging)
+    }
+
+    @Test
+    fun resizeUsesLatestDimensionsBeforeWindowAndRegionAndDrainsOnRelease() {
+        val scheduler = FakeFrameScheduler()
+        val log = mutableListOf<String>()
+        val batcher = OverlayLayoutBatcher(
+            onFlushCursor = { true },
+            onFlushRing = { true },
+            onFlushPanel = { log.add("window"); WindowFlushOutcome.APPLIED },
+            onFlushHintPill = { true },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { _, moved -> moved },
+            onFlushTouchableRegion = { log.add("region") },
+            onResize = { w, extra -> log.add("$w/$extra"); true },
+            frameScheduler = scheduler,
+        )
+        repeat(12) { batcher.scheduleResize(320 + it, it) }
+        assertEquals(1, scheduler.postCount)
+        assertTrue(log.isEmpty())
+        scheduler.fireNextFrame()
+        assertEquals(listOf("331/11", "window", "region"), log)
+        log.clear()
+        batcher.scheduleResize(380, 21)
+        batcher.flushNow()
+        scheduler.fireNextFrame()
+        assertEquals(listOf("380/21", "window", "region"), log)
+        log.clear()
+        batcher.scheduleResize(440, 11)
+        batcher.clearPanelDirty()
+        scheduler.fireNextFrame()
+        batcher.scheduleResize(520, 17)
+        batcher.cancelAll()
+        scheduler.fireNextFrame()
+        assertTrue(log.isEmpty())
     }
 
     @Test
@@ -513,6 +569,8 @@ class ServiceOptimizationControllersTest {
         // Batch burst (simulating applyPortableSnapshot / resetBallActions): 30+ keys -> 1 posted flush
         listOf(
             "sensitivity", "pointerAccelEnabled", "pointerAccelMaxPercent",
+            "cursorStartDeadzoneDp", "pointerSmoothingMs", "pointerSmoothingDragOnly",
+            "dragPrecisionPercent", "dragEndSettleMs", "dragLockDropGuardMs",
             "haptics", "edgeHaptics", "pressFeedback", "longPressMs",
             "floatingBallSize",
             "ballGesturesEnabled", "ballActionSingleTap", "ballActionSwipeUp", "ballActionLongSwipeUp",
@@ -813,5 +871,335 @@ class ServiceOptimizationControllersTest {
         controller.apply(touchable = true)
         assertEquals(0, currentFlags and flagMask)
         assertEquals(2, successCalls)
+    }
+
+    @Test
+    fun touchRingIdleControllerStopsScreenOffTimersAndReclaimsAfterBusyReleaseWithoutPolling() {
+        val scheduler = FakeDispatchScheduler()
+        var attached = true
+        var idle = false
+        var busy = true
+        var clearCount = 0
+        var releaseCount = 0
+        var removeCount = 0
+
+        lateinit var controller: TouchRingIdleController
+        controller = TouchRingIdleController(
+            scheduler = scheduler,
+            isRingAttached = { attached },
+            isRingIdle = { idle },
+            isBusy = { busy },
+            onClearRing = {
+                clearCount++
+                val wasActive = !idle
+                idle = true
+                if (wasActive) controller.onRingBecameIdle()
+            },
+            onReleaseRing = { releaseCount++ },
+            onRemoveRing = {
+                removeCount++
+                attached = false
+                idle = true
+                controller.cancelIdleRemoval()
+            },
+            idleRemoveDelayMs = 10_000L,
+        )
+
+        // 1. Active ring finishes burst during drag-lock (busy = true): must NOT busy-poll every 10s
+        idle = true
+        controller.onRingBecameIdle()
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(60_000L)
+        assertEquals(0, removeCount)
+        assertTrue(attached)
+
+        // 2. Active ring on screen-off while dragging: clears animation and leaves ZERO pending timers
+        idle = false
+        controller.onScreenOff(isDragging = true)
+        assertEquals(1, clearCount)
+        assertTrue(idle)
+        assertEquals(0, removeCount)
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(60_000L)
+        assertEquals(0, removeCount)
+        assertEquals(0, scheduler.pendingCount())
+
+        // 3. When drag-lock later ends (busy = false) and release() runs on already-idle ring, schedules 10s cleanup
+        busy = false
+        controller.release()
+        assertEquals(1, releaseCount)
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(9_999L)
+        assertEquals(0, removeCount)
+        scheduler.advanceBy(1L)
+        assertEquals(1, removeCount)
+        assertFalse(attached)
+        assertEquals(0, scheduler.pendingCount())
+
+        // 4. Active ring on screen-off when NOT dragging removes immediately with zero timers left
+        attached = true
+        idle = false
+        controller.onScreenOff(isDragging = false)
+        assertEquals(2, removeCount)
+        assertFalse(attached)
+        assertEquals(0, scheduler.pendingCount())
+
+        // 5. clear() on active ring while not busy schedules single 10s removal; while busy leaves zero timers
+        attached = true
+        idle = false
+        busy = false
+        controller.clear()
+        assertEquals(2, clearCount)
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(10_000L)
+        assertEquals(3, removeCount)
+        assertFalse(attached)
+
+        attached = true
+        idle = false
+        busy = true
+        controller.clear()
+        assertEquals(3, clearCount)
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test
+    fun ballSuspensionResubmitRequiresPendingLayoutAndUnchangedCoordinates() {
+        // Idle ball (even in simple mode) has no pending layout -> zero redundant IPC
+        assertFalse(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = false,
+                isPanelThisBall = true,
+                prevX = 100,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+        // Pending layout flushed already because suspension moved lp.x/y -> no duplicate IPC
+        assertFalse(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = true,
+                isPanelThisBall = true,
+                prevX = 120,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+        // Pending layout dropped before flush and suspension kept lp.x/y at target -> must resubmit once
+        assertTrue(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = true,
+                isPanelThisBall = true,
+                prevX = 100,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+        // Non-ball panel never resubmits ball layout
+        assertFalse(
+            shouldResubmitBallLayoutAfterSuspension(
+                hadPendingPanelLayout = true,
+                isPanelThisBall = false,
+                prevX = 100,
+                prevY = 200,
+                currentX = 100,
+                currentY = 200,
+            ),
+        )
+    }
+
+    @Test
+    fun cursorCommitTrackerDetectsDesyncWhenBatchedLayoutCancelledBeforeFlush() {
+        val frameScheduler = FakeFrameScheduler()
+        val batcher = OverlayLayoutBatcher(
+            onFlushCursor = { true },
+            onFlushRing = { true },
+            onFlushPanel = { WindowFlushOutcome.NO_OP },
+            onFlushHintPill = { true },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { _, _ -> false },
+            onFlushTouchableRegion = {},
+            frameScheduler = frameScheduler,
+        )
+        val tracker = CursorLayoutCommitTracker()
+
+        // 1. Initial cursor window committed at A (100, 200)
+        tracker.onCommitted(100, 200)
+        assertFalse(tracker.isDesynced)
+        assertFalse(tracker.needsUpdate(paramX = 100, paramY = 200, targetX = 100, targetY = 200))
+
+        // 2. Cursor moves A -> B (300, 400): local LayoutParams mutated immediately, WM commit deferred
+        assertTrue(tracker.needsUpdate(paramX = 100, paramY = 200, targetX = 300, targetY = 400))
+        tracker.markDesynced()
+        batcher.markCursorDirty()
+        batcher.scheduleFlush()
+        assertTrue(batcher.hasPendingCursor())
+
+        // 3. Screen turns off / onInterrupt cancels pending Choreographer batch before flush
+        if (batcher.hasPendingCursor()) {
+            tracker.markDesynced()
+        }
+        batcher.cancelAll()
+        assertFalse(batcher.hasPendingCursor())
+
+        // 4. On wake: local LayoutParams already equal target (300, 400), yet tracker MUST still require commit!
+        assertTrue(tracker.isDesynced)
+        assertTrue(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+
+        // 5. Immediate commit succeeds -> synchronized again
+        tracker.onCommitted(300, 400)
+        assertFalse(tracker.isDesynced)
+        assertFalse(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+
+        // 6. Reset clears committed state
+        tracker.reset()
+        assertFalse(tracker.isDesynced)
+        assertTrue(tracker.needsUpdate(paramX = 300, paramY = 400, targetX = 300, targetY = 400))
+    }
+
+    @Test
+    fun hotPrefsCacheRefreshForKeyDisableCallbacksAndDiagonalActionCollectionCoverAllGroups() {
+        val prefs = Prefs(StrictFakeSharedPreferences())
+        var smoothingChanges = 0
+        var accelDisabled = 0
+        var edgeHapticsDisabled = 0
+        var hintDisabled = 0
+        val cache = HotPrefsCache(
+            onSmoothingChanged = { smoothingChanges++ },
+            onPointerAccelDisabled = { accelDisabled++ },
+            onEdgeHapticsDisabled = { edgeHapticsDisabled++ },
+            onBallGestureHintDisabled = { hintDisabled++ },
+        )
+
+        // Initial refresh with enabled flags
+        prefs.pointerAccelEnabled = true
+        prefs.edgeHaptics = true
+        prefs.ballGestureHintEnabled = true
+        prefs.pointerSmoothingMs = 12
+        cache.refreshForKey(prefs, null) // HotPrefKeyGroup.ALL
+
+        // Toggle pointer settings off -> triggers smoothing & accel-disabled callbacks
+        prefs.pointerSmoothingMs = 0
+        prefs.pointerSmoothingDragOnly = true
+        prefs.pointerAccelEnabled = false
+        cache.refreshForKey(prefs, "sensitivity") // POINTER
+        assertTrue(smoothingChanges >= 1)
+        assertEquals(1, accelDisabled)
+
+        // Pad feedback -> triggers edge-haptics-disabled callback
+        prefs.edgeHaptics = false
+        cache.refreshForKey(prefs, "pressFeedback") // PAD_FEEDBACK
+        assertEquals(1, edgeHapticsDisabled)
+
+        // Floating ball size + ball radial groups
+        prefs.floatingBallSizeDp = 72
+        cache.refreshForKey(prefs, "floatingBallSize") // FLOATING_BALL_SIZE
+        assertEquals(72, cache.floatingBallSizeDp)
+        prefs.ballRadialColor = 0xFF336699.toInt()
+        cache.refreshForKey(prefs, "ballRadialColor") // BALL_RADIAL
+        assertEquals(0xFF336699.toInt(), cache.ballRadialColor)
+
+        // Ball gesture hint disable callback + 8-way diagonal actions + repeat flags
+        prefs.ballGestureHintEnabled = false
+        prefs.ballDiagonalSwipesEnabled = true
+        prefs.ballActionSwipeUpLeft = PadAction.BACK
+        prefs.ballActionSwipeUpRight = PadAction.HOME
+        prefs.ballActionSwipeDownLeft = PadAction.RECENTS
+        prefs.ballActionSwipeDownRight = PadAction.CLICK
+        prefs.ballActionLongSwipeUpLeft = PadAction.FLASHLIGHT
+        prefs.ballActionLongSwipeUpRight = PadAction.LOCK_SCREEN
+        prefs.ballActionLongSwipeDownLeft = PadAction.VOLUME_UP
+        prefs.ballActionLongSwipeDownRight = PadAction.VOLUME_DOWN
+        prefs.ballLongSwipeRepeatUp = true
+        prefs.ballLongSwipeRepeatDown = true
+        prefs.ballLongSwipeRepeatLeft = true
+        prefs.ballLongSwipeRepeatRight = true
+        prefs.ballLongSwipeRepeatUpLeft = true
+        prefs.ballLongSwipeRepeatUpRight = true
+        prefs.ballLongSwipeRepeatDownLeft = true
+        prefs.ballLongSwipeRepeatDownRight = true
+        cache.refreshForKey(prefs, "ballGestureHintEnabled") // BALL_GESTURE
+        assertEquals(1, hintDisabled)
+        assertTrue(cache.ballLongSwipeRepeatUp && cache.ballLongSwipeRepeatDownRight)
+
+        val referenced = cache.collectBallDirectActions()
+        assertTrue(PadAction.BACK in referenced)
+        assertTrue(PadAction.HOME in referenced)
+        assertTrue(PadAction.RECENTS in referenced)
+        assertTrue(PadAction.CLICK in referenced)
+        assertTrue(PadAction.FLASHLIGHT in referenced)
+        assertTrue(PadAction.LOCK_SCREEN in referenced)
+        assertTrue(PadAction.VOLUME_UP in referenced)
+        assertTrue(PadAction.VOLUME_DOWN in referenced)
+
+        // Ignored key does not crash or alter state
+        cache.refreshForKey(prefs, "unrelated_unknown_key")
+    }
+
+    @Test
+    fun overlayLayoutBatcherClearMethodsAndRetryOutcomesResetRetryCounters() {
+        val frameScheduler = FakeFrameScheduler()
+        var cursorOk = true
+        var panelOutcome = WindowFlushOutcome.NO_OP
+        var ringOk = true
+        var hintOk = true
+        val batcher = OverlayLayoutBatcher(
+            onFlushCursor = { cursorOk },
+            onFlushRing = { ringOk },
+            onFlushPanel = { panelOutcome },
+            onFlushHintPill = { hintOk },
+            onFlushBallHubPull = { _, _ -> },
+            shouldFlushTouchableRegion = { _, _ -> false },
+            onFlushTouchableRegion = {},
+            frameScheduler = frameScheduler,
+            onResize = PanelResizeConsumer { _, _ -> false },
+        )
+
+        batcher.markCursorDirty()
+        assertTrue(batcher.hasPendingCursor())
+        batcher.clearCursorDirty()
+        assertFalse(batcher.hasPendingCursor())
+
+        batcher.markRingDirty()
+        batcher.clearRingDirty()
+
+        batcher.markHintPillDirty()
+        batcher.clearHintPillDirty()
+
+        batcher.scheduleBallHubPull(10f, 20f)
+        batcher.clearBallHubPull()
+        batcher.cancelAll()
+
+        // NO_OP / true clears pending dirty flags without rescheduling
+        batcher.markCursorDirty()
+        batcher.markPanelDirty()
+        batcher.markRingDirty()
+        batcher.markHintPillDirty()
+        batcher.flushNow()
+        assertFalse(batcher.hasPendingCursor())
+        assertFalse(batcher.hasPendingPanel())
+        assertFalse(batcher.isFlushScheduled())
+
+        // Transient failure / RETRY schedules next frame, then APPLIED / true resets retry counters cleanly
+        cursorOk = false
+        panelOutcome = WindowFlushOutcome.RETRY
+        ringOk = false
+        hintOk = false
+        batcher.markCursorDirty()
+        batcher.markPanelDirty()
+        batcher.markRingDirty()
+        batcher.markHintPillDirty()
+        batcher.flushNow()
+        assertTrue(batcher.isFlushScheduled())
+
+        cursorOk = true
+        panelOutcome = WindowFlushOutcome.APPLIED
+        ringOk = true
+        hintOk = true
+        frameScheduler.fireNextFrame()
+        assertFalse(batcher.isFlushScheduled())
     }
 }

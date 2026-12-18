@@ -1,12 +1,25 @@
 package io.github.opentouchpad
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.net.Uri
+import android.widget.ImageView
+import java.io.File
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.SharedPreferences
+import android.view.WindowManager
+import android.view.MotionEvent
+import io.github.opentouchpad.service.HotPrefsCache
+import io.github.opentouchpad.service.eventRawX
+import io.github.opentouchpad.service.eventRawY
+import io.github.opentouchpad.service.motionEventTimeNs
+import io.github.opentouchpad.service.trySetOverlayTouchable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -94,6 +107,223 @@ class MainActivitySmokeTest {
     }
 
     @Test
+    fun precisionPreferencesClampRefreshRoundTripAndResetAcrossInstances() {
+        val writer = Prefs(targetContext)
+        val reader = Prefs(targetContext)
+        var clears = 0
+        val cache = HotPrefsCache(onSmoothingChanged = { clears++ })
+        fun assertDefaults() {
+            cache.refreshPointer(reader)
+            assertEquals(0, cache.cursorStartDeadzoneDp)
+            assertEquals(14, cache.pointerSmoothingMs)
+            assertTrue(cache.pointerSmoothingDragOnly)
+            assertEquals(0.35f, cache.dragPrecisionFloor, 0f)
+            assertEquals(96, cache.dragEndSettleMs)
+            assertEquals(140, cache.dragLockDropGuardMs)
+        }
+        assertDefaults()
+        assertEquals(0, clears)
+        writer.cursorStartDeadzoneDp = 9
+        writer.pointerSmoothingMs = -2
+        writer.pointerSmoothingDragOnly = false
+        writer.dragPrecisionPercent = 107
+        writer.dragEndSettleMs = -1
+        writer.dragLockDropGuardMs = 222
+        cache.refreshPointer(reader)
+        assertEquals(6, cache.cursorStartDeadzoneDp)
+        assertEquals(0, cache.pointerSmoothingMs)
+        assertFalse(cache.pointerSmoothingDragOnly)
+        assertEquals(1f, cache.dragPrecisionFloor, 0f)
+        assertEquals(0, cache.dragEndSettleMs)
+        assertEquals(200, cache.dragLockDropGuardMs)
+        assertEquals(1, clears)
+        val snapshot = reader.exportPortableSnapshot()
+        assertEquals(false, snapshot["pointerSmoothingDragOnly"])
+        assertEquals(0, snapshot["dragEndSettleMs"])
+        assertTrue(writer.applyPortableSnapshot(mapOf("sensitivity" to 1.5f)))
+        assertDefaults()
+        assertTrue(writer.applyPortableSnapshot(snapshot))
+        cache.refreshPointer(reader)
+        assertEquals(0, cache.pointerSmoothingMs)
+        assertEquals(0, cache.dragEndSettleMs)
+        assertFalse(cache.pointerSmoothingDragOnly)
+        writer.resetAll()
+        assertDefaults()
+        assertEquals(4, clears)
+    }
+
+    @Test
+    fun cursorPrecisionSlidersUseVisibleStepsAndRememberHiddenScope() {
+        val prefs = Prefs(targetContext)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            clickTag(scenario, "card_header_cursor")
+            scenario.onActivity { activity ->
+                fun seek(key: String): SeekBar {
+                    val row = activity.requireTag<ViewGroup>(key)
+                    return (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<SeekBar>().single()
+                }
+                val scope = activity.requireTag<View>("pointerSmoothingDragOnly")
+                val smoothing = seek("pointerSmoothingMs")
+                assertEquals(7, smoothing.progress)
+                assertEquals(View.VISIBLE, scope.visibility)
+                scope.performClick()
+                assertFalse(prefs.pointerSmoothingDragOnly)
+                smoothing.progress = 0
+                assertEquals(0, prefs.pointerSmoothingMs)
+                assertEquals(View.GONE, scope.visibility)
+                smoothing.progress = 9
+                assertEquals(18, prefs.pointerSmoothingMs)
+                assertEquals(View.VISIBLE, scope.visibility)
+                assertFalse(prefs.pointerSmoothingDragOnly)
+
+                seek("dragHandSize").progress = 40
+                seek("dragHandOpacity").progress = 0
+                assertEquals(DRAG_HAND_MIN_DP + 40, prefs.dragHandSizeDp)
+                assertEquals(0, prefs.dragHandOpacityPercent)
+                seek("dragHandOpacity").progress = 65
+                assertEquals(65, prefs.dragHandOpacityPercent)
+
+                seek("cursorStartDeadzoneDp").progress = 4
+                seek("dragPrecisionPercent").apply { progress = max }
+                seek("dragEndSettleMs").progress = 5
+                seek("dragLockDropGuardMs").progress = 3
+                assertEquals(4, prefs.cursorStartDeadzoneDp)
+                assertEquals(100, prefs.dragPrecisionPercent)
+                assertEquals(40, prefs.dragEndSettleMs)
+                assertEquals(30, prefs.dragLockDropGuardMs)
+            }
+        }
+    }
+
+    @Test
+    fun precisionFloorSurvivesPreferencesAndHotRefresh() {
+        val prefs = Prefs(targetContext)
+        val cache = HotPrefsCache()
+        prefs.pointerAccelEnabled = true
+        for (value in listOf(10, 25, 35, 50, 100, 110)) {
+            prefs.pointerAccelMinPercent = value
+            cache.refreshPointer(prefs)
+            assertEquals(value.coerceIn(25, 100), prefs.pointerAccelMinPercent)
+            assertEquals(value.coerceIn(25, 100) / 100f, cache.pointerAccelMinMul, 0f)
+        }
+    }
+
+    @Test
+    fun pageCachesFollowImportsAndResetAcrossPreferenceInstances() {
+        val writer = Prefs(targetContext)
+        val observer = Prefs(targetContext)
+        val actions = listOf(PadAction.MOVE_PANEL, PadAction.HOME, PadAction.BACK, PadAction.CLICK)
+        writer.buttonCount = 4
+        writer.setButtonsFor(4, actions)
+        val snapshot = writer.exportPortableSnapshot()
+        assertEquals(actions, observer.buttonsFor(4))
+        writer.customLayoutEnabled = true
+        writer.applyButtonPageCount(2)
+        val changed = CUSTOM_DEFAULT_CONFIG.withCount(CustomEdge.TOP, CUSTOM_DEFAULT_CONFIG.topCount + 1)
+        writer.setCustomLayoutForPage(0, changed)
+        assertEquals(changed, observer.activeCustomLayout)
+        assertEquals(2, observer.buttonPages().size)
+        assertTrue(writer.applyPortableSnapshot(snapshot))
+        for (prefs in listOf(writer, observer)) {
+            assertNull(prefs.activeCustomLayout)
+            assertEquals(listOf(actions), prefs.buttonPages())
+            assertEquals(actions, prefs.buttonsFor(4))
+        }
+        writer.resetAll()
+        for (prefs in listOf(writer, observer)) {
+            assertEquals(DEFAULT_BUTTONS_16, prefs.buttons)
+            assertEquals(DEFAULT_BUTTONS_4, prefs.buttonsFor(4))
+            assertEquals(CUSTOM_DEFAULT_CONFIG, prefs.customLayoutForPage(0))
+        }
+    }
+
+    @Test
+    fun pointerCoordinatesStayInScreenSpaceAfterViewOffset() {
+        val ids = arrayOf(4, 7)
+        val pointers = Array(2) { i -> MotionEvent.PointerProperties().apply { id = ids[i] } }
+        val coords = Array(2) { i ->
+            MotionEvent.PointerCoords().apply {
+                x = 100f + 35f * i
+                y = 200f - 20f * i
+            }
+        }
+        val event = MotionEvent.obtain(
+            100L, 125L, MotionEvent.ACTION_MOVE, 2, pointers, coords,
+            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        try {
+            event.offsetLocation(-60f, -80f)
+            val index = event.findPointerIndex(7)
+            assertEquals(75f, event.getX(index), 0.001f)
+            assertEquals(135f, eventRawX(event, index), 0.001f)
+            assertEquals(180f, eventRawY(event, index), 0.001f)
+            assertEquals(100f, eventRawX(event, 0), 0.001f)
+            assertEquals(200f, eventRawY(event, 0), 0.001f)
+            assertEquals(125_000_000L, motionEventTimeNs(event))
+        } finally {
+            event.recycle()
+        }
+    }
+
+    @Test
+    fun everyActionResolvesItsLabelIconAndRadialLabel() {
+        for (action in PadAction.entries) {
+            assertTrue(action.id, targetContext.getString(action.labelRes).isNotBlank())
+            assertTrue(action.id, targetContext.getString(radialItemLabelRes(action)).isNotBlank())
+            assertNotNull(action.id, targetContext.getDrawable(action.iconRes))
+        }
+    }
+
+    @Test
+    fun disconnectedNotificationOpensSettingsDirectlyWithoutPermission() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 31)
+        org.junit.Assume.assumeTrue(TouchpadService.instance == null)
+        org.junit.Assume.assumeFalse(AccessibilityKeepAlive.hasWriteSecureSettings(targetContext))
+        val notification = KeepAliveService.buildKeepAliveNotification(targetContext, Prefs(targetContext))
+        val action = notification.actions.first()
+        assertEquals(targetContext.getString(R.string.notification_action_settings), action.title.toString())
+        if (android.os.Build.VERSION.SDK_INT >= 31) assertTrue(action.actionIntent?.isActivity == true)
+    }
+
+    @Test
+    fun backgroundSavedAfterRecreationRefreshesVisibleScreen() = verifyLateSave(stopped = false)
+
+    @Test
+    fun backgroundSavedWhileStoppedRefreshesOnReturn() = verifyLateSave(stopped = true)
+
+    private fun verifyLateSave(stopped: Boolean) {
+        val manager = CustomBackgroundManager
+        val source = File.createTempFile("settings", ".png", targetContext.cacheDir)
+        try {
+            manager.clearSettingsBg(targetContext)
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.BLUE)
+            source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val token = manager.beginSettingsBgSave()
+                scenario.recreate()
+                scenario.onActivity { assertNull(it.requireTag<ImageView>("settings_background").drawable) }
+                if (stopped) scenario.moveToState(Lifecycle.State.CREATED)
+                assertTrue(manager.saveBackgroundFromUri(
+                    targetContext, Uri.fromFile(source), manager.getSettingsBgSaveFile(targetContext),
+                    expectedEpoch = token,
+                ))
+                waitForIdle()
+                if (stopped) scenario.moveToState(Lifecycle.State.RESUMED)
+                assertTrue(waitForCondition(scenario) {
+                    val view = it.requireTag<ImageView>("settings_background")
+                    view.visibility == View.VISIBLE && view.drawable != null
+                })
+            }
+        } finally {
+            manager.clearSettingsBg(targetContext)
+            source.delete()
+        }
+    }
+
+    @Test
     fun coldStartAppliesInsetsAndRendersAllEightCardHeaders() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitForIdle()
@@ -153,6 +383,42 @@ class MainActivitySmokeTest {
                 }
             }
             assertTrue("All 8 cards should collapse to GONE after second btn_expand_all click", allCollapsed)
+        }
+    }
+
+    @Test
+    fun cardChangesSurviveThemeCommitAndImmediateReversal() {
+        Prefs(targetContext).themeMode = ThemeMode.LIGHT
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            scenario.onActivity { activity ->
+                val previous = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                val host = previous.parent as ViewGroup
+                activity.requireTag<View>("theme_mode_dark").performClick()
+                assertEquals(2, host.childCount)
+                previous.findViewWithTag<View>("card_header_cursor").performClick()
+            }
+            assertTrue(waitForCondition(scenario) { activity ->
+                val current = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                val content = current.findViewWithTag<View>("card_content_cursor")
+                (current.parent as ViewGroup).childCount == 1 &&
+                    current.parent !is io.github.opentouchpad.settings.ThemeRevealController.RevealLayout &&
+                    content.visibility == View.VISIBLE && content.alpha == 1f &&
+                    content.layoutParams.height == ViewGroup.LayoutParams.WRAP_CONTENT
+            })
+            scenario.onActivity { activity ->
+                val current = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                val host = current.parent as ViewGroup
+                activity.requireTag<View>("theme_mode_light").performClick()
+                val reveal = host.getChildAt(1)
+                reveal.findViewWithTag<View>("card_header_cursor").performClick()
+                reveal.findViewWithTag<View>("theme_mode_dark").performClick()
+            }
+            assertTrue(waitForCondition(scenario) { activity ->
+                val current = activity.findViewById<ScrollView>(R.id.settings_scroll)
+                (current.parent as ViewGroup).childCount == 1 &&
+                    current.findViewWithTag<View>("card_content_cursor").visibility == View.GONE
+            })
         }
     }
 
@@ -424,6 +690,12 @@ class MainActivitySmokeTest {
         assertEquals("movepanel,click,home,back", exportedSnapshot["buttons_4"])
         assertNull(exportedSnapshot["buttons"])
         val json = ConfigBackupCodec.encode(exportedSnapshot, appVersion = "0.6.34")
+        val encodeSnapshot = prefs.preparePortableExport("0.6.34")
+        targetContext.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE)
+            .edit().putFloat("sensitivity", 1.5f).commit()
+        assertEquals(json, encodeSnapshot())
+        targetContext.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE)
+            .edit().putFloat("sensitivity", 2.75f).commit()
         val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
         assertEquals(ConfigImportConfirmation.NONE, decoded.confirmationKind)
         assertEquals("movepanel,click,home,back", decoded.settings["buttons_4"])
@@ -478,6 +750,19 @@ class MainActivitySmokeTest {
                 waitForCondition(scenario) { it.activeDialogForTest == null },
             )
             assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
+
+            // Both ignored keys AND repaired keys message branch
+            val partialAndRepaired = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"buttonCount":4,"buttons_4":"click,home,back,recents","bogus":true}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, partialAndRepaired.confirmationKind)
+            assertTrue(partialAndRepaired.ignoredKeyCount > 0 && partialAndRepaired.repairedKeys.isNotEmpty())
+            scenario.onActivity { activity ->
+                activity.handleConfigImportResult(partialAndRepaired)
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { it.activeDialogForTest?.dismiss() }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
         }
 
         // 4. Applying decoded round-trip snapshot clears legacy 'buttons' and preserves non-default buttons_4
@@ -495,5 +780,795 @@ class MainActivitySmokeTest {
         val DEFAULT_EXPANDED_CARD_IDS = listOf("appearance", "pad", "buttons")
         val DEFAULT_COLLAPSED_CARD_IDS = listOf("ball", "ball_gestures", "cursor", "keep_alive", "about")
         val ALL_CARD_IDS = DEFAULT_EXPANDED_CARD_IDS + DEFAULT_COLLAPSED_CARD_IDS
+    }
+
+    @Test
+    fun layoutAndActionsAreVisibleTogetherAndInheritedPageKeepsOriginalLayout() {
+        instrumentation.runOnMainSync {
+            val prefs = Prefs(targetContext)
+            prefs.customLayoutEnabled = true
+            prefs.applyButtonPageCount(2)
+            val observer = Prefs(targetContext)
+            val old = observer.customLayoutForPage(1)
+            val original = observer.buttonPages()
+            val layout = old.withCount(CustomEdge.TOP, old.topCount + 1)
+            val actions = original[0] + PadAction.HOME
+            var notifications = 0
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                notifications++
+                assertEquals(layout, observer.customLayoutForPage(0))
+                assertEquals(old, observer.customLayoutForPage(1))
+                assertEquals(actions, observer.buttonPages()[0])
+                assertEquals(original[1], observer.buttonPages()[1])
+            }
+            prefs.registerChangeListener(listener)
+            try {
+                prefs.setCustomLayoutForPage(0, layout, mapOf(0 to actions))
+                assertTrue(notifications > 0)
+            } finally {
+                prefs.unregisterChangeListener(listener)
+            }
+        }
+    }
+
+    @Test
+    fun pageCountAndUnlockPublishRepairedKeysTogether() {
+        instrumentation.runOnMainSync {
+            val prefs = Prefs(targetContext)
+            prefs.buttonCount = 4
+            prefs.panelPositionLocked = true
+            prefs.setButtonPage(0, List(4) { PadAction.HOME })
+            val snapshots = mutableListOf<String>()
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, _ ->
+                snapshots.add(sp.getString("buttons_4", null).orEmpty())
+            }
+            prefs.registerChangeListener(listener)
+            try {
+                prefs.applyButtonPageCount(2)
+                assertTrue(snapshots.isNotEmpty())
+                assertTrue(snapshots.all { PadAction.NEXT_PAGE.id in it.split(",") })
+                snapshots.clear()
+                prefs.setButtonPage(1, List(4) { PadAction.HOME })
+                snapshots.clear()
+                assertTrue(prefs.applyPanelPositionLock(false))
+                assertTrue(snapshots.isNotEmpty())
+                assertTrue(snapshots.all { PadAction.MOVE_PANEL.id in it.split(",") })
+            } finally {
+                prefs.unregisterChangeListener(listener)
+            }
+        }
+    }
+
+    @Test
+    fun failedOverlayUpdateRollsBackTouchabilityFlags() {
+        instrumentation.runOnMainSync {
+            val wm = targetContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val view = View(targetContext)
+            val params = WindowManager.LayoutParams()
+            val original = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            params.flags = original
+            assertFalse(wm.trySetOverlayTouchable(view, params, touchable = false))
+            assertEquals(original, params.flags)
+            params.flags = original or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            assertFalse(wm.trySetOverlayTouchable(view, params, touchable = true))
+            assertEquals(original or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, params.flags)
+        }
+    }
+
+    @Test
+    fun customLayoutEditorMutatesEdgesPagesMirrorAndActionPickerSelection() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // Switch to custom layout & enable 2 pages
+            clickTag(scenario, "btn_layout_custom")
+            clickTag(scenario, "btn_page_count_2")
+            assertTrue(Prefs(targetContext).customLayoutEnabled)
+            assertEquals(2, Prefs(targetContext).buttonPageCount)
+
+            val initialTopCount = Prefs(targetContext).customLayoutForPage(0).topCount
+
+            // Switch to editing page 1, add a button to TOP edge, and verify page 0 stays untouched
+            clickTag(scenario, "btn_edit_page_1")
+            clickTag(scenario, "custom_edge_top_plus")
+            assertEquals(
+                "Editing page 1 must not mutate page 0 custom layout",
+                initialTopCount,
+                Prefs(targetContext).customLayoutForPage(0).topCount,
+            )
+            assertEquals(
+                initialTopCount + 1,
+                Prefs(targetContext).customLayoutForPage(1).topCount,
+            )
+
+            // Mirror page 1 horizontally without crash
+            clickTag(scenario, "custom_btn_mirror")
+            assertEquals(initialTopCount + 1, Prefs(targetContext).customLayoutForPage(1).topCount)
+
+            // In custom layout mode, first tap selects slot 1; second tap opens ActionPicker
+            val originalAction = Prefs(targetContext).buttonPages()[1][1]
+            clickTag(scenario, "btn_slot_1")
+            clickTag(scenario, "btn_slot_1")
+            assertTrue(
+                "ActionPicker dialog should open for page 1 slot 1",
+                waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
+            )
+            var pickedAction: PadAction? = null
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val decor = requireNotNull(dialog.window?.decorView)
+                fun findListView(v: View): android.widget.ListView? {
+                    if (v is android.widget.ListView) return v
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) {
+                            findListView(v.getChildAt(i))?.let { return it }
+                        }
+                    }
+                    return null
+                }
+                val listView = requireNotNull(findListView(decor)) { "Expected ActionPicker ListView" }
+                for (i in 0 until listView.childCount) {
+                    val row = listView.getChildAt(i) as? ViewGroup ?: continue
+                    val card = row.getChildAt(0) ?: continue
+                    val tag = card.tag as? String ?: continue
+                    if (!tag.startsWith("action_picker_item_")) continue
+                    val candidate = PadAction.fromId(tag.removePrefix("action_picker_item_")) ?: continue
+                    if (candidate != originalAction &&
+                        candidate != PadAction.MOVE_PANEL &&
+                        candidate != PadAction.NEXT_PAGE
+                    ) {
+                        pickedAction = candidate
+                        card.performClick()
+                        break
+                    }
+                }
+            }
+            assertNotNull("Expected a visible alternate ActionPicker row to click", pickedAction)
+            assertTrue(
+                "ActionPicker dialog should dismiss after picking an action",
+                waitForCondition(scenario) { it.activeDialogForTest == null },
+            )
+            assertEquals(pickedAction, Prefs(targetContext).buttonPages()[1][1])
+        }
+    }
+
+    @Test
+    fun confirmingResetAllAndPartialConfigImportAppliesChanges() {
+        Prefs(targetContext).apply {
+            sensitivity = 2.6f
+            opacityPercent = 45
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // 1. Confirm Reset All (POSITIVE button) resets modified prefs back to defaults
+            clickTag(scenario, "card_header_about")
+            assertTrue(
+                waitForCondition(scenario) { activity ->
+                    val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_about")
+                    content != null && content.visibility == View.VISIBLE && content.childCount > 0
+                },
+            )
+            clickTag(scenario, "btn_reset_all")
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val okBtn = requireNotNull(
+                    activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_POSITIVE),
+                )
+                okBtn.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+            assertEquals(1.4f, Prefs(targetContext).sensitivity, 0.001f)
+            assertEquals(75, Prefs(targetContext).opacityPercent)
+
+            // 2. Confirm Partial Config Import (POSITIVE button) applies valid settings
+            val partial = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.15,"bogus":true}}""",
+            ) as ConfigImportResult.Success
+            scenario.onActivity { activity ->
+                activity.handleConfigImportResult(partial)
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val okBtn = requireNotNull(
+                    activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_POSITIVE),
+                )
+                okBtn.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+            assertEquals(1.15f, Prefs(targetContext).sensitivity, 0.001f)
+        }
+    }
+
+    @Test
+    fun customLayoutTemplatesDividerCornerDragAndCustomColorDialogWorkEndToEnd() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // 1. Switch to custom layout and apply all 3 built-in layout templates
+            clickTag(scenario, "btn_layout_custom")
+            assertTrue(Prefs(targetContext).customLayoutEnabled)
+
+            fun findViewByText(root: View, target: String): View? {
+                if (root is TextView && root.text?.toString() == target) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) {
+                        findViewByText(root.getChildAt(i), target)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            fun findViewByContentDesc(root: View, desc: String): View? {
+                if (root.contentDescription?.toString() == desc) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) {
+                        findViewByContentDesc(root.getChildAt(i), desc)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            for (tplRes in listOf(
+                R.string.custom_tpl_right_l,
+                R.string.custom_tpl_bottom_bar,
+                R.string.custom_tpl_balanced,
+            )) {
+                val label = targetContext.getString(tplRes)
+                scenario.onActivity { activity ->
+                    val chip = requireNotNull(findViewByText(activity.window.decorView, label)) {
+                        "Expected custom template chip '$label'"
+                    }
+                    chip.performClick()
+                }
+                waitForIdle()
+            }
+
+            // 2. Drag an edge divider handle in the visual button map
+            val dividerDesc = targetContext.getString(R.string.custom_divider_drag_desc)
+            scenario.onActivity { activity ->
+                val handle = requireNotNull(findViewByContentDesc(activity.window.decorView, dividerDesc)) {
+                    "Expected edge divider drag handle"
+                }
+                val loc = IntArray(2)
+                handle.getLocationOnScreen(loc)
+                val sx = loc[0] + handle.width * 0.5f
+                val sy = loc[1] + handle.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                fun send(action: Int, rx: Float, ry: Float, t: Long) {
+                    val ev = MotionEvent.obtain(down, t, action, rx, ry, 0)
+                    try {
+                        ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                        handle.dispatchTouchEvent(ev)
+                    } finally {
+                        ev.recycle()
+                    }
+                }
+                send(MotionEvent.ACTION_DOWN, sx, sy, down)
+                send(MotionEvent.ACTION_MOVE, sx + 28f, sy + 28f, down + 24L)
+                send(MotionEvent.ACTION_UP, sx + 28f, sy + 28f, down + 48L)
+            }
+            waitForIdle()
+
+            // 3. Tap (cycle owner) AND drag a corner seam handle
+            val seamDesc = targetContext.getString(R.string.custom_corner_seam_desc)
+            scenario.onActivity { activity ->
+                val seam = requireNotNull(findViewByContentDesc(activity.window.decorView, seamDesc)) {
+                    "Expected corner seam handle"
+                }
+                val loc = IntArray(2)
+                seam.getLocationOnScreen(loc)
+                val sx = loc[0] + seam.width * 0.5f
+                val sy = loc[1] + seam.height * 0.5f
+                fun send(action: Int, down: Long, rx: Float, ry: Float, t: Long) {
+                    val ev = MotionEvent.obtain(down, t, action, rx, ry, 0)
+                    try {
+                        ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                        seam.dispatchTouchEvent(ev)
+                    } finally {
+                        ev.recycle()
+                    }
+                }
+                val t1 = SystemClock.uptimeMillis()
+                send(MotionEvent.ACTION_DOWN, t1, sx, sy, t1)
+                send(MotionEvent.ACTION_UP, t1, sx, sy, t1 + 20L)
+
+                val t2 = SystemClock.uptimeMillis() + 50L
+                send(MotionEvent.ACTION_DOWN, t2, sx, sy, t2)
+                send(MotionEvent.ACTION_MOVE, t2, sx + 60f, sy + 60f, t2 + 20L)
+                send(MotionEvent.ACTION_MOVE, t2, sx - 60f, sy - 60f, t2 + 40L)
+                send(MotionEvent.ACTION_UP, t2, sx - 60f, sy - 60f, t2 + 60L)
+            }
+            waitForIdle()
+
+            // 4. Open custom color picker dialog, reject invalid hex, then commit valid hex without '#'
+            clickTag(scenario, "card_header_appearance")
+            assertTrue(
+                waitForCondition(scenario) { activity ->
+                    val content = activity.window.decorView.findViewWithTag<ViewGroup>("card_content_appearance")
+                    content != null && content.visibility == View.VISIBLE && content.childCount > 0
+                },
+            )
+            val customColorDesc = targetContext.getString(R.string.custom_color_title)
+            scenario.onActivity { activity ->
+                val swatch = requireNotNull(findViewByContentDesc(activity.window.decorView, customColorDesc)) {
+                    "Expected custom color swatch button"
+                }
+                swatch.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val decor = requireNotNull(dialog.window?.decorView)
+                fun findEditText(v: View): android.widget.EditText? {
+                    if (v is android.widget.EditText) return v
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) {
+                            findEditText(v.getChildAt(i))?.let { return it }
+                        }
+                    }
+                    return null
+                }
+                val edit = requireNotNull(findEditText(decor)) { "Expected hex EditText in custom color dialog" }
+                val okBtn = requireNotNull(dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE))
+                edit.setText("not-a-color")
+                okBtn.performClick()
+                assertTrue("Invalid hex should keep custom color dialog open", dialog.isShowing)
+                edit.setText("336699")
+                okBtn.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+        }
+    }
+
+    @Test
+    fun activityResultConfigExportImportBackgroundsAndKeepAliveControllerWorkEndToEnd() {
+        val exportFile = File(targetContext.cacheDir, "e2e_export_cfg.json")
+        val invalidFile = File(targetContext.cacheDir, "e2e_invalid_cfg.json").apply { writeText("{bad json") }
+        val repairedFile = File(targetContext.cacheDir, "e2e_repaired_cfg.json").apply {
+            writeText("""{"format":"opentouchpad-config","schemaVersion":1,"settings":{"buttonCount":4,"panelPositionLocked":false,"buttons_4":"home,back,click,recents"}}""")
+        }
+        val pngFile = File(targetContext.cacheDir, "e2e_pick_bg.png")
+        val bmp = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(50, 80, 110))
+        }
+        try {
+            java.io.FileOutputStream(pngFile).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 90, fos) }
+        } finally {
+            bmp.recycle()
+        }
+
+        try {
+            Prefs(targetContext).sensitivity = 2.35f
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                waitForIdle()
+
+                // 1. Export config via onActivityResult -> verify JSON written to file:// URI
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(exportFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_EXPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                assertTrue(
+                    "Config export should write JSON file",
+                    waitForCondition(scenario, timeoutMs = 5_000L) { exportFile.exists() && exportFile.length() > 20L },
+                )
+
+                // 2. Mutate sensitivity, then re-import exported JSON via onActivityResult
+                Prefs(targetContext).sensitivity = 0.8f
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(exportFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_IMPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                assertTrue(
+                    "Re-importing exported config should restore sensitivity",
+                    waitForCondition(scenario, timeoutMs = 5_000L) {
+                        kotlin.math.abs(Prefs(targetContext).sensitivity - 2.35f) < 0.01f
+                    },
+                )
+
+                // 3. Invalid JSON import shows error cleanly without crash
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(invalidFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_IMPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                waitForIdle()
+
+                // 4. Repaired-only JSON import shows confirmation dialog & cancels cleanly
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(repairedFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_IMPORT_CONFIG, Activity.RESULT_OK, data)
+                }
+                assertTrue(waitForCondition(scenario, timeoutMs = 5_000L) { it.activeDialogForTest?.isShowing == true })
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
+
+                // 5. Pick custom settings & touchpad backgrounds via onActivityResult, then clear via host
+                scenario.onActivity { activity ->
+                    val data = android.content.Intent().setData(Uri.fromFile(pngFile))
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_PICK_SETTINGS_BG, Activity.RESULT_OK, data)
+                    activity.dispatchActivityResultForTest(MainActivity.REQUEST_CODE_PICK_TOUCHPAD_BG, Activity.RESULT_OK, data)
+                }
+                assertTrue(
+                    "Picked custom backgrounds should save to private storage",
+                    waitForCondition(scenario, timeoutMs = 6_000L) {
+                        CustomBackgroundManager.hasSettingsBg(targetContext) &&
+                            CustomBackgroundManager.hasTouchpadBg(targetContext)
+                    },
+                )
+                scenario.onActivity { activity ->
+                    activity.clearSettingsBgForTest()
+                }
+                assertTrue(
+                    "Clearing settings background should remove file",
+                    waitForCondition(scenario, timeoutMs = 5_000L) { !CustomBackgroundManager.hasSettingsBg(targetContext) },
+                )
+                scenario.onActivity { activity ->
+                    activity.clearTouchpadBgForTest()
+                }
+                assertTrue(
+                    "Clearing touchpad background should remove file",
+                    waitForCondition(scenario, timeoutMs = 5_000L) { !CustomBackgroundManager.hasTouchpadBg(targetContext) },
+                )
+
+                // 6. Exercise KeepAliveSettingsController toggle, permission callback, and force-guard paths
+                scenario.onActivity { activity ->
+                    val ka = activity.keepAliveControllerForTest()
+                    ka.checkAndEnableKeepAliveNotification(false) {}
+                    ka.onRequestPermissionsResult(
+                        io.github.opentouchpad.settings.REQUEST_CODE_POST_NOTIFICATIONS,
+                        intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED),
+                    )
+                    ka.handleForceKeepAliveToggle(false)
+                    ka.handleForceKeepAliveToggle(true) // opens WRITE_SECURE_SETTINGS guidance dialog
+                    ka.syncNotificationPermissionOnResume()
+                    assertTrue(ka.buildKeepAliveSummary().isNotBlank())
+                }
+                assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
+            }
+        } finally {
+            exportFile.delete()
+            invalidFile.delete()
+            repairedFile.delete()
+            pngFile.delete()
+            CustomBackgroundManager.clearSettingsBg(targetContext)
+            CustomBackgroundManager.clearTouchpadBg(targetContext)
+        }
+    }
+
+    @Test
+    fun allSettingsCardsSlidersSwitchesSelectionBarAndDialogsSweepCleanly() {
+        // Pre-enable 8-way diagonal swipes and repeatable long-swipe actions so every per-direction
+        // distance slider, hold slider, and repeat switch in FloatingBallSettingsSection is inflated and visible.
+        Prefs(targetContext).apply {
+            ballGesturesEnabled = true
+            ballDiagonalSwipesEnabled = true
+            ballLongSwipeMode = BallLongSwipeMode.HYBRID
+            ballActionLongSwipeUp = PadAction.VOLUME_UP
+            ballActionLongSwipeDown = PadAction.VOLUME_UP
+            ballActionLongSwipeLeft = PadAction.VOLUME_UP
+            ballActionLongSwipeRight = PadAction.VOLUME_UP
+            ballActionLongSwipeUpLeft = PadAction.VOLUME_UP
+            ballActionLongSwipeUpRight = PadAction.VOLUME_UP
+            ballActionLongSwipeDownLeft = PadAction.VOLUME_UP
+            ballActionLongSwipeDownRight = PadAction.VOLUME_UP
+        }
+        // Pre-save custom touchpad & settings backgrounds so scrim/focus sliders and MainActivity.applySettingsBackground run.
+        val bgPng = java.io.File(targetContext.cacheDir, "sweep_custom_bg.png")
+        val bgBmp = Bitmap.createBitmap(240, 180, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.rgb(40, 75, 120))
+        }
+        try {
+            java.io.FileOutputStream(bgPng).use { fos -> bgBmp.compress(Bitmap.CompressFormat.PNG, 90, fos) }
+        } finally {
+            bgBmp.recycle()
+        }
+        CustomBackgroundManager.saveBackgroundFromUri(
+            targetContext,
+            Uri.fromFile(bgPng),
+            CustomBackgroundManager.getTouchpadBgSaveFile(targetContext),
+            maxDim = 512,
+        )
+        CustomBackgroundManager.saveBackgroundFromUri(
+            targetContext,
+            Uri.fromFile(bgPng),
+            CustomBackgroundManager.getSettingsBgSaveFile(targetContext),
+            maxDim = 512,
+        )
+        try {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+
+            // Expand all cards so every control in appearance, pad, cursor, ball_gestures, keep_alive, about is inflated
+            clickTag(scenario, "btn_expand_all")
+            waitForIdle()
+
+            fun findAllSeekBars(root: View, out: MutableList<SeekBar>) {
+                if (root is SeekBar && root.visibility == View.VISIBLE) out += root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) findAllSeekBars(root.getChildAt(i), out)
+                }
+            }
+
+            fun findAllSwitches(root: View, out: MutableList<android.widget.Switch>) {
+                if (root is android.widget.Switch && root.visibility == View.VISIBLE) out += root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) findAllSwitches(root.getChildAt(i), out)
+                }
+            }
+
+            fun findViewByText(root: View, text: String): View? {
+                if (root is TextView && root.text?.toString() == text && root.visibility == View.VISIBLE) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) {
+                        findViewByText(root.getChildAt(i), text)?.let { return it }
+                    }
+                }
+                return null
+            }
+
+            // 1. Custom button layout selection bar: select corner slot 0 -> claim/release corner, widen, narrow, equalize, change action
+            clickTag(scenario, "btn_layout_custom")
+            clickTag(scenario, "btn_slot_0")
+            waitForIdle()
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val cornerSuffixes = listOf(
+                    activity.getString(R.string.custom_corner_tl),
+                    activity.getString(R.string.custom_corner_tr),
+                    activity.getString(R.string.custom_corner_bl),
+                    activity.getString(R.string.custom_corner_br),
+                )
+                fun findCornerPill(v: View): View? {
+                    if (v is TextView && v.isClickable && v.visibility == View.VISIBLE) {
+                        val t = v.text?.toString().orEmpty()
+                        if (cornerSuffixes.any { t.contains(it) }) return v
+                    }
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) findCornerPill(v.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                findCornerPill(decor)?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_widen))?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_narrow))?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_equalize))?.performClick()
+                findViewByText(decor, activity.getString(R.string.custom_btn_change_action))?.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val decor = requireNotNull(dialog.window?.decorView)
+                fun findActionCard(v: View): View? {
+                    val tag = v.tag as? String
+                    if (tag != null && tag.startsWith("action_picker_item_") && tag != "action_picker_item_movepanel") {
+                        return v
+                    }
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) findActionCard(v.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                findActionCard(decor)?.performClick() ?: dialog.dismiss()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+
+            // 2. Sweep all SeekBars across appearance, pad, buttons, ball, cursor, ball_gestures (real touch drag triggers onPreview + onChange)
+            for (cardId in listOf("appearance", "pad", "buttons", "ball", "cursor", "ball_gestures")) {
+                scenario.onActivity { activity ->
+                    val container = activity.window.decorView.findViewWithTag<View>("card_content_$cardId") ?: return@onActivity
+                    val bars = mutableListOf<SeekBar>()
+                    findAllSeekBars(container, bars)
+                    for (sb in bars) {
+                        if (sb.max <= 0) continue
+                        val orig = sb.progress
+                        val w = sb.width.takeIf { it > 0 } ?: 200
+                        val h = sb.height.takeIf { it > 0 } ?: 48
+                        val t = SystemClock.uptimeMillis()
+                        fun send(action: Int, x: Float, ts: Long) {
+                            val ev = MotionEvent.obtain(t, ts, action, x, h * 0.5f, 0)
+                            try {
+                                sb.dispatchTouchEvent(ev)
+                            } finally {
+                                ev.recycle()
+                            }
+                        }
+                        send(MotionEvent.ACTION_DOWN, w * 0.3f, t)
+                        send(MotionEvent.ACTION_MOVE, w * 0.7f, t + 16L)
+                        send(MotionEvent.ACTION_UP, w * 0.7f, t + 32L)
+                        sb.progress = if (orig < sb.max) orig + 1 else (orig - 1).coerceAtLeast(0)
+                        sb.progress = orig
+                    }
+                }
+                waitForIdle()
+            }
+
+            // 3. Sweep Switches in pad, buttons, ball, cursor, ball_gestures (appearance switches run last to avoid delayed recreate mid-test)
+            for (cardId in listOf("pad", "buttons", "ball", "cursor", "ball_gestures")) {
+                scenario.onActivity { activity ->
+                    val container = activity.window.decorView.findViewWithTag<View>("card_content_$cardId") ?: return@onActivity
+                    val switches = mutableListOf<android.widget.Switch>()
+                    findAllSwitches(container, switches)
+                    for (sw in switches) {
+                        val parentTag = (sw.parent as? View)?.tag
+                        if (parentTag == "row_ball_gestures_switch") continue
+                        val wasChecked = sw.isChecked
+                        sw.isChecked = !wasChecked
+                        sw.isChecked = wasChecked
+                    }
+                }
+                waitForIdle()
+            }
+
+            // 4. Open ball gesture action picker rows (all short & long swipe directions) and commit an action from ListView
+            val pickerRowTitles = mutableListOf<String>()
+            scenario.onActivity { activity ->
+                val container = activity.window.decorView.findViewWithTag<View>("card_content_ball_gestures") ?: return@onActivity
+                fun collectPickerTitles(v: View) {
+                    if (v is android.widget.LinearLayout && v.isClickable && v.visibility == View.VISIBLE &&
+                        v.tag != "btn_reset_ball_gestures" && v.tag != "row_ball_gestures_switch" &&
+                        v.childCount == 2 && v.getChildAt(0) is TextView && v.getChildAt(1) is android.widget.LinearLayout
+                    ) {
+                        val title = (v.getChildAt(0) as TextView).text?.toString().orEmpty()
+                        if (title.isNotEmpty()) pickerRowTitles += title
+                        return
+                    }
+                    if (v is ViewGroup) {
+                        for (i in 0 until v.childCount) collectPickerTitles(v.getChildAt(i))
+                    }
+                }
+                collectPickerTitles(container)
+            }
+            for (title in pickerRowTitles) {
+                var clicked = false
+                scenario.onActivity { activity ->
+                    val container = activity.window.decorView.findViewWithTag<View>("card_content_ball_gestures") ?: return@onActivity
+                    val tv = findViewByText(container, title) ?: return@onActivity
+                    val row = tv.parent as? View ?: return@onActivity
+                    if (row.isClickable) {
+                        row.performClick()
+                        clicked = true
+                    }
+                }
+                if (!clicked) continue
+                if (waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest?.isShowing == true }) {
+                    scenario.onActivity { activity ->
+                        val dlg = activity.activeDialogForTest ?: return@onActivity
+                        val decor = dlg.window?.decorView
+                        fun findFirstItem(v: View): View? {
+                            val tag = v.tag as? String
+                            if (tag != null && tag.startsWith("action_picker_item_") && tag != "action_picker_item_none") {
+                                return v
+                            }
+                            if (v is ViewGroup) {
+                                for (i in 0 until v.childCount) findFirstItem(v.getChildAt(i))?.let { return it }
+                            }
+                            return null
+                        }
+                        if (decor != null) {
+                            findFirstItem(decor)?.performClick() ?: dlg.dismiss()
+                        } else {
+                            dlg.dismiss()
+                        }
+                    }
+                    waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest == null }
+                }
+            }
+
+            // 5. Reset ball gestures confirmation dialog + confirm POSITIVE
+            clickTag(scenario, "btn_reset_ball_gestures")
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                activity.activeDialogForTest?.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+
+            // 6. Toggle master ball gestures switch OFF then ON cleanly
+            scenario.onActivity { activity ->
+                val masterRow = activity.window.decorView.findViewWithTag<View>("row_ball_gestures_switch")
+                masterRow?.performClick()
+                masterRow?.performClick()
+            }
+            waitForIdle()
+
+            // 7. Open usage steps (About) & vendor keep-alive guide (KeepAlive) info dialogs + exclude-from-recents switch
+            scenario.onActivity { activity ->
+                val keepAliveCard = activity.window.decorView.findViewWithTag<View>("card_content_keep_alive")
+                if (keepAliveCard != null) {
+                    val exclTitle = findViewByText(keepAliveCard, activity.getString(R.string.switch_exclude_from_recents))
+                    val exclRow = exclTitle?.parent?.parent as? ViewGroup
+                    val exclSwitches = mutableListOf<android.widget.Switch>()
+                    if (exclRow != null) findAllSwitches(exclRow, exclSwitches)
+                    exclSwitches.firstOrNull()?.let { sw ->
+                        val was = sw.isChecked
+                        sw.isChecked = !was
+                        sw.isChecked = was
+                    }
+                }
+            }
+            for (btnStrRes in listOf(R.string.btn_setup, R.string.btn_vendor_keep_alive_guide)) {
+                scenario.onActivity { activity ->
+                    val label = activity.getString(btnStrRes)
+                    findViewByText(activity.window.decorView, label)?.let { tv ->
+                        (tv.parent as? View)?.performClick() ?: tv.performClick()
+                    }
+                }
+                assertTrue(
+                    "Info dialog should open for stringRes=$btnStrRes",
+                    waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest?.isShowing == true },
+                )
+                scenario.onActivity { it.activeDialogForTest?.dismiss() }
+                assertTrue(waitForCondition(scenario, timeoutMs = 2_000L) { it.activeDialogForTest == null })
+            }
+
+            // 7b. Exercise SAF export/import & image picker launchers (both success capture & ActivityNotFoundException fallback)
+            scenario.onActivity { activity ->
+                val capturedRequests = mutableListOf<Int>()
+                activity.startActivityForResultOverrideForTest = { _, code -> capturedRequests += code }
+                try {
+                    activity.requireTag<View>("btn_export_config").performClick()
+                    activity.requireTag<View>("btn_import_config").performClick()
+                    val pickLabel = activity.getString(R.string.btn_pick_image)
+                    for (cardId in listOf("appearance", "pad")) {
+                        val card = activity.window.decorView.findViewWithTag<View>("card_content_$cardId")
+                        if (card != null) {
+                            fun findByDesc(v: View): View? {
+                                if (v.contentDescription?.toString() == pickLabel && v.isClickable) return v
+                                if (v is ViewGroup) {
+                                    for (i in 0 until v.childCount) findByDesc(v.getChildAt(i))?.let { return it }
+                                }
+                                return null
+                            }
+                            findByDesc(card)?.performClick()
+                        }
+                    }
+                    assertTrue(MainActivity.REQUEST_CODE_EXPORT_CONFIG in capturedRequests)
+                    assertTrue(MainActivity.REQUEST_CODE_IMPORT_CONFIG in capturedRequests)
+                    assertTrue(MainActivity.REQUEST_CODE_PICK_SETTINGS_BG in capturedRequests)
+                    assertTrue(MainActivity.REQUEST_CODE_PICK_TOUCHPAD_BG in capturedRequests)
+
+                    // Also exercise exception fallback paths (Photo Picker -> SAF -> error toast)
+                    activity.startActivityForResultOverrideForTest = { _, _ ->
+                        throw android.content.ActivityNotFoundException("test fallback")
+                    }
+                    activity.requireTag<View>("btn_export_config").performClick()
+                    activity.requireTag<View>("btn_import_config").performClick()
+                    val padCard = activity.window.decorView.findViewWithTag<View>("card_content_pad")
+                    if (padCard != null) {
+                        fun findByDesc(v: View): View? {
+                            if (v.contentDescription?.toString() == pickLabel && v.isClickable) return v
+                            if (v is ViewGroup) {
+                                for (i in 0 until v.childCount) findByDesc(v.getChildAt(i))?.let { return it }
+                            }
+                            return null
+                        }
+                        findByDesc(padCard)?.performClick()
+                    }
+                } finally {
+                    activity.startActivityForResultOverrideForTest = null
+                }
+            }
+
+            // 8. Switch theme mode while custom settings bg is active (covers ThemeRevealController.RevealLayout bg+scrim),
+            //    then toggle Switches in appearance card last (dynamicColor schedules a delayed recreate)
+            clickTag(scenario, "theme_mode_dark")
+            waitForIdle()
+            scenario.onActivity { activity ->
+                val container = activity.window.decorView.findViewWithTag<View>("card_content_appearance") ?: return@onActivity
+                val switches = mutableListOf<android.widget.Switch>()
+                findAllSwitches(container, switches)
+                for (sw in switches) {
+                    val wasChecked = sw.isChecked
+                    sw.isChecked = !wasChecked
+                    sw.isChecked = wasChecked
+                }
+            }
+            waitForIdle()
+        }
+        } finally {
+            bgPng.delete()
+            CustomBackgroundManager.clearTouchpadBg(targetContext)
+            CustomBackgroundManager.clearSettingsBg(targetContext)
+        }
     }
 }

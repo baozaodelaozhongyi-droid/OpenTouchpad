@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     private var appliedNavBarDark: Boolean? = null
     private var lastInsets = SafeAreaInsets(0, 0, 0, 0)
     private var isActivityStarted = false
+    private var unsubscribePanelSize: (() -> Unit)? = null
     private var pendingScrollY = -1
     private var settingsBgImageView: ImageView? = null
     private var settingsBgScrimView: View? = null
@@ -79,6 +80,8 @@ class MainActivity : Activity() {
     private var cachedThemeAccent = 0
     private var cachedDynamicAccentLight: Int? = null
     private var cachedDynamicAccentDark: Int? = null
+    private var settingsRevision = CustomBackgroundManager.settingsRevision
+    private var unsubscribeSettingsBg: (() -> Unit)? = null
     private var cachedHasCustomSettingsBg: Boolean? = null
 
     /** 供 instrumented smoke tests 检查与关闭当前托管弹窗。 */
@@ -128,6 +131,7 @@ class MainActivity : Activity() {
                 toast(getString(R.string.bg_image_clear_failed))
                 return
             }
+            settingsRevision = CustomBackgroundManager.settingsRevision
             cachedHasCustomSettingsBg = false
             themeRevealController.releaseRevealBackground()
             settingsBgImageView?.setImageDrawable(null)
@@ -171,6 +175,7 @@ class MainActivity : Activity() {
             settingsBgLoadGen++
             CustomBackgroundManager.clearTouchpadBg(this@MainActivity)
             CustomBackgroundManager.clearSettingsBg(this@MainActivity)
+            settingsRevision = CustomBackgroundManager.settingsRevision
             cachedHasCustomSettingsBg = false
             TouchpadService.instance?.reloadTouchpadBackground()
             themeRevealController.releaseRevealBackground()
@@ -275,6 +280,7 @@ class MainActivity : Activity() {
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(getThemeFor(baseThemeDark).pageColor)
             val bgIv = ImageView(this@MainActivity).apply {
+                tag = "settings_background"
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 visibility = View.GONE
             }
@@ -359,14 +365,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refreshSettingsBackground() {
+        if (!isActivityStarted || isFinishing || isDestroyed) return
+        val revision = CustomBackgroundManager.settingsRevision
+        if (settingsRevision == revision) return
+        settingsRevision = revision
+        settingsBgLoadGen++
+        // Card styling and scrim controls also depend on background presence.
+        recreateKeepingScroll()
+    }
+
     override fun onStart() {
         super.onStart()
         isActivityStarted = true
         isSettingsBgHidden = false
-        if (hasCustomSettingsBg && (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true)) {
+        unsubscribeSettingsBg = CustomBackgroundManager.observeSettingsBackground(::refreshSettingsBackground)
+        if (settingsRevision != CustomBackgroundManager.settingsRevision) {
+            mainHandler.post { refreshSettingsBackground() }
+        } else if (hasCustomSettingsBg && (settingsBgBitmap == null || settingsBgBitmap?.isRecycled == true)) {
             applySettingsBackground()
         }
-        TouchpadService.onPanelResized = { w, h -> runOnUiThread { updateResizedSliders(w, h) } }
+        unsubscribePanelSize = panelSizeEvents.subscribe(::updateResizedSliders)
     }
 
     override fun onPause() {
@@ -377,8 +396,11 @@ class MainActivity : Activity() {
     override fun onStop() {
         flushPendingSliders()
         isActivityStarted = false
+        unsubscribeSettingsBg?.invoke()
+        unsubscribeSettingsBg = null
         super.onStop()
-        TouchpadService.onPanelResized = null
+        unsubscribePanelSize?.invoke()
+        unsubscribePanelSize = null
     }
 
     override fun onTrimMemory(level: Int) {
@@ -420,6 +442,7 @@ class MainActivity : Activity() {
             }
         }
         keepAliveController.syncNotificationPermissionOnResume()
+        AccessibilityKeepAlive.recoverPendingSelfRemovalIfNeeded(this)
         val maxPanelWidth = pixelsToDp(fullScreenWidthPx(), resources.displayMetrics.density)
             .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
         val w = if (prefs.panelWidthDp > 0) prefs.panelWidthDp else maxPanelWidth * prefs.padWidthPercent / 100
@@ -476,23 +499,16 @@ class MainActivity : Activity() {
                             return@post
                         }
                         if (!isFinishing && !isDestroyed) {
-                            if (success) {
-                                toast(getString(R.string.bg_image_applied))
-                                // 不在此处提前 recycle 或解码新图：recreate() 会同步先走旧实例 onDestroy() 释放旧图，
-                                // 再走新实例 onCreate() 仅解码一次新图，消除双全屏 Bitmap 峰值与 1 帧纯色闪屏。
-                                cachedHasCustomSettingsBg = true
-                                recreateKeepingScroll()
-                            } else {
-                                toast(getString(R.string.bg_image_failed))
-                            }
+                            toast(getString(if (success) R.string.bg_image_applied else R.string.bg_image_failed))
                         }
                     }
                 }
             }
             REQUEST_CODE_EXPORT_CONFIG -> {
-                val json = ConfigBackupCodec.encode(prefs.exportPortableSnapshot(), appVersion())
+                val encodeSnapshot = prefs.preparePortableExport(appVersion())
                 getBgIoExecutor().execute {
                     val success = runCatching {
+                        val json = encodeSnapshot()
                         val stream = appContext.contentResolver.openOutputStream(uri, "wt")
                             ?: appContext.contentResolver.openOutputStream(uri)
                             ?: error("Unable to open output stream")
@@ -537,12 +553,28 @@ class MainActivity : Activity() {
                         applyImportedConfig(result.settings, allowEmptySnapshot = false)
                     }
                     ConfigImportConfirmation.PARTIAL_IGNORED -> {
-                        showConfigImportConfirmDialog(
-                            message = getString(
+                        val message = when {
+                            result.repairedKeys.isEmpty() -> getString(
                                 R.string.config_import_partial_message,
                                 result.settings.size,
                                 result.ignoredKeyCount,
-                            ),
+                            )
+                            result.ignoredKeyCount == 0 -> getString(
+                                R.string.config_import_repaired_message,
+                                result.settings.size,
+                                result.repairedKeyCount,
+                                result.repairedKeys.joinToString(", "),
+                            )
+                            else -> getString(
+                                R.string.config_import_partial_repaired_message,
+                                result.settings.size,
+                                result.ignoredKeyCount,
+                                result.repairedKeyCount,
+                                result.repairedKeys.joinToString(", "),
+                            )
+                        }
+                        showConfigImportConfirmDialog(
+                            message = message,
                             settings = result.settings,
                             allowEmptySnapshot = false,
                         )
@@ -601,6 +633,7 @@ class MainActivity : Activity() {
             context = this,
             prefs = prefs,
             bindings = bindings,
+            activeBindings = ::allActiveBindings,
             theme = theme,
             isDark = isDark,
             colors = colors,
@@ -609,7 +642,7 @@ class MainActivity : Activity() {
             sansMedium = SANS_MEDIUM,
             getDynamicAccent = ::getDynamicAccent,
             showTrackedDialog = ::showTrackedDialog,
-            reloadService = ::reload,
+            touchpad = { TouchpadService.instance },
             recreateKeepingScroll = ::recreateKeepingScroll,
             toast = ::toast,
             registerSliderFlusher = { activeSliderFlushers.add(it) },
@@ -624,13 +657,11 @@ class MainActivity : Activity() {
         col.addView(hero(scope) { keepAliveController.openAccessibilitySettings() })
 
         val uiCardControllers = bindings.cardControllers
-        var uiExpandAllBtn: TextView? = null
         fun updateExpandAllText() {
-            val allExpanded = uiCardControllers.isNotEmpty() && uiCardControllers.all { it.isExpanded() }
-            uiExpandAllBtn?.text = getString(if (allExpanded) R.string.collapse_all else R.string.expand_all)
+            allActiveBindings().forEach { it.updateExpandAllText() }
         }
 
-        col.addView(categoriesBar(scope, uiCardControllers) { uiExpandAllBtn = it })
+        col.addView(categoriesBar(scope, uiCardControllers) { bindings.expandAllButton = it })
         col.addView(buildAppearanceCard(scope, padSettingsHost, ::updateExpandAllText))
         col.addView(buildPadCard(scope, padSettingsHost, ::updateExpandAllText))
         col.addView(buildButtonsCard(scope, padSettingsHost, ::updateExpandAllText))
@@ -642,7 +673,7 @@ class MainActivity : Activity() {
         col.addView(buildAboutCard(scope, systemSettingsHost, ::updateExpandAllText))
 
         SettingsUiKit.markCardDefaultsInitialized()
-        updateExpandAllText()
+        bindings.updateExpandAllText()
         col.addView(settingsFooterView(scope, footerVersionText()))
 
         val scrollView = SettingsScrollView(this, scope.dp(16)).apply {
@@ -879,7 +910,7 @@ class MainActivity : Activity() {
         val dm = resources.displayMetrics
         val maxDim = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1080)
         val gen = ++settingsBgLoadGen
-        val expectedEpoch = CustomBackgroundManager.currentSettingsBgEpoch()
+        val expectedRevision = CustomBackgroundManager.settingsRevision
         val appContext = applicationContext
         getBgIoExecutor().execute {
             val bgFile = CustomBackgroundManager.getSettingsBgFile(appContext)
@@ -893,7 +924,7 @@ class MainActivity : Activity() {
                     isDestroyed ||
                     isSettingsBgHidden ||
                     gen != settingsBgLoadGen ||
-                    expectedEpoch != CustomBackgroundManager.currentSettingsBgEpoch()
+                    expectedRevision != CustomBackgroundManager.settingsRevision
                 ) {
                     decoded?.recycle()
                     return@post
@@ -917,10 +948,22 @@ class MainActivity : Activity() {
         }
     }
 
+    internal var startActivityForResultOverrideForTest: ((Intent, Int) -> Unit)? = null
+
+    @Suppress("DEPRECATION")
+    private fun launchActivityForResult(intent: Intent, requestCode: Int) {
+        val override = startActivityForResultOverrideForTest
+        if (override != null) {
+            override(intent, requestCode)
+        } else {
+            startActivityForResult(intent, requestCode)
+        }
+    }
+
     private fun launchImagePicker(requestCode: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }, requestCode)
+                launchActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }, requestCode)
                 return
             } catch (_: Exception) {
                 // 部分定制系统可能未启用 Photo Picker，回退到系统 SAF 文件选择器
@@ -931,7 +974,7 @@ class MainActivity : Activity() {
                 type = "image/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
-            startActivityForResult(intent, requestCode)
+            launchActivityForResult(intent, requestCode)
         } catch (_: Exception) {
             toast(getString(R.string.bg_image_failed))
         }
@@ -944,8 +987,7 @@ class MainActivity : Activity() {
                 type = "application/json"
                 putExtra(Intent.EXTRA_TITLE, "OpenTouchpad-config.json")
             }
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_CODE_EXPORT_CONFIG)
+            launchActivityForResult(intent, REQUEST_CODE_EXPORT_CONFIG)
         } catch (_: Exception) {
             toast(getString(R.string.config_export_failed))
         }
@@ -958,8 +1000,7 @@ class MainActivity : Activity() {
                 type = "*/*"
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
             }
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQUEST_CODE_IMPORT_CONFIG)
+            launchActivityForResult(intent, REQUEST_CODE_IMPORT_CONFIG)
         } catch (_: Exception) {
             toast(getString(R.string.config_import_failed))
         }
@@ -1072,7 +1113,17 @@ class MainActivity : Activity() {
         am.appTasks?.forEach { task -> runCatching { task.setExcludeFromRecents(exclude) } }
     }
 
-    private companion object {
+    internal fun dispatchActivityResultForTest(requestCode: Int, resultCode: Int, data: Intent?) {
+        onActivityResult(requestCode, resultCode, data)
+    }
+
+    internal fun keepAliveControllerForTest(): KeepAliveSettingsController = keepAliveController
+
+    internal fun clearSettingsBgForTest() = padSettingsHost.clearSettingsBg()
+
+    internal fun clearTouchpadBgForTest() = padSettingsHost.clearTouchpadBg()
+
+    internal companion object {
         const val KEY_SCROLL_Y = "settings_scroll_y"
         const val REQUEST_CODE_ASSIST_VOICE = 4301
         const val REQUEST_CODE_ASSIST_RECOVERY = 4302

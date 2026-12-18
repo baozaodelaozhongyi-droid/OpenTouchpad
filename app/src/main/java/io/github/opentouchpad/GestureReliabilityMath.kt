@@ -1,5 +1,6 @@
 package io.github.opentouchpad
 
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 // ───────────────────────── 兼容性与性能热路径纯逻辑 ─────────────────────────
@@ -12,6 +13,51 @@ internal fun clampGestureCoord(value: Float, screenSize: Int): Float {
     val maxCoord = (screenSize - 1).coerceAtLeast(0).toFloat()
     if (!value.isFinite()) return 0f
     return value.coerceIn(0f, maxCoord)
+}
+
+internal data class ClampedSwipeSegment(
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float,
+)
+
+/**
+ * Resolves an edge-safe swipe/scroll stroke inside `[0, screenW - 1] x [0, screenH - 1]`.
+ * When the cursor is on or near a screen boundary and clamping `(start + d)` collapses the
+ * travel below [minDistancePx] (turning a scroll/swipe into a stationary tap), shifts the
+ * starting point inward along the opposite direction to preserve scroll direction and span.
+ * Returns `null` if the requested delta or screen dimensions cannot produce a valid swipe.
+ */
+internal fun resolveClampedSwipeSegment(
+    cursorX: Float,
+    cursorY: Float,
+    dx: Float,
+    dy: Float,
+    screenW: Int,
+    screenH: Int,
+    minDistancePx: Float = MIN_DRAG_DISTANCE_PX,
+): ClampedSwipeSegment? {
+    if (!dx.isFinite() || !dy.isFinite() || !minDistancePx.isFinite() || screenW <= 0 || screenH <= 0) {
+        return null
+    }
+    val effectiveMin = minDistancePx.coerceAtLeast(MIN_DRAG_DISTANCE_PX)
+    if (hypot(dx, dy) < effectiveMin) return null
+
+    var x0 = clampGestureCoord(cursorX, screenW)
+    var y0 = clampGestureCoord(cursorY, screenH)
+    var x1 = clampGestureCoord(x0 + dx, screenW)
+    var y1 = clampGestureCoord(y0 + dy, screenH)
+
+    if (hypot(x1 - x0, y1 - y0) < effectiveMin) {
+        x0 = clampGestureCoord(x1 - dx, screenW)
+        y0 = clampGestureCoord(y1 - dy, screenH)
+        x1 = clampGestureCoord(x0 + dx, screenW)
+        y1 = clampGestureCoord(y0 + dy, screenH)
+    }
+
+    if (hypot(x1 - x0, y1 - y0) < effectiveMin) return null
+    return ClampedSwipeSegment(x0, y0, x1, y1)
 }
 
 /**
@@ -63,6 +109,149 @@ internal fun resolveScreenBounds(
     }
     return PanelPosition(w, h)
 }
+
+internal const val ORIENTATION_UNDEFINED_VALUE = 0
+internal const val ORIENTATION_PORTRAIT_VALUE = 1
+internal const val ORIENTATION_LANDSCAPE_VALUE = 2
+
+internal const val CONFIG_BOUNDS_SETTLE_DELAY_MS = 120L
+internal const val UNLOCK_BOUNDS_SETTLE_DELAY_MS = 160L
+internal val WAKE_BOUNDS_SETTLE_DELAYS_MS: LongArray = longArrayOf(160L, 480L)
+
+internal data class ResolvedDisplayMetrics(
+    val width: Int,
+    val height: Int,
+    val isLandscape: Boolean,
+)
+
+/**
+ * 综合窗口指标与实时逻辑 Display 尺寸解析当前屏幕宽高与横竖屏状态：
+ * - 非配置变更回调期间（息屏唤醒、解锁、触摸按下）若实时 Display 与窗口指标不一致，优先采信实时 Display，
+ *   防止 Android 11+ 无障碍服务 Context 缓存旧的横屏 Configuration / maximumWindowMetrics；
+ * - 配置变更回调期间优先采信与新 Configuration 方向一致的一方；若两者同步滞后 1 帧且非近似方形屏，
+ *   立即按新方向修正宽高，避免首帧以旧横屏坐标构建悬浮球；
+ * - 对非近似方形屏幕（长短边比 > 1.3），横竖屏严格与最终宽高比保持一致，消除旧 Configuration.orientation 脱节；
+ * - 对折叠屏展开态/近似方形内屏（长短边比 <= 1.3），保留原始宽高与配置方向不被误翻转。
+ */
+internal fun resolveDisplayMetrics(
+    metricsWidth: Int,
+    metricsHeight: Int,
+    displayWidth: Int,
+    displayHeight: Int,
+    configOrientation: Int,
+    fromConfigChange: Boolean,
+    trustWindowMetrics: Boolean,
+): ResolvedDisplayMetrics {
+    val mw = metricsWidth.coerceAtLeast(0)
+    val mh = metricsHeight.coerceAtLeast(0)
+    val dw = displayWidth.coerceAtLeast(0)
+    val dh = displayHeight.coerceAtLeast(0)
+    val hasMetrics = mw > 0 && mh > 0
+    val hasDisplay = dw > 0 && dh > 0
+    val hasExplicitOrient = configOrientation == ORIENTATION_LANDSCAPE_VALUE ||
+        configOrientation == ORIENTATION_PORTRAIT_VALUE
+    val configIsLand = configOrientation == ORIENTATION_LANDSCAPE_VALUE
+
+    var w: Int
+    var h: Int
+    var displayOverrodeMetrics = false
+
+    if (trustWindowMetrics) {
+        if (hasDisplay && hasMetrics) {
+            if (dw != mw || dh != mh) {
+                val metricsMatchesConfig = hasExplicitOrient && mw != mh && (mw > mh) == configIsLand
+                val displayMatchesConfig = hasExplicitOrient && dw != dh && (dw > dh) == configIsLand
+                if (fromConfigChange && metricsMatchesConfig && !displayMatchesConfig) {
+                    w = mw
+                    h = mh
+                } else {
+                    w = dw
+                    h = dh
+                    displayOverrodeMetrics = true
+                }
+            } else {
+                w = dw
+                h = dh
+            }
+        } else if (hasDisplay) {
+            w = dw
+            h = dh
+        } else {
+            w = mw
+            h = mh
+        }
+
+        if (fromConfigChange && hasExplicitOrient && w > 0 && h > 0 && w != h) {
+            val longSide = maxOf(w, h)
+            val shortSide = minOf(w, h)
+            if (longSide * 10 > shortSide * 13 && (w > h) != configIsLand) {
+                val tmp = w
+                w = h
+                h = tmp
+            }
+        }
+    } else {
+        val baseW = if (hasDisplay) dw else mw
+        val baseH = if (hasDisplay) dh else mh
+        if (fromConfigChange && hasExplicitOrient) {
+            val resolved = resolveScreenBounds(baseW, baseH, configIsLand, trustWindowMetrics = false)
+            w = resolved.x
+            h = resolved.y
+        } else {
+            w = baseW
+            h = baseH
+        }
+    }
+
+    val isLandscape = if (w > 0 && h > 0 && w != h) {
+        val longSide = maxOf(w, h)
+        val shortSide = minOf(w, h)
+        val clearlyDirectional = longSide * 10 > shortSide * 13
+        when {
+            displayOverrodeMetrics || clearlyDirectional -> w > h
+            hasExplicitOrient -> configIsLand
+            else -> w > h
+        }
+    } else {
+        configIsLand
+    }
+
+    return ResolvedDisplayMetrics(width = w, height = h, isLandscape = isLandscape)
+}
+
+internal fun isOverlayBallOutOfBounds(
+    x: Int,
+    y: Int,
+    ballSize: Int,
+    screenW: Int,
+    screenH: Int,
+): Boolean {
+    if (screenW <= 0 || screenH <= 0 || ballSize <= 0) return false
+    val clamped = clampFloatingBallPosition(x, y, ballSize, screenW, screenH)
+    return clamped.x != x || clamped.y != y
+}
+
+internal fun shouldRebuildPanelForDisplayState(
+    screenW: Int,
+    screenH: Int,
+    isLandscape: Boolean,
+    displayRotation: Int,
+    lastPanelScreenW: Int,
+    lastPanelScreenH: Int,
+    lastPanelLandscape: Boolean,
+    lastPanelDisplayRotation: Int,
+    landscapeAutoHidden: Boolean,
+    expectedAutoHidden: Boolean,
+    attachedWindowRotation: Int = displayRotation,
+    isBallWindowOutOfBounds: Boolean = false,
+): Boolean =
+    screenW != lastPanelScreenW ||
+        screenH != lastPanelScreenH ||
+        isLandscape != lastPanelLandscape ||
+        (lastPanelDisplayRotation >= 0 && displayRotation != lastPanelDisplayRotation) ||
+        (attachedWindowRotation >= 0 && attachedWindowRotation != displayRotation) ||
+        landscapeAutoHidden != expectedAutoHidden ||
+        isBallWindowOutOfBounds
 
 /**
  * 判断当前是否已处于穿透态（FLAG_NOT_TOUCHABLE 已生效），用于续接手势（continueStroke）
@@ -254,7 +443,7 @@ internal fun clampCoordToScreen(coord: Int, viewSize: Int, screenSize: Int): Int
 }
 
 internal fun cursorViewOriginCoord(cursorCoord: Float, sizePx: Float): Int =
-    (cursorCoord - cursorHotspotOffset(sizePx)).roundToInt()
+    cursorCoord.roundToInt() - cursorHotspotOffset(sizePx).toInt()
 
 /** 热路径零分配版本：[out][0] = normX, [out][1] = normY。 */
 internal fun resolvePadNormalizedCoordsInto(
@@ -1056,7 +1245,7 @@ internal enum class PowerThermalMode {
 internal const val AMBIENT_GLASS_UPDATE_INTERVAL_NORMAL_MS = 13L
 internal const val AMBIENT_GLASS_UPDATE_INTERVAL_CONSERVE_MS = 33L
 internal const val DECORATIVE_FRAME_INTERVAL_NORMAL_NS = 0L
-/** 15ms 门限在 90/120/144Hz 屏幕下将装饰动画稳步降至 ~60Hz，同时在 60Hz 屏幕（16.67ms）上零跳帧。 */
+/** 省电时优先保持均匀整帧间隔。60/90/120/144Hz 分别步进 60/45/60/48 次每秒，仅影响装饰。 */
 internal const val DECORATIVE_FRAME_INTERVAL_CONSERVE_NS = 15_000_000L
 
 internal fun resolvePowerThermalMode(
@@ -1077,6 +1266,28 @@ internal fun resolveAmbientGlassIntervalMs(mode: PowerThermalMode): Long = when 
 internal fun resolveDecorativeFrameIntervalNs(mode: PowerThermalMode): Long = when (mode) {
     PowerThermalMode.NORMAL -> DECORATIVE_FRAME_INTERVAL_NORMAL_NS
     PowerThermalMode.CONSERVE -> DECORATIVE_FRAME_INTERVAL_CONSERVE_NS
+}
+
+private const val HOLD_STILL_DELAY_NS = 400_000_000L
+// 预留 VSync 抖动余量，60/90/120/144 Hz 下分别每 2/3/4/5 帧旋转一次。
+internal const val STILL_HOLD_INTERVAL_NS = 31_000_000L
+
+internal fun ringFrameIntervalNs(
+    normalIntervalNs: Long,
+    holding: Boolean,
+    lastActivityNs: Long,
+    frameTimeNs: Long,
+): Long = if (holding && frameTimeNs - lastActivityNs >= HOLD_STILL_DELAY_NS) {
+    maxOf(normalIntervalNs, STILL_HOLD_INTERVAL_NS)
+} else {
+    normalIntervalNs
+}
+
+/** Choreographer 在延时到期后的 VSync 才回调，提前少许挂帧，并扣除本帧已耗时间。 */
+internal fun decorativeFrameDelayMs(lastStepNs: Long, nowNs: Long, intervalNs: Long): Long {
+    if (intervalNs <= 0L || lastStepNs <= 0L) return 0L
+    val elapsedNs = (nowNs - lastStepNs).coerceAtLeast(0L)
+    return ((intervalNs - elapsedNs - 3_000_000L) / 1_000_000L).coerceAtLeast(0L)
 }
 
 internal fun shouldStepPacedFrame(

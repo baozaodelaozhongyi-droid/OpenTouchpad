@@ -10,6 +10,8 @@ import io.github.opentouchpad.BallSwipeStage
 import io.github.opentouchpad.BallSwipeTrackMode
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.isBallLongSwipeRepeatableAction
+import io.github.opentouchpad.isBallLongSwipeRepeatEffective as isActionBallLongSwipeRepeatEffective
 import io.github.opentouchpad.resolveBallDoubleTapTimeoutMs
 import io.github.opentouchpad.resolveBallLongSwipeRepeatInitialDelayMs
 import io.github.opentouchpad.resolveBallLongSwipeRepeatIntervalMs
@@ -49,6 +51,7 @@ class FloatingBallGestureEngineTest {
         }
 
         fun pendingCount(): Int = tasks.size
+        fun callbacks(): List<Runnable> = tasks.map { it.runnable }
 
         fun advanceBy(deltaMs: Long) {
             val targetMs = clock.nowMs + deltaMs.coerceAtLeast(0L)
@@ -69,7 +72,7 @@ class FloatingBallGestureEngineTest {
         }
     }
 
-    private class FakeBallGestureHost : FloatingBallGestureHost {
+    private class FakeBallGestureHost : FloatingBallGestureHost, BallGestureBindings, BallGestureVisuals, BallGestureHints {
         override var screenW: Int = 1080
         override var screenH: Int = 2400
         override var density: Float = 2f
@@ -155,9 +158,13 @@ class FloatingBallGestureEngineTest {
             ballScheduledLongPressMs = schedule.longHeavyPressMs
         }
 
+        var onSyncScreenBounds: (() -> Unit)? = null
+
         override fun currentFrameSizePx(): Int = frameSizePx
         override fun dpToPx(dp: Int): Int = (dp * density).toInt()
-        override fun syncScreenBoundsIfChanged(rebuildNow: Boolean) {}
+        override fun syncScreenBoundsIfChanged(rebuildNow: Boolean) {
+            onSyncScreenBounds?.invoke()
+        }
         override fun flushPendingBoundsRebuild() {
             events += "flushPendingBoundsRebuild"
         }
@@ -168,7 +175,9 @@ class FloatingBallGestureEngineTest {
         override fun currentWindowY(): Int? = windowY
         override fun resolveFallbackAnchorX(): Int = windowX ?: anchorX
         override fun resolveFallbackAnchorY(): Int = windowY ?: anchorY
+        var onSnap: (() -> Unit)? = null
         override fun snapWindowToAnchorImmediately() {
+            onSnap?.invoke()
             windowX = anchorX
             windowY = anchorY
         }
@@ -199,7 +208,7 @@ class FloatingBallGestureEngineTest {
         override fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int =
             longSwipeDistanceDp[dir] ?: 72
         override fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean =
-            action != PadAction.NONE && (longSwipeRepeatEnabled[dir] == true)
+            isActionBallLongSwipeRepeatEffective(action, longSwipeRepeatEnabled[dir] == true)
 
         override fun setPressedVisual(pressed: Boolean) {
             events += "pressed($pressed)"
@@ -326,7 +335,10 @@ class FloatingBallGestureEngineTest {
         val clock = FakeClock(10_000L)
         val scheduler = FakeScheduler(clock)
         val host = FakeBallGestureHost()
-        val engine = FloatingBallGestureEngine(host, scheduler, clock)
+        val engine = FloatingBallGestureEngine(
+            host = host, bindings = host, visuals = host, hints = host,
+            scheduler = scheduler, clock = clock,
+        )
     }
 
     // ───────────────────────── 1. Single Tap & Double Tap ─────────────────────────
@@ -419,20 +431,271 @@ class FloatingBallGestureEngineTest {
 
         // Simulate late eventTime beyond timeout + grace BEFORE scheduler ran singleTapRunnable
         val lateDownTime = firstUpTime + timeoutMs + BALL_DOUBLE_TAP_GRACE_MS + 50L
+        h.clock.nowMs = lateDownTime
         h.engine.onTouchDown(0, 500f, 1000f, lateDownTime)
         assertFalse(h.engine.isDoubleTapArmed)
         assertFalse(h.engine.isWaitingForDoubleTap)
+        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
 
-        h.engine.onTouchUp(500f, 1000f, lateDownTime + 25L)
-        // Treated as fresh single tap waiting for double tap, NOT double tap
-        assertTrue(h.host.performedActions.isEmpty())
+        h.clock.nowMs += 25L
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
         assertTrue(h.engine.isWaitingForDoubleTap)
         assertFalse(h.engine.isDoubleTapArmed)
-
         h.scheduler.advanceBy(timeoutMs)
-        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+        assertEquals(listOf(PadAction.BACK, PadAction.BACK), h.host.performedActions)
         assertFalse(h.engine.isWaitingForDoubleTap)
         assertFalse(h.engine.isDoubleTapArmed)
+    }
+
+    @Test
+    fun overdueDeadlinesYieldToShortHardwareTapBeforeAnyPressSideEffect() {
+        for ((heavy, long) in listOf(
+            PadAction.HOME to PadAction.RECENTS,
+            PadAction.MOVE_BALL to PadAction.NONE,
+            PadAction.QUICK_TOOLS to PadAction.NONE,
+            PadAction.NONE to PadAction.MOVE_BALL,
+            PadAction.NONE to PadAction.QUICK_TOOLS,
+            PadAction.NONE to PadAction.HOME,
+        )) {
+            val h = Harness()
+            h.host.ballActionDoubleTap = PadAction.NONE
+            h.host.configurePressSchedule(heavy, long, heavyMs = 150, longMs = 200)
+            val down = h.clock.nowMs
+            h.engine.onTouchDown(3, 500f, 1000f, down)
+            // Jump uptime, then run Handler work *before* queued input.
+            h.clock.nowMs += 700L
+            h.scheduler.advanceBy(0L)
+            assertTrue(h.scheduler.pendingCount() > 0)
+            assertFalse(h.engine.isHeavyPressArmed)
+            assertFalse(h.engine.isDragging)
+            assertFalse(h.engine.isLongPressTriggered)
+            assertEquals(0, h.host.hapticCount)
+            assertEquals(0, h.host.hapticLongPressCount)
+            assertTrue(h.host.radialShows.isEmpty())
+            h.engine.onPointerUp(4, 520f, 1000f, down + 100L)
+            assertTrue(h.engine.isTouchDown)
+            h.engine.onPointerUp(3, 504f, 1003f, down + 140L)
+            h.engine.onTouchUp(525f, 1000f, down + 720L)
+            h.scheduler.advanceBy(1_000L)
+            assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+            assertEquals(1, h.host.clickCount)
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+    }
+
+    @Test
+    fun stallEndingExactlyAtDeadlineStillLetsInputDrain() {
+        val h = Harness()
+        h.host.ballActionDoubleTap = PadAction.NONE
+        h.host.configurePressSchedule(PadAction.NONE, PadAction.RECENTS, longMs = 200)
+        val down = h.clock.nowMs
+        h.engine.onTouchDown(0, 500f, 1000f, down)
+        h.clock.nowMs += 200L
+        h.scheduler.advanceBy(0L)
+        assertFalse(h.engine.isLongPressTriggered)
+        h.engine.onTouchUp(500f, 1000f, down + 80L)
+        h.scheduler.advanceBy(1000L)
+        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+    }
+
+    @Test
+    fun releaseUsesHardwareDwellEvenAfterTimerArmedOrEnteredDrag() {
+        for (heavy in listOf(PadAction.HOME, PadAction.MOVE_BALL, PadAction.NONE)) {
+            val h = Harness()
+            h.host.ballActionDoubleTap = PadAction.NONE
+            val long = if (heavy == PadAction.NONE) PadAction.MOVE_BALL else PadAction.NONE
+            h.host.configurePressSchedule(heavy, long, heavyMs = 150, longMs = 200)
+            val down = h.clock.nowMs
+            h.engine.onTouchDown(0, 500f, 1000f, down)
+            h.scheduler.advanceBy(240L)
+            assertTrue(h.engine.isHeavyPressArmed || h.engine.isDragging)
+            h.engine.onTouchUp(502f, 1002f, down + 120L)
+            assertFalse(h.engine.isDragging)
+            assertFalse(h.engine.isHeavyPressArmed)
+            assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+            assertEquals(0, h.host.hapticReleaseCount)
+        }
+    }
+
+    @Test
+    fun genuinePressSurvivesStallWithOrWithoutUpWinningTheRace() {
+        for (dwell in listOf(199L, 200L, 549L, 550L)) {
+            val h = Harness()
+            h.host.ballActionDoubleTap = PadAction.NONE
+            h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS, heavyMs = 200, longMs = 550)
+            val down = h.clock.nowMs
+            h.engine.onTouchDown(0, 500f, 1000f, down)
+            h.clock.nowMs += 750L
+            h.scheduler.advanceBy(0L)
+            h.engine.onTouchUp(500f, 1000f, down + dwell)
+            h.scheduler.advanceBy(1000L)
+            val expected = when {
+                dwell < 200L -> PadAction.BACK
+                dwell < 550L -> PadAction.HOME
+                else -> PadAction.RECENTS
+            }
+            assertEquals(listOf(expected), h.host.performedActions)
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.clock.nowMs += 800L
+        h.scheduler.advanceBy(0L)
+        assertTrue(h.host.performedActions.isEmpty())
+        h.scheduler.advanceBy(16L)
+        assertEquals(listOf(PadAction.RECENTS), h.host.performedActions)
+        assertEquals(0, h.host.hapticCount)
+        assertEquals(1, h.host.hapticLongPressCount)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(1, h.host.performedActions.size)
+    }
+
+    @Test
+    fun secondDownWinsOverLateSingleAndSuppressesBothPressStages() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        val down = h.clock.nowMs
+        h.engine.onTouchDown(0, 500f, 1000f, down)
+        h.engine.onTouchUp(500f, 1000f, down + 60L)
+        val firstTimer = h.scheduler.callbacks().single()
+        h.clock.nowMs += 700L
+        h.scheduler.advanceBy(0L)
+        h.engine.onTouchDown(0, 500f, 1000f, down + 150L)
+        assertTrue(h.engine.isDoubleTapArmed)
+        assertEquals(0, h.scheduler.pendingCount())
+        firstTimer.run()
+        h.scheduler.advanceBy(1_000L)
+        assertTrue(h.host.performedActions.isEmpty())
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isLongPressTriggered)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.MINIMIZE), h.host.performedActions)
+    }
+
+    @Test
+    fun removedTimerCannotFireAgainstReusedPointerOrLaterWaitingSingle() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        val obsolete = h.scheduler.callbacks()
+        assertEquals(2, obsolete.size)
+        h.engine.onTouchCancel()
+        h.clock.nowMs += 1000L
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        obsolete.forEach { it.run() }
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isLongPressTriggered)
+        assertEquals(2, h.scheduler.pendingCount())
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        val oldSingle = h.scheduler.callbacks().single()
+        h.engine.onRadialNonDragSessionOpened()
+        assertFalse(h.engine.isWaitingForDoubleTap)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.clock.nowMs += 1000L
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        oldSingle.run()
+        assertTrue(h.engine.isWaitingForDoubleTap)
+        assertEquals(1, h.scheduler.pendingCount())
+        h.scheduler.advanceBy(resolveBallDoubleTapTimeoutMs(PadAction.BACK))
+        assertEquals(listOf(PadAction.BACK), h.host.performedActions)
+    }
+
+    @Test
+    fun overdueMoveBeyondSlopAndRadialHandoffInvalidatePressDeadlines() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.MOVE_BALL, PadAction.HOME)
+        val down = h.clock.nowMs
+        h.engine.onTouchDown(0, 500f, 1000f, down)
+        h.scheduler.advanceBy(h.host.ballScheduledHeavyPressMs)
+        assertTrue(h.engine.isHeavyPressArmed)
+        h.engine.onTouchMove(0, 525f, 1000f, (down + 110L) * 1_000_000L)
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isDragging)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.engine.onTouchCancel()
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.clock.nowMs += 800L
+        h.scheduler.advanceBy(0L)
+        h.engine.onRadialNonDragSessionOpened()
+        assertEquals(FloatingBallGestureEngine.INVALID_POINTER_ID, h.engine.activePointerId)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(1_000L)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun armedReleaseToleranceDoesNotExtendTheLongPressCharge() {
+        for (endX in listOf(500f, 560f)) {
+            val h = Harness()
+            h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+            h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+            h.scheduler.advanceBy(h.host.ballScheduledHeavyPressMs)
+            // Beyond normal slop (20), inside armed cancellation slop (36).
+            h.engine.onTouchMove(0, 526f, 1000f, h.clock.nowMs * 1_000_000L)
+            assertTrue(h.engine.isHeavyPressArmed)
+            assertEquals(0, h.scheduler.pendingCount())
+            h.scheduler.advanceBy(1000L)
+            h.engine.onTouchUp(endX, 1000f, h.clock.nowMs)
+            val expected = if (endX == 500f) listOf(PadAction.HOME) else emptyList()
+            assertEquals(expected, h.host.performedActions)
+        }
+    }
+
+    @Test
+    fun changedTapBindingsCannotConsumeAnEarlierPendingTap() {
+        val h = Harness()
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        h.host.ballActionSingleTap = PadAction.HOME
+        h.host.ballActionDoubleTap = PadAction.NONE
+        h.clock.nowMs += 100L
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.BACK, PadAction.HOME), h.host.performedActions)
+        assertEquals(0, h.scheduler.pendingCount())
+    }
+
+    @Test
+    fun windowWorkCannotExtendDeadlinesOrResurrectRemovedPanel() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS, heavyMs = 200)
+        h.host.onSyncScreenBounds = { h.clock.nowMs += 100L }
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(99L)
+        assertFalse(h.engine.isHeavyPressArmed)
+        h.scheduler.advanceBy(1L)
+        assertTrue(h.engine.isHeavyPressArmed)
+        // A preference update cannot swap the action under an armed finger.
+        h.host.configurePressSchedule(PadAction.RECENTS, PadAction.NONE)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.HOME), h.host.performedActions)
+
+        h.host.onSnap = { h.engine.onPanelRemoved() }
+        assertFalse(h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs))
+        assertFalse(h.engine.isTouchDown)
+        assertEquals(0, h.scheduler.pendingCount())
+        h.host.onSnap = null
+        h.host.onSyncScreenBounds = { h.engine.onSuspension() }
+        assertFalse(h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs))
+        assertEquals(0, h.scheduler.pendingCount())
+    }
+
+    @Test
+    fun replacementSimpleTouchCancelsEveryPriorDeadline() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.RECENTS)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.host.ballGesturesEnabled = false
+        h.engine.onTouchDown(1, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(1_000L)
+        assertFalse(h.engine.isHeavyPressArmed)
+        assertFalse(h.engine.isLongPressTriggered)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.MINIMIZE), h.host.performedActions)
     }
 
     // ───────────────────────── 2. Heavy Press (Stage 1) & Long Press (Stage 2) ─────────────────────────
@@ -766,6 +1029,114 @@ class FloatingBallGestureEngineTest {
 
     // ───────────────────────── 4. Long-Swipe Continuous Repeat ─────────────────────────
 
+    private fun repeatingLongSwipe(action: PadAction): Harness {
+        val h = Harness()
+        h.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+        h.host.longSwipeActions[SwipeDirection.UP] = action
+        h.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchMove(0, 500f, 820f, h.clock.nowMs * 1_000_000L)
+        assertEquals("Expected immediate initial fire for $action", listOf(action), h.host.performedActions)
+        assertTrue("Expected pulled window offset for $action", h.host.windowY != h.host.anchorY)
+        return h
+    }
+
+    @Test
+    fun missingReleaseStopsRepeatAfterInactivityAndAllowsNextTouchForAllRepeatableActions() {
+        val repeatable = PadAction.entries.filter { isBallLongSwipeRepeatableAction(it) }
+        assertEquals(listOf(PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.BACK), repeatable)
+        for (action in repeatable) {
+            val h = repeatingLongSwipe(action)
+            h.scheduler.advanceBy(8_000L)
+            h.engine.onTouchMove(0, 500f, 819f, h.clock.nowMs * 1_000_000L)
+            h.scheduler.advanceBy(3_000L)
+            assertTrue("Move should refresh inactivity window for $action", h.engine.isTouchDown)
+            h.scheduler.advanceBy(8_000L)
+            assertFalse("Inactivity timeout must stop repeat for $action", h.engine.isTouchDown)
+            assertEquals("Ball must return to anchor after timeout for $action", h.host.anchorY, h.host.windowY)
+            assertEquals("No pending timers after timeout for $action", 0, h.scheduler.pendingCount())
+            val count = h.host.performedActions.size
+            assertTrue("Every fired action must match $action", h.host.performedActions.all { it == action })
+            h.engine.onTouchUp(500f, 819f, h.clock.nowMs)
+            assertEquals("Late release after timeout must not fire extra $action", count, h.host.performedActions.size)
+            assertTrue("Next touch must recover cleanly for $action", h.engine.onTouchDown(1, 500f, 1000f, h.clock.nowMs))
+        }
+    }
+
+    @Test
+    fun detachPassThroughAndPointerReleaseStopActiveRepeatForAllRepeatableActions() {
+        val repeatable = PadAction.entries.filter { isBallLongSwipeRepeatableAction(it) }
+        assertEquals(listOf(PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.BACK), repeatable)
+        for (action in repeatable) {
+            for (path in 0..2) {
+                val h = repeatingLongSwipe(action)
+                when (path) {
+                    0 -> h.engine.onWindowDetached()
+                    1 -> h.engine.onEnterPassThrough()
+                    else -> {
+                        h.host.isPassThroughActive = true
+                        assertTrue(h.engine.onPointerUp(0, 500f, 820f, h.clock.nowMs))
+                    }
+                }
+                if (path != 0) assertEquals("Path $path must snap ball back for $action", h.host.anchorY, h.host.windowY)
+                assertFalse("Path $path must clear touchDown for $action", h.engine.isTouchDown)
+                assertEquals("Path $path must clear timers for $action", 0, h.scheduler.pendingCount())
+                h.scheduler.advanceBy(2_000L)
+                assertEquals("Path $path must stop repeat for $action", listOf(action), h.host.performedActions)
+            }
+        }
+    }
+
+    @Test
+    fun nonRepeatableBallLongSwipeActionsNeverRepeatAndTerminateCleanlyAcrossAllActions() {
+        val nonRepeatable = PadAction.BALL_ACTIONS.filter { !isBallLongSwipeRepeatableAction(it) }
+        assertTrue(PadAction.PAGE_UP in nonRepeatable)
+        assertTrue(PadAction.PAGE_DOWN in nonRepeatable)
+        assertTrue(PadAction.PAGE_LEFT in nonRepeatable)
+        assertTrue(PadAction.PAGE_RIGHT in nonRepeatable)
+        for (action in nonRepeatable) {
+            // 1. Even if repeat flag is flipped on, holding in LONG never repeats; normal release fires at most once
+            val release = Harness()
+            release.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+            release.host.shortSwipeActions[SwipeDirection.UP] = PadAction.NONE
+            release.host.longSwipeActions[SwipeDirection.UP] = action
+            release.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
+            release.engine.onTouchDown(0, 500f, 1000f, release.clock.nowMs)
+            release.engine.onTouchMove(0, 500f, 820f, release.clock.nowMs * 1_000_000L)
+            release.scheduler.advanceBy(2_000L)
+            assertTrue("Non-repeatable $action must not fire while held", release.host.performedActions.isEmpty())
+            assertEquals("Non-repeatable $action must schedule zero repeat timers", 0, release.scheduler.pendingCount())
+            release.engine.onTouchUp(500f, 820f, release.clock.nowMs)
+            val expectedOnRelease = if (action == PadAction.NONE) emptyList() else listOf(action)
+            assertEquals("Release should fire $action exactly once", expectedOnRelease, release.host.performedActions)
+            assertFalse(release.engine.isTouchDown)
+            assertEquals(release.host.anchorY, release.host.windowY)
+
+            // 2. Cancel / pass-through / detach while pulled into LONG never commits action and leaves zero stuck state
+            for (path in 0..2) {
+                val h = Harness()
+                h.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+                h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.NONE
+                h.host.longSwipeActions[SwipeDirection.UP] = action
+                h.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
+                h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+                h.engine.onTouchMove(0, 500f, 820f, h.clock.nowMs * 1_000_000L)
+                when (path) {
+                    0 -> h.engine.onTouchCancel()
+                    1 -> h.engine.onEnterPassThrough()
+                    else -> h.engine.onWindowDetached()
+                }
+                h.scheduler.advanceBy(2_000L)
+                assertTrue("Aborted path $path must not fire $action", h.host.performedActions.isEmpty())
+                assertFalse("Aborted path $path must clear touchDown for $action", h.engine.isTouchDown)
+                assertEquals("Aborted path $path must clear timers for $action", 0, h.scheduler.pendingCount())
+                if (path != 2) {
+                    assertEquals("Aborted path $path must return window to anchor for $action", h.host.anchorY, h.host.windowY)
+                }
+            }
+        }
+    }
+
     @Test
     fun longSwipeRepeatFiresInitialAndPeriodicRepeatsAndSuppressesReleaseDuplicate() {
         val h = Harness()
@@ -839,7 +1210,8 @@ class FloatingBallGestureEngineTest {
 
         // UP delegates to finishRadialDragSessionOnRelease
         h.host.finishRadialResetsUnbound = true
-        h.engine.onTouchUp(620f, 900f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        assertEquals(500f to 1000f, h.host.radialHovers.last())
         assertTrue("finishRadialDragSessionOnRelease" in h.host.events)
         assertFalse(h.engine.isLongPressTriggered)
         assertFalse(h.engine.isTouchDown)
@@ -948,6 +1320,18 @@ class FloatingBallGestureEngineTest {
     }
 
     @Test
+    fun suspensionPreservesIntentionalRelocationInSimpleMode() {
+        val h = Harness()
+        h.host.ballGesturesEnabled = false
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchMove(0, 600f, 1000f, 1_010_000_000L)
+        h.engine.onSuspension()
+        assertEquals(580, h.host.anchorX)
+        assertEquals(h.host.anchorX, h.host.windowX)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
     fun multiPointerAndLifecycleSuspensionCancelAllTimersWithZeroStuckState() {
         val h = Harness()
         h.host.configurePressSchedule(heavy = PadAction.HOME, longPress = PadAction.MOVE_BALL, heavyMs = 200, longMs = 500)
@@ -966,7 +1350,11 @@ class FloatingBallGestureEngineTest {
         // Active pointer enters SHORT (schedules hold timer) then suspension clears everything
         h.engine.onTouchMove(7, 500f, 920f, 1_010_000_000L)
         assertTrue(h.scheduler.pendingCount() > 0)
+        assertTrue(h.host.windowY != h.host.anchorY)
         h.engine.onSuspension()
+        assertEquals(h.host.anchorY, h.host.windowY)
+        assertEquals(h.host.anchorX, h.host.windowX)
+        assertEquals(0, h.host.keepInBoundsCount)
         assertEquals(0, h.scheduler.pendingCount())
         assertFalse(h.engine.isTouchDown)
         assertEquals(FloatingBallGestureEngine.INVALID_POINTER_ID, h.engine.activePointerId)
@@ -991,5 +1379,149 @@ class FloatingBallGestureEngineTest {
         val countBefore = h.host.performedActions.size
         h.scheduler.advanceBy(5_000L)
         assertEquals(countBefore, h.host.performedActions.size)
+    }
+
+    @Test
+    fun touchDownClampsStaleLandscapeAnchorToLivePortraitBoundsBeforeDrag() {
+        // Gesture mode: ball previously placed at landscape X=2100 on 2400x1080, screen wakes in portrait 1080x2400
+        val h = Harness()
+        h.host.screenW = 2400
+        h.host.screenH = 1080
+        h.host.frameSizePx = 120
+        h.host.anchorX = 2100
+        h.host.anchorY = 400
+        h.host.windowX = 2100
+        h.host.windowY = 400
+        h.host.onSyncScreenBounds = {
+            h.host.screenW = 1080
+            h.host.screenH = 2400
+        }
+
+        h.engine.onTouchDown(0, 960f, 460f, h.clock.nowMs)
+        // Anchor is immediately clamped to portrait maxX = 1080 - 120 = 960 instead of staying at stale 2100
+        assertEquals(960, h.host.anchorX)
+        assertEquals(400, h.host.anchorY)
+        assertEquals(960, h.host.windowX)
+
+        // Hold to enter drag mode, then drag left and down past old landscape height (1080)
+        h.scheduler.advanceBy(450L)
+        assertTrue(h.engine.isDragging)
+        h.engine.onTouchMove(0, 760f, 1860f, 1_000_000_000L)
+        assertEquals(760, h.host.windowX)
+        assertEquals(1800, h.host.windowY)
+        h.engine.onTouchUp(760f, 1860f, h.clock.nowMs + 50L)
+        assertEquals(760, h.host.anchorX)
+        assertEquals(1800, h.host.anchorY)
+
+        // Simple mode also clamps stale landscape start coords on touchDown
+        val simple = Harness()
+        simple.host.ballGesturesEnabled = false
+        simple.host.screenW = 2400
+        simple.host.screenH = 1080
+        simple.host.frameSizePx = 120
+        simple.host.anchorX = 2100
+        simple.host.anchorY = 400
+        simple.host.windowX = 2100
+        simple.host.windowY = 400
+        simple.host.onSyncScreenBounds = {
+            simple.host.screenW = 1080
+            simple.host.screenH = 2400
+        }
+
+        simple.engine.onTouchDown(0, 960f, 460f, simple.clock.nowMs)
+        simple.engine.onTouchMove(0, 760f, 1860f, 1_000_000_000L)
+        assertEquals(760, simple.host.windowX)
+        assertEquals(1800, simple.host.windowY)
+        simple.engine.onTouchUp(760f, 1860f, simple.clock.nowMs + 50L)
+        assertEquals(760, simple.host.anchorX)
+        assertEquals(1800, simple.host.anchorY)
+    }
+
+    @Test
+    fun releaseAloneCanCancelTurnOrRetractWithoutStartingRepeat() {
+        fun release(y: Float, endX: Float, endY: Float, cancel: Boolean = true): List<PadAction> {
+            val h = Harness()
+            h.host.ballSwipeCancelOnReturn = cancel
+            h.host.ballSwipeCancelOnOtherDirection = true
+            h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+            h.host.longSwipeActions[SwipeDirection.UP] = PadAction.RECENTS
+            h.host.longSwipeDistanceDp[SwipeDirection.UP] = 72
+            h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+            h.engine.onTouchMove(0, 500f, y, 1_000_000_000L)
+            h.engine.onPointerUp(0, endX, endY, h.clock.nowMs + 20L)
+            h.scheduler.advanceBy(1000L)
+            return h.host.performedActions
+        }
+        assertTrue(release(920f, 500f, 995f).isEmpty())
+        assertTrue(release(800f, 500f, 995f).isEmpty())
+        assertTrue(release(920f, 620f, 1000f).isEmpty())
+        assertEquals(listOf(PadAction.HOME), release(920f, 500f, 995f, cancel = false))
+        assertEquals(listOf(PadAction.HOME), release(800f, 500f, 930f))
+        assertEquals(listOf(PadAction.RECENTS), release(920f, 500f, 800f))
+    }
+
+    @Test
+    fun canceledActivePointerUpAbortsBothGestureAndSimpleModesWithoutTriggeringActions() {
+        // 1. Gesture mode: active pointer canceled during swipe -> NO action triggered
+        val h = Harness()
+        h.host.ballActionSingleTap = PadAction.BACK
+        h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchMove(0, 500f, 900f, (h.clock.nowMs + 10L) * 1_000_000L)
+        // Secondary pointer canceled -> ignored
+        h.engine.onPointerUp(pointerId = 1, rawX = 500f, rawY = 900f, eventTimeMs = h.clock.nowMs + 10L, canceled = true)
+        assertTrue(h.engine.isTouchDown)
+        // Active pointer canceled -> aborts swipe cleanly without performing HOME or BACK
+        h.engine.onPointerUp(pointerId = 0, rawX = 500f, rawY = 900f, eventTimeMs = h.clock.nowMs + 20L, canceled = true)
+        h.scheduler.advanceBy(1_000L)
+        assertFalse(h.engine.isTouchDown)
+        assertTrue("Canceled pointer-up must not execute swipe or tap action", h.host.performedActions.isEmpty())
+
+        // 2. Simple mode: active pointer canceled on tap -> must NOT expand panel via MINIMIZE
+        val simple = Harness()
+        simple.host.ballGesturesEnabled = false
+        simple.engine.onTouchDown(0, 500f, 1000f, simple.clock.nowMs)
+        simple.engine.onPointerUp(pointerId = 0, rawX = 500f, rawY = 1000f, eventTimeMs = simple.clock.nowMs + 20L, canceled = true)
+        assertFalse(simple.engine.isTouchDown)
+        assertTrue("Canceled pointer-up in simple mode must not perform MINIMIZE", simple.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun stage2LongPressRadialPassThroughCancelDragCancelAndReturnResetPathsWorkCleanly() {
+        // 1. Stage-2 long press bound to QUICK_TOOLS opens radial menu
+        val h1 = Harness()
+        h1.host.configurePressSchedule(heavy = PadAction.HOME, longPress = PadAction.QUICK_TOOLS, heavyMs = 200, longMs = 500)
+        h1.host.ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
+        h1.engine.onTouchDown(0, 500f, 1000f, h1.clock.nowMs)
+        h1.scheduler.advanceBy(h1.host.ballScheduledLongPressMs)
+        assertEquals(listOf(true to PadAction.QUICK_TOOLS), h1.host.radialShows)
+
+        // 2. Dragging in gesture mode then ACTION_CANCEL triggers animateExitDragModeOnCancel
+        val h2 = Harness()
+        h2.host.configurePressSchedule(heavy = PadAction.MOVE_BALL, longPress = PadAction.NONE, heavyMs = 200)
+        h2.engine.onTouchDown(0, 500f, 1000f, h2.clock.nowMs)
+        h2.scheduler.advanceBy(h2.host.ballScheduledHeavyPressMs)
+        assertTrue(h2.engine.isDragging)
+        assertTrue(h2.engine.onTouchCancel())
+        assertFalse(h2.engine.isDragging)
+        assertTrue("exitDragCancel" in h2.host.events || h2.host.keepInBoundsCount >= 1)
+
+        // 3. onTouchCancel during pass-through while touch is down suppresses and flushes
+        val h3 = Harness()
+        h3.engine.onTouchDown(0, 500f, 1000f, h3.clock.nowMs)
+        h3.host.isPassThroughActive = true
+        assertTrue(h3.engine.onTouchCancel())
+        assertFalse(h3.engine.isTouchDown)
+        h3.host.isPassThroughActive = false
+
+        // 4. Swipe out (pulls ball visually), then return back to center with cancelOnReturn=false -> resets pulled visual
+        val h4 = Harness()
+        h4.host.ballSwipeCancelOnReturn = false
+        h4.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+        h4.engine.onTouchDown(0, 500f, 1000f, h4.clock.nowMs)
+        h4.engine.onTouchMove(0, 500f, 900f, (h4.clock.nowMs + 10L) * 1_000_000L)
+        h4.engine.onTouchMove(0, 500f, 1000f, (h4.clock.nowMs + 20L) * 1_000_000L)
+        h4.engine.onTouchUp(500f, 1000f, h4.clock.nowMs + 30L)
+        assertFalse(h4.engine.isTouchDown)
     }
 }

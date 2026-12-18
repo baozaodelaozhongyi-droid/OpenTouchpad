@@ -1096,6 +1096,59 @@ class GestureReliabilityMathTest {
     }
 
     @Test
+    fun onlyStillHoldsSlowDownAndMovementRestartsTheDelay() {
+        val start = 1_000_000_000L
+        for (normal in listOf(0L, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS)) {
+            assertEquals(normal, ringFrameIntervalNs(normal, true, start, start + 399_999_999L))
+            assertEquals(STILL_HOLD_INTERVAL_NS, ringFrameIntervalNs(normal, true, start, start + 400_000_000L))
+            assertEquals(normal, ringFrameIntervalNs(normal, false, start, start + 500_000_000L))
+            assertEquals(normal, ringFrameIntervalNs(normal, true, start + 450_000_000L, start + 500_000_000L))
+        }
+    }
+
+    @Test
+    fun delayedPostsSkipIntermediateVsyncsAndAccountForLateFrames() {
+        val start = 1_000_000_000L
+        assertEquals(0L, decorativeFrameDelayMs(0L, start, STILL_HOLD_INTERVAL_NS))
+        assertEquals(0L, decorativeFrameDelayMs(start, start, 0L))
+        assertEquals(0L, decorativeFrameDelayMs(start, start + 40_000_000L, STILL_HOLD_INTERVAL_NS))
+        assertEquals(8L, decorativeFrameDelayMs(start, start + 4_000_000L, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS))
+
+        // Simulate one second, counting every callback including those too early to step.
+        fun callbacks(hz: Int, interval: Long): Int {
+            var lastStep = start
+            var due = start + decorativeFrameDelayMs(start, start, interval) * 1_000_000L
+            var count = 0
+            for (i in 1..hz) {
+                val now = start + i * 1_000_000_000L / hz
+                if (now < due) continue
+                count++
+                if (shouldStepPacedFrame(now, lastStep, interval)) lastStep = now
+                due = now + decorativeFrameDelayMs(lastStep, now, interval) * 1_000_000L
+            }
+            return count
+        }
+        assertEquals(120, callbacks(120, 0L))
+        assertEquals(60, callbacks(120, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS))
+        for (hz in listOf(60, 90, 120, 144)) {
+            assertTrue("refresh=$hz", callbacks(hz, STILL_HOLD_INTERVAL_NS) in 24..30)
+        }
+    }
+
+    @Test
+    fun decorativePacingKeepsUniformIntervalsAcrossRefreshRates() {
+        for ((hz, stride) in listOf(60 to 1, 90 to 2, 120 to 2, 144 to 3, 165 to 3)) {
+            var last = 1_000_000_000L
+            for (i in 1..hz) {
+                val time = 1_000_000_000L + i * 1_000_000_000L / hz
+                val step = shouldStepPacedFrame(time, last, DECORATIVE_FRAME_INTERVAL_CONSERVE_NS)
+                assertEquals("refresh=$hz frame=$i", i % stride == 0, step)
+                if (step) last = time
+            }
+        }
+    }
+
+    @Test
     fun shouldStepPacedFramePaces120HzTo60HzWithoutSkipping60HzOrFirstFrame() {
         val conserveNs = resolveDecorativeFrameIntervalNs(PowerThermalMode.CONSERVE)
         val normalNs = resolveDecorativeFrameIntervalNs(PowerThermalMode.NORMAL)
@@ -1443,5 +1496,370 @@ class GestureReliabilityMathTest {
         assertFalse(shouldShowCursorOverlay(minimized = true, autoHiddenInLandscape = false))
         assertFalse(shouldShowCursorOverlay(minimized = false, autoHiddenInLandscape = true))
         assertFalse(shouldShowCursorOverlay(minimized = true, autoHiddenInLandscape = true))
+    }
+
+    @Test
+    fun resolveDisplayMetricsPrefersLiveDisplayOverStaleServiceConfigAfterScreenOff() {
+        // 1. Stale landscape WindowMetrics + stale landscape Configuration after wake while live Display is portrait
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2400,
+                metricsHeight = 1080,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 2. Both WindowMetrics and Display already portrait, only service Configuration.orientation is stale landscape
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 3. Normal landscape phone
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2400, height = 1080, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 2400,
+                metricsHeight = 1080,
+                displayWidth = 2400,
+                displayHeight = 1080,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 4. Config change where WindowMetrics already updated to portrait while Display lags 1 frame
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 2400,
+                displayHeight = 1080,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 5. Config change where both WindowMetrics and Display lag 1 frame behind portrait config on non-square phone
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2400,
+                metricsHeight = 1080,
+                displayWidth = 2400,
+                displayHeight = 1080,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 6. Unfolded foldable / near-square inner screen preserves exact dimensions and OEM config orientation
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2208, height = 1768, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2208,
+                metricsHeight = 1768,
+                displayWidth = 2208,
+                displayHeight = 1768,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2208, height = 1768, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 2208,
+                metricsHeight = 1768,
+                displayWidth = 2208,
+                displayHeight = 1768,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2208, height = 1768, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 2208,
+                metricsHeight = 1768,
+                displayWidth = 2208,
+                displayHeight = 1768,
+                configOrientation = ORIENTATION_UNDEFINED_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 7. Fallbacks when only one source is available or screen is square
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 0,
+                metricsHeight = 0,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 0,
+                displayHeight = 0,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1800, height = 1800, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 1800,
+                metricsHeight = 1800,
+                displayWidth = 1800,
+                displayHeight = 1800,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = true,
+            ),
+        )
+
+        // 8. Legacy API 26-29 path swaps on config change lag but trusts live Display outside config change
+        assertEquals(
+            ResolvedDisplayMetrics(width = 2400, height = 1080, isLandscape = true),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = true,
+                trustWindowMetrics = false,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 1080,
+                displayHeight = 2400,
+                configOrientation = ORIENTATION_LANDSCAPE_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = false,
+            ),
+        )
+        assertEquals(
+            ResolvedDisplayMetrics(width = 1080, height = 2400, isLandscape = false),
+            resolveDisplayMetrics(
+                metricsWidth = 1080,
+                metricsHeight = 2400,
+                displayWidth = 0,
+                displayHeight = 0,
+                configOrientation = ORIENTATION_PORTRAIT_VALUE,
+                fromConfigChange = false,
+                trustWindowMetrics = false,
+            ),
+        )
+    }
+
+    @Test
+    fun shouldRebuildPanelForDisplayStateDetectsRotationBoundsAndOrientationDesync() {
+        // Perfectly synchronized portrait state -> no rebuild
+        assertFalse(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+                attachedWindowRotation = 0,
+                isBallWindowOutOfBounds = false,
+            ),
+        )
+        // Screen size mismatch
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 2400,
+                lastPanelScreenH = 1080,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Orientation flag mismatch alone
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1800,
+                screenH = 1800,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1800,
+                lastPanelScreenH = 1800,
+                lastPanelLandscape = true,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Display rotation changed (e.g., 0 <-> 2 or 1 -> 0)
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 1,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Attached window's display rotation disagrees with live display rotation
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+                attachedWindowRotation = 1,
+            ),
+        )
+        // Auto-hide state mismatch
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = true,
+                expectedAutoHidden = false,
+            ),
+        )
+        // Ball window out of portrait bounds (e.g. stale landscape X=2100 on 1080-wide screen)
+        assertTrue(isOverlayBallOutOfBounds(x = 2100, y = 400, ballSize = 180, screenW = 1080, screenH = 2400))
+        assertFalse(isOverlayBallOutOfBounds(x = 900, y = 1800, ballSize = 180, screenW = 1080, screenH = 2400))
+        assertFalse(isOverlayBallOutOfBounds(x = 900, y = 1800, ballSize = 0, screenW = 1080, screenH = 2400))
+        assertFalse(isOverlayBallOutOfBounds(x = 900, y = 1800, ballSize = 180, screenW = 0, screenH = 2400))
+        assertTrue(
+            shouldRebuildPanelForDisplayState(
+                screenW = 1080,
+                screenH = 2400,
+                isLandscape = false,
+                displayRotation = 0,
+                lastPanelScreenW = 1080,
+                lastPanelScreenH = 2400,
+                lastPanelLandscape = false,
+                lastPanelDisplayRotation = 0,
+                landscapeAutoHidden = false,
+                expectedAutoHidden = false,
+                isBallWindowOutOfBounds = true,
+            ),
+        )
+        // Wake settle schedule is non-empty and monotonically increasing
+        assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS.size >= 2)
+        assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS[0] > 0L)
+        assertTrue(WAKE_BOUNDS_SETTLE_DELAYS_MS[1] > WAKE_BOUNDS_SETTLE_DELAYS_MS[0])
+    }
+
+    @Test
+    fun resolveClampedSwipeSegmentShiftsInwardAtScreenEdgesAndNeverEmitsStationaryTap() {
+        // 1. Cursor at top edge y=0 scrolling UP (dy=-400) shifts start inward to (500, 400) -> (500, 0)
+        val topEdgeUp = resolveClampedSwipeSegment(
+            cursorX = 500f,
+            cursorY = 0f,
+            dx = 0f,
+            dy = -400f,
+            screenW = 1080,
+            screenH = 2400,
+            minDistancePx = 72f,
+        )!!
+        assertEquals(500f, topEdgeUp.startX, 0.01f)
+        assertEquals(400f, topEdgeUp.startY, 0.01f)
+        assertEquals(500f, topEdgeUp.endX, 0.01f)
+        assertEquals(0f, topEdgeUp.endY, 0.01f)
+
+        // 2. Cursor near top edge y=10px (< minDistancePx=72px) also shifts inward to preserve scroll distance
+        val nearTopEdge = resolveClampedSwipeSegment(
+            cursorX = 500f,
+            cursorY = 10f,
+            dx = 0f,
+            dy = -400f,
+            screenW = 1080,
+            screenH = 2400,
+            minDistancePx = 72f,
+        )!!
+        assertEquals(400f, nearTopEdge.startY, 0.01f)
+        assertEquals(0f, nearTopEdge.endY, 0.01f)
+
+        // 3. Bottom, left, and right edges preserve direction and span
+        val bottomDown = resolveClampedSwipeSegment(500f, 2399f, 0f, 400f, 1080, 2400, 72f)!!
+        assertEquals(1999f, bottomDown.startY, 0.01f)
+        assertEquals(2399f, bottomDown.endY, 0.01f)
+
+        val leftEdge = resolveClampedSwipeSegment(0f, 800f, -500f, 0f, 1080, 2400, 72f)!!
+        assertEquals(500f, leftEdge.startX, 0.01f)
+        assertEquals(0f, leftEdge.endX, 0.01f)
+
+        val rightEdge = resolveClampedSwipeSegment(1079f, 800f, 500f, 0f, 1080, 2400, 72f)!!
+        assertEquals(579f, rightEdge.startX, 0.01f)
+        assertEquals(1079f, rightEdge.endX, 0.01f)
+
+        // 4. Mid-screen swipe starts directly at cursor without shifting
+        val midScreen = resolveClampedSwipeSegment(500f, 1200f, 0f, -400f, 1080, 2400, 72f)!!
+        assertEquals(1200f, midScreen.startY, 0.01f)
+        assertEquals(800f, midScreen.endY, 0.01f)
+
+        // 5. Degenerate screen, too-small request (< minDistancePx), or non-finite inputs return null
+        assertEquals(null, resolveClampedSwipeSegment(0f, 0f, 0f, -400f, 1080, 1, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(0f, 0f, 0f, -400f, 1080, 40, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 0f, 0f, -20f, 1080, 2400, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 500f, 0f, 0f, 1080, 2400, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 500f, Float.NaN, -400f, 1080, 2400, 72f))
+        assertEquals(null, resolveClampedSwipeSegment(500f, 500f, 0f, -400f, 1080, 2400, Float.NaN))
     }
 }

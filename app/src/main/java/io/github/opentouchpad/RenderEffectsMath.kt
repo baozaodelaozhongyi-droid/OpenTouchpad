@@ -72,6 +72,12 @@ internal data class TouchpadPalette(
     val handleTint: Int = handleBg,
 )
 
+/** Keep the aim marks distinct from their dark casing even with a near-black custom accent. */
+internal fun precisionMarkColor(accent: Int): Int {
+    val opaque = accent or 0xFF000000.toInt()
+    return if (colorLuminance(opaque) < 0.18f) lightenColor(opaque, 0.55f) else opaque
+}
+
 internal fun colorLuminance(color: Int): Float {
     fun toLinear(c: Int): Float {
         val s = c / 255f

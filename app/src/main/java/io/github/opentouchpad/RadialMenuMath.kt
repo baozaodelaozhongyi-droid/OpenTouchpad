@@ -152,6 +152,9 @@ private fun findLongestValidRadialArc(
     if (!radius.isFinite() || radius <= 0f) {
         return RadialValidArc(hasValid = false, isFullCircle = false, startDeg = 0f, endDeg = 0f)
     }
+    if (ox - radius >= minX && ox + radius <= maxX && oy - radius >= minY && oy + radius <= maxY) {
+        return RadialValidArc(hasValid = true, isFullCircle = true, startDeg = 0f, endDeg = 360f)
+    }
     val valid = BooleanArray(360)
     var validCount = 0
     for (deg in 0 until 360) {
@@ -216,6 +219,7 @@ internal fun computeRadialMenuLayout(
     edgeMarginPx: Float,
     topSafeMarginPx: Float,
     bottomSafeMarginPx: Float,
+    hubRadiusPx: Float = 0f,
 ): RadialMenuLayout {
     if (itemCount <= 0 || screenW <= 0 || screenH <= 0) {
         return RadialMenuLayout(originX, originY, emptyList(), isFullCircle = false, spanDeg = 0f)
@@ -232,7 +236,8 @@ internal fun computeRadialMenuLayout(
     val safeOriginX = originX.coerceIn(edgeMarginPx, (screenW - edgeMarginPx).coerceAtLeast(edgeMarginPx))
     val safeOriginY = originY.coerceIn(topSafeMarginPx, (screenH - bottomSafeMarginPx).coerceAtLeast(topSafeMarginPx))
     val minCenterDist = safeButton + safeGap
-    val baseRadius = radiusPx.coerceAtLeast(safeButton * 0.6f)
+    val hubClearance = if (hubRadiusPx > 0f) hubRadiusPx + halfBtn + safeGap else 0f
+    val baseRadius = maxOf(radiusPx, safeButton * 0.6f, hubClearance)
 
     fun minStepDegForRadius(r: Float): Float {
         val ratio = (minCenterDist / (2f * r)).coerceIn(0f, 1f)
@@ -387,7 +392,7 @@ internal fun computeRadialMenuLayout(
             ys[idx] = (minY + availH * (0.35f + 0.3f * (k % 2))).coerceIn(minY, maxY)
             rings[idx] = fallbackRing
         }
-        repeat(40) {
+        for (iteration in 0 until 40) {
             var moved = false
             for (i in 0 until itemCount) {
                 for (j in i + 1 until itemCount) {
@@ -406,7 +411,7 @@ internal fun computeRadialMenuLayout(
                     }
                 }
             }
-            if (!moved) return@repeat
+            if (!moved) break
         }
         placed.clear()
         for (i in 0 until itemCount) {
@@ -428,6 +433,18 @@ internal fun computeRadialMenuLayout(
         isFullCircle = false,
         spanDeg = firstRingSpan.coerceIn(0f, 360f),
     )
+}
+
+/** Keep the cancellation area inside the inner edge of the nearest button, including fallback layouts. */
+internal fun resolveRadialCancelDeadzone(
+    layout: RadialMenuLayout,
+    requestedPx: Float,
+    buttonRadiusPx: Float,
+): Float {
+    val nearest = layout.items.minOfOrNull {
+        kotlin.math.hypot(it.centerX - layout.originX, it.centerY - layout.originY)
+    } ?: return requestedPx
+    return minOf(requestedPx, maxOf(nearest * 0.5f, nearest - buttonRadiusPx))
 }
 
 /**

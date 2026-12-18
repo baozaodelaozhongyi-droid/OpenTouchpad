@@ -18,9 +18,10 @@ class KeepAliveBootReceiver : BroadcastReceiver() {
         }
         val appCtx = context.applicationContext
         val prefs = Prefs(appCtx)
-        if (prefs.keepAliveNotification || prefs.forceKeepAccessibility) {
-            KeepAliveService.startAndCheckWatchdog(appCtx)
-        }
+        val hasPendingRecovery = AccessibilityKeepAlive.hasActivePersistedSelfRemoveIntent(appCtx)
         TouchpadTileService.requestTileUpdate(appCtx)
+        if (prefs.keepAliveNotification || prefs.forceKeepAccessibility || hasPendingRecovery) {
+            KeepAliveService.startAndCheckWatchdog(appCtx, receiver = this)
+        }
     }
 }

@@ -406,7 +406,7 @@ private fun resolveMonetTouchpadPalette(context: Context, isDark: Boolean): Touc
     }
 }
 
-private fun resolveWarmFallbackTouchpadPalette(isDark: Boolean): TouchpadPalette = if (isDark) {
+internal fun resolveWarmFallbackTouchpadPalette(isDark: Boolean): TouchpadPalette = if (isDark) {
     TouchpadPalette(
         buttonBg = 0xFF3A3936.toInt(),
         buttonStroke = 0x3DFAF9F5,

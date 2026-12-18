@@ -19,6 +19,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
+internal fun postDecorativeFrame(callback: Choreographer.FrameCallback, lastStepNs: Long, intervalNs: Long) {
+    val delayMs = if (intervalNs > 0L) decorativeFrameDelayMs(lastStepNs, System.nanoTime(), intervalNs) else 0L
+    Choreographer.getInstance().postFrameCallbackDelayed(callback, delayMs)
+}
+
 internal object Api35FrameRate {
     fun voteNoPreference(view: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -58,7 +63,7 @@ private object Api35FrameRateImpl {
  *      颜色从极浅高光白过渡至强调色柔光，辅以强调色外发光层及径向/旋转速度动态模糊残影；
  *   3. 4 枚旋转三角粒子火花沿随机四象限向外爆裂飞散，按指数摩擦减速并自旋消散，
  *      高速初段沿反速度方向拖出 3 级快门曝光动态模糊残影，减速后自动收拢锐利；
- * - 长按 [press] / [pressUntilRelease]：
+ * - 长按 [press]：
  *   触发初段火花爆发并展开一对持续旋转的渐变光弧光环（带柔和旋转尾迹动态模糊），松手 [release] 时从尾部平滑收束淡出；
  * - 性能与 VRR/LTPO 友好：
  *   固定对象池 + 预烘焙稳态长按光环 + 闭合新月形 Path 填充（零分段 drawArc 风暴），所有粒子与光弧结束后立即停帧并隐藏窗口。
@@ -115,12 +120,14 @@ class TouchRingView(context: Context) : View(context) {
     private var holdHaloDensity = 0f
 
     private var accentEndColor: Int = computeSparkRingEndColor(0xFFC96442.toInt())
+    private var guideAccent = 0xFFC96442.toInt()
 
     var accent: Int = 0xFFC96442.toInt()
         set(value) {
             if (field == value) return
             field = value
             accentEndColor = computeSparkRingEndColor(value)
+            guideAccent = precisionMarkColor(value)
             releaseHoldHaloCache(recycle = false)
             if (!isIdle) invalidate()
         }
@@ -143,6 +150,8 @@ class TouchRingView(context: Context) : View(context) {
             )
             if (frameLoopActive) {
                 Api35FrameRate.voteDecorative(this, value)
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                scheduleNextFrame(currentIntervalNs(lastFrameNanos))
             }
         }
 
@@ -179,6 +188,16 @@ class TouchRingView(context: Context) : View(context) {
     private var activeWaveCount = 0
     private var activeSparkCount = 0
 
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private var guideUnit = 0f
+    private var guideCutoff = 0f
+    internal var aiming = false
+        private set
+    private var aimDx = 0f
+    private var aimDy = 0f
     private var holdState = HoldState.IDLE
     private var holdExpandProg = 0f
     private var holdRetractProg = 0f
@@ -187,16 +206,41 @@ class TouchRingView(context: Context) : View(context) {
 
     private var frameLoopActive = false
     private var lastFrameNanos = 0L
+    private var lastActivityNs = 0L
+    internal var slowHoldPending = false
+        private set
+
+    private fun scheduleNextFrame(intervalNs: Long) {
+        slowHoldPending = intervalNs > decorativeFrameIntervalNs
+        postDecorativeFrame(frameCallback, lastFrameNanos, intervalNs)
+    }
+
+    private fun currentIntervalNs(frameTimeNs: Long): Long = ringFrameIntervalNs(
+        decorativeFrameIntervalNs, holdState == HoldState.HOLDING, lastActivityNs, frameTimeNs,
+    )
+
+    /** 只在离开低帧率稳态时换掉待执行的回调，移动期间不反复取消/重排。 */
+    private fun markActivity() {
+        lastActivityNs = System.nanoTime()
+        if (slowHoldPending) {
+            slowHoldPending = false
+            val choreographer = Choreographer.getInstance()
+            choreographer.removeFrameCallback(frameCallback)
+            choreographer.postFrameCallback(frameCallback)
+        }
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!frameLoopActive) return
+            slowHoldPending = false
             if (!ValueAnimator.areAnimatorsEnabled()) {
                 clear()
                 return
             }
-            if (lastFrameNanos > 0L && !shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, decorativeFrameIntervalNs)) {
-                Choreographer.getInstance().postFrameCallback(this)
+            val intervalNs = currentIntervalNs(frameTimeNanos)
+            if (!shouldStepPacedFrame(frameTimeNanos, lastFrameNanos, intervalNs)) {
+                scheduleNextFrame(intervalNs)
                 return
             }
             val deltaMs = if (lastFrameNanos == 0L) {
@@ -214,14 +258,14 @@ class TouchRingView(context: Context) : View(context) {
                 onIdleListener?.invoke()
             } else {
                 invalidate()
-                Choreographer.getInstance().postFrameCallback(this)
+                scheduleNextFrame(currentIntervalNs(frameTimeNanos))
             }
         }
     }
 
     /** 当前是否完全静止（无波纹、无粒子、无长按光环），供服务安全回收空闲窗口。 */
     val isIdle: Boolean
-        get() = holdState == HoldState.IDLE && activeWaveCount == 0 && activeSparkCount == 0
+        get() = !aiming && holdState == HoldState.IDLE && activeWaveCount == 0 && activeSparkCount == 0
 
     init {
         background = null
@@ -263,6 +307,7 @@ class TouchRingView(context: Context) : View(context) {
             clear()
             return
         }
+        markActivity()
         ensureVisible()
         Api35FrameRate.voteDecorative(this, conservePower)
         if (!frameLoopActive) {
@@ -274,6 +319,7 @@ class TouchRingView(context: Context) : View(context) {
     }
 
     private fun stopFrameLoop() {
+        slowHoldPending = false
         if (frameLoopActive) {
             frameLoopActive = false
             Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -291,6 +337,7 @@ class TouchRingView(context: Context) : View(context) {
 
     /** 点击：触发中心扩散圆 + 双旋转渐变光弧 + 4 枚旋转三角粒子火花。 */
     fun tap() {
+        if (aiming) clear()
         spawnClickBurst(includeWave = true)
         startFrameLoop()
     }
@@ -300,6 +347,7 @@ class TouchRingView(context: Context) : View(context) {
      * 到达 [holdMs] 后自动从尾部收束淡出。
      */
     fun press(holdMs: Long) {
+        if (aiming) clear()
         removeCallbacks(autoRelease)
         val alreadyHolding = holdState == HoldState.EXPANDING || holdState == HoldState.HOLDING
         if (!alreadyHolding) {
@@ -314,19 +362,40 @@ class TouchRingView(context: Context) : View(context) {
         startFrameLoop()
     }
 
-    /** 展开旋转光弧并保持，直到调用 [release]（用于触控板长按滑动、拖拽锁定等）。 */
+    /** Static aiming guide. Only pointer displacement invalidates it. */
     fun pressUntilRelease() {
-        removeCallbacks(autoRelease)
-        spawnClickBurst(includeWave = false)
-        holdState = HoldState.EXPANDING
-        holdExpandProg = 0.08f
-        holdRetractProg = 0f
-        holdAngle = Random.nextFloat() * TWO_PI
-        startFrameLoop()
+        clear()
+        aiming = true
+        aimDx = 0f
+        aimDy = 0f
+        ensureVisible()
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Leave room for the round end caps, including in small standalone views.
+        val side = minOf(w, h)
+        guideUnit = minOf(resources.displayMetrics.density, (side - 1).coerceAtLeast(0) / 16f)
+        guideCutoff = side * 0.5f - 5f * guideUnit
+    }
+
+    private fun guideVisible(dx: Float, dy: Float): Boolean {
+        val squared = dx * dx + dy * dy
+        return squared >= 1f && squared < guideCutoff * guideCutoff
+    }
+
+    internal fun aimAt(dx: Float, dy: Float) {
+        if (!aiming || (aimDx == dx && aimDy == dy)) return
+        val wasVisible = guideVisible(aimDx, aimDy)
+        aimDx = dx
+        aimDy = dy
+        if (wasVisible || guideVisible(dx, dy)) invalidate()
     }
 
     /** 松开：长按旋转光弧从尾部平滑收束并淡出。 */
     fun release() {
+        if (aiming) return clear()
         removeCallbacks(autoRelease)
         if (holdState == HoldState.EXPANDING || holdState == HoldState.HOLDING) {
             holdState = HoldState.RETRACTING
@@ -341,8 +410,9 @@ class TouchRingView(context: Context) : View(context) {
      * 长按旋转光环始终居中跟随光标。
      */
     fun offsetParticles(dx: Float, dy: Float) {
-        if (activeWaveCount == 0 && activeSparkCount == 0) return
         if (dx == 0f && dy == 0f) return
+        if (holdState == HoldState.HOLDING || holdState == HoldState.EXPANDING) markActivity()
+        if (activeWaveCount == 0 && activeSparkCount == 0) return
         for (w in waves) {
             if (w.active) {
                 w.ox += dx
@@ -359,6 +429,8 @@ class TouchRingView(context: Context) : View(context) {
 
     /** 立即清空所有粒子与状态，停帧隐藏。 */
     fun clear() {
+        val wasActive = !isIdle
+        aiming = false
         removeCallbacks(autoRelease)
         stopFrameLoop()
         holdState = HoldState.IDLE
@@ -370,6 +442,7 @@ class TouchRingView(context: Context) : View(context) {
         activeSparkCount = 0
         hideWhenIdle()
         invalidate()
+        if (wasActive) onIdleListener?.invoke()
     }
 
     private fun spawnClickBurst(includeWave: Boolean) {
@@ -506,13 +579,29 @@ class TouchRingView(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
+    private fun drawGuide(canvas: Canvas, ax: Float, ay: Float) {
+        if (!guideVisible(aimDx, aimDy) || guideUnit <= 0f) return
+        val distance = hypot(aimDx, aimDy)
+        val opacity = 1f - smoothRamp(distance, guideCutoff * 0.75f, guideCutoff)
+        val x = ax + aimDx
+        val y = ay + aimDy
+        guidePaint.color = withAlpha(0xFF141413.toInt(), opacity * 0.95f)
+        guidePaint.strokeWidth = 3.2f * guideUnit
+        canvas.drawLine(ax, ay, x, y, guidePaint)
+        guidePaint.color = withAlpha(guideAccent, opacity)
+        guidePaint.strokeWidth = 1.6f * guideUnit
+        canvas.drawLine(ax, ay, x, y, guidePaint)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (isIdle || maxRadius <= 0f) return
+        if (isIdle) return
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
 
+        if (aiming) return drawGuide(canvas, w / 2 + 0.5f, h / 2 + 0.5f)
+        if (maxRadius <= 0f) return
         val cx = w / 2f
         val cy = h / 2f
         val limit = minOf(w, h) / 2f - 2f

@@ -3,4 +3,5 @@
     <item name="settings_scroll" type="id" />
     <item name="tag_press_spring" type="id" />
     <item name="tag_theme_mode" type="id" />
+    <item name="tag_action_button_retire" type="id" />
 </resources>

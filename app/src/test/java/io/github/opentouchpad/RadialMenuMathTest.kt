@@ -792,4 +792,116 @@ class RadialMenuMathTest {
             }
         }
     }
+
+    @Test
+    fun compactRingClearsLargeHubAndAllButtonCentersRemainSelectable() {
+        for (count in 3..8) {
+            for (x in listOf(70f, 180f, 290f)) for (y in listOf(70f, 400f, 730f)) {
+                val layout = computeRadialMenuLayout(
+                    x, y, count, 52f, 38f, 4f, 360, 800, 14f, 42f, 42f, hubRadiusPx = 70f,
+                )
+                val deadzone = resolveRadialCancelDeadzone(layout, 56f, 19f)
+                assertEquals(-1, hitTestRadialMenuItem(x, y, layout, deadzone, 27f, 400f))
+                assertEquals(count, layout.items.size)
+                for (item in layout.items) {
+                    val distance = kotlin.math.hypot(item.centerX - x, item.centerY - y)
+                    assertTrue(distance >= 93f - 0.01f)
+                    assertEquals(item.index, hitTestRadialMenuItem(
+                        item.centerX, item.centerY, layout, deadzone, 27f, 400f,
+                    ))
+                }
+            }
+        }
+        val constrained = computeRadialMenuLayout(
+            180f, 400f, 6, 52f, 38f, 4f, 360, 800, 14f, 42f, 42f,
+        )
+        assertEquals(33f, resolveRadialCancelDeadzone(constrained, 56f, 19f), 0.01f)
+    }
+
+    @Test
+    fun radialMenuMultiRingFullCircleTinyScreenFallbackAndGapInterpolationCoverEdgeGeometries() {
+        // Intermediate radius interpolation for resolveBallRadialMinGapDp (56..84dp)
+        assertEquals(4, resolveBallRadialMinGapDp(56))
+        assertEquals(6, resolveBallRadialMinGapDp(70))
+        assertEquals(8, resolveBallRadialMinGapDp(84))
+
+        // Centered screen where single-ring neededFullR exceeds maxFullR spills into multi-ring full circles (ringIndex >= 1)
+        val multiRing = computeRadialMenuLayout(
+            originX = 450f,
+            originY = 450f,
+            itemCount = 24,
+            radiusPx = 150f,
+            buttonSizePx = 140f,
+            minGapPx = 20f,
+            screenW = 900,
+            screenH = 900,
+            edgeMarginPx = 20f,
+            topSafeMarginPx = 20f,
+            bottomSafeMarginPx = 20f,
+            hubRadiusPx = 10f,
+        )
+        assertEquals(24, multiRing.items.size)
+        assertTrue(
+            "Expected multi-ring placement on centered screen when single-ring overflows maxFullR",
+            multiRing.items.any { it.ringIndex >= 1 },
+        )
+
+        // Tiny screen where concentric rings cannot fit all items triggers deterministic grid + repulsion fallback
+        val tinyFallback = computeRadialMenuLayout(
+            originX = 120f,
+            originY = 120f,
+            itemCount = 12,
+            radiusPx = 90f,
+            buttonSizePx = 90f,
+            minGapPx = 16f,
+            screenW = 240,
+            screenH = 240,
+            edgeMarginPx = 10f,
+            topSafeMarginPx = 10f,
+            bottomSafeMarginPx = 10f,
+            hubRadiusPx = 0f,
+        )
+        assertEquals(12, tinyFallback.items.size)
+        assertFalse(tinyFallback.isFullCircle)
+        for (item in tinyFallback.items) {
+            assertTrue("Fallback X must stay finite and bounded: ${item.centerX}", item.centerX.isFinite())
+            assertTrue("Fallback Y must stay finite and bounded: ${item.centerY}", item.centerY.isFinite())
+            assertTrue(item.centerX in 0f..240f)
+            assertTrue(item.centerY in 0f..240f)
+        }
+
+        // Degenerate zero/tiny radius exercises zero-radius arc fallback cleanly
+        val zeroRadius = computeRadialMenuLayout(
+            originX = 180f,
+            originY = 400f,
+            itemCount = 4,
+            radiusPx = 0f,
+            buttonSizePx = 40f,
+            minGapPx = 8f,
+            screenW = 360,
+            screenH = 800,
+            edgeMarginPx = 12f,
+            topSafeMarginPx = 12f,
+            bottomSafeMarginPx = 12f,
+            hubRadiusPx = 0f,
+        )
+        assertEquals(4, zeroRadius.items.size)
+
+        // Corner/edge layout with large buttonSize vs small radius exercises minReachR bump
+        val cornerHugeBtn = computeRadialMenuLayout(
+            originX = 40f,
+            originY = 40f,
+            itemCount = 6,
+            radiusPx = 30f,
+            buttonSizePx = 120f,
+            minGapPx = 20f,
+            screenW = 1080,
+            screenH = 2400,
+            edgeMarginPx = 20f,
+            topSafeMarginPx = 20f,
+            bottomSafeMarginPx = 20f,
+            hubRadiusPx = 0f,
+        )
+        assertEquals(6, cornerHugeBtn.items.size)
+    }
 }

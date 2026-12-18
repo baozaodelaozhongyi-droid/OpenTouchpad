@@ -300,7 +300,7 @@ internal class TouchpadBgMemoryController(
         internal const val MAX_LONG_EDGE_PX = 1200
     }
 
-    // 独立于 TouchpadService.main 的主线程 Handler，避免 onInterrupt() 清空服务主 Handler 时丢失异步解码回调或泄漏位图
+    // Keep decode callbacks independent of input cancellation.
     private val bgMainHandler = Handler(Looper.getMainLooper())
     private var decodeExecutor: ThreadPoolExecutor? = null
 

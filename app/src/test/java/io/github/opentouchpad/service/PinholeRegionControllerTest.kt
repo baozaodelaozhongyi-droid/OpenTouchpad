@@ -34,6 +34,8 @@ class PinholeRegionControllerTest {
             tasks.removeAll { it.runnable === r }
         }
 
+        fun postCount(): Long = nextSeq
+
         fun pendingCount(): Int = tasks.size
 
         fun advanceBy(deltaMs: Long) {
@@ -63,12 +65,17 @@ class PinholeRegionControllerTest {
         val pinholeRects: List<Int>,
     )
 
-    private class Harness {
+    private class Harness : PinholeRegionApplier {
         val clock = FakeClock(2_000L)
         val scheduler = FakeScheduler(clock)
         val panelLoc = intArrayOf(100, 200)
         var candidatePoints: FloatArray = floatArrayOf()
         var contentRects: IntArray = intArrayOf()
+            set(value) {
+                field = value
+                state.updateContentRects(value, value.size / 4)
+            }
+        var collectCount = 0
         var insidePanelPredicate: (FloatArray) -> Boolean = { true }
         var clearPendingCount = 0
         var trailingCommitCount = 0
@@ -86,14 +93,36 @@ class PinholeRegionControllerTest {
                 onClearPendingRegionUpdate = { clearPendingCount++ },
                 onTrailingCommit = { trailingCommitCount++ },
                 refreshPanelScreenLocation = { refreshLocCount++ },
-                collectCandidatePoints = { state.appendPoints(0, candidatePoints) },
-                isAnyPointInsidePanel = { insidePanelPredicate(it) },
-                collectContentRects = { out ->
-                    val rectCount = contentRects.size / 4
-                    System.arraycopy(contentRects, 0, out, 0, rectCount * 4)
-                    rectCount
+                collectCandidatePoints = {
+                    collectCount++
+                    state.appendPoints(0, candidatePoints)
                 },
+                isAnyPointInsidePanel = { insidePanelPredicate(it) },
             )
+        }
+
+        override fun clearRegion(): Boolean {
+            clearRegionCount++
+            return applySucceeds
+        }
+
+        override fun applyRegion(
+            panelW: Int,
+            panelH: Int,
+            contentCount: Int,
+            pinholeRects: IntArray,
+            pinholeCount: Int,
+        ): Boolean {
+            if (applySucceeds) {
+                applied += AppliedSnapshot(
+                    panelW = panelW,
+                    panelH = panelH,
+                    contentCount = contentCount,
+                    pinholeCount = pinholeCount,
+                    pinholeRects = (0 until pinholeCount * 4).map { pinholeRects[it] },
+                )
+            }
+            return applySucceeds
         }
 
         fun flush(
@@ -103,6 +132,7 @@ class PinholeRegionControllerTest {
             paramX: Int = 100,
             paramY: Int = 200,
             padFingerDown: Boolean = false,
+            panelAtRest: Boolean = true,
         ) {
             state.flushGeometryNow(
                 force = force,
@@ -111,23 +141,12 @@ class PinholeRegionControllerTest {
                 paramX = paramX,
                 paramY = paramY,
                 padFingerDown = padFingerDown,
+                cursorX = candidatePoints.getOrNull(0) ?: Float.NaN,
+                cursorY = candidatePoints.getOrNull(1) ?: Float.NaN,
+                hasExtraPoints = candidatePoints.size > 2,
                 panelLocationOnScreen = panelLoc,
-                clearRegion = {
-                    clearRegionCount++
-                    applySucceeds
-                },
-                applyRegion = { w, h, _, cCount, pRects, pCount ->
-                    if (applySucceeds) {
-                        applied += AppliedSnapshot(
-                            panelW = w,
-                            panelH = h,
-                            contentCount = cCount,
-                            pinholeCount = pCount,
-                            pinholeRects = (0 until pCount * 4).map { pRects[it] },
-                        )
-                    }
-                    applySucceeds
-                },
+                panelAtRest = panelAtRest,
+                applier = this,
             )
         }
     }
@@ -222,6 +241,96 @@ class PinholeRegionControllerTest {
         h.flush(force = true, padFingerDown = true)
         assertEquals(3, h.applied.size)
         assertFalse(h.state.isTrailingCommitScheduled)
+    }
+
+    @Test
+    fun throttlingSkipsLocationAndPointCollectionAndKeepsOriginalDeadline() {
+        val h = Harness()
+        h.candidatePoints = floatArrayOf(200f, 350f, 400f, 450f)
+        h.flush(padFingerDown = true)
+        for (ms in 1 until CURSOR_PINHOLE_MOVE_INTERVAL_MS.toInt()) {
+            h.scheduler.advanceBy(1L)
+            h.candidatePoints[0] += 1f
+            h.flush(padFingerDown = true)
+        }
+        assertEquals(1, h.refreshLocCount)
+        assertEquals(1, h.collectCount)
+        assertEquals(1L, h.scheduler.postCount())
+        assertEquals(0, h.trailingCommitCount)
+        h.scheduler.advanceBy(1L)
+        assertEquals(1, h.trailingCommitCount)
+        h.flush(force = true, padFingerDown = true)
+        assertEquals(2, h.applied.size)
+        assertEquals(144, h.applied.last().pinholeRects.first())
+    }
+
+    @Test
+    fun exitRestoresStaticPanelOnceAndCancelsTrailingWorkEvenDuringThrottle() {
+        val h = Harness()
+        h.contentRects = intArrayOf(0, 0, 500, 400)
+        h.candidatePoints = floatArrayOf(20f, 20f)
+        h.flush(padFingerDown = true)
+        assertEquals(0, h.applied.single().pinholeCount)
+        h.candidatePoints = floatArrayOf(200f, 350f)
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.applied.last().pinholeCount)
+        h.candidatePoints[0] += 10f
+        h.flush(padFingerDown = true)
+        assertTrue(h.state.isTrailingCommitScheduled)
+        h.candidatePoints[0] = 20f
+        h.flush(padFingerDown = true)
+        val readsAfterExit = h.refreshLocCount
+        repeat(120) { h.flush(padFingerDown = true) }
+        assertEquals(readsAfterExit, h.refreshLocCount)
+        h.flush(padFingerDown = true, panelAtRest = false)
+        h.flush(padFingerDown = true, force = true)
+        assertEquals(readsAfterExit + 2, h.refreshLocCount)
+        assertEquals(0, h.collectCount)
+        assertEquals(0, h.scheduler.pendingCount())
+        assertEquals(3, h.applied.size)
+        assertEquals(0, h.applied.last().pinholeCount)
+        assertEquals(1, h.applied.last().contentCount)
+        h.contentRects = intArrayOf()
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.clearRegionCount)
+    }
+
+    @Test
+    fun outsideCursorStillHonorsActualOriginMarginAndQueuedStarts() {
+        val h = Harness()
+        h.panelLoc[0] = 50
+        h.candidatePoints = floatArrayOf(48f, 300f)
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.applied.single().pinholeCount)
+        h.candidatePoints = floatArrayOf(10f, 300f, 200f, 300f)
+        h.flush(padFingerDown = true)
+        assertEquals(2, h.applied.last().pinholeCount)
+        h.candidatePoints = floatArrayOf(10f, 300f)
+        h.flush(padFingerDown = true)
+        assertEquals(1, h.clearRegionCount)
+        assertFalse(h.state.isTrailingCommitScheduled)
+    }
+
+    @Test
+    fun layoutChangesBypassThrottleAndRetryFailureAndReattachment() {
+        val h = Harness()
+        h.candidatePoints = floatArrayOf(250f, 350f)
+        h.flush(padFingerDown = true)
+        h.contentRects = intArrayOf(0, 0, 500, 400)
+        h.applySucceeds = false
+        h.flush(padFingerDown = true)
+        assertFalse(h.state.isTrailingCommitScheduled)
+        h.applySucceeds = true
+        h.flush(padFingerDown = true)
+        assertEquals(2, h.applied.size)
+        assertFalse(h.state.updateContentRects(h.contentRects, 1))
+        h.flush(panelW = 700, padFingerDown = true)
+        assertEquals(700, h.applied.last().panelW)
+        h.state.reset()
+        h.candidatePoints = floatArrayOf(10f, 10f)
+        h.flush()
+        assertEquals(1, h.applied.last().contentCount)
+        assertEquals(0, h.applied.last().pinholeCount)
     }
 
     @Test
@@ -329,5 +438,15 @@ class PinholeRegionControllerTest {
         // Advancing time fires zero trailing commits
         h.scheduler.advanceBy(1_000L)
         assertEquals(0, h.trailingCommitCount)
+    }
+
+    @Test
+    fun resolveOverlayDimensionPrefersTargetWindowParamsOverStaleViewSize() {
+        // During frame-coalesced resize, WindowManager.LayoutParams holds the new size before View layout runs
+        assertEquals(920, resolveOverlayDimensionPx(paramSize = 920, viewSize = 720))
+        // Non-positive params (WRAP_CONTENT / MATCH_PARENT / unset) fall back to measured view size
+        assertEquals(720, resolveOverlayDimensionPx(paramSize = -2, viewSize = 720))
+        assertEquals(720, resolveOverlayDimensionPx(paramSize = 0, viewSize = 720))
+        assertEquals(0, resolveOverlayDimensionPx(paramSize = 0, viewSize = 0))
     }
 }

@@ -20,6 +20,7 @@ import io.github.opentouchpad.ActionPicker
 import io.github.opentouchpad.BALL_RADIAL_SLOT_MAX
 import io.github.opentouchpad.BALL_RADIAL_SLOT_MIN
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
 import io.github.opentouchpad.PressFeedback
 import io.github.opentouchpad.R
 import io.github.opentouchpad.computeRadialSlotPreviewLayout

@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -29,6 +30,13 @@ import kotlin.math.roundToInt
  * 设置页与悬浮面板长按共用。
  */
 internal object ActionPicker {
+    private interface CursorClickTarget {
+        fun clickAt(x: Int, y: Int): Boolean
+    }
+
+    fun clickAt(dialog: AlertDialog?, x: Float, y: Float): Boolean =
+        (dialog as? CursorClickTarget)?.clickAt(x.roundToInt(), y.roundToInt()) == true
+
     fun build(
         context: Context,
         dark: Boolean,
@@ -179,6 +187,7 @@ internal object ActionPicker {
                 holder.label.setTextColor(if (selected) accent else textColor)
                 holder.check.visibility = if (selected) View.VISIBLE else View.GONE
                 holder.card.contentDescription = labelText
+                holder.card.tag = "action_picker_item_${action.id}"
                 return wrapper
             }
         }
@@ -313,7 +322,26 @@ internal object ActionPicker {
             })
         }
 
-        dialog = object : AlertDialog(context, dialogThemeResId) {
+        dialog = object : AlertDialog(context, dialogThemeResId), CursorClickTarget {
+            override fun clickAt(x: Int, y: Int): Boolean {
+                if (!allowOverlayAbove || !isShowing) return false
+                val location = IntArray(2)
+                val visible = Rect()
+                fun clickIfHit(view: View): Boolean {
+                    if (!view.isShown || !view.isEnabled || !view.getLocalVisibleRect(visible)) return false
+                    view.getLocationOnScreen(location)
+                    return visible.contains(x - location[0], y - location[1]) && view.performClick()
+                }
+
+                if (clickIfHit(cancelBtn)) return true
+                for (i in 0 until listView.childCount) {
+                    val holder = listView.getChildAt(i).tag as? RowHolder ?: continue
+                    if (clickIfHit(holder.card)) return true
+                }
+                return false
+            }
+
+
             override fun onCreate(savedInstanceState: Bundle?) {
                 super.onCreate(savedInstanceState)
                 setContentView(

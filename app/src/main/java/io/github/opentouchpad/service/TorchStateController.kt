@@ -9,56 +9,137 @@ import io.github.opentouchpad.R
 import io.github.opentouchpad.resolveTorchMonitoringMode
 import io.github.opentouchpad.shouldMonitorTorchNow
 
+internal data class TorchCameraInfo(
+    val id: String,
+    val hasFlash: Boolean,
+    val isBackFacing: Boolean,
+)
+
+internal interface TorchPlatform {
+    fun listCameras(): List<TorchCameraInfo>?
+    fun registerTorchCallback(
+        onModeChanged: (cameraId: String, enabled: Boolean) -> Unit,
+        onModeUnavailable: (cameraId: String) -> Unit,
+    ): Boolean
+    fun unregisterTorchCallback()
+    fun setTorchMode(cameraId: String, enabled: Boolean): Boolean
+    fun getString(resId: Int): String
+}
+
+internal class AndroidTorchPlatform(
+    private val context: Context,
+    private val handler: Handler,
+) : TorchPlatform {
+    private var activeCallback: CameraManager.TorchCallback? = null
+
+    private fun cameraManager(): CameraManager? =
+        context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+
+    override fun listCameras(): List<TorchCameraInfo>? {
+        val cm = cameraManager() ?: return null
+        val ids = runCatching { cm.cameraIdList }.getOrNull() ?: return null
+        return ids.mapNotNull { id ->
+            val chars = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: return@mapNotNull null
+            TorchCameraInfo(
+                id = id,
+                hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+                isBackFacing = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK,
+            )
+        }
+    }
+
+    override fun registerTorchCallback(
+        onModeChanged: (cameraId: String, enabled: Boolean) -> Unit,
+        onModeUnavailable: (cameraId: String) -> Unit,
+    ): Boolean {
+        val cm = cameraManager() ?: return false
+        val cb = object : CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                onModeChanged(cameraId, enabled)
+            }
+
+            override fun onTorchModeUnavailable(cameraId: String) {
+                onModeUnavailable(cameraId)
+            }
+        }
+        return runCatching {
+            cm.registerTorchCallback(cb, handler)
+            activeCallback = cb
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun unregisterTorchCallback() {
+        val cb = activeCallback ?: return
+        runCatching { cameraManager()?.unregisterTorchCallback(cb) }
+        activeCallback = null
+    }
+
+    override fun setTorchMode(cameraId: String, enabled: Boolean): Boolean {
+        val cm = cameraManager() ?: return false
+        return runCatching {
+            cm.setTorchMode(cameraId, enabled)
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun getString(resId: Int): String = context.getString(resId)
+}
+
 /**
  * 按需管理手电筒状态监听与开关切换：
  * - 未绑定手电筒动作或息屏时零 cameraserver 监听与唤醒；
  * - 仅在环形快捷工具栏里存在时，仅菜单打开瞬间注册、关闭即注销；
  * - 直接绑定到面板按键或悬浮球手势时，亮屏保持同步、息屏自动注销。
  */
-internal class TorchStateController(
-    private val context: Context,
-    private val handler: Handler,
+internal class TorchStateController internal constructor(
+    private val platform: TorchPlatform,
     private val onToast: (String) -> Unit,
     private val onTorchStateChanged: ((Boolean) -> Unit)? = null,
 ) {
+    constructor(
+        context: Context,
+        handler: Handler,
+        onToast: (String) -> Unit,
+        onTorchStateChanged: ((Boolean) -> Unit)? = null,
+    ) : this(AndroidTorchPlatform(context, handler), onToast, onTorchStateChanged)
+
     private var torchCameraId: String? = null
     private var torchEnabled: Boolean = false
     private var torchCallbackRegistered: Boolean = false
 
-    private val torchCallback = object : CameraManager.TorchCallback() {
-        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-            if (torchCameraId == null || cameraId == torchCameraId) {
-                torchCameraId = cameraId
-                val changed = torchEnabled != enabled
-                torchEnabled = enabled
-                if (changed) {
-                    onTorchStateChanged?.invoke(enabled)
-                }
-            }
-        }
+    val isCallbackRegistered: Boolean get() = torchCallbackRegistered
+    val isTorchEnabled: Boolean get() = torchEnabled
 
-        override fun onTorchModeUnavailable(cameraId: String) {
-            if (cameraId == torchCameraId) {
-                val changed = torchEnabled
-                torchEnabled = false
-                if (changed) {
-                    onTorchStateChanged?.invoke(false)
-                }
+    private fun handleTorchModeChanged(cameraId: String, enabled: Boolean) {
+        if (torchCameraId == null || cameraId == torchCameraId) {
+            torchCameraId = cameraId
+            val changed = torchEnabled != enabled
+            torchEnabled = enabled
+            if (changed) {
+                onTorchStateChanged?.invoke(enabled)
             }
         }
     }
 
-    private fun findFlashCameraId(cm: CameraManager): String? {
+    private fun handleTorchModeUnavailable(cameraId: String) {
+        if (cameraId == torchCameraId) {
+            val changed = torchEnabled
+            torchEnabled = false
+            if (changed) {
+                onTorchStateChanged?.invoke(false)
+            }
+        }
+    }
+
+    private fun findFlashCameraId(): String? {
         var fallbackId: String? = null
-        val ids = runCatching { cm.cameraIdList }.getOrNull() ?: return null
-        for (id in ids) {
-            val chars = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: continue
-            val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            if (!hasFlash) continue
-            if (fallbackId == null) fallbackId = id
-            val facing = chars.get(CameraCharacteristics.LENS_FACING)
-            if (facing == CameraCharacteristics.LENS_FACING_BACK) {
-                return id
+        val cameras = platform.listCameras() ?: return null
+        for (cam in cameras) {
+            if (!cam.hasFlash) continue
+            if (fallbackId == null) fallbackId = cam.id
+            if (cam.isBackFacing) {
+                return cam.id
             }
         }
         return fallbackId
@@ -66,22 +147,18 @@ internal class TorchStateController(
 
     private fun registerTorchCallbackIfNeeded() {
         if (torchCallbackRegistered) return
-        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
         if (torchCameraId == null) {
-            torchCameraId = findFlashCameraId(cm)
+            torchCameraId = findFlashCameraId()
         }
         if (torchCameraId == null) return
-        runCatching {
-            cm.registerTorchCallback(torchCallback, handler)
+        if (platform.registerTorchCallback(::handleTorchModeChanged, ::handleTorchModeUnavailable)) {
             torchCallbackRegistered = true
         }
     }
 
     private fun unregisterTorchCallbackIfNeeded() {
         if (!torchCallbackRegistered) return
-        runCatching {
-            (context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager)?.unregisterTorchCallback(torchCallback)
-        }
+        platform.unregisterTorchCallback()
         torchCallbackRegistered = false
     }
 
@@ -120,22 +197,14 @@ internal class TorchStateController(
     }
 
     fun toggle(syncBeforeToggle: () -> Unit) {
-        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-        if (cm == null) {
-            onToast(context.getString(R.string.flashlight_unavailable))
-            return
-        }
-        val cameraId = torchCameraId ?: findFlashCameraId(cm)?.also { torchCameraId = it }
+        val cameraId = torchCameraId ?: findFlashCameraId()?.also { torchCameraId = it }
         if (cameraId == null) {
-            onToast(context.getString(R.string.flashlight_unavailable))
+            onToast(platform.getString(R.string.flashlight_unavailable))
             return
         }
         syncBeforeToggle()
         val nextEnabled = !torchEnabled
-        val ok = runCatching {
-            cm.setTorchMode(cameraId, nextEnabled)
-            true
-        }.getOrDefault(false)
+        val ok = platform.setTorchMode(cameraId, nextEnabled)
         if (ok) {
             val changed = torchEnabled != nextEnabled
             torchEnabled = nextEnabled
@@ -143,7 +212,7 @@ internal class TorchStateController(
                 onTorchStateChanged?.invoke(nextEnabled)
             }
         } else {
-            onToast(context.getString(R.string.flashlight_busy))
+            onToast(platform.getString(R.string.flashlight_busy))
         }
     }
 

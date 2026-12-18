@@ -1,8 +1,11 @@
 package io.github.opentouchpad.service
 
+import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
+import io.github.opentouchpad.computePointerAccelerationMultiplier
+import io.github.opentouchpad.dragPrecisionMultiplier
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,12 +71,13 @@ class TouchpadGestureEngineTest {
         val vy: Float,
     )
 
-    private class FakeTouchpadGestureHost : TouchpadGestureHost {
+    private open class FakeTouchpadGestureHost :
+        TouchpadGestureHost, TouchpadGesturePrefs, TouchpadFeedback, TouchpadDrag {
         override var screenW: Int = 1080
         override var screenH: Int = 2400
         override var density: Float = 2f
         override var padCornerRadius: Float = 24f
-        override var isDragging: Boolean = false
+        override var dragging: Boolean = false
         override var isPassThroughActive: Boolean = false
         override var isFullPanelVisible: Boolean = true
         override var hasPendingTouchableRegion: Boolean = false
@@ -82,6 +86,11 @@ class TouchpadGestureEngineTest {
         override var cursorY: Float = 1200f
 
         override var sensitivity: Float = 1.5f
+        override var cursorStartDeadzoneDp = CursorTuning.startDeadzone.default
+        override var pointerSmoothingMs = CursorTuning.smoothing.default
+        override var pointerSmoothingDragOnly = CursorTuning.DRAG_ONLY_DEFAULT
+        override var dragPrecisionFloor = CursorTuning.defaultFloor
+        override var dragLockDropGuardMs = CursorTuning.dropGuard.default
         override var pointerAccelEnabled: Boolean = false
         override var pointerAccelMinMul: Float = POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
         override var pointerAccelMaxMul: Float = POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
@@ -108,13 +117,13 @@ class TouchpadGestureEngineTest {
         var hapticLatchCount = 0
         var padPressDownCount = 0
         var padPressMoveCount = 0
+        var resetFeedbackCount = 0
         var padPressReleaseCount = 0
         var cursorTouchDownCount = 0
         var cursorMovedPastSlopCount = 0
         var cursorLongPressLatchedCount = 0
         var cursorTouchUpCount = 0
-        var touchRingPressCount = 0
-        var touchRingMoveCount = 0
+        var previewCount = 0
         var touchRingReleaseCount = 0
         var dragStartCalls = mutableListOf<Boolean>()
         var dragEndCount = 0
@@ -172,6 +181,7 @@ class TouchpadGestureEngineTest {
             padPressMoveCount++
         }
 
+        override fun resetPressFeedback() { resetFeedbackCount++ }
         override fun onPadPressRelease() {
             padPressReleaseCount++
         }
@@ -192,43 +202,39 @@ class TouchpadGestureEngineTest {
             cursorTouchUpCount++
         }
 
-        override fun onTouchRingPress() {
-            touchRingPressCount++
-        }
-
-        override fun onTouchRingMove(x: Float, y: Float, immediate: Boolean) {
-            touchRingMoveCount++
+        override fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float) {
+            previewCount++
         }
 
         override fun onTouchRingRelease() {
             touchRingReleaseCount++
         }
 
-        override fun onDragStart(armTimeout: Boolean) {
-            isDragging = true
+        override fun startDrag(armTimeout: Boolean) {
+            dragging = true
             dragStartCalls += armTimeout
         }
 
-        override fun onDragEnd() {
-            isDragging = false
+        override fun endDrag() {
+            dragging = false
             dragEndCount++
         }
 
-        override fun onDragCancel() {
-            isDragging = false
+        override fun cancelDrag() {
+            dragging = false
             dragCancelCount++
             dragTrailPoints.clear()
         }
 
-        override fun onDragPauseTimeout() {
+        override fun pauseDragTimeout() {
             dragPauseTimeoutCount++
         }
 
-        override fun onDragRefreshTimeout() {
+        override fun refreshDragTimeout() {
             dragRefreshTimeoutCount++
         }
 
-        override fun onAppendDragTrail(x: Float, y: Float) {
+        override fun appendDragTrailPoint(x: Float, y: Float) {
             dragTrailPoints += x to y
         }
 
@@ -268,11 +274,17 @@ class TouchpadGestureEngineTest {
         }
     }
 
+    private fun FakeTouchpadGestureHost.engine(scheduler: GestureDispatchScheduler, clock: GestureClock) =
+        TouchpadGestureEngine(
+            host = this, prefs = this, feedback = this, drag = this,
+            scheduler = scheduler, clock = clock,
+        )
+
     private fun newRig(): Triple<TouchpadGestureEngine, FakeTouchpadGestureHost, FakeScheduler> {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
         return Triple(engine, host, scheduler)
     }
 
@@ -301,7 +313,7 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
         downInsidePad(engine, clock)
         engine.onLandscapeAutoHide()
         engine.onLandscapeAutoHide()
@@ -323,7 +335,7 @@ class TouchpadGestureEngineTest {
         assertFalse(engine.isTouchIgnored)
         assertEquals(1, host.flushPendingBoundsRebuildCount)
         assertEquals(0, host.tapClickCount)
-        assertEquals(0, host.touchRingPressCount)
+        assertEquals(0, host.previewCount)
         assertTrue(host.dragStartCalls.isEmpty())
 
         downInsidePad(engine, clock, pointerId = 1)
@@ -337,7 +349,7 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
         downInsidePad(engine, clock)
         scheduler.advanceBy(host.longPressMs.toLong())
         assertTrue(engine.isCustomSwipeArmed)
@@ -360,22 +372,22 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
         downInsidePad(engine, clock)
         scheduler.advanceBy((host.longPressMs + host.padDragLockExtraHoldMs).toLong())
-        assertTrue(host.isDragging)
+        assertTrue(host.dragging)
         engine.onLandscapeAutoHide()
-        assertFalse(host.isDragging)
+        assertFalse(host.dragging)
         assertFalse(engine.isDragLockTriggeredByPadHold)
         assertEquals(1, host.dragCancelCount)
         engine.onTouchUp(clock.nowNs)
         assertEquals(0, host.dragRefreshTimeoutCount)
         assertEquals(0, host.tapClickCount)
 
-        host.isDragging = true
+        host.dragging = true
         engine.onLandscapeAutoHide()
         engine.onLandscapeAutoHide()
-        assertFalse(host.isDragging)
+        assertFalse(host.dragging)
         assertFalse(engine.isFingerDown)
         assertEquals(2, host.dragCancelCount)
         assertEquals(0, host.dragEndCount)
@@ -386,7 +398,7 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         // Touch in corner / edge dead zone (localX = 2px < 8dp * 2 = 16px)
         engine.onTouchDown(
@@ -452,7 +464,7 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         // 1. Short tap within slop (6dp = 12px) triggers CLICK
         downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
@@ -507,9 +519,9 @@ class TouchpadGestureEngineTest {
             cursorX = 200f
             cursorY = 1000f
         }
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
-        // Slow drag: 5 steps of 10px each over 60ms/step (~83 dp/s -> near minMul 0.6x)
+        // Slow drag at about 83 dp/s, below the boost threshold.
         downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
         for (step in 1..5) {
             clock.nowMs += 60L
@@ -518,7 +530,7 @@ class TouchpadGestureEngineTest {
         val slowDelta = host.cursorX - 200f
         engine.onTouchUp(clock.nowNs)
 
-        // Fast drag: 5 steps of 10px each over 6ms/step (~833 dp/s -> near maxMul 2.4x)
+        // A 30 ms burst at about 833 dp/s must already feel faster.
         host.cursorX = 200f
         downInsidePad(engine, clock, pointerId = 1, rawX = 300f, rawY = 1500f)
         for (step in 1..5) {
@@ -532,11 +544,53 @@ class TouchpadGestureEngineTest {
     }
 
     @Test
+    fun ordinaryMotionAndUnitFloorDragsKeepExactTravelThroughThresholdThenBoost() {
+        fun trace(precision: Boolean, locked: Boolean): List<Float> {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost().apply {
+                sensitivity = 1f
+                pointerAccelEnabled = true
+                dragPrecisionFloor = 1f
+                pointerSmoothingMs = 0
+                dragging = locked
+                padDragLockGestureEnabled = false
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            if (precision && !locked) scheduler.advanceBy(host.longPressMs.toLong())
+            assertEquals(precision, engine.isCustomSwipeArmed || host.dragging)
+            var rawX = 300f
+            val deltas = mutableListOf<Float>()
+            fun move(dx: Float) {
+                val before = host.cursorX
+                rawX += dx
+                scheduler.advanceBy(25L)
+                engine.onTouchMove(0, rawX, 1500f, 200f, 200f, clock.nowNs)
+                deltas += host.cursorX - before
+            }
+            repeat(8) { move(8f) } // 160 dp/s at density 2
+            repeat(8) { move(16f) }
+            move(-16f)
+            engine.onTouchUp(clock.nowNs)
+            return deltas
+        }
+        val ordinary = trace(precision = false, locked = false)
+        for (i in 0..7) assertEquals(8f, ordinary[i], 0f)
+        val boosted = 16f * computePointerAccelerationMultiplier(320f)
+        assertTrue(ordinary[8] > 16f)
+        assertEquals(boosted, ordinary[15], 0.0001f)
+        assertEquals(-boosted, ordinary.last(), 0.0001f)
+        assertEquals(ordinary, trace(precision = true, locked = false))
+        assertEquals(ordinary, trace(precision = true, locked = true))
+    }
+
+    @Test
     fun multitouchIgnoresSecondaryPointerAndFinalizesOnActivePointerUpWithZeroJump() {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         downInsidePad(engine, clock, pointerId = 10, rawX = 300f, rawY = 1500f)
         assertEquals(10, engine.activePointerId)
@@ -583,7 +637,7 @@ class TouchpadGestureEngineTest {
             longPressMs = 500
             padDragLockGestureEnabled = false
         }
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         downInsidePad(engine, clock, pointerId = 0)
         scheduler.advanceBy(500L)
@@ -592,7 +646,7 @@ class TouchpadGestureEngineTest {
         assertTrue(engine.isCustomSwipeArmed)
         assertEquals(1, host.cursorLongPressLatchedCount)
         assertEquals(1, host.hapticLatchCount)
-        assertEquals(1, host.touchRingPressCount)
+        assertEquals(1, host.previewCount)
         assertEquals(1, host.flushTouchableRegionCount)
         // Stage 2 must not be scheduled when padDragLockGestureEnabled == false
         assertEquals(0, scheduler.pendingCount())
@@ -617,7 +671,7 @@ class TouchpadGestureEngineTest {
             cursorX = 500f
             cursorY = 1200f
         }
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
         scheduler.advanceBy(500L)
@@ -643,7 +697,7 @@ class TouchpadGestureEngineTest {
         assertEquals(500f, swipe.startX, 0.01f)
         assertEquals(1200f, swipe.startY, 0.01f)
         assertEquals(500f, swipe.endX, 0.01f)
-        assertEquals(1000f, swipe.endY, 0.01f)
+        assertEquals(1007.50f, swipe.endY, 0.05f)
         assertTrue("Expected strong negative Y fling velocity, got ${swipe.vy}", swipe.vy < -500f)
         assertEquals(1, host.touchRingReleaseCount)
         assertFalse(engine.isCustomSwipeArmed)
@@ -659,13 +713,13 @@ class TouchpadGestureEngineTest {
             padDragLockGestureEnabled = true
             padDragLockExtraHoldMs = 400
         }
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         // Touch 1: hold past stage 1 (500ms) + stage 2 (400ms) -> activates drag lock
         downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
         scheduler.advanceBy(900L)
 
-        assertTrue(host.isDragging)
+        assertTrue(host.dragging)
         assertEquals(listOf(false), host.dragStartCalls)
         assertTrue(engine.isDragLockTriggeredByPadHold)
         assertFalse(engine.isCustomSwipeArmed)
@@ -674,7 +728,7 @@ class TouchpadGestureEngineTest {
         // Release Touch 1 without moving -> must NOT drop immediately (stays armed & refreshes drag timeout)
         clock.nowMs += 30L
         engine.onTouchUp(clock.nowNs)
-        assertTrue(host.isDragging)
+        assertTrue(host.dragging)
         assertEquals(0, host.dragEndCount)
         assertEquals(1, host.dragRefreshTimeoutCount)
 
@@ -688,16 +742,16 @@ class TouchpadGestureEngineTest {
         assertTrue(host.dragTrailPoints.isNotEmpty())
         clock.nowMs += 16L
         engine.onTouchUp(clock.nowNs)
-        assertTrue(host.isDragging)
+        assertTrue(host.dragging)
         assertEquals(0, host.dragEndCount)
         assertEquals(2, host.dragRefreshTimeoutCount)
 
-        // Touch 3: tap in place (not moved) -> commits drop (onDragEnd)
+        // Touch 3: tap in place (not moved) -> commits drop (endDrag)
         clock.nowMs += 50L
         downInsidePad(engine, clock, pointerId = 2, rawX = 300f, rawY = 1500f)
         clock.nowMs += 30L
         engine.onTouchUp(clock.nowNs)
-        assertFalse(host.isDragging)
+        assertFalse(host.dragging)
         assertEquals(1, host.dragEndCount)
         assertEquals(0, host.tapClickCount)
     }
@@ -707,7 +761,7 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         // 1. Pass-through cancels pending long press & UP cancels touch state cleanly
         downInsidePad(engine, clock, pointerId = 0)
@@ -730,7 +784,7 @@ class TouchpadGestureEngineTest {
         host.isPassThroughActive = false
 
         // 2. Screen off while finger down during active drag refreshes drag timeout & clears timers
-        host.isDragging = true
+        host.dragging = true
         downInsidePad(engine, clock, pointerId = 1)
         assertTrue(engine.isFingerDown)
         engine.onScreenOff()
@@ -738,7 +792,7 @@ class TouchpadGestureEngineTest {
         assertEquals(TouchpadGestureEngine.INVALID_POINTER_ID, engine.activePointerId)
         assertEquals(0, scheduler.pendingCount())
         assertEquals(1, host.dragRefreshTimeoutCount)
-        host.isDragging = false
+        host.dragging = false
 
         // 3. Panel removed while custom swipe armed releases touch ring & clears state
         downInsidePad(engine, clock, pointerId = 2)
@@ -746,6 +800,7 @@ class TouchpadGestureEngineTest {
         assertTrue(engine.isCustomSwipeArmed)
         assertEquals(1, scheduler.pendingCount())
         engine.onPanelRemoved()
+        assertEquals(1, host.resetFeedbackCount)
         assertFalse(engine.isFingerDown)
         assertFalse(engine.isCustomSwipeArmed)
         assertEquals(0, scheduler.pendingCount())
@@ -755,6 +810,7 @@ class TouchpadGestureEngineTest {
         downInsidePad(engine, clock, pointerId = 3)
         assertEquals(1, scheduler.pendingCount())
         engine.onInterrupt()
+        assertEquals(2, host.resetFeedbackCount)
         assertFalse(engine.isFingerDown)
         assertFalse(engine.isTouchIgnored)
         assertEquals(TouchpadGestureEngine.INVALID_POINTER_ID, engine.activePointerId)
@@ -778,7 +834,7 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
-        val engine = TouchpadGestureEngine(host, scheduler, clock)
+        val engine = host.engine(scheduler, clock)
 
         host.cursorX = 1079f
         host.cursorY = 1200f
@@ -787,5 +843,633 @@ class TouchpadGestureEngineTest {
         engine.resetEdgeHaptics()
         engine.resetPointerTrackers()
         assertFalse(engine.isFingerDown)
+    }
+
+    @Test
+    fun cancelTouchStateClearsCustomSwipeArmedBeforeReleasingTouchRing() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        var armedAtRelease: Boolean? = null
+        lateinit var engine: TouchpadGestureEngine
+        val host = object : FakeTouchpadGestureHost() {
+            override fun onTouchRingRelease() {
+                super.onTouchRingRelease()
+                armedAtRelease = engine.isCustomSwipeArmed
+            }
+        }
+        engine = host.engine(scheduler, clock)
+
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(500L)
+        assertTrue(engine.isCustomSwipeArmed)
+
+        engine.cancelTouchState()
+        assertEquals(1, host.touchRingReleaseCount)
+        assertEquals(false, armedAtRelease)
+        assertFalse(engine.isCustomSwipeArmed)
+    }
+
+    @Test
+    fun firstPixelIsImmediateAndClickRestoresExactDownCoordinatesAfterClipping() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = object : FakeTouchpadGestureHost() {
+            override fun onTapClick() {
+                assertEquals(1077.625f, cursorX, 0f)
+                assertEquals(0.375f, cursorY, 0f)
+                super.onTapClick()
+            }
+        }.apply {
+            sensitivity = 1f
+            cursorX = 1077.625f
+            cursorY = 0.375f
+        }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(4L)
+        engine.onTouchMove(0, 301f, 1500f, 201f, 200f, clock.nowNs)
+        assertEquals(1078.625f, host.cursorX, 0f)
+        scheduler.advanceBy(4L)
+        engine.onTouchMove(0, 312f, 1488f, 212f, 188f, clock.nowNs)
+        assertEquals(1079f, host.cursorX, 0f)
+        assertEquals(0f, host.cursorY, 0f)
+        assertFalse(engine.isMoved)
+        assertEquals(0, host.edgeHapticTickCount)
+        assertEquals(1, scheduler.pendingCount())
+        engine.onPointerUp(0, clock.nowNs)
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(1, host.tapClickCount)
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test
+    fun deadzoneBreaksOutOnceAndCrossingTapSlopNeverReplaysThePreview() {
+        for (deadzone in 0..6) {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost().apply {
+                sensitivity = 1f
+                cursorStartDeadzoneDp = deadzone
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            for (px in 1..16) {
+                scheduler.advanceBy(20L) // 25 dp/s, slow breakout only consumes the deadzone
+                engine.onTouchMove(0, 300f + px, 1500f, 200f + px, 200f, clock.nowNs)
+                assertEquals(540f + (px - 2 * deadzone).coerceAtLeast(0), host.cursorX, 0.001f)
+                assertEquals(px > 12, engine.isMoved)
+                assertEquals(if (px > 12) 0 else 1, scheduler.pendingCount())
+            }
+            assertEquals(1, host.cursorMovedPastSlopCount)
+            engine.onTouchUp(clock.nowNs)
+            assertEquals(0, host.tapClickCount)
+            assertEquals(556f - 2 * deadzone, host.cursorX, 0.001f)
+        }
+    }
+
+    @Test
+    fun provisionalMotionRestoresFractionalAnchorsBeforeBothHoldStages() {
+        for (deadzone in listOf(0, 3, 6)) {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = object : FakeTouchpadGestureHost() {
+                override fun startDrag(armTimeout: Boolean) {
+                    assertEquals(426.75f, cursorX, 0f)
+                    assertEquals(701.25f, cursorY, 0f)
+                    super.startDrag(armTimeout)
+                }
+            }.apply {
+                cursorStartDeadzoneDp = deadzone
+                cursorX = 426.75f
+                cursorY = 701.25f
+                pointerAccelEnabled = true
+                pointerSmoothingDragOnly = false
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(60L)
+            engine.onTouchMove(0, 310f, 1493f, 210f, 193f, clock.nowNs)
+            assertEquals(deadzone < 6, host.cursorX > 426.75f)
+            scheduler.advanceBy(440L)
+            assertEquals(426.75f, engine.swipeStartX, 0f)
+            assertEquals(701.25f, engine.swipeStartY, 0f)
+            assertEquals(engine.swipeStartX, host.cursorX, 0f)
+            assertEquals(engine.swipeStartY, host.cursorY, 0f)
+            engine.onTouchMove(0, 311f, 1494f, 211f, 194f, clock.nowNs)
+            scheduler.advanceBy(400L)
+            assertTrue(host.dragging)
+            assertTrue(host.dragTrailPoints.isEmpty())
+        }
+    }
+
+    @Test
+    fun smoothingScopeCanChangeDuringPreviewAndCancellationRestoresAnchor() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            sensitivity = 1f
+            pointerSmoothingDragOnly = false
+        }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(4L)
+        engine.onTouchMove(0, 301f, 1500f, 201f, 200f, clock.nowNs)
+        val partial = host.cursorX
+        assertTrue(partial in 540.2f..540.3f)
+        host.pointerSmoothingDragOnly = true
+        scheduler.advanceBy(4L)
+        engine.onTouchMove(0, 302f, 1500f, 202f, 200f, clock.nowNs)
+        assertEquals(partial + 1f, host.cursorX, 0f)
+        host.pointerSmoothingDragOnly = false
+        scheduler.advanceBy(20L)
+        engine.onTouchMove(0, 302f, 1500f, 202f, 200f, clock.nowNs)
+        assertEquals(partial + 1f, host.cursorX, 0f)
+        engine.onTouchCancel()
+        assertEquals(540f, host.cursorX, 0f)
+        assertEquals(0, host.tapClickCount)
+    }
+
+    @Test
+    fun smoothingAndSlowdownAreIndependentOfEachOtherAndOfNormalDeadzone() {
+        fun drag(strength: Int, floor: Float): Float {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost().apply {
+                sensitivity = 1f
+                cursorStartDeadzoneDp = 6
+                pointerSmoothingMs = strength
+                dragPrecisionFloor = floor
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(504L)
+            engine.onTouchMove(0, 304f, 1500f, 204f, 200f, clock.nowNs)
+            assertTrue(engine.isMoved)
+            assertEquals(0, scheduler.pendingCount())
+            return host.cursorX - 540f
+        }
+        val light = drag(14, 1f)
+        assertTrue(light in 1f..3f)
+        assertTrue(drag(30, 1f) < light)
+        assertEquals(4f, drag(0, 1f), 0f)
+        val reduced = drag(0, 0.6f)
+        assertTrue(reduced in 2.4f..2.6f)
+        assertEquals(light * reduced / 4f, drag(14, 0.6f), 0.001f)
+    }
+
+    @Test
+    fun suspensionAndPanelRemovalCannotLeaveAnUncommittedCorrection() {
+        for (hook in 0..2) {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost()
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(10L)
+            engine.onTouchMove(0, 304f, 1500f, 204f, 200f, clock.nowNs)
+            assertEquals(546f, host.cursorX, 0f)
+            when (hook) {
+                0 -> engine.onInterrupt()
+                1 -> engine.onScreenOff()
+                else -> engine.onPanelRemoved()
+            }
+            assertEquals(540f, host.cursorX, 0f)
+            assertEquals(0, scheduler.pendingCount())
+            assertEquals(0, host.tapClickCount)
+        }
+    }
+
+    @Test
+    fun disablingSmoothingAndDragSlowdownKeepsFastTailButRejectsPeel() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            sensitivity = 1f
+            pointerSmoothingMs = 0
+            dragPrecisionFloor = 1f
+        }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(700L)
+        engine.onTouchMove(0, 304f, 1500f, 204f, 200f, clock.nowNs)
+        assertEquals(544f, host.cursorX, 0f)
+        scheduler.advanceBy(8L)
+        engine.onTouchUp(clock.nowNs, 310f, 1500f)
+        assertEquals(544f, host.customSwipes.single().endX, 0f)
+        assertEquals(0f, host.customSwipes.single().vx, 0f)
+
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(520L)
+        engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        scheduler.advanceBy(5L)
+        engine.onTouchUp(clock.nowNs, 335f, 1500f)
+        val flick = host.customSwipes.last()
+        assertEquals(35f, flick.endX - flick.startX, 0f)
+        assertTrue(flick.vx > 500f)
+    }
+
+    @Test
+    fun guardWindowScalesContactRollAndZeroAllowsImmediateFineAdjustment() {
+        for (guard in listOf(0, 10, 20, 40, 140, 200)) {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost().apply {
+                dragging = true
+                sensitivity = 1f
+                dragPrecisionFloor = 1f
+                pointerSmoothingMs = 0
+                dragLockDropGuardMs = guard
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            if (guard > 0) {
+                val roll = minOf(60L, guard / 2L)
+                scheduler.advanceBy(roll - 1L)
+                engine.onTouchMove(0, 303f, 1500f, 203f, 200f, clock.nowNs)
+                scheduler.advanceBy(guard - roll)
+                engine.onTouchMove(0, 306f, 1500f, 206f, 200f, clock.nowNs)
+                assertEquals(540f, host.cursorX, 0f)
+                assertFalse(engine.isMoved)
+                scheduler.advanceBy(1L)
+            }
+            val dx = if (guard == 0) 4f else 7f
+            engine.onTouchMove(0, 300f + dx, 1500f, 200f + dx, 200f, clock.nowNs)
+            assertEquals(544f, host.cursorX, 0f)
+            assertTrue(engine.isMoved)
+            engine.onTouchUp(clock.nowNs)
+            assertTrue(host.dragging)
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(5L)
+            engine.onTouchMove(0, 302f, 1500f, 202f, 200f, clock.nowNs)
+            engine.onTouchUp(clock.nowNs, 305f, 1500f)
+            assertEquals(544f, host.cursorX, 0f)
+            assertEquals(1, host.dragEndCount)
+        }
+    }
+
+    @Test
+    fun releaseCoordinatesCountOnlyForActivePointerAndOnlyOnce() {
+        val clock = FakeClock()
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(FakeScheduler(clock), clock)
+        val start = host.cursorX
+        downInsidePad(engine, clock)
+        engine.onTouchMove(0, 308f, 1500f, 208f, 200f, clock.nowNs)
+        engine.onPointerUp(1, clock.nowNs, 800f, 900f)
+        assertEquals(start + 8f, host.cursorX, 0.01f) // preview is still eligible for a tap
+        assertFalse(engine.isMoved)
+        engine.onPointerUp(0, clock.nowNs, 324f, 1500f)
+        engine.onTouchUp(clock.nowNs, 800f, 900f)
+        assertEquals(start + 24f, host.cursorX, 0.01f)
+        assertEquals(0, host.tapClickCount)
+
+        downInsidePad(engine, clock)
+        engine.onTouchUp(clock.nowNs, 320f, 1500f)
+        assertEquals(start + 44f, host.cursorX, 0.01f)
+        assertEquals(0, host.tapClickCount)
+
+        host.dragging = true
+        host.padDragLockGestureEnabled = true
+        downInsidePad(engine, clock)
+        engine.onTouchUp(clock.nowNs, 320f, 1500f)
+        assertTrue(host.dragging)
+    }
+
+    @Test
+    fun releaseIncludesLastSwipeSegmentWithoutReanimatingPausedSwipe() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        clock.nowMs += 25L
+        engine.onTouchUp(clock.nowNs, 340f, 1500f)
+        val swipe = host.customSwipes.single()
+        assertEquals(36.57f, swipe.endX - swipe.startX, 0.05f)
+        assertTrue(swipe.vx > 0f)
+
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        clock.nowMs += 25L
+        engine.onTouchMove(0, 340f, 1500f, 240f, 200f, clock.nowNs)
+        clock.nowMs += 100L
+        engine.onTouchUp(clock.nowNs, 340f, 1500f)
+        assertEquals(0f, host.customSwipes.last().vx, 0f)
+    }
+
+    @Test
+    fun chargeRollDoesNotMoveAnchorAndSlowStageOneMovementWinsOverStageTwo() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(470L)
+        engine.onTouchMove(0, 310f, 1496f, 210f, 196f, clock.nowNs)
+        assertEquals(550f, host.cursorX, 0f)
+        assertEquals(1196f, host.cursorY, 0f)
+        assertFalse(engine.isMoved)
+        assertEquals(0, host.cursorEdgeMotionCount)
+        assertEquals(1, host.padPressMoveCount)
+        scheduler.advanceBy(30L)
+        assertEquals(540f, engine.swipeStartX, 0f)
+        assertEquals(1200f, engine.swipeStartY, 0f)
+        scheduler.advanceBy(200L)
+        engine.onTouchMove(0, 314f, 1496f, 214f, 196f, clock.nowNs)
+        assertTrue(engine.isMoved)
+        assertEquals(0, scheduler.pendingCount())
+        scheduler.advanceBy(500L)
+        assertTrue(engine.isCustomSwipeArmed)
+        assertFalse(host.dragging)
+        val preview = host.cursorX
+        assertEquals(541, preview.roundToInt())
+        engine.onTouchUp(clock.nowNs, 320f, 1496f)
+        val swipe = host.customSwipes.single()
+        assertEquals(preview, swipe.endX, 0f)
+        assertEquals(1200f, swipe.endY, 0f)
+        assertEquals(0f, swipe.vx, 0f)
+        assertEquals(0, host.longPressAtCursorCount)
+    }
+
+    @Test
+    fun stageTwoRebasesAgainAndDropTapRollCannotChangeEndpoint() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        engine.onTouchMove(0, 309f, 1500f, 209f, 200f, clock.nowNs)
+        scheduler.advanceBy(600L)
+        engine.onTouchMove(0, 310f, 1500f, 210f, 200f, clock.nowNs)
+        scheduler.advanceBy(300L)
+        assertTrue(engine.isDragLockTriggeredByPadHold)
+        assertEquals(540f, host.cursorX, 0f)
+        assertTrue(host.dragTrailPoints.isEmpty())
+        scheduler.advanceBy(200L)
+        engine.onTouchMove(0, 314f, 1500f, 214f, 200f, clock.nowNs)
+        val end = host.cursorX
+        assertEquals(542, end.roundToInt())
+        assertEquals(end, host.dragTrailPoints.single().first, 0f)
+        scheduler.advanceBy(12L)
+        engine.onTouchUp(clock.nowNs, 319f, 1500f)
+        assertTrue(host.dragging)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(48L)
+        engine.onTouchMove(0, 309f, 1505f, 209f, 205f, clock.nowNs)
+        scheduler.advanceBy(22L)
+        engine.onTouchUp(clock.nowNs, 311f, 1505f)
+        assertEquals(end, host.cursorX, 0f)
+        assertEquals(1200f, host.cursorY, 0f)
+        assertEquals(1, host.dragTrailPoints.size)
+        assertEquals(1, host.dragEndCount)
+        assertFalse(host.dragging)
+    }
+
+    @Test
+    fun buttonLockSupportsFineRepositioningWithEitherTapPolicy() {
+        for (tapToDrop in listOf(false, true)) {
+            val clock = FakeClock()
+            val scheduler = FakeScheduler(clock)
+            val host = FakeTouchpadGestureHost().apply {
+                dragging = true
+                padDragLockGestureEnabled = tapToDrop
+                touchRingEnabled = false
+            }
+            val engine = host.engine(scheduler, clock)
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(if (tapToDrop) 180L else 75L)
+            engine.onTouchMove(0, 300f, 1496f, 200f, 196f, clock.nowNs)
+            val end = host.cursorY
+            assertTrue(end in 1197f..1199f)
+            scheduler.advanceBy(16L)
+            engine.onPointerUp(0, clock.nowNs, 300f, 1491f)
+            engine.onTouchUp(clock.nowNs, 900f, 2000f)
+            assertEquals(end, host.cursorY, 0f)
+            assertEquals(0, host.previewCount)
+            assertTrue(host.dragging)
+            assertEquals(1, host.dragRefreshTimeoutCount)
+            downInsidePad(engine, clock)
+            engine.onTouchUp(clock.nowNs)
+            assertEquals(!tapToDrop, host.dragging)
+        }
+    }
+
+    @Test
+    fun bothDragModesKeepSteadyGainThroughReversalWithAndWithoutAcceleration() {
+        for (locked in listOf(false, true)) {
+            for (enabled in listOf(false, true)) {
+                val clock = FakeClock()
+                val scheduler = FakeScheduler(clock)
+                val host = FakeTouchpadGestureHost().apply {
+                    sensitivity = 1f
+                    pointerAccelEnabled = enabled
+                    dragging = locked
+                    padDragLockGestureEnabled = false
+                }
+                val engine = host.engine(scheduler, clock)
+                downInsidePad(engine, clock)
+                if (!locked) scheduler.advanceBy(host.longPressMs.toLong())
+                var rawX = 300f
+                fun step(delta: Float): Float {
+                    val before = host.cursorX
+                    rawX += delta
+                    scheduler.advanceBy(10L)
+                    engine.onTouchMove(0, rawX, 1500f, 200f, 200f, clock.nowNs)
+                    return host.cursorX - before
+                }
+                repeat(40) { step(4f) }
+                val expected = 4f * dragPrecisionMultiplier(200f, enabled)
+                assertEquals(expected, step(4f), 0.002f)
+                repeat(10) { assertEquals(-expected, step(-4f), 0.002f) }
+                engine.onTouchUp(clock.nowNs)
+                if (locked) {
+                    assertEquals(host.cursorX, host.dragTrailPoints.last().first, 0f)
+                } else {
+                    assertEquals(host.cursorX, host.customSwipes.single().endX, 0f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun slowReleaseRejectsPeelButFastReleaseKeepsAlignedTail() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(500L)
+        scheduler.advanceBy(160L)
+        engine.onTouchMove(0, 306f, 1500f, 206f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 307f, 1500f, 207f, 200f, clock.nowNs)
+        val x = host.cursorX
+        scheduler.advanceBy(8L)
+        engine.onTouchUp(clock.nowNs, 313f, 1500f)
+        assertEquals(x, host.customSwipes.single().endX, 0f)
+        assertTrue(host.customSwipes.single().vx < 100f)
+
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(520L)
+        engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        scheduler.advanceBy(5L)
+        engine.onTouchUp(clock.nowNs, 335f, 1500f)
+        val flick = host.customSwipes.last()
+        assertEquals(31.08f, flick.endX - flick.startX, 0.05f)
+        assertTrue(flick.vx > 500f)
+    }
+
+    @Test
+    fun slowBreakoutAvoidsSlopJumpAndCancelDiscardsResiduals() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            sensitivity = 1f
+            cursorStartDeadzoneDp = 6
+            pointerSmoothingDragOnly = false
+            pointerSmoothingMs = 30
+        }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(300L)
+        engine.onTouchMove(0, 313f, 1500f, 213f, 200f, clock.nowNs)
+        assertEquals(541f, host.cursorX, 0.01f)
+        scheduler.advanceBy(4L)
+        engine.onTouchMove(0, 314f, 1500f, 214f, 200f, clock.nowNs)
+        engine.onTouchCancel()
+        val x = host.cursorX
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(10L)
+        engine.onTouchMove(0, Float.NaN, 1500f, 200f, 200f, clock.nowNs)
+        engine.onTouchMove(0, 340f, 1500f, 240f, 200f, clock.nowNs)
+        assertEquals(x + 40f, host.cursorX, 0.001f)
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(0, host.tapClickCount)
+    }
+
+    @Test
+    fun highSensitivityCannotTurnShortFingerTravelIntoFling() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 4f }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(520L)
+        engine.onTouchMove(0, 312f, 1500f, 212f, 200f, clock.nowNs)
+        val preview = host.cursorX
+        scheduler.advanceBy(6L)
+        engine.onTouchUp(clock.nowNs, 317f, 1500f)
+        val swipe = host.customSwipes.single()
+        assertEquals(preview, swipe.endX, 0f)
+        assertTrue(swipe.endX - swipe.startX > 20f)
+        assertEquals(0f, swipe.vx, 0f)
+    }
+
+    @Test
+    fun restingAfterInitialDropRollDoesNotReplayTheRoll() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { dragging = true }
+        val engine = host.engine(scheduler, clock)
+        downInsidePad(engine, clock)
+        scheduler.advanceBy(40L)
+        engine.onTouchMove(0, 310f, 1500f, 210f, 200f, clock.nowNs)
+        scheduler.advanceBy(160L)
+        engine.onTouchMove(0, 311f, 1501f, 211f, 201f, clock.nowNs)
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(1, host.dragEndCount)
+        assertEquals(0, host.cursorMovedCount)
+        assertTrue(host.dragTrailPoints.isEmpty())
+    }
+
+    @Test
+    fun canceledActivePointerUpAbortsWithoutClickOrSwipeAndIgnoresRemainingPointers() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { sensitivity = 1f }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. Secondary pointer canceled while primary stays down -> ignored, primary still clicks normally
+        downInsidePad(engine, clock, pointerId = 0)
+        engine.onPointerUp(pointerId = 1, eventTimeNs = clock.nowNs, canceled = true)
+        assertTrue(engine.isFingerDown)
+        assertEquals(1, scheduler.pendingCount())
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(1, host.tapClickCount)
+
+        // 2. Active pointer canceled (API 33+ FLAG_CANCELED) -> cancels timers & click, ignores subsequent secondary UP
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(10L)
+        engine.onTouchMove(0, 304f, 1500f, 204f, 200f, clock.nowNs)
+        assertEquals(544f, host.cursorX, 0f)
+        engine.onPointerUp(pointerId = 0, eventTimeNs = clock.nowNs, rawX = 304f, rawY = 1500f, canceled = true)
+        assertFalse(engine.isFingerDown)
+        assertTrue(engine.isTouchIgnored)
+        assertEquals(0, scheduler.pendingCount())
+        assertEquals("Canceled pointer-up must roll back tentative motion", 540f, host.cursorX, 0f)
+        assertEquals("Canceled pointer-up must NOT commit a click", 1, host.tapClickCount)
+
+        // Secondary pointer finally lifts -> must NOT commit a click either
+        engine.onTouchUp(clock.nowNs, 304f, 1500f)
+        assertFalse(engine.isTouchIgnored)
+        assertEquals(1, host.tapClickCount)
+
+        // 3. Active pointer canceled after custom swipe armed -> cancels swipe without dispatching
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(host.longPressMs.toLong())
+        assertTrue(engine.isCustomSwipeArmed)
+        engine.onTouchMove(0, 350f, 1500f, 250f, 200f, clock.nowNs)
+        engine.onPointerUp(pointerId = 0, eventTimeNs = clock.nowNs, rawX = 350f, rawY = 1500f, canceled = true)
+        engine.onTouchUp(clock.nowNs)
+        assertTrue("Canceled active pointer-up must NOT dispatch custom swipe", host.customSwipes.isEmpty())
+        assertFalse(engine.isCustomSwipeArmed)
+
+        // 4. Active pointer canceled WHILE pass-through is armed -> must still cancel before pass-through aborts!
+        downInsidePad(engine, clock, pointerId = 0)
+        host.isPassThroughActive = true
+        engine.onPassThroughEntered()
+        assertTrue(engine.isFingerDown)
+        engine.onPointerUp(pointerId = 0, eventTimeNs = clock.nowNs, rawX = 300f, rawY = 1500f, canceled = true)
+        assertFalse("Canceled pointer-up during pass-through must clear active finger", engine.isFingerDown)
+        assertTrue(engine.isTouchIgnored)
+        // Pass-through fails/aborts before injecting, then secondary finger lifts -> must NOT click!
+        host.isPassThroughActive = false
+        engine.onTouchUp(clock.nowNs, 300f, 1500f)
+        assertFalse(engine.isTouchIgnored)
+        assertEquals("Secondary finger UP after pass-through cancel must NOT click", 1, host.tapClickCount)
+    }
+
+    @Test
+    fun touchCancelDuringPassThroughDragAndUpWithoutDownFlushCleanly() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            dragging = true
+            hasPendingTouchableRegion = true
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. onTouchCancel while pass-through is active cancels state and flushes
+        downInsidePad(engine, clock, pointerId = 0)
+        host.isPassThroughActive = true
+        engine.onTouchCancel()
+        assertFalse(engine.isFingerDown)
+        assertTrue(host.flushCancelledTapsCount >= 1)
+        assertTrue(host.flushPendingBoundsRebuildCount >= 1)
+        assertTrue(host.dragRefreshTimeoutCount >= 1)
+        host.isPassThroughActive = false
+
+        // 2. onPanelRemoved while finger down during active drag refreshes drag timeout
+        downInsidePad(engine, clock, pointerId = 1)
+        val beforeRefresh = host.dragRefreshTimeoutCount
+        engine.onPanelRemoved()
+        assertEquals(beforeRefresh + 1, host.dragRefreshTimeoutCount)
+
+        // 3. Orphan onTouchUp when !wasDown still refreshes drag timeout and flushes pending regions/taps
+        val beforeFlush = host.flushTouchableRegionCount
+        engine.onTouchUp(clock.nowNs)
+        assertEquals(beforeRefresh + 2, host.dragRefreshTimeoutCount)
+        assertEquals(beforeFlush + 1, host.flushTouchableRegionCount)
     }
 }

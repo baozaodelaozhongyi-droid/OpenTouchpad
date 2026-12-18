@@ -1,6 +1,7 @@
 package io.github.opentouchpad.service
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -18,6 +19,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.iconRes
+import io.github.opentouchpad.labelRes
 import io.github.opentouchpad.R
 import io.github.opentouchpad.SettingsTheme
 import io.github.opentouchpad.SwipeDirection
@@ -65,7 +68,7 @@ internal class BallHintPillController(
     private val handler: Handler,
     private val hotPrefs: HotPrefsCache,
     private val host: BallHintPillHost,
-) {
+) : BallGestureHints {
     companion object {
         const val STAGE_SHORT = 0
         const val STAGE_HEAVY = 1
@@ -165,7 +168,9 @@ internal class BallHintPillController(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            @SuppressLint("RtlHardcoded")
+            val topLeft = Gravity.TOP or Gravity.LEFT
+            gravity = topLeft
             windowAnimations = 0
             applyCutoutMode(this)
         }
@@ -408,7 +413,32 @@ internal class BallHintPillController(
         }
     }
 
-    fun showSwipeShort(dir: SwipeDirection, shortAct: PadAction, longAct: PadAction) {
+    override fun showHeavyPressHint(action: PadAction) {
+        show("", action.iconRes, context.getString(action.labelRes), STAGE_HEAVY)
+    }
+
+    override fun showLongPressHint(action: PadAction) {
+        show("", action.iconRes, context.getString(action.labelRes), STAGE_LONG)
+    }
+
+    override fun hideHintPill(animated: Boolean, durationMs: Long) {
+        hide(animated = animated, durationMs = durationMs)
+    }
+
+    override fun hideHintPillIfNotCancelled(animated: Boolean, durationMs: Long) {
+        if (currentStage != STAGE_CANCELLED) {
+            hide(animated = animated, durationMs = durationMs)
+        }
+    }
+
+    override fun updateHintPillPositionIfVisible(x: Int, y: Int, size: Int) {
+        val hintDir = currentDirection
+        if (isVisible && hintDir != null) {
+            updatePositionFor(x, y, size, hintDir, immediate = false)
+        }
+    }
+
+    override fun showSwipeShortHint(dir: SwipeDirection, shortAct: PadAction, longAct: PadAction) {
         val glyph = swipeDirectionGlyph(dir)
         when (resolveBallSwipeHintPlan(shortAct, longAct)) {
             BallSwipeHintPlan.SHOW_SHORT -> {
@@ -429,12 +459,12 @@ internal class BallHintPillController(
         }
     }
 
-    fun showSwipeLong(dir: SwipeDirection, longAct: PadAction) {
+    override fun showSwipeLongHint(dir: SwipeDirection, longAct: PadAction) {
         if (longAct == PadAction.NONE) return
         show(swipeDirectionGlyph(dir), longAct.iconRes, context.getString(longAct.labelRes), STAGE_LONG, direction = dir)
     }
 
-    fun showCancelled() {
+    override fun showCancelledHint() {
         show("", 0, context.getString(R.string.ball_hint_cancelled), STAGE_CANCELLED, direction = null)
     }
 

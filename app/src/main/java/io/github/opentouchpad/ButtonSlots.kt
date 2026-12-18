@@ -1,7 +1,5 @@
 package io.github.opentouchpad
 
-import android.content.Context
-
 enum class ButtonLayoutMode(val count: Int) {
     FOUR(4),
     EIGHT(8),
@@ -143,47 +141,4 @@ internal fun replaceSlot(current: List<PadAction>, slot: Int, picked: PadAction,
     while (list.size < count) list.add(PadAction.NONE)
     list[slot] = picked
     return if (PadAction.MOVE_PANEL in list) list else null
-}
-
-/** 获取各槽位的无障碍/说明文本。 */
-internal fun slotPositionDescription(index: Int, count: Int, context: Context): String {
-    if (count == 18) {
-        val positions = context.resources.getStringArray(R.array.slot_positions)
-        return positions.getOrElse(index) { "${index + 1}" }
-    }
-    val edgeCount = (count / 4).coerceAtLeast(1)
-    val edge = when (index / edgeCount) {
-        0 -> CustomEdge.TOP
-        1 -> CustomEdge.BOTTOM
-        2 -> CustomEdge.LEFT
-        else -> CustomEdge.RIGHT
-    }
-    val edgeIndex = (index % edgeCount) + 1
-    return edgeSlotDescription(edge, edgeIndex, edgeCount, context)
-}
-
-/** 获取自定义弹性布局中槽位 [index] 的方向+序号说明。 */
-internal fun slotPositionDescription(index: Int, custom: CustomLayoutConfig, context: Context): String {
-    val (edge, innerIndex) = custom.locate(index) ?: return "${index + 1}"
-    val edgeCount = custom.countOf(edge).coerceAtLeast(1)
-    return edgeSlotDescription(edge, innerIndex + 1, edgeCount, context)
-}
-
-private fun edgeSlotDescription(edge: CustomEdge, oneBasedIndex: Int, edgeCount: Int, context: Context): String {
-    val res = if (edgeCount == 1) {
-        when (edge) {
-            CustomEdge.TOP -> R.string.slot_top_single
-            CustomEdge.BOTTOM -> R.string.slot_bottom_single
-            CustomEdge.LEFT -> R.string.slot_left_single
-            CustomEdge.RIGHT -> R.string.slot_right_single
-        }
-    } else {
-        when (edge) {
-            CustomEdge.TOP -> R.string.slot_top_indexed
-            CustomEdge.BOTTOM -> R.string.slot_bottom_indexed
-            CustomEdge.LEFT -> R.string.slot_left_indexed
-            CustomEdge.RIGHT -> R.string.slot_right_indexed
-        }
-    }
-    return if (edgeCount == 1) context.getString(res) else context.getString(res, oneBasedIndex)
 }

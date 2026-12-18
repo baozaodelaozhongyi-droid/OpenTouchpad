@@ -10,6 +10,57 @@ import org.junit.Test
 class ConfigBackupCodecTest {
 
     @Test
+    fun slowGainRoundTripsNewAndLegacyValuesInSchemaOne() {
+        for (percent in listOf(-1, 25, 30, 49, 50, 75, 100, 101)) {
+            val key = "pointerAccelMinPercent"
+            val json = ConfigBackupCodec.encode(mapOf(key to percent), appVersion = "test")
+            val snapshot = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+            assertEquals(1, snapshot.schemaVersion)
+            assertEquals(percent.coerceIn(25, 100), snapshot.settings[key])
+        }
+        assertFalse(ConfigBackupCodec.sanitizeEntries(emptyMap()).containsKey("pointerAccelMinPercent"))
+    }
+
+    @Test
+    fun precisionSettingsClampAndSnapToVisibleStepsWhileOldSnapshotsStaySparse() {
+        val ranges = mapOf(
+            "cursorStartDeadzoneDp" to (0..6),
+            "pointerSmoothingMs" to (0..30 step 2),
+            "dragPrecisionPercent" to (25..100 step 5),
+            "dragEndSettleMs" to (0..160 step 8),
+            "dragLockDropGuardMs" to (0..200 step 10),
+        )
+        for ((key, values) in ranges) {
+            assertTrue(key in ConfigBackupCodec.PORTABLE_KEYS)
+            for (value in values) {
+                val json = ConfigBackupCodec.encode(mapOf(key to value), appVersion = "test")
+                val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+                assertEquals(1, decoded.schemaVersion)
+                assertEquals(value, decoded.settings[key])
+            }
+            for (raw in listOf(Long.MIN_VALUE, Long.MAX_VALUE)) {
+                val json = """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"$key":$raw}}"""
+                val decoded = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+                assertEquals(if (raw < 0) values.first else values.last, decoded.settings[key])
+            }
+            assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(key to false)).isEmpty())
+        }
+        val normalized = ConfigBackupCodec.sanitizeEntries(mapOf(
+            "dragEndSettleMs" to 95, "dragPrecisionPercent" to 32, "pointerSmoothingMs" to 15,
+            "dragLockDropGuardMs" to 114, "pointerSmoothingDragOnly" to 1,
+        ))
+        assertEquals(mapOf(
+            "dragEndSettleMs" to 96, "dragPrecisionPercent" to 30,
+            "pointerSmoothingMs" to 16, "dragLockDropGuardMs" to 110,
+        ), normalized)
+        val old = ConfigBackupCodec.decode(
+            """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.5}}""",
+        ) as ConfigImportResult.Success
+        assertEquals(mapOf("sensitivity" to 1.5f), old.settings)
+        assertEquals(0, old.ignoredKeyCount)
+    }
+
+    @Test
     fun roundTripPreservesAllPortableValueTypesAndComplexLayouts() {
         val customP0 = CustomLayoutConfig(
             topCount = 2,
@@ -35,11 +86,19 @@ class ConfigBackupCodecTest {
             "touchpadBgFocusYPercent" to 70,
             "sensitivity" to 2.25f,
             "pointerAccelEnabled" to true,
+            "cursorStartDeadzoneDp" to 3,
+            "pointerSmoothingMs" to 12,
+            "pointerSmoothingDragOnly" to false,
+            "dragPrecisionPercent" to 55,
+            "dragEndSettleMs" to 104,
+            "dragLockDropGuardMs" to 20,
             "pointerAccelMinPercent" to 75,
             "pointerAccelMaxPercent" to 190,
             "pointerAccelThresholdDpPerSec" to 220,
             "cursorSize" to 48,
             "cursorOpacity" to 85,
+            "dragHandSize" to 60,
+            "dragHandOpacity" to 55,
             "cursorColor" to 0xFF141413.toInt(),
             "touchRingEnabled" to false,
             "touchRingColor" to COLOR_DYNAMIC,
@@ -116,6 +175,8 @@ class ConfigBackupCodecTest {
             "buttons_p1_12" to "click,longpress,back,home,recents,volup,voldown,screenshot,none,none,none,nextpage",
             "buttonsCustom_p0" to "movepanel,click,back,home,recents,volup,voldown,nextpage",
             "longPressMs" to 750,
+            "pinchDurationMs" to 180,
+            "pinchGapMs" to 72,
             "cursorHoldMs" to 1100,
             "dragLockHoldMs" to 450,
             "padDragLockGestureEnabled" to false,
@@ -279,6 +340,8 @@ class ConfigBackupCodecTest {
                 "floatingBallOpacity": 1,
                 "cursorSize": 1,
                 "cursorOpacity": 200,
+                "dragHandSize": 500,
+                "dragHandOpacity": -15,
                 "settingsBgScrimPercent": 2,
                 "ballSwipeCardinalSectorDeg": 999,
                 "ballRadialSlotCount": 1,
@@ -334,6 +397,8 @@ class ConfigBackupCodecTest {
         assertEquals(20, s["floatingBallOpacity"])
         assertEquals(CURSOR_MIN_DP, s["cursorSize"])
         assertEquals(100, s["cursorOpacity"])
+        assertEquals(DRAG_HAND_MAX_DP, s["dragHandSize"])
+        assertEquals(DRAG_HAND_OPACITY_MIN_PERCENT, s["dragHandOpacity"])
         assertEquals(10, s["settingsBgScrimPercent"])
         assertEquals(BALL_CARDINAL_SECTOR_MAX_DEG, s["ballSwipeCardinalSectorDeg"])
         assertEquals(BALL_RADIAL_SLOT_MIN, s["ballRadialSlotCount"])
@@ -346,6 +411,8 @@ class ConfigBackupCodecTest {
 
         // Button list sanitized: unknown & MOVE_BALL replaced with NONE, truncated to maxSlots=4
         assertEquals("movepanel,none,home,none", s["buttons_4"])
+        assertEquals(listOf("buttons_4"), result.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, result.confirmationKind)
     }
 
     @Test
@@ -508,5 +575,182 @@ class ConfigBackupCodecTest {
         val sanitizedBoth = ConfigBackupCodec.sanitizeEntries(bothPresent)
         assertEquals("movepanel,click,back,home", sanitizedBoth["buttons_4"])
         assertNull(sanitizedBoth["buttons"])
+    }
+
+    @Test
+    fun lossyButtonListRepairOrTruncationTriggersPartialConfirmationAndReportsRepairedKeys() {
+        // Case 1: Invalid token inside buttons_4 -> repairedKeys=["buttons_4"], PARTIAL_IGNORED even when ignoredKeyCount==0
+        val bogusTokenJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "movepanel,bogus_id,home,back"
+              }
+            }
+        """.trimIndent()
+        val bogusRes = ConfigBackupCodec.decode(bogusTokenJson) as ConfigImportResult.Success
+        assertEquals(0, bogusRes.ignoredKeyCount)
+        assertEquals(listOf("buttons_4"), bogusRes.repairedKeys)
+        assertEquals(1, bogusRes.repairedKeyCount)
+        assertEquals("movepanel,none,home,back", bogusRes.settings["buttons_4"])
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, bogusRes.confirmationKind)
+
+        // Case 2: Truncated excess slots -> PARTIAL_IGNORED
+        val truncatedJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "movepanel,home,back,click,recents"
+              }
+            }
+        """.trimIndent()
+        val truncatedRes = ConfigBackupCodec.decode(truncatedJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons_4"), truncatedRes.repairedKeys)
+        assertEquals("movepanel,home,back,click", truncatedRes.settings["buttons_4"])
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, truncatedRes.confirmationKind)
+
+        // Case 3: Legacy "buttons" key with disallowed MOVE_BALL token -> repairedKeys=["buttons"], PARTIAL_IGNORED
+        val legacyBogusJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons": "movepanel,moveball,home,back"
+              }
+            }
+        """.trimIndent()
+        val legacyRes = ConfigBackupCodec.decode(legacyBogusJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons"), legacyRes.repairedKeys)
+        assertEquals("movepanel,none,home,back", legacyRes.settings["buttons_4"])
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, legacyRes.confirmationKind)
+
+        // Case 4: Valid explicit "none" slot without lossy repair -> NONE confirmation
+        val cleanWithNoneJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "movepanel,none,home,back"
+              }
+            }
+        """.trimIndent()
+        val cleanRes = ConfigBackupCodec.decode(cleanWithNoneJson) as ConfigImportResult.Success
+        assertTrue(cleanRes.repairedKeys.isEmpty())
+        assertEquals(0, cleanRes.ignoredKeyCount)
+        assertEquals(ConfigImportConfirmation.NONE, cleanRes.confirmationKind)
+
+        // Case 5: Custom button list exceeding actual resolved custom layout slot count (11 > 10 default) -> PARTIAL_IGNORED
+        val customTruncatedJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "customLayoutEnabled": true,
+                "buttonsCustom_p0": "movepanel,home,back,click,recents,home,back,click,recents,home,back"
+              }
+            }
+        """.trimIndent()
+        val customTruncRes = ConfigBackupCodec.decode(customTruncatedJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttonsCustom_p0"), customTruncRes.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, customTruncRes.confirmationKind)
+
+        // Case 6: Unlocked preset layout missing mandatory MOVE_PANEL -> runtime repairButtonPages mutates it -> PARTIAL_IGNORED
+        val missingMoveJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonCount": 4,
+                "buttons_4": "home,back,click,recents"
+              }
+            }
+        """.trimIndent()
+        val missingMoveRes = ConfigBackupCodec.decode(missingMoveJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons_4"), missingMoveRes.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, missingMoveRes.confirmationKind)
+
+        // Same layout WITH panelPositionLocked=true needs NO runtime move-key repair -> NONE
+        val lockedNoMoveJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "panelPositionLocked": true,
+                "buttonCount": 4,
+                "buttons_4": "home,back,click,recents"
+              }
+            }
+        """.trimIndent()
+        val lockedNoMoveRes = ConfigBackupCodec.decode(lockedNoMoveJson) as ConfigImportResult.Success
+        assertTrue(lockedNoMoveRes.repairedKeys.isEmpty())
+        assertEquals(ConfigImportConfirmation.NONE, lockedNoMoveRes.confirmationKind)
+
+        // Case 7: Multi-page where page 0 lacks NEXT_PAGE before page 1 MOVE_PANEL -> repairButtonPages mutates page 0 -> PARTIAL_IGNORED
+        val missingNextJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "buttonPageCount": 2,
+                "buttonCount": 4,
+                "buttons_4": "home,back,click,recents",
+                "buttons_p1_4": "movepanel,volup,voldown,home"
+              }
+            }
+        """.trimIndent()
+        val missingNextRes = ConfigBackupCodec.decode(missingNextJson) as ConfigImportResult.Success
+        assertEquals(listOf("buttons_4"), missingNextRes.repairedKeys)
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, missingNextRes.confirmationKind)
+    }
+
+    @Test
+    fun sanitizeEntriesHandlesFloatDoubleLongAndNonFiniteNumericTypesCleanly() {
+        val raw = mapOf<String, Any>(
+            "buttonCount" to 8.0,
+            "buttonPageCount" to 2.0f,
+            "opacity" to 80.5,
+            "touchpadOpacity" to 70.5f,
+            "uiAccentColor" to 4294967295.0, // 0xFFFFFFFFL as Double
+            "sensitivity" to 2, // Int -> Float
+            "cursorSize" to Double.NaN,
+            "floatingBallSize" to Float.POSITIVE_INFINITY,
+            "panelWidthDp" to Double.POSITIVE_INFINITY,
+            "touchpadColor" to 1e20, // out-of-range Double color
+            "floatingBallColor" to 0xFF112233L, // Long color
+            "dragHandSize" to 36.2f,
+        )
+        val sanitized = ConfigBackupCodec.sanitizeEntries(raw)
+        assertEquals(8, sanitized["buttonCount"])
+        assertEquals(2, sanitized["buttonPageCount"])
+        assertEquals(80, sanitized["opacity"])
+        assertEquals(70, sanitized["touchpadOpacity"])
+        assertEquals(0xFFFFFFFF.toInt(), sanitized["uiAccentColor"])
+        assertEquals(2.0f, sanitized["sensitivity"] as Float, 0.001f)
+        assertEquals(2.0f, ConfigBackupCodec.sanitizeEntries(mapOf("sensitivity" to 2L))["sensitivity"] as Float, 0.001f)
+        assertNull(sanitized["cursorSize"])
+        assertNull(sanitized["floatingBallSize"])
+        assertNull(sanitized["panelWidthDp"])
+        assertNull(sanitized["touchpadColor"])
+        assertEquals(0xFF112233.toInt(), sanitized["floatingBallColor"])
+
+        // Also reject fractional/non-finite exact ints & non-finite clamped ints/colors
+        val badExact = ConfigBackupCodec.sanitizeEntries(
+            mapOf(
+                "buttonCount" to 4.5,
+                "buttonPageCount" to Float.NaN,
+                "uiAccentColor" to Double.NaN,
+            ),
+        )
+        assertNull(badExact["buttonCount"])
+        assertNull(badExact["buttonPageCount"])
+        assertNull(badExact["uiAccentColor"])
+        assertNull(ConfigBackupCodec.sanitizeEntries(mapOf("buttonCount" to 4.5f))["buttonCount"])
+        assertEquals(4, ConfigBackupCodec.sanitizeEntries(mapOf("buttonCount" to 4.0f))["buttonCount"])
     }
 }
