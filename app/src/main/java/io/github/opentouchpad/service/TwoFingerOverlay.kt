@@ -206,7 +206,12 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         }
         val w = pen.measureText(label) / 2 + 12 * d
         val cx = x.coerceIn(w, maxOf(w, width - w))
-        val extent = if (frame.degrees != null) hypot(a.x - x, a.y - y) else kotlin.math.abs(a.y - y)
+        val startA = frame.first.first()
+        val extent = if (frame.degrees != null) {
+            maxOf(hypot(a.x - x, a.y - y), hypot(startA.x - x, startA.y - y))
+        } else {
+            maxOf(kotlin.math.abs(a.y - y), kotlin.math.abs(startA.y - y))
+        }
         val hand = source?.twoFingerHandSizePx ?: 0
         val above = y - extent - hand * 0.15f - 18 * d
         val below = y + extent + hand * 0.85f + 18 * d

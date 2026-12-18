@@ -72,7 +72,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             assertEquals(orientation, TwoFingerOrientation.fromId(orientation.id))
         }
         assertEquals(mapOf(size to 160, gap to 24), roundTrip(mapOf(size to 900, gap to 0, axis to "bad")))
-        assertEquals(mapOf(size to 8, gap to 240), roundTrip(mapOf(size to -1, gap to 999, axis to false)))
+        assertEquals(mapOf(size to 8, gap to 320), roundTrip(mapOf(size to -1, gap to 999, axis to false)))
         assertEquals(68, roundTrip(mapOf(gap to 67))[gap])
     }
 
@@ -313,17 +313,17 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
     @Test fun zoom360GuardsCenterSingularityDiagonalClampAndNoOpRelease() {
         val core = motion(TwoFingerState.ZOOM)
         core.move(-28f, 0f, 0f, 0f, false)
-        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
         core.move(-80f, 2f, 0f, 0f, false)
-        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
         core.move(-16f, 0f, 0f, 0f, false)
         assertEquals(0.5f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
         core.begin(500f, 400f)
         core.move(-100f, 0f, 0f, 0f, false)
-        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
 
         val diagonal = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, TwoFingerOrientation.HORIZONTAL, 80)
@@ -346,5 +346,54 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         motion(TwoFingerState.ZOOM).up(false, true)
         motion(TwoFingerState.ZOOM).up(true)
         assertTrue(sent.isEmpty())
+    }
+
+    @Test fun shrinkAutoExpandsStartSpanForScaleDetectorAnd360Spirals() {
+        val density = 2.75f
+        val radius = 32f * density
+        fun span(a: TrailPoint, b: TrailPoint) = hypot(b.x - a.x, b.y - a.y)
+        for (axis in TwoFingerOrientation.entries) {
+            val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+            val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 540f, 1200f, 1081, 2401, density, this, axis, 64)
+            zoom.begin(540f, 1200f)
+
+            val gentle = -radius * 0.08f
+            zoom.move(if (horizontal) gentle else 0f, if (horizontal) 0f else gentle, 0f, 0f, false)
+            assertEquals(0.92f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            assertTrue(span(preview!!.first.first(), preview!!.second.first()) > 2f * radius)
+
+            val half = -radius * 0.50f
+            zoom.move(if (horizontal) half else 0f, if (horizontal) 0f else half, 0f, 0f, false)
+            assertEquals(0.50f, preview!!.scale!!, 0.001f)
+            assertEquals(352f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+
+            val full = -radius * 0.80f
+            zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
+            assertEquals(0.20f, preview!!.scale!!, 0.001f)
+            assertEquals(1080f, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(216f, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+
+            val spiral = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 1081, 2401, density, this, axis, 64)
+            spiral.begin(0f, 0f)
+            val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
+            val targetRad = baseRad + Math.toRadians(57.0)
+            val v0x = if (horizontal) radius else 0f
+            val v0y = if (horizontal) 0f else radius
+            val r = radius * 0.50f
+            spiral.move(r * cos(targetRad).toFloat() - v0x, r * sin(targetRad).toFloat() - v0y, 0f, 0f, false)
+            val frame = preview!!
+            assertEquals(0.50f, frame.scale!!, 0.01f)
+            assertEquals(45f, frame.degrees!!, 0.05f)
+            assertTrue(span(frame.first.first(), frame.second.first()) >= 340f * density)
+            val cx = (frame.first.first().x + frame.second.first().x) / 2f
+            val cy = (frame.first.first().y + frame.second.first().y) / 2f
+            frame.first.zip(frame.second).forEach { (a, b) ->
+                assertEquals(cx * 2f, a.x + b.x, 0.01f)
+                assertEquals(cy * 2f, a.y + b.y, 0.01f)
+                for (p in listOf(a, b)) assertTrue(p.x in 0f..1080f && p.y in 0f..2400f)
+            }
+        }
     }
 }

@@ -9,7 +9,9 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 internal const val TWO_FINGER_STREAM_MIN_API = 36
-internal const val TWO_FINGER_ZOOM_MIN_SCALE = 0.25f
+internal const val TWO_FINGER_ZOOM_MIN_SCALE = 0.20f
+internal const val TWO_FINGER_SHRINK_MIN_END_DP = 88f
+internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
 internal const val TWO_FINGER_ZOOM_DEADZONE_DEG = 12f
 internal const val TWO_FINGER_ZOOM_MAX_ROTATE_DEG = 360f
 
@@ -63,7 +65,7 @@ enum class TwoFingerOrientation(val id: String) {
 
 internal object TwoFingerLayout {
     val handSize = CursorTuning.Slider("twoFingerHandSizeDp", CURSOR_MIN_DP..CURSOR_MAX_DP, 1, 40)
-    val spacing = CursorTuning.Slider("twoFingerSpacingDp", 24..240, 4, 64)
+    val spacing = CursorTuning.Slider("twoFingerSpacingDp", 24..320, 4, 64)
     val sliders = listOf(handSize, spacing).associateBy { it.key }
 }
 
@@ -199,31 +201,60 @@ internal class TwoFingerMotion(
     private fun offset(p: TrailPoint, distance: Float) =
         if (horizontal) point(p.x + distance, p.y) else point(p.x, p.y + distance)
 
+    // Android ScaleGestureDetector ignores pinches below ~27mm (~170dp).
+    // When shrinking, open the starting fingertips wide first while preserving scale.
+    private fun shrinkPair(scale: Float, maxStart: Float): Pair<Float, Float> {
+        val boost = ((1f - scale) / TWO_FINGER_SHRINK_BOOST_SPAN).coerceIn(0f, 1f)
+        val cap = minOf(maxStart, minOf(right, bottom) / 2f)
+        val targetEnd = minOf(cap, maxOf(radius, TWO_FINGER_SHRINK_MIN_END_DP * density))
+        val desiredEnd = radius + (targetEnd - radius) * boost
+        val start = (desiredEnd / scale).coerceIn(radius, cap)
+        return start to start * scale
+    }
+
     private fun zoomFrame(): TwoFingerFrame {
         val deg = effectiveDegrees()
+        val rawScale = targetRadius / radius
         if (deg == 0f) {
             // Use the same center for both endpoints. Shift only as far as the wider pair needs.
-            val end = targetRadius.coerceIn(minRadius, limit / 2f)
-            val reach = maxOf(radius, end)
+            val (start, end) = if (rawScale < 1f) {
+                shrinkPair(rawScale, limit / 2f)
+            } else {
+                radius to minOf(targetRadius, limit / 2f)
+            }
+            val reach = maxOf(start, end)
             val mid = if (horizontal) point(origin.x.coerceIn(reach, right - reach), origin.y)
             else point(origin.x, origin.y.coerceIn(reach, bottom - reach))
-            fun straight(sign: Float) = listOf(offset(mid, radius * sign), offset(mid, end * sign))
-            return TwoFingerFrame(straight(-1f), straight(1f), scale = end / radius)
+            fun straight(sign: Float) = listOf(offset(mid, start * sign), offset(mid, end * sign))
+            return TwoFingerFrame(straight(-1f), straight(1f), scale = end / start)
         }
         // At most 4 degrees per chord. Radial error between samples is below 0.061%.
         val steps = ceil(abs(deg) / 4f).toInt()
         val halfW = right.toDouble() / 2.0
         val halfH = bottom.toDouble() / 2.0
-        val r0 = radius.toDouble()
-        var maxEnd = hypot(halfW, halfH)
-        for (i in 1..steps) {
-            val t = i.toDouble() / steps
-            val angle = baseAngleRad + Math.toRadians(deg.toDouble() * t)
-            val rMax = minOf(halfW / abs(cos(angle)), halfH / abs(sin(angle)))
-            maxEnd = minOf(maxEnd, r0 * (rMax / r0).pow(1.0 / t))
+        val (start, end) = if (rawScale < 1f) {
+            val s = rawScale.toDouble()
+            var maxStart = Double.POSITIVE_INFINITY
+            for (i in 0..steps) {
+                val t = i.toDouble() / steps
+                val angle = baseAngleRad + Math.toRadians(deg.toDouble() * t)
+                val rMax = minOf(halfW / abs(cos(angle)), halfH / abs(sin(angle)))
+                maxStart = minOf(maxStart, rMax / s.pow(t))
+            }
+            shrinkPair(rawScale, maxStart.toFloat())
+        } else {
+            val r0 = radius.toDouble()
+            var maxEnd = hypot(halfW, halfH)
+            for (i in 1..steps) {
+                val t = i.toDouble() / steps
+                val angle = baseAngleRad + Math.toRadians(deg.toDouble() * t)
+                val rMax = minOf(halfW / abs(cos(angle)), halfH / abs(sin(angle)))
+                maxEnd = minOf(maxEnd, r0 * (rMax / r0).pow(1.0 / t))
+            }
+            radius to minOf(targetRadius, maxEnd.toFloat())
         }
-        val end = targetRadius.coerceIn(minRadius, maxEnd.toFloat())
-        val ratio = (end / radius).toDouble()
+        val r0 = start.toDouble()
+        val ratio = (end / start).toDouble()
         val ox = FloatArray(steps + 1)
         val oy = FloatArray(steps + 1)
         var maxAbsX = 0f
@@ -246,7 +277,7 @@ internal class TwoFingerMotion(
         fun spiral(sign: Float) = List(steps + 1) { i ->
             point(midX + sign * ox[i], midY + sign * oy[i])
         }
-        return TwoFingerFrame(spiral(-1f), spiral(1f), degrees = deg, scale = end / radius)
+        return TwoFingerFrame(spiral(-1f), spiral(1f), degrees = deg, scale = end / start)
     }
 
     private fun frame(): TwoFingerFrame = when (mode) {

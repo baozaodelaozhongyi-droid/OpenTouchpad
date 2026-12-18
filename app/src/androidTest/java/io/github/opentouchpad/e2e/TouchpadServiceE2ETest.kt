@@ -586,7 +586,12 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                         val a = guide.frame.first.first()
                         val b = guide.frame.second.first()
                         assertEquals(a.x, b.x, 0.01f)
-                        assertEquals(80 * density, b.y - a.y, 0.01f)
+                        val shrinking = (guide.frame.scale ?: 1f) < 1f
+                        if (shrinking) {
+                            assertTrue(b.y - a.y > 80 * density)
+                        } else {
+                            assertEquals(80 * density, b.y - a.y, 0.01f)
+                        }
                     }
                     dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
                     assertFalse(cursor.previewOccluded)
@@ -609,10 +614,13 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             stroke(64f, -48f, TwoFingerState.DEFAULT)
             delivered()
             assertEquals(cx, snapshotOnMain(service).cursorX, 0.01f)
-            stroke(64f, -48f, TwoFingerState.ZOOM)
+            stroke(64f, 48f, TwoFingerState.ZOOM)
             delivered()
             assertEquals(TwoFingerState.ZOOM, state())
             stroke(0f, 64f)
+            delivered()
+            assertEquals(TwoFingerState.ZOOM, state())
+            stroke(0f, -48f)
             delivered()
             assertEquals(TwoFingerState.ZOOM, state())
             tap()

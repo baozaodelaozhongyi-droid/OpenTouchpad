@@ -527,7 +527,7 @@
     <string name="two_vertical">竖向排布</string>
     <string name="two_orientation_hint">控制双指轻点、平移以及 360° 缩放旋转的初始排布方向。</string>
     <string name="set_two_spacing">双指间距</string>
-    <string name="two_spacing_hint">手势开始时两个指尖之间的总距离。定锚后，两指位置由你自由指定。</string>
+    <string name="two_spacing_hint">双指基础间距。缩小时会自动外扩起手间距以适配系统缩放识别；定锚后两指位置由你自由指定。</string>
     <string name="set_two_long_press">双指长按识别时长</string>
     <string name="two_long_press_hint">按住达到此时长后，松手执行双指长按，拖动可双指平移。定锚后可拖动自由指。</string>
     <string name="set_two_stage_hold">双指缩放升阶时长</string>

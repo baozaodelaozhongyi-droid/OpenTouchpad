@@ -527,7 +527,7 @@
     <string name="two_vertical">Vertical</string>
     <string name="two_orientation_hint">Sets the starting axis for taps, pans, and 360° zoom and rotate.</string>
     <string name="set_two_spacing">Finger spacing</string>
-    <string name="two_spacing_hint">Distance between fingertips at the start of a gesture. Anchored gestures use the positions you choose.</string>
+    <string name="two_spacing_hint">Base distance between fingertips. Shrinking automatically opens wider first so apps recognize pinches cleanly; anchored gestures use the positions you choose.</string>
     <string name="set_two_long_press">Two-finger long press</string>
     <string name="two_long_press_hint">Hold this long to press or pan with two fingers. With an anchor, drag the free finger.</string>
     <string name="set_two_stage_hold">Zoom stage extra hold</string>
