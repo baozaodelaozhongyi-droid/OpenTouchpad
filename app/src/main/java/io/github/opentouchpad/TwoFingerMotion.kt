@@ -40,9 +40,11 @@ internal fun selectTwoFingerBackend(
 ): TwoFingerBackend =
     if (requested && api >= TWO_FINGER_STREAM_MIN_API && verifiedStream != null) verifiedStream else release
 
-/** One mode selection, potentially many independent pad strokes. */
+internal enum class TwoFingerState { DEFAULT, ANCHOR, ZOOM, ROTATE }
+
+/** Geometry for one contact. The anchor, when present, remains at the supplied origin. */
 internal class TwoFingerMotion(
-    val mode: PadAction,
+    val mode: TwoFingerState,
     x: Float,
     y: Float,
     width: Int,
@@ -51,7 +53,7 @@ internal class TwoFingerMotion(
     private val backend: TwoFingerBackend,
 ) {
     init {
-        require(mode.isTwoFinger && width >= 2 && height >= 2 && density > 0f && density.isFinite())
+        require(width >= 2 && height >= 2 && density > 0f && density.isFinite())
         require(x.isFinite() && y.isFinite())
     }
 
@@ -65,41 +67,45 @@ internal class TwoFingerMotion(
     private val limit = if (horizontal) right else bottom
     private val room = maxOf(roomX, roomY)
     private val radius = when (mode) {
-        PadAction.TWO_FINGER_ROTATE -> minOf(72f * density, maxOf(28f * density, minOf(roomX, roomY)), minOf(right, bottom) / 2)
-        PadAction.TWO_FINGER_ZOOM -> minOf(144f * density, maxOf(64f * density, room), limit / 2)
+        TwoFingerState.ROTATE -> minOf(72f * density, maxOf(28f * density, minOf(roomX, roomY)), minOf(right, bottom) / 2)
+        TwoFingerState.ZOOM -> minOf(144f * density, maxOf(64f * density, room), limit / 2)
         else -> minOf(24f * density, limit / 2)
     }
-    private val marginX = if (horizontal || mode == PadAction.TWO_FINGER_ROTATE) radius else 0f
-    private val marginY = if (!horizontal || mode == PadAction.TWO_FINGER_ROTATE) radius else 0f
+    private val marginX = if (horizontal || mode == TwoFingerState.ROTATE) radius else 0f
+    private val marginY = if (!horizontal || mode == TwoFingerState.ROTATE) radius else 0f
     private fun center(x: Float, y: Float) = TrailPoint(
         x.coerceIn(marginX, right - marginX), y.coerceIn(marginY, bottom - marginY),
     )
     private val pivot = center(origin.x, origin.y)
     private val trail = mutableListOf(origin)
     private var value = 0f
-    val anchored get() = mode == PadAction.TWO_FINGER_ANCHOR
-    val pan get() = mode == PadAction.TWO_FINGER_PAN
+    val anchored get() = mode == TwoFingerState.ANCHOR
+    val pan get() = mode == TwoFingerState.DEFAULT
     val position get() = trail.last()
 
-    fun begin(x: Float, y: Float) {
+    fun begin(x: Float, y: Float, show: Boolean = true) {
         trail.clear()
         trail += if (anchored) point(x, y) else pivot
         value = 0f
+        if (show) preview()
+    }
+
+    fun preview() {
         backend.preview(frame())
     }
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
         when (mode) {
-            PadAction.TWO_FINGER_ANCHOR -> {
+            TwoFingerState.ANCHOR -> {
                 if (!held) trail.clear()
                 val tip = point(x, y)
                 appendTrailPoint(trail, tip.x, tip.y, 0.5f)
             }
-            PadAction.TWO_FINGER_PAN -> {
+            TwoFingerState.DEFAULT -> {
                 val tip = center(pivot.x + dx, pivot.y + dy)
                 appendTrailPoint(trail, tip.x, tip.y, 0.5f)
             }
-            PadAction.TWO_FINGER_ZOOM -> value = (-dy / density / 72f).coerceIn(-2f, 1.5f)
+            TwoFingerState.ZOOM -> value = (-dy / density / 72f).coerceIn(-2f, 1.5f)
             else -> value = (dx / density * 1.5f).coerceIn(-360f, 360f)
         }
         backend.preview(frame())
@@ -109,9 +115,9 @@ internal class TwoFingerMotion(
         if (horizontal) point(p.x + distance, p.y) else point(p.x, p.y + distance)
 
     private fun frame(): TwoFingerFrame = when (mode) {
-        PadAction.TWO_FINGER_ANCHOR -> TwoFingerFrame(listOf(origin), trail.toList(), anchored = true)
-        PadAction.TWO_FINGER_PAN -> TwoFingerFrame(trail.map { offset(it, -radius) }, trail.map { offset(it, radius) })
-        PadAction.TWO_FINGER_ZOOM -> {
+        TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), trail.toList(), anchored = true)
+        TwoFingerState.DEFAULT -> TwoFingerFrame(trail.map { offset(it, -radius) }, trail.map { offset(it, radius) })
+        TwoFingerState.ZOOM -> {
             val scale = 2f.pow(value)
             val start = radius / 3f
             fun zoom(sign: Float) = listOf(offset(pivot, start * sign), offset(pivot, start * sign * scale))
@@ -130,29 +136,27 @@ internal class TwoFingerMotion(
 
     fun finish(
         moved: Boolean, held: Boolean, vx: Float, vy: Float,
-        longPressMs: Int, holdMs: Int, settleMs: Int, pinchMs: Long,
+        longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
         val plan = when {
             !pan && !anchored -> if (!moved || value == 0f) null else {
-                val duration = if (mode == PadAction.TWO_FINGER_ROTATE) {
+                val duration = if (mode == TwoFingerState.ROTATE) {
                     maxOf(pinchMs, (abs(value) * 3).toLong())
                 } else pinchMs
                 TwoFingerPlan(frame(), duration)
             }
-            // Moving without a hold positions B. A hold without a move only arms the drag.
-            anchored && (held != moved) -> null
+            moved && !held -> null
             !moved -> TwoFingerPlan(frame(), if (held) longPressMs.toLong() else TAP_STROKE_DURATION_MS)
             trail.size < 2 -> null
             else -> {
-                val swipe = if (pan && !held) planCustomSwipe(
+                val swipe = if (pan) planCustomSwipe(
                     pivot.x, pivot.y, position.x, position.y, vx, vy, MIN_DRAG_DISTANCE_PX,
                     density, right.toInt() + 1, bottom.toInt() + 1, settleMs,
                 ) else null
                 if (swipe?.isInertial == true) trail += center(swipe.targetX, swipe.targetY)
                 TwoFingerPlan(
                     frame(), swipe?.durationMs ?: dragMoveDurationMs(trailLength(trail)),
-                    if (held && pan) holdMs.toLong() else 0L,
-                    swipe?.settleDurationMs ?: settleMs.toLong(),
+                    settleMs = swipe?.settleDurationMs ?: settleMs.toLong(),
                 )
             }
         }

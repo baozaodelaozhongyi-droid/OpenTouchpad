@@ -3,14 +3,17 @@ package io.github.opentouchpad.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import io.github.opentouchpad.CursorArrowView
+import io.github.opentouchpad.R
 import io.github.opentouchpad.TrailPoint
+import io.github.opentouchpad.resolveOnAccentColor
 import io.github.opentouchpad.TwoFingerFrame
 import java.util.Locale
 import kotlin.math.hypot
@@ -25,7 +28,8 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
     fun show(frame: TwoFingerFrame) {
         val wm = host.windowManager ?: return
         val context = host.panel?.context ?: return
-        val v = view ?: TwoFingerView(context)
+        val v = view ?: TwoFingerView(context, host.accent, host.darkTheme)
+        v.cursor = host.cursor
         val lp = params ?: WindowManager.LayoutParams(
             host.screenW, host.screenH,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -47,7 +51,7 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
         val crop = frame.pinOnly
         val a = frame.first.last()
         val b = if (frame.pinOnly) a else frame.second.last()
-        val margin = host.dpToPx(24)
+        val margin = maxOf(host.dpToPx(22), (host.cursor?.extendedSize ?: 0f).roundToInt())
         val left = if (crop) maxOf(0, minOf(a.x, b.x).toInt() - margin) else 0
         val top = if (crop) maxOf(0, minOf(a.y, b.y).toInt() - margin) else 0
         val width = if (crop) minOf(host.screenW, maxOf(a.x, b.x).toInt() + margin) - left else host.screenW
@@ -65,10 +69,12 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
                 view = v
                 params = lp
             } else if (changed) wm.updateViewLayout(v, lp)
+            host.cursor?.previewOccluded = frame.scale != null || frame.degrees != null
         }.onFailure { clear() }
     }
 
     fun clear() {
+        host.cursor?.previewOccluded = false
         val v = view ?: return
         view = null
         params = null
@@ -78,59 +84,95 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
     }
 }
 
-internal class TwoFingerView(context: Context) : View(context) {
+internal class TwoFingerView(context: Context, private val accent: Int, dark: Boolean) : View(context) {
     lateinit var frame: TwoFingerFrame
+    var cursor: CursorArrowView? = null
     private val d = resources.displayMetrics.density
     private val location = IntArray(2)
+    private val contrast = resolveOnAccentColor(accent)
+    private val surface = if (dark) 0xed202126.toInt() else 0xf5faf9f5.toInt()
+    private val ink = resolveOnAccentColor(surface)
+    private val dash = DashPathEffect(floatArrayOf(4f * d, 4f * d), 0f)
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         textAlign = Paint.Align.CENTER
-        textSize = 15 * d
+        textSize = 14 * d
         isFakeBoldText = true
+    }
+
+    private fun trail(canvas: Canvas, points: List<TrailPoint>) {
+        for (i in 1 until points.size) {
+            val from = points[i - 1]
+            val to = points[i]
+            canvas.drawLine(from.x, from.y, to.x, to.y, pen)
+        }
+    }
+
+    private fun ring(canvas: Canvas, p: TrailPoint, locked: Boolean) {
+        pen.style = Paint.Style.STROKE
+        pen.color = contrast
+        pen.strokeWidth = 4 * d
+        canvas.drawCircle(p.x, p.y, 10 * d, pen)
+        pen.color = accent
+        pen.strokeWidth = 2.2f * d
+        canvas.drawCircle(p.x, p.y, 10 * d, pen)
+        if (locked) {
+            pen.alpha = 160
+            pen.strokeWidth = d
+            canvas.drawCircle(p.x, p.y, 14 * d, pen)
+        }
+        pen.style = Paint.Style.FILL
+        pen.alpha = 52
+        canvas.drawCircle(p.x, p.y, 9 * d, pen)
+        pen.color = cursor?.pointerColor ?: ink
+        canvas.drawCircle(p.x, p.y, 3 * d, pen)
     }
 
     override fun onDraw(canvas: Canvas) {
         getLocationOnScreen(location)
         canvas.translate(-location[0].toFloat(), -location[1].toFloat())
         val a = frame.first.last()
-        val b = if (frame.pinOnly) a else frame.second.last()
+        val b = frame.second.last()
         val x = (a.x + b.x) / 2
         val y = (a.y + b.y) / 2
-        val radius = hypot(a.x - x, a.y - y)
-        fun trail(points: List<TrailPoint>) {
-            for (i in 1 until points.size) {
-                val from = points[i - 1]
-                val to = points[i]
-                canvas.drawLine(from.x, from.y, to.x, to.y, pen)
+        if (!frame.pinOnly) {
+            pen.style = Paint.Style.STROKE
+            for (pass in 0..1) {
+                pen.color = if (pass == 0) contrast else accent
+                pen.alpha = if (pass == 0) 150 else 210
+                pen.strokeWidth = (if (pass == 0) 2.5f else 1f) * d
+                pen.pathEffect = dash
+                canvas.drawLine(a.x, a.y, b.x, b.y, pen)
+                if (frame.degrees != null) canvas.drawCircle(x, y, hypot(a.x - x, a.y - y), pen)
+                pen.pathEffect = null
+                pen.strokeWidth += 0.8f * d
+                trail(canvas, frame.first)
+                trail(canvas, frame.second)
             }
         }
-        pen.style = Paint.Style.STROKE
-        for (outline in listOf(true, false)) {
-            pen.color = if (outline) Color.BLACK else Color.WHITE
-            pen.alpha = 120
-            pen.strokeWidth = (if (outline) 3f else 1f) * d
-            canvas.drawLine(a.x, a.y, b.x, b.y, pen)
-            if (frame.degrees != null) canvas.drawCircle(x, y, radius, pen)
-            pen.strokeWidth += d
-            pen.alpha = 220
-            trail(frame.first)
-            if (!frame.pinOnly) trail(frame.second)
-            canvas.drawCircle(a.x, a.y, 10 * d, pen)
-            if (frame.anchored) canvas.drawCircle(a.x, a.y, 15 * d, pen)
-            canvas.drawCircle(b.x, b.y, 10 * d, pen)
+        ring(canvas, a, frame.anchored)
+        if (frame.anchored) {
+            cursor?.drawPinnedHand(canvas, a.x.roundToInt().toFloat(), a.y.roundToInt().toFloat())
+            return
         }
-        pen.style = Paint.Style.FILL
-        pen.color = 0xff36bffa.toInt()
-        canvas.drawCircle(a.x, a.y, 6 * d, pen)
-        canvas.drawCircle(b.x, b.y, 6 * d, pen)
-        val label = frame.degrees?.let { String.format(Locale.ROOT, "%+d°", it.roundToInt()) }
-            ?: frame.scale?.let { String.format(Locale.ROOT, "%.2f×", it) } ?: return
-        val w = pen.measureText(label) / 2 + 9 * d
+        ring(canvas, b, false)
+        val label = frame.degrees?.let {
+            context.getString(R.string.two_stage_rotate) + String.format(Locale.ROOT, "  %+d°", it.roundToInt())
+        } ?: frame.scale?.let {
+            context.getString(R.string.two_stage_zoom) + String.format(Locale.ROOT, "  %.2f×", it)
+        } ?: return
+        val w = pen.measureText(label) / 2 + 12 * d
         val cx = x.coerceIn(w, maxOf(w, width - w))
-        val cy = (if (y > 48 * d) y - 32 * d else y + 32 * d).coerceIn(14 * d, maxOf(14 * d, height - 14 * d))
-        pen.color = 0xdd101820.toInt()
-        canvas.drawRoundRect(cx - w, cy - 13 * d, cx + w, cy + 13 * d, 13 * d, 13 * d, pen)
-        pen.color = Color.WHITE
-        canvas.drawText(label, cx, cy + 5 * d, pen)
+        val offset = if (frame.degrees != null || a.x == b.x) hypot(a.x - x, a.y - y) + 32 * d else 32 * d
+        val cy = (if (y > offset + 16 * d) y - offset else y + offset).coerceIn(16 * d, maxOf(16 * d, height - 16 * d))
+        pen.color = surface
+        canvas.drawRoundRect(cx - w, cy - 14 * d, cx + w, cy + 14 * d, 14 * d, 14 * d, pen)
+        pen.style = Paint.Style.STROKE
+        pen.color = accent
+        pen.strokeWidth = d
+        canvas.drawRoundRect(cx - w, cy - 14 * d, cx + w, cy + 14 * d, 14 * d, 14 * d, pen)
+        pen.style = Paint.Style.FILL
+        pen.color = ink
+        canvas.drawText(label, cx, cy - (pen.ascent() + pen.descent()) / 2, pen)
     }
 }

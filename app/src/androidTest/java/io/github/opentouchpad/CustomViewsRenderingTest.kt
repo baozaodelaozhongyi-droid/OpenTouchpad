@@ -14,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.service.TwoFingerView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -151,6 +152,65 @@ class CustomViewsRenderingTest {
                 view.onPadTouchUp()
                 view.resetDynamics()
                 view.releaseCachedBitmap()
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun extendedHandsShareHotspotRasterAndYieldToSymmetricPreviews() {
+        instrumentation.runOnMainSync {
+            val cursor = CursorArrowView(targetContext).apply { dynamicsEnabled = false }
+            val size = cursor.fitCursor(140, 120)
+            layoutView(cursor, size, size)
+            val h = cursor.windowHotspotPx
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            fun pixels(): IntArray {
+                val out = IntArray(size * size)
+                bitmap.getPixels(out, 0, size, 0, 0, size, size)
+                bitmap.eraseColor(Color.TRANSPARENT)
+                return out
+            }
+            try {
+                for (color in listOf(Color.WHITE, Color.BLACK)) {
+                    cursor.pointerColor = color
+                    cursor.twoFingerState = TwoFingerState.DEFAULT
+                    cursor.draw(canvas)
+                    val pair = pixels()
+                    assertEquals(h, cursor.windowHotspotPx)
+                    assertTrue(pair.any { Color.alpha(it) > 128 })
+                    cursor.twoFingerState = TwoFingerState.ANCHOR
+                    cursor.draw(canvas)
+                    val finger = pixels()
+                    assertFalse(pair.contentEquals(finger))
+                    assertEquals(h, cursor.windowHotspotPx)
+                    assertTrue(Color.alpha(finger[h * size + h]) > 0)
+                    cursor.drawPinnedHand(canvas, h.toFloat(), h.toFloat())
+                    assertTrue(finger.contentEquals(pixels()))
+                    cursor.previewOccluded = true
+                    cursor.draw(canvas)
+                    assertTrue(pixels().all { it == 0 })
+                    cursor.previewOccluded = false
+                    val overlay = TwoFingerView(targetContext, Color.MAGENTA, color == Color.WHITE)
+                    overlay.cursor = cursor
+                    layoutView(overlay, size, size)
+                    val first = listOf(TrailPoint(42f, 88f))
+                    val second = listOf(TrailPoint(145f, 88f))
+                    for (frame in listOf(
+                        TwoFingerFrame(first, second, anchored = true, pinOnly = true),
+                        TwoFingerFrame(first, second, anchored = true),
+                        TwoFingerFrame(first, second, scale = 1.8f),
+                        TwoFingerFrame(first, second, degrees = -90f),
+                    )) {
+                        overlay.frame = frame
+                        overlay.draw(canvas)
+                        assertTrue(pixels().any { Color.alpha(it) > 128 })
+                    }
+                }
+                cursor.twoFingerState = null
+                assertEquals(h, cursor.windowHotspotPx)
             } finally {
                 bitmap.recycle()
             }

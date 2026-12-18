@@ -17,16 +17,18 @@ Reference: [Android Developers blog](https://developer.android.com/blog/posts/en
 
 ## One finger, two contacts / 单指模拟双指
 
-Assign a mode to a touchpad button. Tap it again to exit or select a different mode. Drag Lock and these modes share the inactivity timeout. Gestures preview while you move and play on release. Android 8–15 disables the real-time switch. On Android 16+ this build saves the preference for future use.
+Assign **Two-finger mode** to one pad button. Press it again to exit. Moving the cursor and changing the anchor do not inject touches. The mode stays active while idle. Android 8–15 disables the real-time switch. On Android 16+ this build saves the preference for future use. In both cases gestures preview as you move and play on release.
 
-在触控板键位设置里添加所需动作。再次点击高亮键退出，也可以直接切换模式。双指模式和拖拽锁定共用无操作超时。滑动时预览，抬手后执行。Android 8–15 禁用实时双指开关，Android 16 及以上当前仅保存偏好。
+在触控板键位设置中添加 **双指模式**，再按一次高亮键退出。移动光标、设定或取消锚点都不会向应用发送触摸。双指模式不会因闲置而退出。滑动时预览，抬手后执行。Android 8–15 禁用实时双指开关，Android 16 及以上当前仅保存偏好。
 
-| Mode / 模式 | Pad gesture / 触控板操作 |
+| State / 状态 | Pad gesture / 触控板操作 |
 | --- | --- |
-| Two-finger Pan / 双指平移 | Swipe, tap or hold. Hold then move for a slow drag. 滑动平移，轻点或长按模拟双指点按，长按后滑动慢拖。 |
-| Free Pinch Zoom / 双指自由缩放 | Up to enlarge, down to shrink. 上滑放大，下滑缩小。 |
-| Two-finger Rotate / 双指旋转 | Right for clockwise, left for counterclockwise. 右滑顺时针，左滑逆时针。 |
-| Two-finger Anchor / 双指锚点 | Pin the cursor, move to a second point, then tap or hold and drag. 按键固定第一指，移动光标定位第二指，再轻点或长按拖动。 |
+| Default / 默认 | Move the cursor freely. Tap for a two-finger tap or double-tap to pin the first finger. Hold for a long press or drag after the first vibration to pan. 滑动移动光标，轻点模拟双指轻点，双击定锚。第一次震动后松手执行双指长按，拖动则平移。 |
+| Anchor / 锚点 | Move the second finger, then tap, hold or hold and drag. Double-tap to unpin. 移动第二指后轻点、长按或长按拖动。双击拔锚。 |
+| Zoom / 缩放 | Hold still in Default until the second vibration. Slide up to enlarge or down to shrink. 默认态按住至第二次震动，上滑放大，下滑缩小。 |
+| Rotate / 旋转 | Stay still until the third vibration. Slide right for clockwise or left for counterclockwise. 继续按住至第三次震动，右滑顺时针，左滑逆时针。 |
+
+Zoom and rotation stay selected after release. Tap once to return to Default. 缩放和旋转松手后可连续调节，轻点一次回到默认态。
 
 ## Build / 编译
 

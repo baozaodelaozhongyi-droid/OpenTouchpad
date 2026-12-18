@@ -11,15 +11,18 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
     override fun clear() { preview = null }
     override fun release(plan: TwoFingerPlan) { sent += plan }
 
-    private fun motion(mode: PadAction, x: Float = 500f, y: Float = 400f) =
+    private fun motion(mode: TwoFingerState, x: Float = 500f, y: Float = 400f) =
         TwoFingerMotion(mode, x, y, 1001, 801, 1f, this).apply { begin(x, y) }
 
     private fun TwoFingerMotion.up(moved: Boolean = true, held: Boolean = false, vx: Float = 0f) =
-        finish(moved, held, vx, 0f, 700, 500, 96, 250)
+        finish(moved, held, vx, 0f, 700, 96, 250)
 
     @Test fun modesArePadOnlyAndSuspendAutoReturnUntilDeactivated() {
         val actions = PadAction.entries.filter { it.isTwoFinger }
-        assertEquals(4, actions.size)
+        assertEquals(listOf(PadAction.TWO_FINGER_MODE), actions)
+        for (legacy in listOf("two_pan", "two_zoom", "two_rotate", "two_anchor")) {
+            assertEquals(PadAction.TWO_FINGER_MODE, PadAction.fromId(legacy))
+        }
         for (mode in actions) {
             assertTrue(mode.isPadMode && mode in PadAction.TOUCHPAD_ACTIONS)
             assertFalse(mode in PadAction.BALL_ACTIONS || mode in PadAction.RADIAL_SLOT_ACTIONS || mode.isZoom)
@@ -50,32 +53,31 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
 
     @Test fun rejectsDegenerateDisplaysAndInvalidOrigins() {
         fun invalid(width: Int = 2, height: Int = 2, density: Float = 1f, x: Float = 0f, y: Float = 0f) =
-            runCatching { TwoFingerMotion(PadAction.TWO_FINGER_ROTATE, x, y, width, height, density, this) }.isFailure
+            runCatching { TwoFingerMotion(TwoFingerState.ROTATE, x, y, width, height, density, this) }.isFailure
         assertTrue(invalid(width = 1))
         assertTrue(invalid(height = 0))
         assertTrue(invalid(density = -1f))
         assertTrue(invalid(density = Float.POSITIVE_INFINITY))
         assertTrue(invalid(x = Float.NaN))
         assertTrue(invalid(y = Float.NaN))
-        assertTrue(runCatching { motion(PadAction.DRAG_LOCK) }.isFailure)
     }
 
     @Test fun panIsParallelAtEdgesAndAddsDwellOnlyForNonFlings() {
-        val pan = motion(PadAction.TWO_FINGER_PAN)
+        val pan = motion(TwoFingerState.DEFAULT)
         assertTrue(pan.pan)
         pan.up(false)
         assertEquals(TAP_STROKE_DURATION_MS, sent.last().durationMs)
         pan.begin(500f, 400f)
         pan.up(false, true)
         assertEquals(700L, sent.last().durationMs)
-        for (held in listOf(true, false)) {
+        for (fling in listOf(true, false)) {
             pan.begin(500f, 400f)
-            pan.move(100f, 0f, 0f, 0f, held)
-            pan.up(held = held, vx = 3000f)
+            pan.move(100f, 0f, 0f, 0f, true)
+            pan.up(held = true, vx = if (fling) 3000f else 0f)
             val plan = sent.last()
-            assertEquals(if (held) 500L else 0L, plan.holdMs)
-            assertEquals(if (held) 96L else 0L, plan.settleMs)
-            assertEquals(if (held) 624f else 1000f, plan.frame.second.last().x, 0.01f)
+            assertEquals(0L, plan.holdMs)
+            assertEquals(if (fling) 0L else 96L, plan.settleMs)
+            assertEquals(if (fling) 1000f else 624f, plan.frame.second.last().x, 0.01f)
             plan.frame.first.zip(plan.frame.second).forEach { (a, b) ->
                 assertEquals(48f, b.x - a.x, 0.01f)
                 assertEquals(a.y, b.y, 0f)
@@ -83,16 +85,16 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         }
         pan.begin(500f, 400f)
         pan.move(20f, 40f, 0f, 0f, false)
-        pan.up()
+        pan.up(held = true)
         assertEquals(96L, sent.last().settleMs)
         assertNull(preview)
         pan.begin(500f, 400f)
-        pan.up()
+        pan.up(held = true)
         assertEquals(5, sent.size)
     }
 
     @Test fun anchorRepositionsWithoutInjectionThenPinsAcrossTapAndCurvedDrag() {
-        val anchor = motion(PadAction.TWO_FINGER_ANCHOR)
+        val anchor = motion(TwoFingerState.ANCHOR)
         anchor.move(0f, 0f, 600f, 100f, false)
         anchor.up()
         assertTrue(sent.isEmpty())
@@ -100,7 +102,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertTrue(preview!!.pinOnly)
         anchor.begin(600f, 100f)
         anchor.up(false, true)
-        assertTrue(sent.isEmpty())
+        assertEquals(700L, sent.single().durationMs)
         anchor.begin(600f, 100f)
         anchor.up(false)
         assertEquals(TrailPoint(600f, 100f), sent.last().frame.second.single())
@@ -119,7 +121,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
     @Test fun rotateIsSymmetricAndBoundedEvenForFullTurnsAtCorners() {
         for (x in listOf(0f, 500f, 1000f)) for (y in listOf(0f, 400f, 800f)) {
             for (dx in listOf(30f, -60f, 300f, -300f)) {
-                val turn = motion(PadAction.TWO_FINGER_ROTATE, x, y)
+                val turn = motion(TwoFingerState.ROTATE, x, y)
                 turn.move(dx, 900f, 0f, 0f, false)
                 val frame = preview!!
                 assertEquals((dx * 1.5f).coerceIn(-360f, 360f), frame.degrees!!, 0f)
@@ -144,7 +146,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
 
     @Test fun zoomUsesAvailableAxisAndIgnoresSidewaysMotion() {
         for (x in listOf(0f, 500f)) for (dy in listOf(-72f, 72f)) {
-            val zoom = motion(PadAction.TWO_FINGER_ZOOM, x)
+            val zoom = motion(TwoFingerState.ZOOM, x)
             zoom.move(900f, dy, 0f, 0f, false)
             zoom.up()
             val frame = sent.last().frame
@@ -153,7 +155,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                 if (x == 0f) assertEquals(0f, p.x, 0f) else assertEquals(400f, p.y, 0f)
             }
         }
-        for (mode in listOf(PadAction.TWO_FINGER_ZOOM, PadAction.TWO_FINGER_ROTATE)) {
+        for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {
             motion(mode).up(false, false)
             motion(mode).up(false, true)
             motion(mode).up(true)

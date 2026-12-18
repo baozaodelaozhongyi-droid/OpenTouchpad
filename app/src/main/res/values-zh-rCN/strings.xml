@@ -142,8 +142,8 @@
     <string name="switch_pad_drag_lock_gesture_hint">在触控板触发一阶长按后原地继续按住，待第二次震动反馈即进入拖拽锁定；移动光标后在触控板原地轻点即可落位松手，无需绑定拖拽锁定按键也能使用。</string>
     <string name="set_pad_drag_lock_extra_hold">二阶长按额外按住时长</string>
     <string name="pad_drag_lock_extra_hold_hint">一阶长按触发后继续原地按住进入拖拽锁定所需的额外时长；一阶触发后直接滑动仍执行自定义滑动。</string>
-    <string name="set_drag_lock_timeout">拖拽锁定与双指模式超时</string>
-    <string name="drag_lock_timeout_hint">抬手后无操作达到设定时长，自动退出当前模式。设为「已关闭」则永不超时。</string>
+    <string name="set_drag_lock_timeout">拖拽锁定超时</string>
+    <string name="drag_lock_timeout_hint">无操作达到设定时长，自动退出拖拽锁定。双指模式不受影响。</string>
     <string name="set_pinch_duration">单次缩放时长</string>
     <string name="set_pinch_gap">连续缩放间隔</string>
     <string name="pinch_speed_hint">按住时预计每秒缩放 %1$.1f 次。单次时长对点按和长按都生效，间隔仅用于长按连发。</string>
@@ -518,10 +518,9 @@
     <string name="reset_ball_gestures_confirm_action">重置</string>
     <string name="a11y_expanded">已展开</string>
     <string name="a11y_collapsed">已折叠</string>
-    <string name="act_two_pan">双指平移</string>
-    <string name="act_two_zoom">双指自由缩放</string>
-    <string name="act_two_rotate">双指旋转</string>
-    <string name="act_two_anchor">双指锚点</string>
+    <string name="act_two_finger_mode">双指模式</string>
+    <string name="two_stage_zoom">缩放</string>
+    <string name="two_stage_rotate">旋转</string>
     <string name="realtime_two_finger">实时双指</string>
     <string name="realtime_two_legacy">Android 8–15 上触摸会打断注入，暂不支持实时双指。滑动时预览，松手后执行。</string>
     <string name="realtime_two_pending">仅保存偏好，待实时通道通过验证后生效。当前版本滑动时预览，松手后执行。</string>

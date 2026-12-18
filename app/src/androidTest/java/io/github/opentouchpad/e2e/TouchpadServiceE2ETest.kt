@@ -18,6 +18,7 @@ import io.github.opentouchpad.DEFAULT_PANEL_WIDTH_DP
 import io.github.opentouchpad.DRAG_END_SETTLE_MS
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
 import io.github.opentouchpad.TouchpadService
@@ -446,8 +447,8 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             buttonCount = 8
             applyButtonPageCount(2)
             buttonPageAutoReturn = true
-            dragLockTimeoutMs = 0
-            setButtonPage(1, listOf(PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ANCHOR) + List(6) { PadAction.NONE })
+            dragLockTimeoutMs = 1000
+            setButtonPage(1, listOf(PadAction.TWO_FINGER_MODE) + List(7) { PadAction.NONE })
         }
         val service = enableAccessibilityService()
         assertTrue(waitForPadReady(service))
@@ -455,30 +456,33 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             instrumentation.runOnMainSync { requireNotNull(service.actionButtonViewForTest(action)).performClick() }
         }
         click(PadAction.NEXT_PAGE)
-        click(PadAction.TWO_FINGER_PAN)
+        click(PadAction.TWO_FINGER_MODE)
+        SystemClock.sleep(1650)
         assertEquals(1, snapshotOnMain(service).activePage)
-        click(PadAction.TWO_FINGER_ANCHOR)
-        assertEquals(PadAction.TWO_FINGER_ANCHOR, snapshotOnMain(service).activeMode)
-        click(PadAction.TWO_FINGER_ANCHOR)
+        assertEquals(PadAction.TWO_FINGER_MODE, snapshotOnMain(service).activeMode)
+        click(PadAction.TWO_FINGER_MODE)
         assertNull(snapshotOnMain(service).activeMode)
         assertTrue(waitUntil { snapshotOnMain(service).activePage == 0 })
         click(PadAction.NEXT_PAGE)
-        click(PadAction.TWO_FINGER_PAN)
+        click(PadAction.TWO_FINGER_MODE)
         prefs.setButtonPage(1, List(8) { PadAction.CLICK })
         assertTrue(waitUntil { snapshotOnMain(service).activeMode == null })
-        prefs.dragLockTimeoutMs = 1000
-        instrumentation.waitForIdleSync()
-        instrumentation.runOnMainSync { service.performAction(PadAction.TWO_FINGER_ANCHOR, false) }
-        assertTrue(waitUntil { snapshotOnMain(service).activeMode == null })
         instrumentation.runOnMainSync {
-            service.performAction(PadAction.TWO_FINGER_ANCHOR, false)
+            service.performAction(PadAction.TWO_FINGER_MODE, false)
             service.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
         }
+        assertEquals(TwoFingerState.DEFAULT, snapshotOnMain(service).twoFingerState)
+        instrumentation.runOnMainSync { service.onInterrupt() }
         assertNull(snapshotOnMain(service).activeMode)
     }
 
     @Test
-    fun twoFingerModesSwitchWithoutDroppingAndInjectOnlyOnRelease() {
+    fun twoFingerModeMovesPinsAndAdjustsWithOneButton() {
+        val prefs = Prefs(targetContext).apply {
+            longPressMs = 300
+            padDragLockExtraHoldMs = 650
+            padDragLockGestureEnabled = false
+        }
         val service = enableAccessibilityService()
         val captured = AtomicReference<List<TouchSample>?>(null)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -490,8 +494,24 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(cx, cy)
                 service.performAction(PadAction.DRAG_LOCK, false)
+                service.performAction(PadAction.TWO_FINGER_MODE, false)
             }
-            fun stroke(dx: Float, dy: Float, hold: Boolean = false) {
+            fun state() = snapshotOnMain(service).twoFingerState
+            fun tap(count: Int = 1) {
+                instrumentation.runOnMainSync {
+                    val pad = requireNotNull(service.padAreaForTest())
+                    val loc = IntArray(2)
+                    pad.getLocationOnScreen(loc)
+                    val x = loc[0] + pad.width / 2f
+                    val y = loc[1] + pad.height / 2f
+                    repeat(count) {
+                        val down = SystemClock.uptimeMillis()
+                        dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                        dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, down + 30, x, y)
+                    }
+                }
+            }
+            fun stroke(dx: Float, dy: Float, stage: TwoFingerState? = null) {
                 val pad = requireNotNull(service.padAreaForTest())
                 val loc = IntArray(2)
                 val down = SystemClock.uptimeMillis()
@@ -503,52 +523,63 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     y = loc[1] + pad.height / 2f
                     dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
                 }
-                if (hold) SystemClock.sleep(Prefs(targetContext).longPressMs + 180L)
+                when (stage) {
+                    TwoFingerState.ZOOM, TwoFingerState.ROTATE ->
+                        assertTrue(waitUntil(stepMs = 20) { state() == stage })
+                    null -> Unit
+                    else -> SystemClock.sleep(prefs.longPressMs + 120L)
+                }
                 instrumentation.runOnMainSync {
                     val now = SystemClock.uptimeMillis()
-                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, now + 100, x + dx, y + dy)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, now, x + dx, y + dy)
                 }
-                SystemClock.sleep(80L)
-                assertTrue(captured.get() == null)
+                SystemClock.sleep(85L)
+                assertNull(captured.get())
                 instrumentation.runOnMainSync {
-                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis() + 150, x + dx, y + dy)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
                 }
             }
-            for (mode in listOf(PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ZOOM,
-                PadAction.TWO_FINGER_ROTATE, PadAction.TWO_FINGER_ANCHOR)) {
-                captured.set(null)
-                instrumentation.runOnMainSync { service.performAction(mode, false) }
-                assertEquals(mode, snapshotOnMain(service).activeMode)
-                if (mode == PadAction.TWO_FINGER_ANCHOR) {
-                    stroke(48f, 0f)
-                    stroke(0f, 48f, hold = true)
-                } else {
-                    stroke(64f, -48f)
-                    assertEquals(cx, snapshotOnMain(service).cursorX, 0.01f)
-                    assertEquals(cy, snapshotOnMain(service).cursorY, 0.01f)
-                }
-                assertTrue("No gesture for $mode", waitUntil { captured.get() != null })
-                val events = requireNotNull(captured.get())
+            fun delivered(): List<TouchSample> {
+                assertTrue("Expected dual gesture in ${state()}", waitUntil { captured.get() != null })
+                val events = requireNotNull(captured.getAndSet(null))
                 assertEquals(MotionEvent.ACTION_UP, events.last().action)
                 assertEquals(1, events.count { it.action == MotionEvent.ACTION_POINTER_DOWN })
                 assertEquals(1, events.count { it.action == MotionEvent.ACTION_POINTER_UP })
-                if (mode == PadAction.TWO_FINGER_ANCHOR) {
-                    val moves = events.filter { it.action == MotionEvent.ACTION_MOVE }
-                    assertTrue(moves.isNotEmpty())
-                    for (move in moves) {
-                        assertEquals(2, move.pointerCount)
-                        assertEquals(cx, move.x, 1f)
-                        assertEquals(cy, move.y, 1f)
-                    }
-                }
+                return events
             }
-            instrumentation.runOnMainSync { service.performAction(PadAction.TWO_FINGER_ANCHOR, false) }
-            assertTrue(snapshotOnMain(service).activeMode == null)
-            instrumentation.runOnMainSync {
-                service.performAction(PadAction.TWO_FINGER_ROTATE, false)
-                service.performAction(PadAction.DRAG_LOCK, false)
+
+            assertEquals(TwoFingerState.DEFAULT, state())
+            tap()
+            delivered()
+            stroke(64f, -48f, TwoFingerState.DEFAULT)
+            delivered()
+            assertEquals(cx, snapshotOnMain(service).cursorX, 0.01f)
+            for (stage in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {
+                stroke(64f, -48f, stage)
+                delivered()
+                assertEquals(stage, state())
+                tap()
+                assertEquals(TwoFingerState.DEFAULT, state())
             }
+            tap(2)
+            assertEquals(TwoFingerState.ANCHOR, state())
+            stroke(48f, 0f)
+            assertTrue(snapshotOnMain(service).cursorX > cx)
+            stroke(0f, 48f, TwoFingerState.ANCHOR)
+            val moves = delivered().filter { it.action == MotionEvent.ACTION_MOVE }
+            assertTrue(moves.isNotEmpty())
+            for (move in moves) {
+                assertEquals(2, move.pointerCount)
+                assertEquals(cx, move.x, 1f)
+                assertEquals(cy, move.y, 1f)
+            }
+            tap(2)
+            assertEquals(TwoFingerState.DEFAULT, state())
+            tap()
+            instrumentation.runOnMainSync { service.performAction(PadAction.DRAG_LOCK, false) }
             assertTrue(snapshotOnMain(service).dragging)
+            SystemClock.sleep(300)
+            assertNull(captured.get())
         }
     }
 

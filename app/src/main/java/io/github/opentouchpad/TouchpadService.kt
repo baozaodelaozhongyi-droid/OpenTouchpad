@@ -127,7 +127,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         onPressFeedbackChanged = { enabled -> cursorView?.dynamicsEnabled = enabled },
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
         onPadDragLockPrefsChanged = {
-            if (gestureDispatch.twoFinger != null && !touchpadGesture.isFingerDown) gestureDispatch.refreshDragTimeout()
             if (this::prefs.isInitialized && gestureDispatch.dragging) {
                 if (!canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled, activePage)) {
                     gestureDispatch.cancelDrag()
@@ -355,6 +354,17 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
             override val dragEndSettleMs: Int get() = hotPrefs.dragEndSettleMs
             override val dragLockTimeoutMs: Int get() = hotPrefs.dragLockTimeoutMs
+            override val cursor get() = cursorView
+            override val darkTheme get() = isDarkTheme()
+            override val accent get() = getAccentColor(darkTheme)
+            override fun onTwoFingerStage(stage: TwoFingerState) {
+                cursorView?.twoFingerState = stage
+                when (stage) {
+                    TwoFingerState.ZOOM -> haptic()
+                    TwoFingerState.ROTATE -> performHapticConstant(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    else -> hapticLatch()
+                }
+            }
 
             override fun dpToPx(dp: Int): Int = dp(dp)
             override fun isUserTouchingOverlay(): Boolean = this@TouchpadService.isUserTouchingOverlay()
@@ -369,6 +379,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
             override fun onEnterPassThrough() = handleEnterPassThrough()
             override fun onDragStateChanged() {
+                cursorView?.twoFingerState = gestureDispatch.twoFinger?.state
                 refreshDragButtons()
                 if (gestureDispatch.activeMode != null) cancelPageAutoReturn()
                 else resumeAutoReturnAfterPicker()
@@ -1240,10 +1251,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (gestureDispatch.twoFinger != null) {
-            if (touchpadGesture.isFingerDown) cancelPadTouchState()
-            gestureDispatch.resetState(clearQueue = true)
-        }
         touchpadBg.onTrimMemory(isFullPanelVisible(), panelTransition.hasRunningOutgoing)
         if (cursorView?.visibility != View.VISIBLE) {
             cursorView?.releaseCachedBitmap()
@@ -1794,6 +1801,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             handOpacityPercent = prefs.dragHandOpacityPercent
             dynamicsEnabled = hotPrefs.pressFeedback
             conservePower = powerThermal.isConservePower
+            twoFingerState = gestureDispatch.twoFinger?.state
             setDragArmed(gestureDispatch.dragging, triggerPop = false)
             visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
@@ -1976,6 +1984,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             it.animate().cancel()
         }
         actionViews.forEach { retireActionButtonViewState(it) }
+        if (gestureDispatch.twoFinger != null) gestureDispatch.resetState(clearQueue = true)
         touchpadGesture.onPanelRemoved()
         // Keep the logical lock across rebuilds. Its guide can be recreated
         // from the saved trail on the next movement.
@@ -2570,7 +2579,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun checkTwoFingerExit(pages: List<List<PadAction>>) {
-        val mode = gestureDispatch.twoFinger?.mode ?: return
+        if (gestureDispatch.twoFinger == null) return
+        val mode = PadAction.TWO_FINGER_MODE
         if (!canExitPadMode(pages, activePage, mode)) {
             if (touchpadGesture.isFingerDown) cancelPadTouchState()
             gestureDispatch.exitTwoFinger()
@@ -3201,6 +3211,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             landscapeAutoHidden = landscapeAutoHidden,
             dragging = gestureDispatch.dragging,
             activeMode = gestureDispatch.activeMode,
+            twoFingerState = gestureDispatch.twoFinger?.state,
             passThroughActive = gestureDispatch.isPassThroughActive,
         )
     }
@@ -3284,5 +3295,6 @@ internal data class ServiceOverlaySnapshotForTest(
     val landscapeAutoHidden: Boolean = false,
     val dragging: Boolean = false,
     val activeMode: PadAction? = null,
+    val twoFingerState: TwoFingerState? = null,
     val passThroughActive: Boolean = false,
 )

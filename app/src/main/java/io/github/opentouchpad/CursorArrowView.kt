@@ -39,6 +39,25 @@ class CursorArrowView(context: Context) : View(context) {
     private var hotspot = 0f
     private var cachedArrow: Bitmap? = null
     private var cachedHand: Bitmap? = null
+    private var extendedHand: Bitmap? = null
+    private val extendedDst = RectF()
+    internal val extendedSize get() = extendedDst.width()
+    internal var twoFingerState: TwoFingerState? = null
+        set(value) {
+            if (value == field) return
+            if ((field == TwoFingerState.ANCHOR) != (value == TwoFingerState.ANCHOR) || value == null) {
+                extendedHand = null
+            }
+            field = value
+            if (value == null) previewOccluded = false
+            prepareCursors()
+            invalidate()
+        }
+    internal var previewOccluded = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
     private var cachedHandSize = 0
     private var cachedWidth = 0
     private var cachedHeight = 0
@@ -66,7 +85,7 @@ class CursorArrowView(context: Context) : View(context) {
     private var chargeStartScheduled = false
 
     private val isShowingHand: Boolean
-        get() = longPressArmed || dragArmed || handPreviewActive
+        get() = twoFingerState != null || longPressArmed || dragArmed || handPreviewActive
 
     private val clearHandPreviewRunnable = Runnable { clearHandPreview() }
 
@@ -312,6 +331,7 @@ class CursorArrowView(context: Context) : View(context) {
     fun onPadTouchDown(eventTimeNs: Long, longPressMs: Long) {
         clearHandPreview()
         cancelScheduledChargeStart()
+        if (twoFingerState == TwoFingerState.ZOOM || twoFingerState == TwoFingerState.ROTATE) return
         padFingerDown = true
         padMoved = false
         longPressArmed = false
@@ -472,6 +492,17 @@ class CursorArrowView(context: Context) : View(context) {
             } else null
             cachedHandSize = handSize
         }
+        if (twoFingerState != null) {
+            // Keep wrist and shadow in the existing window, including the latch overshoot.
+            val size = min(handSize, side - hx)
+            val pair = twoFingerState != TwoFingerState.ANCHOR
+            val left = hotspot - size * (if (pair) 17.5f else 14f) / 40f
+            val top = hotspot - size * 6f / 40f
+            if (extendedHand == null || extendedDst.width().roundToInt() != size) {
+                extendedHand = createCursorBitmap(size, size)?.also { drawExtendedHand(it, pair) }
+            }
+            extendedDst.set(left, top, left + size, top + size)
+        }
         cachedColor = pointerColor
     }
 
@@ -504,6 +535,63 @@ class CursorArrowView(context: Context) : View(context) {
         pointer.close()
 
         drawSilhouette(c, size, ring * 2f, CornerPathEffect(u * 2.6f))
+    }
+
+    /** Tip centers are (14, 6) and (21, 6) on this 40-unit grid. */
+    private fun drawExtendedHand(bmp: Bitmap, pair: Boolean) {
+        val canvas = Canvas(bmp)
+        val unit = bmp.width / 40f
+        canvas.scale(unit, unit)
+        pointer.reset()
+        pointer.moveTo(11f, 21f)
+        pointer.lineTo(11f, 9f)
+        pointer.cubicTo(11f, 5f, 17f, 5f, 17f, 9f)
+        if (pair) {
+            pointer.lineTo(17f, 16f)
+            pointer.quadTo(17.5f, 17f, 18f, 16f)
+            pointer.lineTo(18f, 9f)
+            pointer.cubicTo(18f, 5f, 24f, 5f, 24f, 9f)
+        } else {
+            pointer.lineTo(17f, 16.5f)
+            pointer.cubicTo(18.2f, 13f, 23f, 13.5f, 24f, 17f)
+        }
+        pointer.lineTo(24f, 18f)
+        pointer.cubicTo(25f, 15.5f, 29f, 16f, 29.5f, 19.4f)
+        pointer.cubicTo(31.5f, 18f, 34.5f, 19.7f, 34f, 23f)
+        pointer.cubicTo(33.7f, 28.5f, 30.8f, 30f, 30.2f, 33f)
+        pointer.quadTo(30f, 34.7f, 28.5f, 34.7f)
+        pointer.lineTo(16.8f, 34.7f)
+        pointer.cubicTo(15f, 34.7f, 15.4f, 33f, 13.5f, 31.3f)
+        pointer.lineTo(5.8f, 23.6f)
+        pointer.cubicTo(3.1f, 20.6f, 6.8f, 17.4f, 9.6f, 20f)
+        pointer.lineTo(11f, 21f)
+        pointer.close()
+        drawSilhouette(canvas, 40f, 3.1f)
+
+        pointer.reset()
+        pointer.moveTo(11f, 21f)
+        pointer.quadTo(12.3f, 22.6f, 13.2f, 23.1f)
+        pointer.moveTo(if (pair) 17.5f else 17f, 9f)
+        pointer.lineTo(if (pair) 17.5f else 17f, 19f)
+        if (!pair) pointer.cubicTo(17f, 23.2f, 23.5f, 23.2f, 24f, 20f)
+        pointer.moveTo(24f, 17.5f)
+        pointer.lineTo(24f, 20.7f)
+        pointer.cubicTo(24f, 24f, 29.2f, 24.4f, 29.5f, 21f)
+        pointer.lineTo(29.5f, 19.2f)
+        pointer.moveTo(29.3f, 22f)
+        pointer.quadTo(30.6f, 25.4f, 33.7f, 23f)
+        crease.color = outline.color
+        crease.strokeWidth = 1.45f
+        canvas.drawPath(pointer, crease)
+    }
+
+    /** Share the exact raster and contact pixel with the active index finger. */
+    internal fun drawPinnedHand(canvas: Canvas, x: Float, y: Float) {
+        val hand = extendedHand ?: return
+        canvas.save()
+        canvas.translate(x - hotspot, y - hotspot)
+        canvas.drawBitmap(hand, null, extendedDst, handPaint)
+        canvas.restore()
     }
 
     private fun drawHand(bmp: Bitmap) {
@@ -576,6 +664,7 @@ class CursorArrowView(context: Context) : View(context) {
     fun releaseCachedBitmap() {
         cachedArrow = null
         cachedHand = null
+        extendedHand = null
         cachedWidth = 0
         cachedHeight = 0
         cachedHandSize = 0
@@ -601,11 +690,13 @@ class CursorArrowView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
+        if (previewOccluded) return
         val showHand = isShowingHand
         val paint = if (showHand) handPaint else arrowPaint
         if (paint.alpha <= 0) return
-        val bmp = (if (showHand) cachedHand else cachedArrow) ?: return
-        val dst = if (showHand) handDst else arrowDst
+        val extended = twoFingerState != null && extendedHand != null
+        val bmp = (if (extended) extendedHand else if (showHand) cachedHand else cachedArrow) ?: return
+        val dst = if (extended) extendedDst else if (showHand) handDst else arrowDst
         if (!dynamicsEnabled || dynamics.isIdentity) {
             canvas.drawBitmap(bmp, null, dst, paint)
         } else {

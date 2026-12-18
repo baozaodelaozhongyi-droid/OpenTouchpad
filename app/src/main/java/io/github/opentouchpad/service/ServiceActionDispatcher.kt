@@ -203,8 +203,7 @@ internal class ServiceActionDispatcher internal constructor(
         when (action) {
             PadAction.CLICK -> host.tapAtCursor()
             PadAction.LONG_PRESS -> host.longPressAtCursor()
-            PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ZOOM,
-            PadAction.TWO_FINGER_ROTATE, PadAction.TWO_FINGER_ANCHOR -> host.toggleTwoFinger(action)
+            PadAction.TWO_FINGER_MODE -> host.toggleTwoFinger(action)
             PadAction.DRAG_LOCK -> host.toggleDragLock()
             PadAction.ZOOM_IN, PadAction.ZOOM_OUT -> host.pinchAtCursor(action == PadAction.ZOOM_IN)
 

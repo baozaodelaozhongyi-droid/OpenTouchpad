@@ -1,10 +1,9 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CursorTuning
-import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
-import io.github.opentouchpad.TwoFingerMotion
+import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.TwoFingerPlan
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
@@ -83,10 +82,9 @@ class TouchpadGestureEngineTest {
         override var density: Float = 2f
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
-        override var twoFinger: TwoFingerMotion? = null
+        override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
-            twoFinger!!.finish(moved, held, vx, vy, 800, 600, 96, 260)
-            refreshDragTimeout()
+            twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
         }
         override var isPassThroughActive: Boolean = false
         override var isFullPanelVisible: Boolean = true
@@ -231,6 +229,8 @@ class TouchpadGestureEngineTest {
         }
 
         override fun cancelDrag() {
+            twoFinger?.close()
+            twoFinger = null
             dragging = false
             dragCancelCount++
             dragTrailPoints.clear()
@@ -318,56 +318,156 @@ class TouchpadGestureEngineTest {
         )
     }
 
-    @Test
-    fun twoFingerModesOwnThePadSuppressStageTwoAndRearmTimeout() {
+    private inner class DualRig : TwoFingerBackend {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
-        val host = FakeTouchpadGestureHost()
+        val host = FakeTouchpadGestureHost().apply { padDragLockGestureEnabled = false }
         val engine = host.engine(scheduler, clock)
         val plans = mutableListOf<TwoFingerPlan>()
+        val stages = mutableListOf<TwoFingerState>()
         var visible: TwoFingerFrame? = null
-        val backend = object : TwoFingerBackend {
-            override fun preview(frame: TwoFingerFrame) { visible = frame }
-            override fun release(plan: TwoFingerPlan) { plans += plan }
-            override fun clear() { visible = null }
+        val session = TwoFingerSession(1080, 2400, 2f, this, scheduler) { stages += it }
+        init { host.twoFinger = session }
+        override fun preview(frame: TwoFingerFrame) { visible = frame }
+        override fun release(plan: TwoFingerPlan) { plans += plan }
+        override fun clear() { visible = null }
+        fun down() = downInsidePad(engine, clock)
+        fun up() = engine.onTouchUp(clock.nowNs)
+        fun tap() { down(); up() }
+        fun advance(ms: Long) = scheduler.advanceBy(ms)
+        fun move(dx: Float = 60f, dy: Float = -60f) {
+            advance(16)
+            engine.onTouchMove(0, 300f + dx, 1500f + dy, 200f + dx, 200f + dy, clock.nowNs)
         }
-        for (mode in PadAction.entries.filter { it.isTwoFinger }) {
-            host.twoFinger = TwoFingerMotion(mode, 540f, 1200f, 1080, 2400, 2f, backend)
-            plans.clear()
-            downInsidePad(engine, clock)
-            scheduler.advanceBy(1500)
-            engine.onTouchUp(clock.nowNs)
-            assertTrue(host.dragStartCalls.isEmpty())
-            if (mode == PadAction.TWO_FINGER_PAN) assertEquals(800L, plans.single().durationMs)
-            if (mode == PadAction.TWO_FINGER_ROTATE || mode == PadAction.TWO_FINGER_ZOOM) assertTrue(plans.isEmpty())
-            plans.clear()
-            downInsidePad(engine, clock)
-            scheduler.advanceBy(100)
-            engine.onTouchMove(0, 360f, 1430f, 260f, 130f, clock.nowNs)
-            assertTrue(visible != null)
-            assertTrue(plans.isEmpty())
-            engine.onTouchCancel()
-            assertTrue(plans.isEmpty())
-            assertEquals(mode == PadAction.TWO_FINGER_ANCHOR, visible != null)
-            downInsidePad(engine, clock)
-            scheduler.advanceBy(1200)
-            engine.onTouchMove(0, 350f, 1440f, 250f, 140f, clock.nowNs)
-            scheduler.advanceBy(80)
-            engine.onTouchUp(clock.nowNs)
-            assertEquals(1, plans.size)
-            if (mode == PadAction.TWO_FINGER_PAN) assertEquals(600L, plans.single().holdMs)
-            if (mode != PadAction.TWO_FINGER_ANCHOR) {
-                assertEquals(540f, host.cursorX, 0f)
-                assertEquals(1200f, host.cursorY, 0f)
-            } else {
-                assertTrue(host.cursorX > 540f)
-                assertTrue(plans.single().frame.anchored)
+    }
+
+    @Test fun tapsWaitOnlyInDefaultAndAnchorAndDoubleTapNeverLeaks() = with(DualRig()) {
+        tap()
+        advance(239)
+        assertTrue(plans.isEmpty())
+        advance(1)
+        assertEquals(1, plans.size)
+        tap()
+        advance(239)
+        down()
+        advance(80)
+        up()
+        assertEquals(TwoFingerState.ANCHOR, session.state)
+        assertTrue(visible!!.pinOnly)
+        down()
+        move()
+        up()
+        assertTrue(host.cursorX > 540f)
+        assertEquals(1, plans.size)
+        tap()
+        advance(240)
+        val anchored = plans.last().frame
+        assertEquals(540f, anchored.first.single().x, 0f)
+        assertEquals(host.cursorX, anchored.second.single().x, 0.01f)
+        down()
+        advance(2500)
+        assertEquals(0, scheduler.pendingCount())
+        up()
+        assertEquals(800L, plans.last().durationMs)
+        down()
+        advance(1000)
+        move()
+        up()
+        assertTrue(plans.last().frame.second.size > 1)
+        tap()
+        tap()
+        advance(300)
+        assertEquals(4, plans.size)
+        assertEquals(TwoFingerState.DEFAULT, session.state)
+        assertTrue(visible == null)
+        session.close()
+        host.twoFinger = null
+        tap()
+        assertEquals(1, host.tapClickCount)
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun defaultMovesNormallyAndFirstHoldPansWithoutMovingCursor() = with(DualRig()) {
+        down()
+        move()
+        advance(1500)
+        up()
+        assertTrue(plans.isEmpty())
+        val x = host.cursorX
+        assertTrue(x > 540f)
+        down()
+        advance(500)
+        up()
+        assertEquals(800L, plans.single().durationMs)
+        down()
+        advance(500)
+        move()
+        advance(1000)
+        assertEquals(TwoFingerState.DEFAULT, session.state)
+        up()
+        assertEquals(x, host.cursorX, 0f)
+        assertEquals(96L, plans.last().settleMs)
+        assertTrue(plans.last().frame.first.size >= 2)
+        assertEquals(0, host.dragPauseTimeoutCount + host.dragRefreshTimeoutCount)
+    }
+
+    @Test fun laterHoldsLatchWithoutLiftingAndAdjustRepeatedlyOrExitImmediately() {
+        for (rotate in listOf(false, true)) for (lift in listOf(false, true)) with(DualRig()) {
+            down()
+            advance(899)
+            assertEquals(TwoFingerState.DEFAULT, session.state)
+            advance(1)
+            assertEquals(TwoFingerState.ZOOM, session.state)
+            if (rotate) advance(380)
+            val mode = if (rotate) TwoFingerState.ROTATE else TwoFingerState.ZOOM
+            assertEquals(mode, session.state)
+            assertEquals(mode, stages.last())
+            if (lift) {
+                up()
+                advance(6000)
+                assertEquals(mode, session.state)
+                assertTrue(plans.isEmpty())
+                down()
+                assertEquals(0, scheduler.pendingCount())
             }
+            move()
+            advance(500)
+            assertEquals(mode, session.state)
+            up()
+            assertTrue(visible == null)
+            if (rotate) assertEquals(45f, plans.single().frame.degrees!!, 0.01f)
+            else assertTrue(plans.single().frame.scale!! > 1f)
+            down()
+            move(-60f, 80f)
+            up()
+            assertEquals(2, plans.size)
+            assertEquals(mode, session.state)
+            tap()
+            assertEquals(TwoFingerState.DEFAULT, session.state)
+            assertEquals(0, scheduler.pendingCount())
+            assertTrue(host.dragStartCalls.isEmpty())
         }
-        assertEquals(12, host.dragRefreshTimeoutCount)
-        assertEquals(12, host.dragPauseTimeoutCount)
-        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount + host.customSwipes.size)
-        assertTrue(host.dragStartCalls.isEmpty())
+    }
+
+    @Test fun everyInterruptionDisarmsTapZoomAndRotation() {
+        for (delay in listOf(0L, 510L, 910L)) for (hook in 0..6) with(DualRig()) {
+            down()
+            if (delay == 0L) up() else advance(delay)
+            when (hook) {
+                0 -> engine.onTouchCancel()
+                1 -> engine.onPassThroughEntered()
+                2 -> engine.onInterrupt()
+                3 -> engine.onScreenOff()
+                4 -> engine.onPanelRemoved()
+                5 -> engine.onLandscapeAutoHide()
+                else -> session.close()
+            }
+            assertEquals(0, scheduler.pendingCount())
+            val count = stages.size
+            advance(6000)
+            assertEquals(count, stages.size)
+            assertTrue(plans.isEmpty())
+        }
     }
 
     @Test

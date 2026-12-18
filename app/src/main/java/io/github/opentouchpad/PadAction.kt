@@ -14,10 +14,7 @@ enum class PadAction(
     CLICK("click", "●"),
     LONG_PRESS("longpress", "◎"),
     DRAG_LOCK("drag", "✥"),
-    TWO_FINGER_PAN("two_pan", "⇈"),
-    TWO_FINGER_ZOOM("two_zoom", "⤢"),
-    TWO_FINGER_ROTATE("two_rotate", "⥁"),
-    TWO_FINGER_ANCHOR("two_anchor", "⚑"),
+    TWO_FINGER_MODE("two_finger", "✌"),
     ZOOM_IN("zoomin", "⊕"),
     ZOOM_OUT("zoomout", "⊖"),
 
@@ -80,10 +77,7 @@ enum class PadAction(
     NONE("none", "·"),
     ;
 
-    val isTwoFinger: Boolean get() = when (this) {
-        TWO_FINGER_PAN, TWO_FINGER_ZOOM, TWO_FINGER_ROTATE, TWO_FINGER_ANCHOR -> true
-        else -> false
-    }
+    val isTwoFinger: Boolean get() = this == TWO_FINGER_MODE
     val isPadMode: Boolean get() = isTwoFinger || this == DRAG_LOCK
 
     val isZoom: Boolean get() = this == ZOOM_IN || this == ZOOM_OUT
@@ -91,7 +85,11 @@ enum class PadAction(
     companion object {
         private val BY_ID: Map<String, PadAction> = entries.associateBy { it.id }
 
-        fun fromId(id: String?): PadAction? = if (id == null) null else BY_ID[id]
+        fun fromId(id: String?): PadAction? = when (id) {
+            null -> null
+            "two_pan", "two_zoom", "two_rotate", "two_anchor" -> TWO_FINGER_MODE
+            else -> BY_ID[id]
+        }
 
         /** 默认按钮布局（16 键位）。 */
         val DEFAULT: List<PadAction> get() = DEFAULT_BUTTONS_16

@@ -11,7 +11,8 @@ import android.view.WindowManager
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
-import io.github.opentouchpad.TwoFingerMotion
+import io.github.opentouchpad.TwoFingerState
+import io.github.opentouchpad.CursorArrowView
 import io.github.opentouchpad.TwoFingerPlan
 import io.github.opentouchpad.selectTwoFingerBackend
 import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
@@ -50,6 +51,10 @@ internal interface GestureDispatchHost {
     val dragLockHoldMs: Int
     val dragEndSettleMs: Int
     val dragLockTimeoutMs: Int
+    val cursor: CursorArrowView?
+    val darkTheme: Boolean
+    val accent: Int
+    fun onTwoFingerStage(stage: TwoFingerState)
 
     fun dpToPx(dp: Int): Int
     fun isUserTouchingOverlay(): Boolean
@@ -232,7 +237,7 @@ internal class GestureDispatchController(
     var activeMode: PadAction? = null
         private set
     override val dragging get() = activeMode == PadAction.DRAG_LOCK
-    override var twoFinger: TwoFingerMotion? = null
+    override var twoFinger: TwoFingerSession? = null
         private set
 
     private val dragTrail = mutableListOf<TrailPoint>()
@@ -240,7 +245,7 @@ internal class GestureDispatchController(
 
     private val dragLockTimeout = DragLockTimeoutTracker(
         scheduler = HandlerGestureDispatchScheduler(handler),
-        isDragging = { activeMode != null },
+        isDragging = { dragging },
         isUserTouchingOverlay = { host.isUserTouchingOverlay() },
         resolveTimeoutMs = { host.dragLockTimeoutMs },
         onTimeout = {
@@ -346,6 +351,7 @@ internal class GestureDispatchController(
         override fun preview(frame: TwoFingerFrame) = previewOverlay.show(frame)
         override fun clear() = previewOverlay.clear()
         override fun release(plan: TwoFingerPlan) {
+            if (plan.durationMs == TAP_STROKE_DURATION_MS) host.onCursorClickPeck()
             engine.dispatchTwoFinger(plan)
             host.hapticRelease()
         }
@@ -356,15 +362,13 @@ internal class GestureDispatchController(
         if (previous != null) cancelDrag()
         if (previous == action || host.screenW < 2 || host.screenH < 2) return
         if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
-        val motion = TwoFingerMotion(
-            action, host.cursorX, host.cursorY, host.screenW, host.screenH, host.density,
-            selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
-        )
         activeMode = action
-        twoFinger = motion
-        if (motion.anchored) motion.idle()
+        twoFinger = TwoFingerSession(
+            host.screenW, host.screenH, host.density,
+            selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
+            HandlerGestureDispatchScheduler(handler), host::onTwoFingerStage,
+        )
         host.onDragStateChanged()
-        dragLockTimeout.refresh()
     }
 
     fun exitTwoFinger() {
@@ -373,9 +377,8 @@ internal class GestureDispatchController(
 
     override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
         twoFinger?.finish(
-            moved, held, vx, vy, host.cursorHoldMs, host.dragLockHoldMs, host.dragEndSettleMs, host.pinchTiming.duration,
+            moved, held, vx, vy, host.cursorHoldMs, host.dragEndSettleMs, host.pinchTiming.duration,
         )
-        dragLockTimeout.refresh()
     }
 
     val isDispatching: Boolean
