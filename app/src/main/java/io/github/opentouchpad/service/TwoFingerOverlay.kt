@@ -28,7 +28,7 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
     fun show(frame: TwoFingerFrame) {
         val wm = host.windowManager ?: return
         val context = host.panel?.context ?: return
-        val v = view ?: TwoFingerView(context, host.accent, host.darkTheme)
+        val v = view ?: TwoFingerView(context).apply { applyTheme(host.accent, host.darkTheme) }
         v.cursor = host.cursor
         val lp = params ?: WindowManager.LayoutParams(
             host.screenW, host.screenH,
@@ -84,14 +84,24 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
     }
 }
 
-internal class TwoFingerView(context: Context, private val accent: Int, dark: Boolean) : View(context) {
+internal class TwoFingerView(context: Context) : View(context) {
     lateinit var frame: TwoFingerFrame
     var cursor: CursorArrowView? = null
     private val d = resources.displayMetrics.density
     private val location = IntArray(2)
-    private val contrast = resolveOnAccentColor(accent)
-    private val surface = if (dark) 0xed202126.toInt() else 0xf5faf9f5.toInt()
-    private val ink = resolveOnAccentColor(surface)
+    private var accent = 0
+    private var contrast = 0
+    private var surface = 0
+    private var ink = 0
+
+    fun applyTheme(accent: Int, dark: Boolean) {
+        this.accent = accent
+        contrast = resolveOnAccentColor(accent)
+        surface = if (dark) 0xed202126.toInt() else 0xf5faf9f5.toInt()
+        ink = resolveOnAccentColor(surface)
+        invalidate()
+    }
+
     private val dash = DashPathEffect(floatArrayOf(4f * d, 4f * d), 0f)
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND

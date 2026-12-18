@@ -171,6 +171,4 @@ internal class TwoFingerMotion(
             backend.preview(TwoFingerFrame(listOf(origin), listOf(position), anchored = true, pinOnly = true))
         } else backend.clear()
     }
-
-    fun close() = backend.clear()
 }

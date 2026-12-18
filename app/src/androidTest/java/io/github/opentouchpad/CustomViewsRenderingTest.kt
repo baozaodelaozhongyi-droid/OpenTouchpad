@@ -193,7 +193,8 @@ class CustomViewsRenderingTest {
                     cursor.draw(canvas)
                     assertTrue(pixels().all { it == 0 })
                     cursor.previewOccluded = false
-                    val overlay = TwoFingerView(targetContext, Color.MAGENTA, color == Color.WHITE)
+                    val overlay = TwoFingerView(targetContext)
+                    overlay.applyTheme(Color.MAGENTA, color == Color.WHITE)
                     overlay.cursor = cursor
                     layoutView(overlay, size, size)
                     val first = listOf(TrailPoint(42f, 88f))

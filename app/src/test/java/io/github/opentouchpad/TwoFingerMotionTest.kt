@@ -114,8 +114,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertEquals(3, sent.last().frame.second.size)
         assertEquals(96L, sent.last().settleMs)
         assertEquals(TrailPoint(670f, 150f), preview!!.second.single())
-        anchor.close()
-        assertNull(preview)
+        assertTrue(preview!!.pinOnly)
     }
 
     @Test fun rotateIsSymmetricAndBoundedEvenForFullTurnsAtCorners() {

@@ -720,7 +720,7 @@ internal class TouchpadGestureEngine(
         }
         if (drag.twoFinger != null) {
             customSwipeArmed = false
-            val stationaryHold = eventTimeNs - originTimeNs >= prefs.longPressMs * 1_000_000L
+            val stationaryHold = !moved && eventTimeNs - originTimeNs >= prefs.longPressMs * 1_000_000L
             drag.finishTwoFinger(moved, longPressFired || stationaryHold, vx, vy)
             host.onFlushTouchableRegion(true)
             host.onFlushCancelledTapsIfIdle()

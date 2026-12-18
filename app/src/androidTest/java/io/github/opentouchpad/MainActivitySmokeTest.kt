@@ -1083,6 +1083,11 @@ class MainActivitySmokeTest {
             waitForIdle()
 
             // 4. Open custom color picker dialog, reject invalid hex, then commit valid hex without '#'
+            // Appearance starts expanded. Do not mistake a still-visible collapsing card for an open one.
+            clickTag(scenario, "card_header_appearance")
+            assertTrue("Appearance should finish collapsing", waitForCondition(scenario) { activity ->
+                activity.requireTag<ViewGroup>("card_content_appearance").visibility == View.GONE
+            })
             clickTag(scenario, "card_header_appearance")
             assertTrue(
                 waitForCondition(scenario) { activity ->
