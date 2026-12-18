@@ -369,6 +369,17 @@ internal fun buildPadCard(
                 visibility = if (prefs.padDragLockGestureEnabled) View.VISIBLE else View.GONE
             },
         )
+        val legacy = android.os.Build.VERSION.SDK_INT < io.github.opentouchpad.TWO_FINGER_STREAM_MIN_API
+        padRows.add(
+            switchRow(
+                scope = scope,
+                title = scope.getString(R.string.realtime_two_finger),
+                checked = !legacy && prefs.realtimeTwoFinger,
+                hint = scope.getString(if (legacy) R.string.realtime_two_legacy else R.string.realtime_two_pending),
+                bind = { it.isEnabled = !legacy },
+                onChange = { prefs.realtimeTwoFinger = it },
+            ).apply { isEnabled = !legacy },
+        )
         val dragTimeoutMaxStep = DRAG_LOCK_TIMEOUT_MAX_MS / DRAG_LOCK_TIMEOUT_STEP_MS
         padRows.add(
             slider(

@@ -59,6 +59,7 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "longPressMs" ||
         key == "padDragLockGestureEnabled" ||
         key == "padDragLockExtraHoldMs" ||
+        key == "realtimeTwoFinger" ||
         key == "dragLockTimeoutMs" ||
         key == "haptics" ||
         key == "edgeHaptics" -> HotPrefKeyGroup.PAD_FEEDBACK
@@ -116,6 +117,8 @@ internal class HotPrefsCache(
     override var padDragLockGestureEnabled: Boolean = true
         private set
     override var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+        private set
+    var realtimeTwoFinger: Boolean = false
         private set
     var dragLockTimeoutMs: Int = DRAG_LOCK_TIMEOUT_DEFAULT_MS
         private set
@@ -297,6 +300,7 @@ internal class HotPrefsCache(
         longPressMs = prefs.longPressMs
         padDragLockGestureEnabled = prefs.padDragLockGestureEnabled
         padDragLockExtraHoldMs = prefs.padDragLockExtraHoldMs
+        realtimeTwoFinger = prefs.realtimeTwoFinger
         dragLockTimeoutMs = prefs.dragLockTimeoutMs
         haptics = prefs.haptics
         edgeHaptics = prefs.edgeHaptics

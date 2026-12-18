@@ -191,6 +191,7 @@ kover {
                     "io.github.opentouchpad.MutablePanelSpringState*",
                     "io.github.opentouchpad.PanelSpringState*",
                     "io.github.opentouchpad.PanelDragTarget*",
+                    "io.github.opentouchpad.TwoFinger*",
                     "io.github.opentouchpad.PinchTiming*",
                     "io.github.opentouchpad.PinchPlan*",
                     "io.github.opentouchpad.RadialMenuPalette*",

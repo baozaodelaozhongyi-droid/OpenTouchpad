@@ -8,6 +8,7 @@ import io.github.opentouchpad.MutablePointerBallisticsState
 import io.github.opentouchpad.MutablePointerFilter
 import io.github.opentouchpad.PadTouchOutcome
 import io.github.opentouchpad.SwipeVelocityTracker
+import io.github.opentouchpad.TwoFingerMotion
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCursorEdgePushAmount
 import io.github.opentouchpad.insideTouchArea
@@ -63,6 +64,8 @@ internal interface TouchpadFeedback {
 }
 
 internal interface TouchpadDrag {
+    val twoFinger: TwoFingerMotion? get() = null
+    fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {}
     val dragging: Boolean
     fun startDrag(armTimeout: Boolean = true)
     fun endDrag()
@@ -208,13 +211,14 @@ internal class TouchpadGestureEngine(
             host.onFlushTouchableRegion(true)
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
+            drag.twoFinger?.begin(cx, cy)
             swipeVelocityTracker.addMovement(now, cx, cy)
-            if (prefs.touchRingEnabled) {
+            if (drag.twoFinger == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(cx, cy, cx, cy)
             }
             feedback.onCursorLongPressLatched()
             host.onHapticLatch()
-            if (shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)) {
+            if (drag.twoFinger == null && shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)) {
                 scheduler.removeCallbacks(dragLockStage2Runnable)
                 scheduler.postDelayed(dragLockStage2Runnable, prefs.padDragLockExtraHoldMs.toLong())
             }
@@ -326,10 +330,16 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // 拖拽锁定期间触控板只移动光标，不点击、不长按，同时暂停无操作超时避免在滑动中途过期
+        val dual = drag.twoFinger
+        if (dual != null) {
+            dual.begin(cx, cy)
+            drag.pauseDragTimeout()
+            if (dual.pan) swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
+        }
         if (drag.dragging) {
             drag.pauseDragTimeout()
         } else {
-            if (shouldScheduleLongPress(dragging = false)) {
+            if ((dual == null || dual.pan || dual.anchored) && shouldScheduleLongPress(dragging = false)) {
                 scheduler.postDelayed(longPressRunnable, prefs.longPressMs.toLong())
             }
         }
@@ -449,11 +459,21 @@ internal class TouchpadGestureEngine(
         val effectiveGain = prefs.sensitivity * gain
         val stepX = dx * effectiveGain
         val stepY = dy * effectiveGain
+        val dual = drag.twoFinger
+        if (dual != null && !dual.anchored) {
+            if (moved) {
+                val multiplier = if (dual.pan) prefs.sensitivity else 1f
+                dual.move((lastRawX - downRawX) * multiplier, (lastRawY - downRawY) * multiplier, 0f, 0f, customSwipeArmed)
+                if (dual.pan) swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
+            }
+            return
+        }
         val rawNextX = host.cursorX + stepX
         val rawNextY = host.cursorY + stepY
         val nextX = clampGestureCoord(rawNextX, host.screenW)
         val nextY = clampGestureCoord(rawNextY, host.screenH)
         host.onCursorMoved(nextX, nextY)
+        if (moved) dual?.move(0f, 0f, nextX, nextY, customSwipeArmed)
         if (!moved) return // Tentative motion must not trigger edge feedback.
 
         val maxCursorX = (host.screenW - 1).coerceAtLeast(0).toFloat()
@@ -478,7 +498,7 @@ internal class TouchpadGestureEngine(
             customSwipeEndX = nextX
             customSwipeEndY = nextY
             swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
-            if (prefs.touchRingEnabled) {
+            if (drag.twoFinger == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
             }
         }
@@ -645,6 +665,10 @@ internal class TouchpadGestureEngine(
                 host.onScheduleTouchableRegionUpdate()
             }
         }
+        drag.twoFinger?.let {
+            if (it.anchored) it.begin(host.cursorX, host.cursorY) else it.idle()
+            drag.refreshDragTimeout()
+        }
         if (wasDown && prefs.pressFeedback) {
             feedback.onPadPressRelease()
         }
@@ -670,7 +694,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // A high sensitivity setting can turn tiny finger travel into a long
         // cursor vector. Require intent in both finger and screen coordinates.
-        val (vx, vy) = if (customSwipeArmed && beyondFlingSlop()) {
+        val (vx, vy) = if ((customSwipeArmed || drag.twoFinger?.pan == true) && beyondFlingSlop()) {
             swipeVelocityTracker.computeVelocity(eventTimeMs, stopThresholdMs = 50L)
         } else {
             0f to 0f
@@ -685,6 +709,14 @@ internal class TouchpadGestureEngine(
             if (wasCustomSwipeArmed || host.hasPendingTouchableRegion || host.isTrailingPinholeScheduled) {
                 host.onFlushTouchableRegion(true)
             }
+            host.onFlushCancelledTapsIfIdle()
+            host.onFlushPendingBoundsRebuild()
+            return
+        }
+        if (drag.twoFinger != null) {
+            customSwipeArmed = false
+            drag.finishTwoFinger(moved, longPressFired, vx, vy)
+            host.onFlushTouchableRegion(true)
             host.onFlushCancelledTapsIfIdle()
             host.onFlushPendingBoundsRebuild()
             return

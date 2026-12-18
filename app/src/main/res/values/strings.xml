@@ -142,8 +142,8 @@
     <string name="switch_pad_drag_lock_gesture_hint">Keep holding on the touchpad past Stage 1 (custom swipe) for a second haptic latch to enter Drag Lock, then move the cursor and tap the touchpad in place to drop. Works even without a Drag Lock button.</string>
     <string name="set_pad_drag_lock_extra_hold">Stage 2 Extra Hold Duration</string>
     <string name="pad_drag_lock_extra_hold_hint">Extra hold time after Stage 1 long-press before locking Drag Lock; sliding after Stage 1 still triggers Custom Swipe.</string>
-    <string name="set_drag_lock_timeout">Drag Lock Auto-Cancel Timeout</string>
-    <string name="drag_lock_timeout_hint">Automatically cancels Drag Lock if there is no touchpad activity for this duration after lifting your finger. Set to Disabled to keep locked indefinitely.</string>
+    <string name="set_drag_lock_timeout">Drag Lock and two-finger timeout</string>
+    <string name="drag_lock_timeout_hint">Exit the active mode after this much inactivity. Disabled keeps it active.</string>
     <string name="set_pinch_duration">Pinch duration</string>
     <string name="set_pinch_gap">Pause between pinches</string>
     <string name="pinch_speed_hint">About %1$.1f pinches per second while held. Duration also applies to taps. The pause only applies while held.</string>
@@ -518,4 +518,11 @@
     <string name="reset_ball_gestures_confirm_action">Reset</string>
     <string name="a11y_expanded">Expanded</string>
     <string name="a11y_collapsed">Collapsed</string>
+    <string name="act_two_pan">Two-finger Pan</string>
+    <string name="act_two_zoom">Free Pinch Zoom</string>
+    <string name="act_two_rotate">Two-finger Rotate</string>
+    <string name="act_two_anchor">Two-finger Anchor</string>
+    <string name="realtime_two_finger">Real-time two-finger gestures</string>
+    <string name="realtime_two_legacy">Android 8–15 interrupts injection on touch. Gestures preview as you move and play on release.</string>
+    <string name="realtime_two_pending">Saves your preference for a future verified backend. This build previews gestures and plays them on release.</string>
 </resources>

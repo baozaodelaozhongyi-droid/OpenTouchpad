@@ -8,6 +8,12 @@ import android.os.Handler
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.TwoFingerBackend
+import io.github.opentouchpad.TwoFingerFrame
+import io.github.opentouchpad.TwoFingerMotion
+import io.github.opentouchpad.TwoFingerPlan
+import io.github.opentouchpad.selectTwoFingerBackend
 import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
 import io.github.opentouchpad.MAX_COALESCED_TAPS
 import io.github.opentouchpad.TAP_STROKE_DURATION_MS
@@ -223,7 +229,10 @@ internal class GestureDispatchController(
     // 拖拽锁定：第一次按记下起点，之后正常移动光标，第二次按一次性注入「按住→拖到终点→松开」。
     // 不在两次按键之间保持注入的手指按下：真实手指一碰屏幕，系统就会取消正在注入的手势，
     // 结果只剩一次点击（旧版本的问题）。
-    override var dragging: Boolean = false
+    var activeMode: PadAction? = null
+        private set
+    override val dragging get() = activeMode == PadAction.DRAG_LOCK
+    override var twoFinger: TwoFingerMotion? = null
         private set
 
     private val dragTrail = mutableListOf<TrailPoint>()
@@ -231,7 +240,7 @@ internal class GestureDispatchController(
 
     private val dragLockTimeout = DragLockTimeoutTracker(
         scheduler = HandlerGestureDispatchScheduler(handler),
-        isDragging = { dragging },
+        isDragging = { activeMode != null },
         isUserTouchingOverlay = { host.isUserTouchingOverlay() },
         resolveTimeoutMs = { host.dragLockTimeoutMs },
         onTimeout = {
@@ -332,6 +341,42 @@ internal class GestureDispatchController(
         clock = GestureClock { SystemClock.uptimeMillis() },
     )
 
+    private val previewOverlay = TwoFingerOverlay(host)
+    private val releaseBackend = object : TwoFingerBackend {
+        override fun preview(frame: TwoFingerFrame) = previewOverlay.show(frame)
+        override fun clear() = previewOverlay.clear()
+        override fun release(plan: TwoFingerPlan) {
+            engine.dispatchTwoFinger(plan)
+            host.hapticRelease()
+        }
+    }
+
+    fun toggleTwoFinger(action: PadAction, realtime: Boolean) {
+        val previous = activeMode
+        if (previous != null) cancelDrag()
+        if (previous == action || host.screenW < 2 || host.screenH < 2) return
+        val motion = TwoFingerMotion(
+            action, host.cursorX, host.cursorY, host.screenW, host.screenH, host.density,
+            selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
+        )
+        activeMode = action
+        twoFinger = motion
+        if (motion.anchored) motion.begin(host.cursorX, host.cursorY)
+        host.onDragStateChanged()
+        dragLockTimeout.refresh()
+    }
+
+    fun exitTwoFinger() {
+        if (twoFinger != null) cancelDrag()
+    }
+
+    override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
+        twoFinger?.finish(
+            moved, held, vx, vy, host.cursorHoldMs, host.dragLockHoldMs, host.dragEndSettleMs, host.pinchTiming.duration,
+        )
+        dragLockTimeout.refresh()
+    }
+
     val isDispatching: Boolean
         get() = engine.isDispatching
 
@@ -349,6 +394,7 @@ internal class GestureDispatchController(
 
     fun resetState(clearQueue: Boolean) {
         touchableFlagController.cancelRetry()
+        if (clearQueue) exitTwoFinger()
         if (clearQueue && !dragging) {
             dragLockTimeout.pause()
         }
@@ -358,11 +404,13 @@ internal class GestureDispatchController(
     fun setOverlayTouchable(touchable: Boolean) = engine.setOverlayTouchable(touchable)
 
     fun onPanelDetachedForTransition() {
+        exitTwoFinger()
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelDetachedForTransition()
     }
 
     fun onPanelRemoved() {
+        exitTwoFinger()
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelRemoved()
     }
@@ -616,7 +664,8 @@ internal class GestureDispatchController(
     override fun refreshDragTimeout() = dragLockTimeout.refresh()
 
     override fun startDrag(armTimeout: Boolean) {
-        dragging = true
+        exitTwoFinger()
+        activeMode = PadAction.DRAG_LOCK
         dragTrail.clear()
         dragTrail += TrailPoint(host.cursorX, host.cursorY)
         host.flushPinholeRegionNow(force = true)
@@ -636,7 +685,9 @@ internal class GestureDispatchController(
     /** 结束拖拽状态（不注入任何手势），圆环在当前位置收缩。 */
     override fun cancelDrag() {
         dragLockTimeout.pause()
-        dragging = false
+        twoFinger?.close()
+        twoFinger = null
+        activeMode = null
         dragTrail.clear()
         host.onCursorDragArmedChanged(armed = false, triggerPop = false)
         host.scheduleTouchableRegionUpdate()

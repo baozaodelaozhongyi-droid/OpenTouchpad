@@ -1206,6 +1206,10 @@ class Prefs internal constructor(
         set(v) = sp.edit().putInt("padDragLockExtraHoldMs", resolvePadDragLockExtraHoldMs(v)).apply()
 
     /** 拖拽锁定无操作自动取消超时时长（0–30000 ms）；0 表示关闭。默认 5000 ms。 */
+    var realtimeTwoFinger: Boolean
+        get() = sp.safeGetBoolean("realtimeTwoFinger", false)
+        set(v) = sp.edit().putBoolean("realtimeTwoFinger", v).apply()
+
     var dragLockTimeoutMs: Int
         get() = resolveDragLockTimeoutMs(sp.safeGetInt("dragLockTimeoutMs", DRAG_LOCK_TIMEOUT_DEFAULT_MS))
         set(v) = sp.edit().putInt("dragLockTimeoutMs", resolveDragLockTimeoutMs(v)).apply()

@@ -441,6 +441,81 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun twoFingerModesSwitchWithoutDroppingAndInjectOnlyOnRelease() {
+        val service = enableAccessibilityService()
+        val captured = AtomicReference<List<TouchSample>?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            attachTouchRecorder(scenario, captured)
+            assertTrue(waitForPadReady(service))
+            val initial = snapshotOnMain(service)
+            val cx = initial.screenW / 2f
+            val cy = initial.screenH * 0.35f
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(cx, cy)
+                service.performAction(PadAction.DRAG_LOCK, false)
+            }
+            fun stroke(dx: Float, dy: Float, hold: Boolean = false) {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                val down = SystemClock.uptimeMillis()
+                var x = 0f
+                var y = 0f
+                instrumentation.runOnMainSync {
+                    pad.getLocationOnScreen(loc)
+                    x = loc[0] + pad.width / 2f
+                    y = loc[1] + pad.height / 2f
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                }
+                if (hold) SystemClock.sleep(Prefs(targetContext).longPressMs + 180L)
+                instrumentation.runOnMainSync {
+                    val now = SystemClock.uptimeMillis()
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, now + 100, x + dx, y + dy)
+                }
+                SystemClock.sleep(80L)
+                assertTrue(captured.get() == null)
+                instrumentation.runOnMainSync {
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis() + 150, x + dx, y + dy)
+                }
+            }
+            for (mode in listOf(PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ZOOM,
+                PadAction.TWO_FINGER_ROTATE, PadAction.TWO_FINGER_ANCHOR)) {
+                captured.set(null)
+                instrumentation.runOnMainSync { service.performAction(mode, false) }
+                assertEquals(mode, snapshotOnMain(service).activeMode)
+                if (mode == PadAction.TWO_FINGER_ANCHOR) {
+                    stroke(48f, 0f)
+                    stroke(0f, 48f, hold = true)
+                } else {
+                    stroke(64f, -48f)
+                    assertEquals(cx, snapshotOnMain(service).cursorX, 0.01f)
+                    assertEquals(cy, snapshotOnMain(service).cursorY, 0.01f)
+                }
+                assertTrue("No gesture for $mode", waitUntil { captured.get() != null })
+                val events = requireNotNull(captured.get())
+                assertEquals(MotionEvent.ACTION_UP, events.last().action)
+                assertEquals(1, events.count { it.action == MotionEvent.ACTION_POINTER_DOWN })
+                assertEquals(1, events.count { it.action == MotionEvent.ACTION_POINTER_UP })
+                if (mode == PadAction.TWO_FINGER_ANCHOR) {
+                    val moves = events.filter { it.action == MotionEvent.ACTION_MOVE }
+                    assertTrue(moves.isNotEmpty())
+                    for (move in moves) {
+                        assertEquals(2, move.pointerCount)
+                        assertEquals(cx, move.x, 1f)
+                        assertEquals(cy, move.y, 1f)
+                    }
+                }
+            }
+            instrumentation.runOnMainSync { service.performAction(PadAction.TWO_FINGER_ANCHOR, false) }
+            assertTrue(snapshotOnMain(service).activeMode == null)
+            instrumentation.runOnMainSync {
+                service.performAction(PadAction.TWO_FINGER_ROTATE, false)
+                service.performAction(PadAction.DRAG_LOCK, false)
+            }
+            assertTrue(snapshotOnMain(service).dragging)
+        }
+    }
+
+    @Test
     fun dragLockInjectsPreviewedPixelsWithAndWithoutInitialHold() {
         val service = enableAccessibilityService()
         val prefs = Prefs(targetContext)

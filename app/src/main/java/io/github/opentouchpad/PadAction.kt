@@ -14,6 +14,10 @@ enum class PadAction(
     CLICK("click", "●"),
     LONG_PRESS("longpress", "◎"),
     DRAG_LOCK("drag", "✥"),
+    TWO_FINGER_PAN("two_pan", "⇈"),
+    TWO_FINGER_ZOOM("two_zoom", "⤢"),
+    TWO_FINGER_ROTATE("two_rotate", "⥁"),
+    TWO_FINGER_ANCHOR("two_anchor", "⚑"),
     ZOOM_IN("zoomin", "⊕"),
     ZOOM_OUT("zoomout", "⊖"),
 
@@ -75,6 +79,12 @@ enum class PadAction(
     QUICK_TOOLS("quicktools", "✦"),
     NONE("none", "·"),
     ;
+
+    val isTwoFinger: Boolean get() = when (this) {
+        TWO_FINGER_PAN, TWO_FINGER_ZOOM, TWO_FINGER_ROTATE, TWO_FINGER_ANCHOR -> true
+        else -> false
+    }
+    val isPadMode: Boolean get() = isTwoFinger || this == DRAG_LOCK
 
     val isZoom: Boolean get() = this == ZOOM_IN || this == ZOOM_OUT
 

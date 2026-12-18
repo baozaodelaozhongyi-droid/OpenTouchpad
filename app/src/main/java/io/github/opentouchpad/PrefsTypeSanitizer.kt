@@ -62,6 +62,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
         "ballRadialShowLabels",
         "ballRadialKeepOpenRepeatable",
         "longPressButtonToCustomize",
+        "realtimeTwoFinger",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",
