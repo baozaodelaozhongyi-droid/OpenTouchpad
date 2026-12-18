@@ -19,6 +19,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsetsController
+import android.content.pm.PackageManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -353,7 +355,14 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        keepAliveController.onRequestPermissionsResult(requestCode, grantResults)
+        when (requestCode) {
+            REQUEST_CODE_ASSIST_VOICE, REQUEST_CODE_ASSIST_RECOVERY -> {
+                val feature = if (requestCode == REQUEST_CODE_ASSIST_VOICE) "voice" else "recovery"
+                prefs.setFeatureEnabled(feature, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+                recreateKeepingScroll()
+            }
+            else -> keepAliveController.onRequestPermissionsResult(requestCode, grantResults)
+        }
     }
 
     private fun refreshSettingsBackground() {
@@ -420,6 +429,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ServiceRecovery.remindIfDisconnected(this)
         invalidateThemeCache()
         applyExcludeFromRecents(prefs.excludeFromRecents)
         // 用户可能在面板上点了收起/展开，回到设置页时同步开关（不触发回调）
@@ -658,6 +668,7 @@ class MainActivity : Activity() {
         col.addView(buildFloatingBallCard(scope, ::updateExpandAllText))
         col.addView(buildBallGesturesCard(scope, ::updateExpandAllText))
         col.addView(buildCursorCard(scope, ::allActiveBindings, ::updateExpandAllText))
+        col.addView(buildAssistCard(scope, ::updateExpandAllText))
         col.addView(buildKeepAliveCard(scope, systemSettingsHost, ::updateExpandAllText))
         col.addView(buildAboutCard(scope, systemSettingsHost, ::updateExpandAllText))
 
@@ -671,6 +682,126 @@ class MainActivity : Activity() {
             addView(col)
         }
         return scrollView to bindings
+    }
+
+    private fun buildAssistCard(scope: SettingsUiScope, onToggle: () -> Unit): View =
+        collapsibleCard(
+            scope = scope,
+            cardId = "accessibility_assist",
+            title = getString(R.string.assist_title),
+            iconResId = R.drawable.ic_lu_pointer,
+            onToggle = onToggle,
+            controllers = scope.bindings.cardControllers,
+        ) {
+                val rows = mutableListOf<View>()
+                val features = listOf(
+                    Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
+                    Triple("smoothing", R.string.assist_smoothing, R.string.assist_smoothing_hint),
+                    Triple("dwell", R.string.assist_dwell, R.string.assist_dwell_hint),
+                    Triple("relay", R.string.assist_relay, R.string.assist_relay_hint),
+                    Triple("gyro", R.string.assist_gyro, R.string.assist_gyro_hint),
+                    Triple("voice", R.string.assist_voice, R.string.assist_voice_hint),
+                    Triple("switch", R.string.assist_switch, R.string.assist_switch_hint),
+                    Triple("adaptive", R.string.assist_adaptive, R.string.assist_adaptive_hint),
+                    Triple("advanced_haptics", R.string.assist_haptics, R.string.assist_haptics_hint),
+                    Triple("gestures", R.string.assist_gestures, R.string.assist_gestures_hint),
+                    Triple("recovery", R.string.assist_recovery, R.string.assist_recovery_hint),
+                    Triple("talkback", R.string.assist_talkback, R.string.assist_talkback_hint),
+                )
+                for ((key, title, hint) in features) {
+                    rows += switchRow(scope, getString(title), prefs.featureEnabled(key), hint = getString(hint)) { enabled ->
+                        when {
+                            key == "voice" && enabled -> {
+                                if (Build.VERSION.SDK_INT < 31 || !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                                    prefs.setFeatureEnabled(key, false)
+                                    toast(getString(R.string.assist_voice_unavailable))
+                                    recreateKeepingScroll()
+                                } else if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                    requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REQUEST_CODE_ASSIST_VOICE)
+                                } else prefs.setFeatureEnabled(key, true)
+                            }
+                            key == "recovery" && enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
+                                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE_ASSIST_RECOVERY)
+                            else -> prefs.setFeatureEnabled(key, enabled)
+                        }
+                    }
+                }
+                rows += slider(scope, getString(R.string.assist_dwell_delay), 500, 4000, prefs.dwellDelayMs, unit = "ms") { prefs.dwellDelayMs = it }
+                rows += actionRow(scope, getString(R.string.assist_switch_config)) { showSwitchConfiguration() }
+                rows += actionRow(scope, getString(R.string.assist_record)) { showGestureRecorder() }
+                rows += actionRow(scope, getString(R.string.assist_manage)) { showGestureManager() }
+                rows
+        }
+
+    private fun chooseAssistAction(onPicked: (String) -> Unit) {
+        val actions = listOf("click", "longpress", "back", "home", "recents", "scrollup", "scrolldown", "focus_next", "dwell_toggle", "camera", "wechat")
+        val labels = actions.map { id ->
+            PadAction.fromId(id)?.let { getString(it.labelRes) } ?: when (id) {
+                "focus_next" -> getString(R.string.assist_focus_next)
+                "dwell_toggle" -> getString(R.string.assist_toggle_dwell)
+                "camera" -> getString(R.string.assist_camera)
+                else -> getString(R.string.assist_wechat)
+            }
+        }
+        showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_choose_action)
+            .setItems(labels.toTypedArray()) { _, index -> onPicked(actions[index]) }.create())
+    }
+
+    private fun showSwitchConfiguration() {
+        val labels = (0..3).map { slot -> "${slot + 1} · ${android.view.KeyEvent.keyCodeToString(prefs.switchKey(slot))} · ${prefs.switchAction(slot)}" }
+        showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_switch_config)
+            .setItems(labels.toTypedArray()) { _, slot ->
+                val input = EditText(this).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setText(prefs.switchKey(slot).toString())
+                }
+                val capture = AlertDialog.Builder(this).setTitle(R.string.assist_press_switch).setView(input)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        input.text.toString().toIntOrNull()?.takeIf { it in 1..android.view.KeyEvent.getMaxKeyCode() }?.let { code ->
+                            prefs.setSwitchKey(slot, code)
+                            chooseAssistAction { prefs.setSwitchAction(slot, it) }
+                        }
+                    }.create()
+                capture.setOnKeyListener { _, code, event ->
+                    if (event.isExternalSwitchKey() && code != android.view.KeyEvent.KEYCODE_BACK) {
+                        if (event.action == android.view.KeyEvent.ACTION_DOWN) input.setText(code.toString())
+                        true
+                    } else false
+                }
+                showTrackedDialog(capture)
+            }.create())
+    }
+
+    private fun showGestureRecorder() {
+        val input = EditText(this).apply { hint = getString(R.string.assist_gesture_name) }
+        showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_record).setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val name = input.text.toString().trim().take(40)
+                if (name.isNotEmpty()) {
+                    chooseAssistAction { action ->
+                        GestureShortcuts.record(this, name) { prefs.setGestureAction(name, action) }
+                    }
+                }
+            }.create())
+    }
+
+    private fun showGestureManager() {
+        val names = GestureShortcuts.names(this)
+        if (names.isEmpty()) {
+            toast(getString(R.string.assist_no_gestures))
+            return
+        }
+        showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_manage)
+            .setItems(names.toTypedArray()) { _, index ->
+                val name = names[index]
+                showTrackedDialog(AlertDialog.Builder(this).setTitle(name)
+                    .setItems(arrayOf(getString(R.string.assist_choose_action), getString(R.string.assist_delete))) { _, option ->
+                        if (option == 0) chooseAssistAction { prefs.setGestureAction(name, it) }
+                        else GestureShortcuts.remove(this, name)
+                    }.create())
+            }.create())
     }
 
     private fun createThemeRevealHost(): ThemeRevealHost = object : ThemeRevealHost {
@@ -994,6 +1125,8 @@ class MainActivity : Activity() {
 
     internal companion object {
         const val KEY_SCROLL_Y = "settings_scroll_y"
+        const val REQUEST_CODE_ASSIST_VOICE = 4301
+        const val REQUEST_CODE_ASSIST_RECOVERY = 4302
         const val REQUEST_CODE_PICK_TOUCHPAD_BG = 1001
         const val REQUEST_CODE_PICK_SETTINGS_BG = 1002
         const val REQUEST_CODE_EXPORT_CONFIG = 1004

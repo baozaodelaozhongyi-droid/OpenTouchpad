@@ -45,6 +45,35 @@ class Prefs internal constructor(
 ) : ButtonPageSettings by pageStore {
     constructor(ctx: Context) : this(ctx.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE))
 
+    fun featureEnabled(key: String): Boolean = sp.getBoolean("assist_$key", false)
+
+    fun setFeatureEnabled(key: String, enabled: Boolean) {
+        sp.edit().putBoolean("assist_$key", enabled).apply()
+    }
+
+    var dwellDelayMs: Int
+        get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
+        set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
+
+    fun switchKey(slot: Int): Int = sp.getInt("assistKey_$slot", 138 + slot)
+
+    fun setSwitchKey(slot: Int, code: Int) {
+        sp.edit().putInt("assistKey_$slot", code).apply()
+    }
+
+    fun switchAction(slot: Int): String = sp.getString("assistKeyAction_$slot", null)
+        ?: listOf("click", "focus_next", "scrolldown", "dwell_toggle")[slot]
+
+    fun setSwitchAction(slot: Int, action: String) {
+        sp.edit().putString("assistKeyAction_$slot", action).apply()
+    }
+
+    fun gestureAction(name: String): String = sp.getString("assistGesture_$name", "home") ?: "home"
+
+    fun setGestureAction(name: String, action: String) {
+        sp.edit().putString("assistGesture_$name", action).apply()
+    }
+
     init {
         repairCorruptPreferences()
         migrateCompactLayout()

@@ -23,3 +23,4 @@
 
 # Keep clean stack traces for diagnostics
 -keepattributes SourceFile,LineNumberTable
+-keep class io.github.opentouchpad.ServiceRecoveryReceiver { *; }

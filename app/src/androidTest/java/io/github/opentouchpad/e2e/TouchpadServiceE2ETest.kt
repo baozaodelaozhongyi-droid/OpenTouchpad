@@ -3,6 +3,7 @@ package io.github.opentouchpad.e2e
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
 import android.view.Gravity
@@ -753,8 +754,16 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 if (!tag.startsWith("action_picker_item_")) continue
                 val candidate = PadAction.fromId(tag.removePrefix("action_picker_item_")) ?: continue
                 if (candidate != PadAction.SCROLL_UP && candidate != PadAction.MOVE_PANEL) {
+                    val local = Rect()
+                    if (!card.getLocalVisibleRect(local)) continue
+                    val position = IntArray(2)
+                    card.getLocationOnScreen(position)
                     pickedAction = candidate
-                    card.performClick()
+                    service.moveCursorForTest(
+                        position[0] + local.exactCenterX(),
+                        position[1] + local.exactCenterY(),
+                    )
+                    service.performAction(PadAction.CLICK)
                     break
                 }
             }
