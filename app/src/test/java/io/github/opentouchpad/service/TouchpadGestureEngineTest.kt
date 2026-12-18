@@ -1,6 +1,11 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.TwoFingerBackend
+import io.github.opentouchpad.TwoFingerFrame
+import io.github.opentouchpad.TwoFingerMotion
+import io.github.opentouchpad.TwoFingerPlan
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
@@ -78,6 +83,11 @@ class TouchpadGestureEngineTest {
         override var density: Float = 2f
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
+        override var twoFinger: TwoFingerMotion? = null
+        override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
+            twoFinger!!.finish(moved, held, vx, vy, 800, 600, 96, 260)
+            refreshDragTimeout()
+        }
         override var isPassThroughActive: Boolean = false
         override var isFullPanelVisible: Boolean = true
         override var hasPendingTouchableRegion: Boolean = false
@@ -306,6 +316,58 @@ class TouchpadGestureEngineTest {
             hasPad = true,
             eventTimeNs = clock.nowNs,
         )
+    }
+
+    @Test
+    fun twoFingerModesOwnThePadSuppressStageTwoAndRearmTimeout() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = host.engine(scheduler, clock)
+        val plans = mutableListOf<TwoFingerPlan>()
+        var visible: TwoFingerFrame? = null
+        val backend = object : TwoFingerBackend {
+            override fun preview(frame: TwoFingerFrame) { visible = frame }
+            override fun release(plan: TwoFingerPlan) { plans += plan }
+            override fun clear() { visible = null }
+        }
+        for (mode in PadAction.entries.filter { it.isTwoFinger }) {
+            host.twoFinger = TwoFingerMotion(mode, 540f, 1200f, 1080, 2400, 2f, backend)
+            plans.clear()
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(1500)
+            engine.onTouchUp(clock.nowNs)
+            assertTrue(host.dragStartCalls.isEmpty())
+            if (mode == PadAction.TWO_FINGER_PAN) assertEquals(800L, plans.single().durationMs)
+            if (mode == PadAction.TWO_FINGER_ROTATE || mode == PadAction.TWO_FINGER_ZOOM) assertTrue(plans.isEmpty())
+            plans.clear()
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(100)
+            engine.onTouchMove(0, 360f, 1430f, 260f, 130f, clock.nowNs)
+            assertTrue(visible != null)
+            assertTrue(plans.isEmpty())
+            engine.onTouchCancel()
+            assertTrue(plans.isEmpty())
+            assertEquals(mode == PadAction.TWO_FINGER_ANCHOR, visible != null)
+            downInsidePad(engine, clock)
+            scheduler.advanceBy(1200)
+            engine.onTouchMove(0, 350f, 1440f, 250f, 140f, clock.nowNs)
+            scheduler.advanceBy(80)
+            engine.onTouchUp(clock.nowNs)
+            assertEquals(1, plans.size)
+            if (mode == PadAction.TWO_FINGER_PAN) assertEquals(600L, plans.single().holdMs)
+            if (mode != PadAction.TWO_FINGER_ANCHOR) {
+                assertEquals(540f, host.cursorX, 0f)
+                assertEquals(1200f, host.cursorY, 0f)
+            } else {
+                assertTrue(host.cursorX > 540f)
+                assertTrue(plans.single().frame.anchored)
+            }
+        }
+        assertEquals(12, host.dragRefreshTimeoutCount)
+        assertEquals(12, host.dragPauseTimeoutCount)
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount + host.customSwipes.size)
+        assertTrue(host.dragStartCalls.isEmpty())
     }
 
     @Test

@@ -15,6 +15,7 @@ internal class TwoFingerFrame(
     val degrees: Float? = null,
     val scale: Float? = null,
     val anchored: Boolean = false,
+    val pinOnly: Boolean = false,
 )
 
 internal class TwoFingerPlan(
@@ -49,6 +50,11 @@ internal class TwoFingerMotion(
     private val density: Float,
     private val backend: TwoFingerBackend,
 ) {
+    init {
+        require(mode.isTwoFinger && width >= 2 && height >= 2 && density > 0f && density.isFinite())
+        require(x.isFinite() && y.isFinite())
+    }
+
     private val right = width - 1f
     private val bottom = height - 1f
     private fun point(x: Float, y: Float) = TrailPoint(x.coerceIn(0f, right), y.coerceIn(0f, bottom))
@@ -69,7 +75,7 @@ internal class TwoFingerMotion(
         x.coerceIn(marginX, right - marginX), y.coerceIn(marginY, bottom - marginY),
     )
     private val pivot = center(origin.x, origin.y)
-    private val trail = mutableListOf<TrailPoint>()
+    private val trail = mutableListOf(origin)
     private var value = 0f
     val anchored get() = mode == PadAction.TWO_FINGER_ANCHOR
     val pan get() = mode == PadAction.TWO_FINGER_PAN
@@ -133,7 +139,8 @@ internal class TwoFingerMotion(
                 } else pinchMs
                 TwoFingerPlan(frame(), duration)
             }
-            anchored && !held && moved -> null
+            // Moving without a hold positions B. A hold without a move only arms the drag.
+            anchored && (held != moved) -> null
             !moved -> TwoFingerPlan(frame(), if (held) longPressMs.toLong() else TAP_STROKE_DURATION_MS)
             trail.size < 2 -> null
             else -> {
@@ -149,12 +156,16 @@ internal class TwoFingerMotion(
                 )
             }
         }
-        if (plan != null) backend.release(plan)
         idle()
+        if (plan != null) backend.release(plan)
     }
 
     fun idle() {
-        if (anchored) begin(position.x, position.y) else backend.clear()
+        // Between contacts keep only the pin. Even opposite corners must
+        // never leave a screen-sized surface allocated while idle.
+        if (anchored) {
+            backend.preview(TwoFingerFrame(listOf(origin), listOf(position), anchored = true, pinOnly = true))
+        } else backend.clear()
     }
 
     fun close() = backend.clear()

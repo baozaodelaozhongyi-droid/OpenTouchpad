@@ -16,7 +16,7 @@ import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/** Only the persistent anchor guide needs a window between contacts. Crop it to A and B. */
+/** While idle, only the anchor pin keeps a small window. */
 internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
     private var view: TwoFingerView? = null
     private var params: WindowManager.LayoutParams? = null
@@ -44,9 +44,9 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        val crop = frame.anchored && frame.second.size == 1
+        val crop = frame.pinOnly
         val a = frame.first.last()
-        val b = frame.second.last()
+        val b = if (frame.pinOnly) a else frame.second.last()
         val margin = host.dpToPx(24)
         val left = if (crop) maxOf(0, minOf(a.x, b.x).toInt() - margin) else 0
         val top = if (crop) maxOf(0, minOf(a.y, b.y).toInt() - margin) else 0
@@ -93,7 +93,7 @@ internal class TwoFingerView(context: Context) : View(context) {
         getLocationOnScreen(location)
         canvas.translate(-location[0].toFloat(), -location[1].toFloat())
         val a = frame.first.last()
-        val b = frame.second.last()
+        val b = if (frame.pinOnly) a else frame.second.last()
         val x = (a.x + b.x) / 2
         val y = (a.y + b.y) / 2
         val radius = hypot(a.x - x, a.y - y)
@@ -114,7 +114,7 @@ internal class TwoFingerView(context: Context) : View(context) {
             pen.strokeWidth += d
             pen.alpha = 220
             trail(frame.first)
-            trail(frame.second)
+            if (!frame.pinOnly) trail(frame.second)
             canvas.drawCircle(a.x, a.y, 10 * d, pen)
             if (frame.anchored) canvas.drawCircle(a.x, a.y, 15 * d, pen)
             canvas.drawCircle(b.x, b.y, 10 * d, pen)

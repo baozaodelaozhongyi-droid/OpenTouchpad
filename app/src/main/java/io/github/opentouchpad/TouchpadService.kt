@@ -771,6 +771,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
+        if (gestureDispatch.twoFinger != null && (key == null || key.startsWith("button") || key.startsWith("customLayout"))) {
+            checkTwoFingerExit(prefs.buttonPages())
+        }
         prefRefreshCoalescer.onKeyChanged(key)
     }
 

@@ -156,7 +156,7 @@ internal interface ServiceActionHost {
     fun dpToPx(dp: Int): Int
     fun tapAtCursor()
     fun longPressAtCursor()
-    fun toggleTwoFinger(action: PadAction) {}
+    fun toggleTwoFinger(action: PadAction)
     fun toggleDragLock()
     fun pinchAtCursor(zoomIn: Boolean)
     fun swipeBy(dx: Float, dy: Float, durationMs: Long)

@@ -211,8 +211,7 @@ internal class TouchpadGestureEngine(
             host.onFlushTouchableRegion(true)
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
-            drag.twoFinger?.begin(cx, cy)
-            swipeVelocityTracker.addMovement(now, cx, cy)
+            if (drag.twoFinger == null) swipeVelocityTracker.addMovement(now, cx, cy)
             if (drag.twoFinger == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(cx, cy, cx, cy)
             }
@@ -666,7 +665,7 @@ internal class TouchpadGestureEngine(
             }
         }
         drag.twoFinger?.let {
-            if (it.anchored) it.begin(host.cursorX, host.cursorY) else it.idle()
+            it.idle()
             drag.refreshDragTimeout()
         }
         if (wasDown && prefs.pressFeedback) {

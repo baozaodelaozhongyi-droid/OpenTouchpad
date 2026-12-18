@@ -441,6 +441,43 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun twoFingerButtonStaysOnPageUntilExitAndCannotStrandTheMode() {
+        val prefs = Prefs(targetContext).apply {
+            buttonCount = 8
+            applyButtonPageCount(2)
+            buttonPageAutoReturn = true
+            dragLockTimeoutMs = 0
+            setButtonPage(1, listOf(PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ANCHOR) + List(6) { PadAction.NONE })
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+        fun click(action: PadAction) {
+            instrumentation.runOnMainSync { requireNotNull(service.actionButtonViewForTest(action)).performClick() }
+        }
+        click(PadAction.NEXT_PAGE)
+        click(PadAction.TWO_FINGER_PAN)
+        assertEquals(1, snapshotOnMain(service).activePage)
+        click(PadAction.TWO_FINGER_ANCHOR)
+        assertEquals(PadAction.TWO_FINGER_ANCHOR, snapshotOnMain(service).activeMode)
+        click(PadAction.TWO_FINGER_ANCHOR)
+        assertNull(snapshotOnMain(service).activeMode)
+        assertTrue(waitUntil { snapshotOnMain(service).activePage == 0 })
+        click(PadAction.NEXT_PAGE)
+        click(PadAction.TWO_FINGER_PAN)
+        prefs.setButtonPage(1, List(8) { PadAction.CLICK })
+        assertTrue(waitUntil { snapshotOnMain(service).activeMode == null })
+        prefs.dragLockTimeoutMs = 1000
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync { service.performAction(PadAction.TWO_FINGER_ANCHOR, false) }
+        assertTrue(waitUntil { snapshotOnMain(service).activeMode == null })
+        instrumentation.runOnMainSync {
+            service.performAction(PadAction.TWO_FINGER_ANCHOR, false)
+            service.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        }
+        assertNull(snapshotOnMain(service).activeMode)
+    }
+
+    @Test
     fun twoFingerModesSwitchWithoutDroppingAndInjectOnlyOnRelease() {
         val service = enableAccessibilityService()
         val captured = AtomicReference<List<TouchSample>?>(null)

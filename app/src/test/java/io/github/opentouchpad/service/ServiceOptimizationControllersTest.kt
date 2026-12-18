@@ -110,6 +110,7 @@ class ServiceOptimizationControllersTest {
             "longPressMs",
             "padDragLockGestureEnabled",
             "padDragLockExtraHoldMs",
+            "realtimeTwoFinger",
             "dragLockTimeoutMs",
             "haptics",
             "edgeHaptics",

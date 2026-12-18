@@ -67,6 +67,25 @@ class PanelRenderingTest {
     }
 
     @Test
+    fun modeHighlightMovesBetweenDragAndTwoFingerSlots() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val renderer = PanelButtonRenderer()
+            val actions = PadAction.entries.filter { it.isPadMode }
+            val views = actions.map { ImageView(instrumentation.targetContext).apply { layout(0, 0, 40, 40) } }
+            val palette = TouchpadPalette(Color.BLACK, Color.GRAY, Color.RED, Color.BLACK, Color.GRAY, Color.CYAN)
+            for (active in actions) {
+                renderer.refreshDragButtons(
+                    views, actions.indices.toList(), actions, 1f,
+                    PanelButtonStyle(palette, false, 90, Color.BLUE, active),
+                )
+                val filter = views[actions.indexOf(active)].colorFilter
+                assertEquals(1, views.count { it.colorFilter == filter })
+            }
+        }
+    }
+
+    @Test
     fun applyRectParamsPreservesPhysicalLeftMarginsUnderRtlLayoutDirection() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {

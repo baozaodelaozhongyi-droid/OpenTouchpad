@@ -4,7 +4,7 @@ import kotlin.math.hypot
 import org.junit.Assert.*
 import org.junit.Test
 
-class TwoFingerMotionTest : TwoFingerBackend {
+internal class TwoFingerMotionTest : TwoFingerBackend {
     private var preview: TwoFingerFrame? = null
     private val sent = mutableListOf<TwoFingerPlan>()
     override fun preview(frame: TwoFingerFrame) { preview = frame }
@@ -48,6 +48,18 @@ class TwoFingerMotionTest : TwoFingerBackend {
         assertFalse(ConfigBackupCodec.sanitizeEntries(mapOf(key to "yes")).containsKey(key))
     }
 
+    @Test fun rejectsDegenerateDisplaysAndInvalidOrigins() {
+        fun invalid(width: Int = 2, height: Int = 2, density: Float = 1f, x: Float = 0f, y: Float = 0f) =
+            runCatching { TwoFingerMotion(PadAction.TWO_FINGER_ROTATE, x, y, width, height, density, this) }.isFailure
+        assertTrue(invalid(width = 1))
+        assertTrue(invalid(height = 0))
+        assertTrue(invalid(density = -1f))
+        assertTrue(invalid(density = Float.POSITIVE_INFINITY))
+        assertTrue(invalid(x = Float.NaN))
+        assertTrue(invalid(y = Float.NaN))
+        assertTrue(runCatching { motion(PadAction.DRAG_LOCK) }.isFailure)
+    }
+
     @Test fun panIsParallelAtEdgesAndAddsDwellOnlyForNonFlings() {
         val pan = motion(PadAction.TWO_FINGER_PAN)
         assertTrue(pan.pan)
@@ -85,6 +97,10 @@ class TwoFingerMotionTest : TwoFingerBackend {
         anchor.up()
         assertTrue(sent.isEmpty())
         assertTrue(preview!!.anchored)
+        assertTrue(preview!!.pinOnly)
+        anchor.begin(600f, 100f)
+        anchor.up(false, true)
+        assertTrue(sent.isEmpty())
         anchor.begin(600f, 100f)
         anchor.up(false)
         assertEquals(TrailPoint(600f, 100f), sent.last().frame.second.single())

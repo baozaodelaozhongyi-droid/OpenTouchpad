@@ -355,13 +355,14 @@ internal class GestureDispatchController(
         val previous = activeMode
         if (previous != null) cancelDrag()
         if (previous == action || host.screenW < 2 || host.screenH < 2) return
+        if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
         val motion = TwoFingerMotion(
             action, host.cursorX, host.cursorY, host.screenW, host.screenH, host.density,
             selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
         )
         activeMode = action
         twoFinger = motion
-        if (motion.anchored) motion.begin(host.cursorX, host.cursorY)
+        if (motion.anchored) motion.idle()
         host.onDragStateChanged()
         dragLockTimeout.refresh()
     }
@@ -404,13 +405,13 @@ internal class GestureDispatchController(
     fun setOverlayTouchable(touchable: Boolean) = engine.setOverlayTouchable(touchable)
 
     fun onPanelDetachedForTransition() {
-        exitTwoFinger()
+        if (twoFinger != null) resetState(clearQueue = true)
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelDetachedForTransition()
     }
 
     fun onPanelRemoved() {
-        exitTwoFinger()
+        if (twoFinger != null) resetState(clearQueue = true)
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelRemoved()
     }
