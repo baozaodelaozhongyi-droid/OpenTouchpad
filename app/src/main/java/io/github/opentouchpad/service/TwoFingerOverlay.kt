@@ -196,11 +196,14 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         if (frame.anchored) return
         source?.drawContactHand(canvas, a)
         source?.drawContactHand(canvas, b)
-        val label = frame.degrees?.let {
-            context.getString(R.string.two_stage_rotate) + String.format(Locale.ROOT, "  %+d°", it.roundToInt())
-        } ?: frame.scale?.let {
-            context.getString(R.string.two_stage_zoom) + String.format(Locale.ROOT, "  %.2f×", it)
-        } ?: return
+        val scale = frame.scale
+        val deg = frame.degrees?.roundToInt()?.takeIf { it != 0 }
+        if (scale == null && deg == null) return
+        val label = buildString {
+            append(context.getString(R.string.two_stage_zoom))
+            if (scale != null) append(String.format(Locale.ROOT, "  %.2f×", scale))
+            if (deg != null) append(String.format(Locale.ROOT, "  %+d°", deg))
+        }
         val w = pen.measureText(label) / 2 + 12 * d
         val cx = x.coerceIn(w, maxOf(w, width - w))
         val extent = if (frame.degrees != null) hypot(a.x - x, a.y - y) else kotlin.math.abs(a.y - y)

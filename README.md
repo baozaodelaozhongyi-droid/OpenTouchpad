@@ -25,10 +25,9 @@ Assign **Two-finger mode** to one pad button. Press it again to exit. Moving the
 | --- | --- |
 | Default / 默认 | Move the cursor freely. Tap for a two-finger tap or double-tap to pin the first finger. Hold for a long press or drag after the first vibration to pan. 滑动移动光标，轻点模拟双指轻点，双击定锚。第一次震动后松手执行双指长按，拖动则平移。 |
 | Anchor / 锚点 | Move the second finger, then tap, hold or hold and drag. Double-tap to unpin. 移动第二指后轻点、长按或长按拖动。双击拔锚。 |
-| Zoom / 缩放 | Hold still in Default until the second vibration. Slide up to enlarge or down to shrink. 默认态按住至第二次震动，上滑放大，下滑缩小。 |
-| Rotate / 旋转 | Stay still until the third vibration. Slide right for clockwise or left for counterclockwise. 继续按住至第三次震动，右滑顺时针，左滑逆时针。 |
+| Zoom & Rotate / 缩放旋转 | Hold still in Default until the second vibration. Drag in any 360° direction to move finger 2 while finger 1 mirrors symmetrically around the center (straight drags lock to pure zoom within ±12°). 默认态按住至第二次震动，360° 任意方向拖动第二指，第一指围绕中心对称镜像移动（±12° 内直线拖动锁定纯缩放，超过后解锁旋转）。 |
 
-Zoom and rotation stay selected after release. Tap once to return to Default. 缩放和旋转松手后可连续调节，轻点一次回到默认态。
+Zoom & rotate stays selected after release. Tap once to return to Default. 缩放旋转松手后可连续调节，轻点一次回到默认态。
 
 ## Build / 编译
 

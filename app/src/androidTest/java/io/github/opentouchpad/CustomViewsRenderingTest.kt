@@ -208,6 +208,8 @@ class CustomViewsRenderingTest {
                         TwoFingerFrame(first, second, anchored = true),
                         TwoFingerFrame(first, second),
                         TwoFingerFrame(first, second, scale = 1.8f),
+                        TwoFingerFrame(first, second, scale = 1.8f, degrees = -90f),
+                        TwoFingerFrame(first, second, scale = 1.0f, degrees = 0.2f),
                         TwoFingerFrame(first, second, degrees = -90f),
                     )) {
                         overlay.frame = frame

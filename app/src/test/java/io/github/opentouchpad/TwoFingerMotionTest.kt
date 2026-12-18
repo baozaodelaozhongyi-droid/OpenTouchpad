@@ -1,6 +1,8 @@
 package io.github.opentouchpad
 
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -89,55 +91,67 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                     for (p in frame.first + frame.second) assertTrue(p.x in 0f..600f && p.y in 0f..400f)
                 }
                 checkStart(preview!!)
-                // At 2 px/dp, a 60 dp swipe rotates the pair through a quarter turn.
-                motion.move(if (x == 600f) -120f else 120f, -144f, 0f, 0f, true)
-                val frame = preview!!
-                checkStart(frame)
-                val a = frame.first.last()
-                val b = frame.second.last()
                 when (mode) {
                     TwoFingerState.ZOOM -> {
+                        val dx = if (horizontal) 80f else 0f
+                        val dy = if (horizontal) 0f else 80f
+                        motion.move(dx, dy, 0f, 0f, false)
+                        val frame = preview!!
+                        checkStart(frame)
+                        val a = frame.first.last()
+                        val b = frame.second.last()
+                        assertNull(frame.degrees)
                         assertEquals(2f, frame.scale!!, 0f)
                         assertEquals(320f, hypot(a.x - b.x, a.y - b.y), 0f)
                         assertEquals(a.x + b.x, frame.first.first().x + frame.second.first().x, 0f)
                         assertEquals(a.y + b.y, frame.first.first().y + frame.second.first().y, 0f)
+                        motion.up(held = true)
+                        assertEquals(frame.first, sent.last().frame.first)
+                        assertEquals(frame.second, sent.last().frame.second)
                     }
-                    TwoFingerState.ROTATE -> {
-                        assertEquals(if (horizontal) 0f else 160f, kotlin.math.abs(a.x - b.x), 0.001f)
-                        for ((u, v) in frame.first.zip(frame.second)) {
-                            assertEquals(160f, hypot(u.x - v.x, u.y - v.y), 0.001f)
-                        }
+                    else -> {
+                        motion.move(if (x == 600f) -120f else 120f, -144f, 0f, 0f, true)
+                        val frame = preview!!
+                        checkStart(frame)
+                        val a = frame.first.last()
+                        val b = frame.second.last()
+                        assertEquals(160f, hypot(a.x - b.x, a.y - b.y), 0f)
+                        motion.up(held = true)
+                        assertEquals(frame.first, sent.last().frame.first)
+                        assertEquals(frame.second, sent.last().frame.second)
                     }
-                    else -> assertEquals(160f, hypot(a.x - b.x, a.y - b.y), 0f)
                 }
-                motion.up(held = true)
-                assertEquals(frame.first, sent.last().frame.first)
-                assertEquals(frame.second, sent.last().frame.second)
             }
         }
     }
 
     @Test fun oversizedSpacingAndZoomClampWithoutChangingAxis() {
         for (axis in TwoFingerOrientation.entries) {
+            val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+            val outX = if (horizontal) 200f else 0f
+            val outY = if (horizontal) 0f else 200f
+            val inX = if (horizontal) -5f else 0f
+            val inY = if (horizontal) 0f else -5f
             val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, axis, 80)
             zoom.begin(0f, 0f)
-            zoom.move(0f, -200f, 0f, 0f, false)
+            zoom.move(outX, outY, 0f, 0f, false)
             assertEquals(1.25f, preview!!.scale!!, 0f)
+            assertNull(preview!!.degrees)
             val tiny = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 21, 21, 2f, this, axis, 240)
             tiny.begin(0f, 0f)
-            tiny.move(0f, -200f, 0f, 0f, false)
+            tiny.move(outX, outY, 0f, 0f, false)
             assertEquals(1f, preview!!.scale!!, 0f)
             tiny.up()
             assertTrue(sent.isEmpty())
             tiny.begin(0f, 0f)
-            tiny.move(0f, 144f, 0f, 0f, false)
+            tiny.move(inX, inY, 0f, 0f, false)
             assertEquals(0.5f, preview!!.scale!!, 0f)
         }
     }
 
     @Test fun rejectsDegenerateDisplaysAndInvalidOrigins() {
         fun invalid(width: Int = 2, height: Int = 2, density: Float = 1f, x: Float = 0f, y: Float = 0f) =
-            runCatching { TwoFingerMotion(TwoFingerState.ROTATE, x, y, width, height, density, this) }.isFailure
+            runCatching { TwoFingerMotion(TwoFingerState.ZOOM, x, y, width, height, density, this) }.isFailure
         assertTrue(invalid(width = 1))
         assertTrue(invalid(height = 0))
         assertTrue(invalid(density = -1f))
@@ -240,48 +254,97 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         }
     }
 
-    @Test fun rotateIsSymmetricAndBoundedEvenForFullTurnsAtCorners() {
+    @Test fun zoom360LocksPureZoomInDeadzoneAndMirrorsFullSpiralTurnsAtEdges() {
+        for (axis in TwoFingerOrientation.entries) {
+            val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+            val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 500f, 400f, 1001, 801, 1f, this, axis, 64)
+            zoom.begin(500f, 400f)
+            // atan2(12, 64) = 10.62 deg stays inside the 12 deg pure-zoom deadzone.
+            val insideDx = if (horizontal) 32f else -12f
+            val insideDy = if (horizontal) 12f else 32f
+            zoom.move(insideDx, insideDy, 0f, 0f, false)
+            zoom.move(insideDx, insideDy, 0f, 0f, false)
+            val pure = preview!!
+            assertNull(pure.degrees)
+            assertEquals(hypot(64f, 12f) / 32f, pure.scale!!, 0.001f)
+            assertEquals(2, pure.first.size)
+            for (p in pure.first + pure.second) {
+                if (horizontal) assertEquals(400f, p.y, 0f) else assertEquals(500f, p.x, 0f)
+            }
+            // Past 12 deg smoothly unlocks rotation without jumping.
+            val outsideDx = if (horizontal) 32f else -20f
+            val outsideDy = if (horizontal) 20f else 32f
+            zoom.move(outsideDx, outsideDy, 0f, 0f, false)
+            val tilted = preview!!
+            assertEquals(5.354f, tilted.degrees!!, 0.02f)
+            assertEquals(hypot(64f, 20f) / 32f, tilted.scale!!, 0.001f)
+            zoom.up()
+            assertEquals(250L, sent.last().durationMs)
+        }
+
         for (x in listOf(0f, 500f, 1000f)) for (y in listOf(0f, 400f, 800f)) {
-            for (dx in listOf(30f, -60f, 300f, -300f)) {
-                val turn = motion(TwoFingerState.ROTATE, x, y)
-                turn.move(dx, 900f, 0f, 0f, false)
-                val frame = preview!!
-                assertEquals((dx * 1.5f).coerceIn(-360f, 360f), frame.degrees!!, 0f)
-                assertTrue(frame.first.size > 10)
-                val cx = (frame.first.first().x + frame.second.first().x) / 2
-                val cy = frame.first.first().y
-                val radius = frame.second.first().x - cx
-                frame.first.zip(frame.second).forEach { (a, b) ->
-                    assertEquals(cx * 2, a.x + b.x, 0.001f)
-                    assertEquals(cy * 2, a.y + b.y, 0.001f)
-                    for (p in listOf(a, b)) {
-                        assertTrue(p.x in 0f..1000f && p.y in 0f..800f)
-                        assertEquals(radius, hypot(p.x - cx, p.y - cy), 0.001f)
-                    }
+            for (dir in listOf(1, -1)) {
+                val spiral = motion(TwoFingerState.ZOOM, x, y)
+                for (step in 1..40) {
+                    val theta = Math.toRadians(dir * step * 10.0)
+                    val r = 32f + step * 2f
+                    spiral.move(r * cos(theta).toFloat() - 32f, r * sin(theta).toFloat(), 0f, 0f, false)
                 }
-                assertEquals(dx > 0, frame.second[1].y > cy)
-                turn.up()
+                val frame = preview!!
+                assertEquals(dir * 360f, frame.degrees!!, 0.02f)
+                assertEquals(112f / 32f, frame.scale!!, 0.01f)
+                assertEquals(91, frame.first.size)
+                val cx = (frame.first.first().x + frame.second.first().x) / 2f
+                val cy = (frame.first.first().y + frame.second.first().y) / 2f
+                frame.first.zip(frame.second).forEach { (a, b) ->
+                    assertEquals(cx * 2f, a.x + b.x, 0.01f)
+                    assertEquals(cy * 2f, a.y + b.y, 0.01f)
+                    for (p in listOf(a, b)) assertTrue(p.x in 0f..1000f && p.y in 0f..800f)
+                }
+                assertEquals(dir > 0, frame.second[1].y > cy)
+                spiral.up()
+                assertEquals(1080L, sent.last().durationMs)
                 assertEquals(frame.first, sent.last().frame.first)
+                assertEquals(frame.second, sent.last().frame.second)
             }
         }
     }
 
-    @Test fun zoomKeepsSelectedAxisAndIgnoresSidewaysMotion() {
-        for (x in listOf(0f, 500f)) for (dy in listOf(-72f, 72f)) {
-            val zoom = motion(TwoFingerState.ZOOM, x)
-            zoom.move(900f, dy, 0f, 0f, false)
-            zoom.up()
-            val frame = sent.last().frame
-            assertEquals(if (dy > 0) 0.5f else 2f, frame.scale!!, 0.001f)
-            for (p in frame.first + frame.second) {
-                assertEquals(400f, p.y, 0f)
-            }
+    @Test fun zoom360GuardsCenterSingularityDiagonalClampAndNoOpRelease() {
+        val core = motion(TwoFingerState.ZOOM)
+        core.move(-28f, 0f, 0f, 0f, false)
+        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        assertNull(preview!!.degrees)
+        core.move(-80f, 2f, 0f, 0f, false)
+        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        assertNull(preview!!.degrees)
+        core.move(-16f, 0f, 0f, 0f, false)
+        assertEquals(0.5f, preview!!.scale!!, 0.001f)
+        assertNull(preview!!.degrees)
+        core.begin(500f, 400f)
+        core.move(-100f, 0f, 0f, 0f, false)
+        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        assertNull(preview!!.degrees)
+
+        val diagonal = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, TwoFingerOrientation.HORIZONTAL, 80)
+        diagonal.begin(0f, 0f)
+        val rawAngle = Math.toRadians(57.0)
+        diagonal.move(200f * cos(rawAngle).toFloat() - 40f, 200f * sin(rawAngle).toFloat(), 0f, 0f, false)
+        val clamped = preview!!
+        assertEquals(45f, clamped.degrees!!, 0.05f)
+        assertTrue(clamped.scale!! > 1.25f)
+        val cx = (clamped.first.first().x + clamped.second.first().x) / 2f
+        val cy = (clamped.first.first().y + clamped.second.first().y) / 2f
+        clamped.first.zip(clamped.second).forEach { (a, b) ->
+            assertEquals(cx * 2f, a.x + b.x, 0.01f)
+            assertEquals(cy * 2f, a.y + b.y, 0.01f)
+            for (p in listOf(a, b)) assertTrue(p.x in 0f..100f && p.y in 0f..100f)
         }
-        for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {
-            motion(mode).up(false, false)
-            motion(mode).up(false, true)
-            motion(mode).up(true)
-        }
-        assertEquals(4, sent.size)
+
+        sent.clear()
+        motion(TwoFingerState.ZOOM).up(false, false)
+        motion(TwoFingerState.ZOOM).up(false, true)
+        motion(TwoFingerState.ZOOM).up(true)
+        assertTrue(sent.isEmpty())
     }
 }

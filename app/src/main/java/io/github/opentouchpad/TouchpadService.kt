@@ -360,11 +360,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val accent get() = getAccentColor(darkTheme)
             override fun onTwoFingerStage(stage: TwoFingerState) {
                 cursorView?.twoFingerState = stage
-                when (stage) {
-                    TwoFingerState.ZOOM -> haptic()
-                    TwoFingerState.ROTATE -> performHapticConstant(android.view.HapticFeedbackConstants.LONG_PRESS)
-                    else -> hapticLatch()
-                }
+                if (stage == TwoFingerState.ZOOM) haptic() else hapticLatch()
             }
 
             override fun dpToPx(dp: Int): Int = dp(dp)

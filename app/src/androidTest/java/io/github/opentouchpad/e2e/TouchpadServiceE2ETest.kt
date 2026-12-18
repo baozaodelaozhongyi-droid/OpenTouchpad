@@ -563,7 +563,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
                 }
                 when (stage) {
-                    TwoFingerState.ZOOM, TwoFingerState.ROTATE ->
+                    TwoFingerState.ZOOM ->
                         assertTrue(waitUntil(stepMs = 20) { state() == stage })
                     null -> Unit
                     else -> SystemClock.sleep(prefs.twoFingerLongPressMs + 120L)
@@ -609,13 +609,14 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             stroke(64f, -48f, TwoFingerState.DEFAULT)
             delivered()
             assertEquals(cx, snapshotOnMain(service).cursorX, 0.01f)
-            for (stage in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {
-                stroke(64f, -48f, stage)
-                delivered()
-                assertEquals(stage, state())
-                tap()
-                assertEquals(TwoFingerState.DEFAULT, state())
-            }
+            stroke(64f, -48f, TwoFingerState.ZOOM)
+            delivered()
+            assertEquals(TwoFingerState.ZOOM, state())
+            stroke(0f, 64f)
+            delivered()
+            assertEquals(TwoFingerState.ZOOM, state())
+            tap()
+            assertEquals(TwoFingerState.DEFAULT, state())
             tap(2)
             assertEquals(TwoFingerState.ANCHOR, state())
             instrumentation.runOnMainSync {

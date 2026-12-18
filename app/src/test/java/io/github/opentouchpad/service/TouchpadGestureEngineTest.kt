@@ -434,37 +434,41 @@ class TouchpadGestureEngineTest {
         assertEquals(0, host.dragPauseTimeoutCount + host.dragRefreshTimeoutCount)
     }
 
-    @Test fun laterHoldsLatchWithoutLiftingAndAdjustRepeatedlyOrExitImmediately() {
-        for (rotate in listOf(false, true)) for (lift in listOf(false, true)) with(DualRig()) {
+    @Test fun zoomStageLatchesWithoutLiftingAndAdjusts360RepeatedlyOrExitsImmediately() {
+        for (lift in listOf(false, true)) with(DualRig()) {
             down()
             advance(849)
             assertEquals(TwoFingerState.DEFAULT, session.state)
             advance(1)
             assertEquals(TwoFingerState.ZOOM, session.state)
-            if (rotate) advance(400)
-            val mode = if (rotate) TwoFingerState.ROTATE else TwoFingerState.ZOOM
-            assertEquals(mode, session.state)
-            assertEquals(mode, stages.last())
+            assertEquals(TwoFingerState.ZOOM, stages.last())
+            // Staying held past stage 2 never advances into a third stage.
+            advance(1000)
+            assertEquals(TwoFingerState.ZOOM, session.state)
+            assertEquals(0, scheduler.pendingCount())
             if (lift) {
                 up()
                 advance(6000)
-                assertEquals(mode, session.state)
+                assertEquals(TwoFingerState.ZOOM, session.state)
                 assertTrue(plans.isEmpty())
                 down()
                 assertEquals(0, scheduler.pendingCount())
             }
-            move()
+            move(60f, -60f)
             advance(500)
-            assertEquals(mode, session.state)
+            assertEquals(TwoFingerState.ZOOM, session.state)
             up()
             assertTrue(visible == null)
-            if (rotate) assertEquals(45f, plans.single().frame.degrees!!, 0.01f)
-            else assertTrue(plans.single().frame.scale!! > 1f)
+            val combined = plans.single().frame
+            assertTrue(combined.scale!! > 1f)
+            assertTrue(combined.degrees!! < 0f)
             down()
-            move(-60f, 80f)
+            move(-20f, 0f)
             up()
             assertEquals(2, plans.size)
-            assertEquals(mode, session.state)
+            assertTrue(plans.last().frame.scale!! < 1f)
+            assertNull(plans.last().frame.degrees)
+            assertEquals(TwoFingerState.ZOOM, session.state)
             tap()
             assertEquals(TwoFingerState.DEFAULT, session.state)
             assertEquals(0, scheduler.pendingCount())
@@ -489,10 +493,8 @@ class TouchpadGestureEngineTest {
         assertEquals(TwoFingerState.DEFAULT, session.state)
         advance(1)
         assertEquals(TwoFingerState.ZOOM, session.state)
-        advance(199)
+        advance(2000)
         assertEquals(TwoFingerState.ZOOM, session.state)
-        advance(1)
-        assertEquals(TwoFingerState.ROTATE, session.state)
         up()
         tap()
         tap()

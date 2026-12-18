@@ -17,7 +17,7 @@ internal class TwoFingerSession(
 ) {
     var state = TwoFingerState.DEFAULT
         private set
-    val adjusting get() = state == TwoFingerState.ZOOM || state == TwoFingerState.ROTATE
+    val adjusting get() = state == TwoFingerState.ZOOM
     var anchor: TrailPoint? = null
         private set
     private var start = TrailPoint(0f, 0f)
@@ -63,21 +63,17 @@ internal class TwoFingerSession(
     fun hold(rebase: () -> Unit) {
         motion.preview()
         if (state != TwoFingerState.DEFAULT) return
-        fun schedule(next: TwoFingerState) {
-            val task = object : Runnable {
-                override fun run() {
-                    if (stage !== this) return
-                    stage = null
-                    enteredDuringHold = true
-                    rebase()
-                    switchTo(next)
-                    if (next == TwoFingerState.ZOOM) schedule(TwoFingerState.ROTATE)
-                }
+        val task = object : Runnable {
+            override fun run() {
+                if (stage !== this) return
+                stage = null
+                enteredDuringHold = true
+                rebase()
+                switchTo(TwoFingerState.ZOOM)
             }
-            stage = task
-            scheduler.postDelayed(task, stageHoldMs)
         }
-        schedule(TwoFingerState.ZOOM)
+        stage = task
+        scheduler.postDelayed(task, stageHoldMs)
     }
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {

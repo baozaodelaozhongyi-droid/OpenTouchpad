@@ -475,8 +475,11 @@ internal class TouchpadGestureEngine(
         val dual = drag.twoFinger
         if (dual != null && (dual.adjusting || (customSwipeArmed && dual.state == TwoFingerState.DEFAULT))) {
             if (moved) {
-                val multiplier = if (dual.adjusting) 1f else prefs.sensitivity
-                dual.move((lastRawX - downRawX) * multiplier, (lastRawY - downRawY) * multiplier, 0f, 0f, customSwipeArmed)
+                dual.move(
+                    (lastRawX - downRawX) * prefs.sensitivity,
+                    (lastRawY - downRawY) * prefs.sensitivity,
+                    0f, 0f, customSwipeArmed,
+                )
                 if (!dual.adjusting) swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
             }
             return
