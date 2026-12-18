@@ -20,6 +20,7 @@ import io.github.opentouchpad.DRAG_END_SETTLE_MS
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerState
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
 import io.github.opentouchpad.TouchpadService
@@ -481,6 +482,9 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
     fun twoFingerModeMovesPinsAndAdjustsWithOneButton() {
         val prefs = Prefs(targetContext).apply {
             longPressMs = 1100
+            twoFingerHandSizeDp = 60
+            twoFingerSpacingDp = 80
+            twoFingerOrientation = TwoFingerOrientation.VERTICAL
             twoFingerLongPressMs = 300
             twoFingerStageHoldMs = 500
             twoFingerDoubleTapMs = 180
@@ -519,6 +523,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             fun checkPin(active: Boolean) {
                 val pin = requireNotNull(service.anchorPinForTest)
                 assertTrue(pin === pinned)
+                assertFalse(pin.source.previewOccluded)
                 val lp = pin.layoutParams as WindowManager.LayoutParams
                 assertEquals(pin.source.layoutParams.width, lp.width)
                 assertEquals(lp.width, lp.height)
@@ -570,8 +575,22 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 SystemClock.sleep(85L)
                 assertNull(captured.get())
                 instrumentation.runOnMainSync {
-                    if (pinned != null) checkPin(active = true)
+                    val guide = requireNotNull(service.twoFingerGuideForTest)
+                    val cursor = requireNotNull(guide.source)
+                    val density = cursor.resources.displayMetrics.density
+                    if (pinned != null) {
+                        checkPin(active = true)
+                    } else {
+                        assertTrue(cursor.previewOccluded)
+                        assertEquals((60 * density).roundToInt(), cursor.twoFingerHandSizePx)
+                        val a = guide.frame.first.first()
+                        val b = guide.frame.second.first()
+                        assertEquals(a.x, b.x, 0.01f)
+                        assertEquals(80 * density, b.y - a.y, 0.01f)
+                    }
                     dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
+                    assertFalse(cursor.previewOccluded)
+                    assertNull(service.twoFingerGuideForTest)
                     if (pinned != null) checkPin(active = false)
                 }
             }
@@ -603,6 +622,18 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 pinned = service.anchorPinForTest
                 checkPin(active = false)
             }
+            instrumentation.runOnMainSync {
+                prefs.previewTwoFingerHandSizeDp(120)
+                service.updateCursorAppearance()
+                val resized = requireNotNull(service.anchorPinForTest)
+                assertTrue(resized !== pinned)
+                val density = resized.resources.displayMetrics.density
+                assertEquals((120 * density).roundToInt(), resized.source.twoFingerHandSizePx)
+                prefs.twoFingerHandSizeDp = 120
+                service.updateCursorAppearance()
+                pinned = service.anchorPinForTest
+            }
+            instrumentation.waitForIdleSync()
             stroke(48f, 0f)
             stroke(0f, -32f)
             tap()

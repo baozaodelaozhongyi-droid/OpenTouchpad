@@ -380,7 +380,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
             override fun onEnterPassThrough() = handleEnterPassThrough()
             override fun onDragStateChanged() {
-                cursorView?.twoFingerState = gestureDispatch.twoFinger?.state
+                val dual = gestureDispatch.twoFinger
+                val changed = (cursorView?.twoFingerState != null) != (dual != null)
+                cursorView?.twoFingerState = dual?.state
+                if (changed && !cleanedUp) updateCursorAppearance()
                 refreshDragButtons()
                 if (gestureDispatch.activeMode != null) cancelPageAutoReturn()
                 else resumeAutoReturnAfterPicker()
@@ -772,7 +775,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         scheduler = HandlerGestureDispatchScheduler(prefRefreshHandler),
         onRefreshHotAll = { if (this::prefs.isInitialized) hotPrefs.refreshAll(prefs) },
         onRefreshPointer = { if (this::prefs.isInitialized) hotPrefs.refreshPointer(prefs) },
-        onRefreshPadFeedback = { if (this::prefs.isInitialized) hotPrefs.refreshPadFeedback(prefs) },
+        onRefreshPadFeedback = {
+            if (this::prefs.isInitialized) {
+                val oldSize = hotPrefs.twoFingerHandSizeDp
+                hotPrefs.refreshPadFeedback(prefs)
+                if (oldSize != hotPrefs.twoFingerHandSizeDp && gestureDispatch.twoFinger != null) {
+                    updateCursorAppearance()
+                }
+            }
+        },
         onRefreshFloatingBallSize = { if (this::prefs.isInitialized) hotPrefs.refreshFloatingBallSize(prefs) },
         onRefreshBallRadial = { if (this::prefs.isInitialized) hotPrefs.refreshBallRadial(prefs) },
         onRefreshBallGesture = { if (this::prefs.isInitialized) hotPrefs.refreshBallGesture(prefs) },
@@ -1581,6 +1592,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!this::prefs.isInitialized) return
         val cv = cursorView ?: return
         val cp = cursorParams ?: return
+        hotPrefs.refreshTwoFingerSize(prefs)
         cv.pointerOpacityPercent = prefs.cursorOpacityPercent
         cv.handOpacityPercent = prefs.dragHandOpacityPercent
         cv.pointerColor = prefs.cursorColor
@@ -1600,6 +1612,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
     }
 
+    private fun twoFingerHandSizePx(): Int =
+        if (gestureDispatch.twoFinger != null) dp(hotPrefs.twoFingerHandSizeDp) else 0
+
     /** Reuse the existing window and let the caller batch its new origin and size. */
     private fun syncCursorSizeForCurrentDensity(): Boolean {
         if (!this::prefs.isInitialized) return false
@@ -1609,7 +1624,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val handSize = dp(prefs.dragHandSizeDp.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
         val oldInset = cv.windowInsetPx
         val oldHotspot = cv.windowHotspotPx
-        val size = cv.fitCursor(arrowSize, handSize)
+        val size = cv.fitCursor(arrowSize, handSize, twoFingerHandSizePx())
         if (oldInset == cv.windowInsetPx && oldHotspot == cv.windowHotspotPx && cp.width == size && cp.height == size) {
             return false
         }
@@ -1809,7 +1824,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             setDragArmed(gestureDispatch.dragging, triggerPop = false)
             visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
-        val size = v.fitCursor(arrowSize, handSize)
+        val size = v.fitCursor(arrowSize, handSize, twoFingerHandSizePx())
         val lp = cursorOverlayParams(
             size, size,
             cursorWindowOriginForHotspot(cursorX, v.windowHotspotPx),

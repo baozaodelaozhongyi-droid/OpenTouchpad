@@ -106,6 +106,8 @@ class TouchpadGestureEngineTest {
         override var pressFeedback: Boolean = true
         override var touchRingEnabled: Boolean = true
         override var padEdgeDeadZoneDp: Int = 8
+        override var twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
+        override var twoFingerSpacingDp = 64
         override var twoFingerLongPressMs: Int = 450
         override var twoFingerStageHoldMs: Int = 400
         override var twoFingerDoubleTapMs: Int = 240
@@ -344,6 +346,22 @@ class TouchpadGestureEngineTest {
             advance(16)
             engine.onTouchMove(0, 300f + dx, 1500f + dy, 200f + dx, 200f + dy, clock.nowNs)
         }
+    }
+
+    @Test fun layoutIsStableThroughDelayedTapAndUpdatesOnNextContact() = with(DualRig()) {
+        tap()
+        host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
+        host.twoFingerSpacingDp = 88
+        advance(240)
+        val tap = plans.single().frame
+        assertEquals(128f, tap.second.single().x - tap.first.single().x, 0f)
+        down()
+        advance(450)
+        host.twoFingerSpacingDp = 24
+        up()
+        val hold = plans.last().frame
+        assertEquals(176f, hold.second.single().y - hold.first.single().y, 0f)
+        assertEquals(hold.first.single().x, hold.second.single().x, 0f)
     }
 
     @Test fun tapsWaitOnlyInDefaultAndAnchorAndDoubleTapNeverLeaks() = with(DualRig()) {

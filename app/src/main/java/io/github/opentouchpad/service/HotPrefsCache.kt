@@ -16,6 +16,8 @@ import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.BallSwipeTrackMode
 import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.TwoFingerTiming
+import io.github.opentouchpad.TwoFingerLayout
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
@@ -60,6 +62,7 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "longPressMs" ||
         key == "padDragLockGestureEnabled" ||
         key == "padDragLockExtraHoldMs" ||
+        key in TwoFingerLayout.sliders || key == TwoFingerOrientation.KEY ||
         key in TwoFingerTiming.sliders ||
         key == "realtimeTwoFinger" ||
         key == "dragLockTimeoutMs" ||
@@ -119,6 +122,12 @@ internal class HotPrefsCache(
     override var padDragLockGestureEnabled: Boolean = true
         private set
     override var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+        private set
+    var twoFingerHandSizeDp = TwoFingerLayout.handSize.default
+        private set
+    override var twoFingerOrientation = TwoFingerOrientation.HORIZONTAL
+        private set
+    override var twoFingerSpacingDp = TwoFingerLayout.spacing.default
         private set
     override var twoFingerLongPressMs: Int = TwoFingerTiming.longPress.default
         private set
@@ -301,6 +310,10 @@ internal class HotPrefsCache(
         }
     }
 
+    fun refreshTwoFingerSize(prefs: Prefs) {
+        twoFingerHandSizeDp = prefs.twoFingerHandSizeDp
+    }
+
     fun refreshPadFeedback(prefs: Prefs) {
         pressFeedback = prefs.pressFeedback
         touchRingEnabled = prefs.touchRingEnabled
@@ -308,6 +321,9 @@ internal class HotPrefsCache(
         longPressMs = prefs.longPressMs
         padDragLockGestureEnabled = prefs.padDragLockGestureEnabled
         padDragLockExtraHoldMs = prefs.padDragLockExtraHoldMs
+        refreshTwoFingerSize(prefs)
+        twoFingerOrientation = prefs.twoFingerOrientation
+        twoFingerSpacingDp = prefs.twoFingerSpacingDp
         twoFingerLongPressMs = prefs.twoFingerLongPressMs
         twoFingerStageHoldMs = prefs.twoFingerStageHoldMs
         twoFingerDoubleTapMs = prefs.twoFingerDoubleTapMs

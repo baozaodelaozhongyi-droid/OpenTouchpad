@@ -39,13 +39,20 @@ class CursorArrowView(context: Context) : View(context) {
     private var hotspot = 0f
     private var cachedArrow: Bitmap? = null
     private var cachedHand: Bitmap? = null
-    private var extendedHand: Bitmap? = null
-    private val extendedDst = RectF()
+    private var pairedHand: Bitmap? = null
+    private var indexHand: Bitmap? = null
+    private val pairedDst = RectF()
+    private val indexDst = RectF()
+    internal var configuredSidePx = 0
+        private set
+    internal var twoFingerHandSizePx = 0
+        private set
     internal var twoFingerState: TwoFingerState? = null
         set(value) {
             if (value == field) return
-            if ((field == TwoFingerState.ANCHOR) != (value == TwoFingerState.ANCHOR) || value == null) {
-                extendedHand = null
+            if (value == null) {
+                indexHand = null
+                pairedHand = null
             }
             field = value
             if (value == null) previewOccluded = false
@@ -156,17 +163,24 @@ class CursorArrowView(context: Context) : View(context) {
     internal fun fitArrow(arrowSizePx: Int): Int = fitCursor(arrowSizePx, arrowSizePx)
 
     /** Size the overlay window to fit independent arrow and grabbing-hand dimensions cleanly. */
-    internal fun fitCursor(arrowSizePx: Int, handSizePx: Int = arrowSizePx): Int {
-        val spec = computeCursorWindowSpec(arrowSizePx, handSizePx, resources.displayMetrics.density)
-        val changed = configuredArrowSizePx != spec.arrowSizePx ||
+    internal fun fitCursor(arrowSizePx: Int, handSizePx: Int = arrowSizePx, dualSizePx: Int = 0): Int {
+        val spec = computeCursorWindowSpec(arrowSizePx, handSizePx, resources.displayMetrics.density, dualSizePx)
+        if (twoFingerHandSizePx != dualSizePx) {
+            pairedHand = null
+            indexHand = null
+        }
+        val changed = twoFingerHandSizePx != dualSizePx || configuredSidePx != spec.windowSizePx ||
+            configuredArrowSizePx != spec.arrowSizePx ||
             configuredHandSizePx != spec.handSizePx ||
             windowInsetPx != spec.insetPx ||
             windowHotspotPx != spec.hotspotPx
+        configuredSidePx = spec.windowSizePx
+        twoFingerHandSizePx = dualSizePx
         configuredArrowSizePx = spec.arrowSizePx
         configuredHandSizePx = spec.handSizePx
         windowInsetPx = spec.insetPx
         windowHotspotPx = spec.hotspotPx
-        if (changed && width == spec.windowSizePx && height == spec.windowSizePx) {
+        if (changed && width > 0 && height > 0) {
             prepareCursors()
             invalidate()
         }
@@ -465,11 +479,12 @@ class CursorArrowView(context: Context) : View(context) {
 
     // Cache misses belong to layout, appearance changes and reattachment, never a draw.
     private fun prepareCursors() {
-        val side = min(width, height)
+        // A resized pin can be drawn before the cursor receives its new layout.
+        val side = if (configuredSidePx > 0) configuredSidePx else min(width, height)
         if (visibility != VISIBLE || side <= 0) return
         val inset = windowInsetPx.coerceIn(0, side)
-        val w = if (configuredArrowSizePx > 0) configuredArrowSizePx.coerceAtMost(width - inset) else width - inset
-        val h = if (configuredArrowSizePx > 0) configuredArrowSizePx.coerceAtMost(height - inset) else height - inset
+        val w = if (configuredArrowSizePx > 0) configuredArrowSizePx else width - inset
+        val h = if (configuredArrowSizePx > 0) configuredArrowSizePx else height - inset
         if (w <= 0 || h <= 0) return
         val arrowSide = min(w, h)
         val hx = inset + cursorHotspotOffset(arrowSide.toFloat()).toInt()
@@ -495,16 +510,16 @@ class CursorArrowView(context: Context) : View(context) {
             } else null
             cachedHandSize = handSize
         }
-        if (twoFingerState != null) {
-            // Keep wrist and shadow in the existing window, including the latch overshoot.
-            val size = min(handSize, side - hx)
-            val pair = twoFingerState != TwoFingerState.ANCHOR
-            val left = hotspot - size * (if (pair) 17.5f else 14f) / 40f
-            val top = hotspot - size * 6f / 40f
-            if (extendedHand == null || extendedDst.width().roundToInt() != size) {
-                extendedHand = createCursorBitmap(size, size)?.also { drawExtendedHand(it, pair) }
-            }
-            extendedDst.set(left, top, left + size, top + size)
+        if (twoFingerState != null && twoFingerHandSizePx > 0) {
+            val size = twoFingerHandSizePx
+            val unit = size / 40f
+            val top = hotspot - unit * 6f
+            val leftIndex = hotspot - unit * 14f
+            val leftPair = hotspot - unit * 17.5f
+            indexDst.set(leftIndex, top, leftIndex + size, top + size)
+            pairedDst.set(leftPair, top, leftPair + size, top + size)
+            if (indexHand == null) indexHand = createCursorBitmap(size, size)?.also { drawExtendedHand(it, false) }
+            if (pairedHand == null) pairedHand = createCursorBitmap(size, size)?.also { drawExtendedHand(it, true) }
         }
         cachedColor = pointerColor
     }
@@ -590,8 +605,14 @@ class CursorArrowView(context: Context) : View(context) {
 
     /** Share the exact raster and contact pixel with the active index finger. */
     internal fun drawPinnedHand(canvas: Canvas) {
-        if (twoFingerState != TwoFingerState.ANCHOR) return
-        canvas.drawBitmap(extendedHand ?: return, null, extendedDst, handPaint)
+        canvas.drawBitmap(indexHand ?: return, null, indexDst, handPaint)
+    }
+
+    internal fun drawContactHand(canvas: Canvas, point: TrailPoint) {
+        canvas.save()
+        canvas.translate(point.x.roundToInt() - hotspot, point.y.roundToInt() - hotspot)
+        drawPinnedHand(canvas)
+        canvas.restore()
     }
 
     private fun drawHand(bmp: Bitmap) {
@@ -664,7 +685,8 @@ class CursorArrowView(context: Context) : View(context) {
     fun releaseCachedBitmap() {
         cachedArrow = null
         cachedHand = null
-        extendedHand = null
+        pairedHand = null
+        indexHand = null
         cachedWidth = 0
         cachedHeight = 0
         cachedHandSize = 0
@@ -694,9 +716,18 @@ class CursorArrowView(context: Context) : View(context) {
         val showHand = isShowingHand
         val paint = if (showHand) handPaint else arrowPaint
         if (paint.alpha <= 0) return
-        val extended = twoFingerState != null && extendedHand != null
-        val bmp = (if (extended) extendedHand else if (showHand) cachedHand else cachedArrow) ?: return
-        val dst = if (extended) extendedDst else if (showHand) handDst else arrowDst
+        val bmp = when {
+            twoFingerState == TwoFingerState.ANCHOR -> indexHand
+            twoFingerState != null -> pairedHand
+            showHand -> cachedHand
+            else -> cachedArrow
+        } ?: return
+        val dst = when {
+            twoFingerState == TwoFingerState.ANCHOR -> indexDst
+            twoFingerState != null -> pairedDst
+            showHand -> handDst
+            else -> arrowDst
+        }
         if (!dynamicsEnabled || dynamics.isIdentity) {
             canvas.drawBitmap(bmp, null, dst, paint)
         } else {

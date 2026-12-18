@@ -163,7 +163,7 @@ class CustomViewsRenderingTest {
     fun extendedHandsShareHotspotRasterAndYieldToSymmetricPreviews() {
         instrumentation.runOnMainSync {
             val cursor = CursorArrowView(targetContext).apply { dynamicsEnabled = false }
-            val size = cursor.fitCursor(140, 120)
+            val size = cursor.fitCursor(300, 120, 120)
             layoutView(cursor, size, size)
             val h = cursor.windowHotspotPx
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -198,13 +198,14 @@ class CustomViewsRenderingTest {
                     cursor.previewOccluded = false
                     val overlay = TwoFingerGuideView(targetContext)
                     overlay.applyTheme(Color.MAGENTA, color == Color.WHITE)
-                    overlay.pointerColor = cursor.pointerColor
+                    overlay.source = cursor
                     layoutView(overlay, size, size)
-                    val first = listOf(TrailPoint(42f, 88f))
-                    val second = listOf(TrailPoint(145f, 88f))
+                    val first = listOf(TrailPoint(74f, 134f))
+                    val second = listOf(TrailPoint(228f, 134f))
                     for (frame in listOf(
                         TwoFingerFrame(first, second, anchored = true, pinOnly = true),
                         TwoFingerFrame(first, second, anchored = true),
+                        TwoFingerFrame(first, second),
                         TwoFingerFrame(first, second, scale = 1.8f),
                         TwoFingerFrame(first, second, degrees = -90f),
                     )) {
@@ -217,10 +218,22 @@ class CustomViewsRenderingTest {
                             assertTrue(guide.any { Color.alpha(it) > 128 })
                             // The anchored guide contains only a horizontal dashed line.
                             val offAxis = guide.indices.any { i ->
-                                kotlin.math.abs(i / size - 88) > 4 * targetContext.resources.displayMetrics.density &&
+                                kotlin.math.abs(i / size - 134) > 4 * targetContext.resources.displayMetrics.density &&
                                     Color.alpha(guide[i]) > 0
                             }
                             assertEquals(!frame.anchored, offAxis)
+                            if (!frame.anchored) {
+                                // Compare the palm and wrist against the actual pinned hand.
+                                for (x in listOf(74, 228)) {
+                                    for (dy in 48..88) for (dx in -12..32) {
+                                        val expected = finger[(h + dy) * size + h + dx]
+                                        if (Color.alpha(expected) == 255) {
+                                            assertEquals(expected, guide[(134 + dy) * size + x + dx])
+                                        }
+                                    }
+                                    assertTrue(Color.alpha(guide[(134 + 58) * size + x]) > 128)
+                                }
+                            }
                         }
                     }
                 }
@@ -228,6 +241,32 @@ class CustomViewsRenderingTest {
                 assertEquals(h, cursor.windowHotspotPx)
             } finally {
                 bitmap.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun largeDualHandsKeepTheirFullConfiguredSizeAndClearTheWindowBorder() {
+        instrumentation.runOnMainSync {
+            val cursor = CursorArrowView(targetContext).apply { dynamicsEnabled = false }
+            for (requested in listOf(60, 120, 240, 480)) {
+                val side = cursor.fitCursor(24, 16, requested)
+                layoutView(cursor, side, side)
+                val h = cursor.windowHotspotPx
+                val image = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                try {
+                    for (state in listOf(TwoFingerState.DEFAULT, TwoFingerState.ANCHOR)) {
+                        image.eraseColor(Color.TRANSPARENT)
+                        cursor.twoFingerState = state
+                        cursor.draw(Canvas(image))
+                        assertTransparentBorder(image)
+                        assertEquals(requested, cursor.twoFingerHandSizePx)
+                        assertTrue(Color.alpha(image.getPixel(h, h + requested * 2 / 3)) > 128)
+                        assertEquals(0, Color.alpha(image.getPixel(h, h + requested * 9 / 10)))
+                    }
+                } finally {
+                    image.recycle()
+                }
             }
         }
     }

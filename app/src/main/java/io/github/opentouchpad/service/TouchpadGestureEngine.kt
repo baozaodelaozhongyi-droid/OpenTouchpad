@@ -8,6 +8,7 @@ import io.github.opentouchpad.MutablePointerBallisticsState
 import io.github.opentouchpad.MutablePointerFilter
 import io.github.opentouchpad.PadTouchOutcome
 import io.github.opentouchpad.SwipeVelocityTracker
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCursorEdgePushAmount
@@ -36,6 +37,8 @@ internal interface TouchpadGesturePrefs {
     val touchRingEnabled: Boolean
     val padEdgeDeadZoneDp: Int
     val longPressMs: Int
+    val twoFingerOrientation: TwoFingerOrientation
+    val twoFingerSpacingDp: Int
     val twoFingerLongPressMs: Int
     val twoFingerStageHoldMs: Int
     val twoFingerDoubleTapMs: Int
@@ -343,7 +346,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // 拖拽锁定期间触控板只移动光标，不点击、不长按，同时暂停无操作超时避免在滑动中途过期
-        dual?.begin(cx, cy, prefs.twoFingerStageHoldMs, prefs.twoFingerDoubleTapMs)
+        dual?.begin(cx, cy, prefs)
         if (drag.dragging) {
             drag.pauseDragTimeout()
         } else {

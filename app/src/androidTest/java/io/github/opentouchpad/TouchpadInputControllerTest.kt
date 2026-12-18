@@ -130,6 +130,8 @@ class TouchpadInputControllerTest {
             override val pressFeedback: Boolean = true
             override val touchRingEnabled: Boolean = false
             override val padEdgeDeadZoneDp: Int = 12
+            override val twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
+            override val twoFingerSpacingDp = 64
             override val twoFingerLongPressMs: Int = 450
             override val twoFingerStageHoldMs: Int = 400
             override val twoFingerDoubleTapMs: Int = 240

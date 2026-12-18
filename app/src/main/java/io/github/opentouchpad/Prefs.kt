@@ -1205,6 +1205,21 @@ class Prefs internal constructor(
         get() = resolvePadDragLockExtraHoldMs(sp.safeGetInt("padDragLockExtraHoldMs", PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS))
         set(v) = sp.edit().putInt("padDragLockExtraHoldMs", resolvePadDragLockExtraHoldMs(v)).apply()
 
+    var twoFingerHandSizeDp: Int
+        get() = TwoFingerLayout.handSize.run { normalize(getLiveInt(key, default)) }
+        set(v) = TwoFingerLayout.handSize.run { putLiveInt(key, normalize(v)) }
+
+    fun previewTwoFingerHandSizeDp(v: Int) =
+        TwoFingerLayout.handSize.run { setLivePreviewInt(key, normalize(v)) }
+
+    var twoFingerOrientation: TwoFingerOrientation
+        get() = TwoFingerOrientation.fromId(sp.safeGetString(TwoFingerOrientation.KEY, null))
+        set(v) = sp.edit().putString(TwoFingerOrientation.KEY, v.id).apply()
+
+    var twoFingerSpacingDp: Int
+        get() = readTuning(TwoFingerLayout.spacing)
+        set(v) = writeTuning(TwoFingerLayout.spacing, v)
+
     var twoFingerLongPressMs: Int
         get() = readTuning(TwoFingerTiming.longPress)
         set(v) = writeTuning(TwoFingerTiming.longPress, v)

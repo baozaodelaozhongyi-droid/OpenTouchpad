@@ -3,6 +3,7 @@ package io.github.opentouchpad.service
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerMotion
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.TwoFingerState
 
 /** Owns every delayed action from mode entry through exit, independently of Drag Lock. */
@@ -22,6 +23,8 @@ internal class TwoFingerSession(
     private var start = TrailPoint(0f, 0f)
     private lateinit var motion: TwoFingerMotion
     val position get() = motion.position
+    private var orientation = TwoFingerOrientation.HORIZONTAL
+    private var spacingDp = 0
     private var stageHoldMs = 0L
     private var doubleTapMs = 0L
     private var secondTap = false
@@ -31,7 +34,7 @@ internal class TwoFingerSession(
 
     private fun prepare(show: Boolean) {
         val origin = anchor ?: start
-        motion = TwoFingerMotion(state, origin.x, origin.y, width, height, density, backend)
+        motion = TwoFingerMotion(state, origin.x, origin.y, width, height, density, backend, orientation, spacingDp)
         motion.begin(start.x, start.y, show)
     }
 
@@ -43,9 +46,12 @@ internal class TwoFingerSession(
         if (!adjusting) motion.idle()
     }
 
-    fun begin(x: Float, y: Float, stageHoldMs: Int, doubleTapMs: Int) {
-        this.stageHoldMs = stageHoldMs.toLong()
-        this.doubleTapMs = doubleTapMs.toLong()
+    fun begin(x: Float, y: Float, prefs: TouchpadGesturePrefs) {
+        // Preserve one geometry from DOWN through any stage transitions and delayed tap.
+        orientation = prefs.twoFingerOrientation
+        spacingDp = prefs.twoFingerSpacingDp
+        stageHoldMs = prefs.twoFingerStageHoldMs.toLong()
+        doubleTapMs = prefs.twoFingerDoubleTapMs.toLong()
         // Reserve the second DOWN. Never inject a pending tap underneath a real contact.
         secondTap = tap != null
         cancelTimers()

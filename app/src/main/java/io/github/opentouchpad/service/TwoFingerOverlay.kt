@@ -63,19 +63,20 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
         val context = host.panel?.context ?: return
         val v = guide ?: TwoFingerGuideView(context).apply { applyTheme(host.accent, host.darkTheme) }
         v.frame = frame
-        v.pointerColor = host.cursor?.pointerColor
+        v.source = host.cursor
         if (guide == null) {
             val lp = cursorOverlayParams(host.screenW, host.screenH, 0, 0)
             if (runCatching { wm.addView(v, lp) }.isFailure) return
             guide = v
         } else v.invalidate()
-        host.cursor?.previewOccluded = frame.scale != null || frame.degrees != null
+        host.cursor?.previewOccluded = !frame.anchored
     }
 
     private fun attachPin(a: TrailPoint) {
         val wm = host.windowManager ?: return
         val cursor = host.cursor ?: return
-        val size = cursor.layoutParams?.width ?: return
+        val size = cursor.configuredSidePx
+        if (size <= 0) return
         val hotspot = cursor.windowHotspotPx
         val lp = cursorOverlayParams(
             size, size,
@@ -92,7 +93,8 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
             attachPin(anchor)
         }
         guide?.apply {
-            pointerColor = host.cursor?.pointerColor
+            source = host.cursor
+            source?.previewOccluded = !frame.anchored
             applyTheme(host.accent, host.darkTheme)
         }
     }
@@ -141,7 +143,7 @@ internal class AnchorPinView(context: Context) : View(context) {
 
 internal class TwoFingerGuideView(context: Context) : View(context) {
     lateinit var frame: TwoFingerFrame
-    var pointerColor: Int? = null
+    var source: CursorArrowView? = null
     private val d = resources.displayMetrics.density
     private var accent = 0
     private var contrast = 0
@@ -172,21 +174,6 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         }
     }
 
-    private fun ring(canvas: Canvas, p: TrailPoint) {
-        pen.style = Paint.Style.STROKE
-        pen.color = contrast
-        pen.strokeWidth = 4 * d
-        canvas.drawCircle(p.x, p.y, 10 * d, pen)
-        pen.color = accent
-        pen.strokeWidth = 2.2f * d
-        canvas.drawCircle(p.x, p.y, 10 * d, pen)
-        pen.style = Paint.Style.FILL
-        pen.alpha = 52
-        canvas.drawCircle(p.x, p.y, 9 * d, pen)
-        pen.color = pointerColor ?: ink
-        canvas.drawCircle(p.x, p.y, 3 * d, pen)
-    }
-
     override fun onDraw(canvas: Canvas) {
         if (frame.pinOnly) return
         val a = frame.first.last()
@@ -207,8 +194,8 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
             trail(canvas, frame.second)
         }
         if (frame.anchored) return
-        ring(canvas, a)
-        ring(canvas, b)
+        source?.drawContactHand(canvas, a)
+        source?.drawContactHand(canvas, b)
         val label = frame.degrees?.let {
             context.getString(R.string.two_stage_rotate) + String.format(Locale.ROOT, "  %+d°", it.roundToInt())
         } ?: frame.scale?.let {
@@ -216,8 +203,11 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         } ?: return
         val w = pen.measureText(label) / 2 + 12 * d
         val cx = x.coerceIn(w, maxOf(w, width - w))
-        val offset = if (frame.degrees != null || a.x == b.x) hypot(a.x - x, a.y - y) + 32 * d else 32 * d
-        val cy = (if (y > offset + 16 * d) y - offset else y + offset).coerceIn(16 * d, maxOf(16 * d, height - 16 * d))
+        val extent = if (frame.degrees != null) hypot(a.x - x, a.y - y) else kotlin.math.abs(a.y - y)
+        val hand = source?.twoFingerHandSizePx ?: 0
+        val above = y - extent - hand * 0.15f - 18 * d
+        val below = y + extent + hand * 0.85f + 18 * d
+        val cy = (if (above >= 16 * d) above else below).coerceIn(16 * d, maxOf(16 * d, height - 16 * d))
         pen.color = surface
         canvas.drawRoundRect(cx - w, cy - 14 * d, cx + w, cy + 14 * d, 14 * d, 14 * d, pen)
         pen.style = Paint.Style.STROKE

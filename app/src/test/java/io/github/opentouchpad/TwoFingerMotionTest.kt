@@ -51,6 +51,89 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertFalse(ConfigBackupCodec.sanitizeEntries(mapOf(key to "yes")).containsKey(key))
     }
 
+    @Test fun layoutRoundTripsWithSafeLegacyDefaults() {
+        val axis = TwoFingerOrientation.KEY
+        val size = TwoFingerLayout.handSize.key
+        val gap = TwoFingerLayout.spacing.key
+        assertEquals(PrefValueKind.STRING, expectedPrefValueKind(axis))
+        for (key in listOf(size, gap)) assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
+        fun roundTrip(map: Map<String, Any>) = (ConfigBackupCodec.decode(
+            ConfigBackupCodec.encode(map, appVersion = "test"),
+        ) as ConfigImportResult.Success).settings
+        val legacy = roundTrip(mapOf("cursorSize" to 100))
+        assertFalse(size in legacy || axis in legacy || gap in legacy)
+        assertEquals(TwoFingerOrientation.HORIZONTAL, TwoFingerOrientation.fromId(null))
+        assertEquals(TwoFingerOrientation.HORIZONTAL, TwoFingerOrientation.fromId("auto"))
+        for (orientation in TwoFingerOrientation.entries) {
+            val settings = mapOf(axis to orientation.id, size to 120, gap to 72)
+            assertEquals(settings, roundTrip(settings))
+            assertEquals(orientation, TwoFingerOrientation.fromId(orientation.id))
+        }
+        assertEquals(mapOf(size to 160, gap to 24), roundTrip(mapOf(size to 900, gap to 0, axis to "bad")))
+        assertEquals(mapOf(size to 8, gap to 240), roundTrip(mapOf(size to -1, gap to 999, axis to false)))
+        assertEquals(68, roundTrip(mapOf(gap to 67))[gap])
+    }
+
+    @Test fun selectedDiameterAndAxisSurviveEdgesAndMatchDispatchedPaths() {
+        for (axis in TwoFingerOrientation.entries) for (mode in TwoFingerState.entries) {
+            if (mode == TwoFingerState.ANCHOR) continue
+            for (x in listOf(0f, 300f, 600f)) for (y in listOf(0f, 200f, 400f)) {
+                val motion = TwoFingerMotion(mode, x, y, 601, 401, 2f, this, axis, 80)
+                motion.begin(x, y)
+                val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+                fun checkStart(frame: TwoFingerFrame) {
+                    val a = frame.first.first()
+                    val b = frame.second.first()
+                    assertEquals(if (horizontal) 160f else 0f, b.x - a.x, 0.001f)
+                    assertEquals(if (horizontal) 0f else 160f, b.y - a.y, 0.001f)
+                    for (p in frame.first + frame.second) assertTrue(p.x in 0f..600f && p.y in 0f..400f)
+                }
+                checkStart(preview!!)
+                motion.move(if (x == 600f) -60f else 60f, -144f, 0f, 0f, true)
+                val frame = preview!!
+                checkStart(frame)
+                val a = frame.first.last()
+                val b = frame.second.last()
+                when (mode) {
+                    TwoFingerState.ZOOM -> {
+                        assertEquals(2f, frame.scale!!, 0f)
+                        assertEquals(320f, hypot(a.x - b.x, a.y - b.y), 0f)
+                        assertEquals(a.x + b.x, frame.first.first().x + frame.second.first().x, 0f)
+                        assertEquals(a.y + b.y, frame.first.first().y + frame.second.first().y, 0f)
+                    }
+                    TwoFingerState.ROTATE -> {
+                        assertEquals(if (horizontal) 0f else 160f, kotlin.math.abs(a.x - b.x), 0.001f)
+                        for ((u, v) in frame.first.zip(frame.second)) {
+                            assertEquals(160f, hypot(u.x - v.x, u.y - v.y), 0.001f)
+                        }
+                    }
+                    else -> assertEquals(160f, hypot(a.x - b.x, a.y - b.y), 0f)
+                }
+                motion.up(held = true)
+                assertEquals(frame.first, sent.last().frame.first)
+                assertEquals(frame.second, sent.last().frame.second)
+            }
+        }
+    }
+
+    @Test fun oversizedSpacingAndZoomClampWithoutChangingAxis() {
+        for (axis in TwoFingerOrientation.entries) {
+            val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, axis, 80)
+            zoom.begin(0f, 0f)
+            zoom.move(0f, -200f, 0f, 0f, false)
+            assertEquals(1.25f, preview!!.scale!!, 0f)
+            val tiny = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 21, 21, 2f, this, axis, 240)
+            tiny.begin(0f, 0f)
+            tiny.move(0f, -200f, 0f, 0f, false)
+            assertEquals(1f, preview!!.scale!!, 0f)
+            tiny.up()
+            assertTrue(sent.isEmpty())
+            tiny.begin(0f, 0f)
+            tiny.move(0f, 144f, 0f, 0f, false)
+            assertEquals(0.5f, preview!!.scale!!, 0f)
+        }
+    }
+
     @Test fun rejectsDegenerateDisplaysAndInvalidOrigins() {
         fun invalid(width: Int = 2, height: Int = 2, density: Float = 1f, x: Float = 0f, y: Float = 0f) =
             runCatching { TwoFingerMotion(TwoFingerState.ROTATE, x, y, width, height, density, this) }.isFailure
@@ -77,9 +160,9 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val plan = sent.last()
             assertEquals(0L, plan.holdMs)
             assertEquals(if (fling) 0L else 96L, plan.settleMs)
-            assertEquals(if (fling) 1000f else 624f, plan.frame.second.last().x, 0.01f)
+            assertEquals(if (fling) 1000f else 632f, plan.frame.second.last().x, 0.01f)
             plan.frame.first.zip(plan.frame.second).forEach { (a, b) ->
-                assertEquals(48f, b.x - a.x, 0.01f)
+                assertEquals(64f, b.x - a.x, 0.01f)
                 assertEquals(a.y, b.y, 0f)
             }
         }
@@ -182,7 +265,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         }
     }
 
-    @Test fun zoomUsesAvailableAxisAndIgnoresSidewaysMotion() {
+    @Test fun zoomKeepsSelectedAxisAndIgnoresSidewaysMotion() {
         for (x in listOf(0f, 500f)) for (dy in listOf(-72f, 72f)) {
             val zoom = motion(TwoFingerState.ZOOM, x)
             zoom.move(900f, dy, 0f, 0f, false)
@@ -190,7 +273,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val frame = sent.last().frame
             assertEquals(if (dy > 0) 0.5f else 2f, frame.scale!!, 0.001f)
             for (p in frame.first + frame.second) {
-                if (x == 0f) assertEquals(0f, p.x, 0f) else assertEquals(400f, p.y, 0f)
+                assertEquals(400f, p.y, 0f)
             }
         }
         for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {

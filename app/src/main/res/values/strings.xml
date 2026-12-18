@@ -521,6 +521,14 @@
     <string name="act_two_finger_mode">Two-finger mode</string>
     <string name="two_stage_zoom">Zoom</string>
     <string name="two_stage_rotate">Rotate</string>
+    <string name="set_two_hand_size">Two-finger hand size</string>
+    <string name="two_hand_size_hint">Sets the size of the cursor, pinned hand and both preview hands in two-finger mode.</string>
+    <string name="set_two_orientation">Finger arrangement</string>
+    <string name="two_horizontal">Horizontal</string>
+    <string name="two_vertical">Vertical</string>
+    <string name="two_orientation_hint">Sets the axis for taps, pans and zooms, and the starting angle for rotation.</string>
+    <string name="set_two_spacing">Finger spacing</string>
+    <string name="two_spacing_hint">Distance between fingertips at the start of a gesture. Anchored gestures use the positions you choose.</string>
     <string name="set_two_long_press">Two-finger long press</string>
     <string name="two_long_press_hint">Hold this long to press or pan with two fingers. With an anchor, drag the free finger.</string>
     <string name="set_two_stage_hold">Extra hold per stage</string>

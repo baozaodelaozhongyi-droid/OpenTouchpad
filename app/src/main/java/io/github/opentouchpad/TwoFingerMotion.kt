@@ -47,6 +47,21 @@ internal object TwoFingerTiming {
     val sliders = listOf(longPress, stageHold, doubleTap).associateBy { it.key }
 }
 
+enum class TwoFingerOrientation(val id: String) {
+    HORIZONTAL("horizontal"), VERTICAL("vertical");
+
+    companion object {
+        const val KEY = "twoFingerOrientation"
+        fun fromId(id: String?) = entries.firstOrNull { it.id == id } ?: HORIZONTAL
+    }
+}
+
+internal object TwoFingerLayout {
+    val handSize = CursorTuning.Slider("twoFingerHandSizeDp", CURSOR_MIN_DP..CURSOR_MAX_DP, 1, 40)
+    val spacing = CursorTuning.Slider("twoFingerSpacingDp", 24..240, 4, 64)
+    val sliders = listOf(handSize, spacing).associateBy { it.key }
+}
+
 internal enum class TwoFingerState { DEFAULT, ANCHOR, ZOOM, ROTATE }
 
 /** Geometry for one contact. The anchor, when present, remains at the supplied origin. */
@@ -58,6 +73,8 @@ internal class TwoFingerMotion(
     height: Int,
     private val density: Float,
     private val backend: TwoFingerBackend,
+    orientation: TwoFingerOrientation = TwoFingerOrientation.HORIZONTAL,
+    spacingDp: Int = TwoFingerLayout.spacing.default,
 ) {
     init {
         require(width >= 2 && height >= 2 && density > 0f && density.isFinite())
@@ -68,16 +85,10 @@ internal class TwoFingerMotion(
     private val bottom = height - 1f
     private fun point(x: Float, y: Float) = TrailPoint(x.coerceIn(0f, right), y.coerceIn(0f, bottom))
     private val origin = point(x, y)
-    private val roomX = minOf(origin.x, right - origin.x)
-    private val roomY = minOf(origin.y, bottom - origin.y)
-    private val horizontal = roomX >= roomY
+    private val horizontal = orientation == TwoFingerOrientation.HORIZONTAL
     private val limit = if (horizontal) right else bottom
-    private val room = maxOf(roomX, roomY)
-    private val radius = when (mode) {
-        TwoFingerState.ROTATE -> minOf(72f * density, maxOf(28f * density, minOf(roomX, roomY)), minOf(right, bottom) / 2)
-        TwoFingerState.ZOOM -> minOf(144f * density, maxOf(64f * density, room), limit / 2)
-        else -> minOf(24f * density, limit / 2)
-    }
+    private val diameterLimit = if (mode == TwoFingerState.ROTATE) minOf(right, bottom) else limit
+    private val radius = minOf(TwoFingerLayout.spacing.normalize(spacingDp) * density, diameterLimit) / 2f
     private val marginX = if (horizontal || mode == TwoFingerState.ROTATE) radius else 0f
     private val marginY = if (!horizontal || mode == TwoFingerState.ROTATE) radius else 0f
     private fun center(x: Float, y: Float) = TrailPoint(
@@ -118,7 +129,10 @@ internal class TwoFingerMotion(
                 sample(point(x, y))
             }
             TwoFingerState.DEFAULT -> sample(center(pivot.x + dx, pivot.y + dy))
-            TwoFingerState.ZOOM -> value = (-dy / density / 72f).coerceIn(-2f, 1.5f)
+            TwoFingerState.ZOOM -> {
+                value = (-dy / density / 72f).coerceIn(-2f, 1.5f)
+                if (value > 0f && radius == limit / 2f) value = 0f
+            }
             else -> value = (dx / density * 1.5f).coerceIn(-360f, 360f)
         }
         backend.preview(frame())
@@ -133,16 +147,20 @@ internal class TwoFingerMotion(
             TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) })
         }
         TwoFingerState.ZOOM -> {
-            val scale = 2f.pow(value)
-            val start = radius / 3f
-            fun zoom(sign: Float) = listOf(offset(pivot, start * sign), offset(pivot, start * sign * scale))
+            // Use the same center for both endpoints. Shift only as far as the wider pair needs.
+            val end = minOf(radius * 2f.pow(value), limit / 2f)
+            val scale = end / radius
+            val reach = maxOf(radius, end)
+            val mid = if (horizontal) point(origin.x.coerceIn(reach, right - reach), origin.y)
+                else point(origin.x, origin.y.coerceIn(reach, bottom - reach))
+            fun zoom(sign: Float) = listOf(offset(mid, radius * sign), offset(mid, end * sign))
             TwoFingerFrame(zoom(-1f), zoom(1f), scale = scale)
         }
         else -> {
             // At most 4 degrees per chord. Radial error between samples is below 0.061%.
             val steps = ceil(abs(value) / 4f).toInt().coerceAtLeast(1)
             fun arc(sign: Float) = List(steps + 1) { i ->
-                val angle = Math.toRadians(value.toDouble() * i / steps)
+                val angle = Math.toRadians((if (horizontal) 0.0 else 90.0) + value.toDouble() * i / steps)
                 point(pivot.x + sign * radius * cos(angle).toFloat(), pivot.y + sign * radius * sin(angle).toFloat())
             }
             TwoFingerFrame(arc(-1f), arc(1f), degrees = value)

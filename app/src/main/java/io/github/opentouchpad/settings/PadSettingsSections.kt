@@ -12,6 +12,8 @@ import io.github.opentouchpad.CONTROL_MAX_SIZE_DP
 import io.github.opentouchpad.CustomBackgroundManager
 import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.TwoFingerTiming
+import io.github.opentouchpad.TwoFingerLayout
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.DRAG_LOCK_HOLD_MAX_MS
 import io.github.opentouchpad.DRAG_LOCK_HOLD_STEP_MS
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_MAX_MS
@@ -388,6 +390,8 @@ internal fun buildPadCard(
             hint: Int,
             value: Int,
             prefix: String = "",
+            unit: String = "ms",
+            preview: ((Int) -> Unit)? = null,
             commit: (Int) -> Unit,
         ) {
             padRows.add(
@@ -398,11 +402,46 @@ internal fun buildPadCard(
                     min = spec.range.first / spec.step,
                     max = spec.range.last / spec.step,
                     value = value / spec.step,
-                    format = { prefix + (it * spec.step) + " ms" },
+                    format = { prefix + (it * spec.step) + " " + unit },
+                    onPreview = { preview?.invoke(it * spec.step) },
                     onChange = { commit(it * spec.step) },
                 ).apply { tag = spec.key },
             )
         }
+        twoFingerSlider(
+            TwoFingerLayout.handSize, R.string.set_two_hand_size, R.string.two_hand_size_hint,
+            prefs.twoFingerHandSizeDp, unit = "dp",
+            preview = {
+                prefs.previewTwoFingerHandSizeDp(it)
+                scope.touchpad()?.updateCursorAppearance()
+            },
+        ) {
+            prefs.twoFingerHandSizeDp = it
+            scope.touchpad()?.updateCursorAppearance()
+        }
+        padRows.add(
+            segmentedOptionRow(
+                scope = scope,
+                title = scope.getString(R.string.set_two_orientation),
+                options = listOf(
+                    SegmentedOption(
+                        TwoFingerOrientation.HORIZONTAL, scope.getString(R.string.two_horizontal),
+                        viewTag = "two_horizontal",
+                    ),
+                    SegmentedOption(
+                        TwoFingerOrientation.VERTICAL, scope.getString(R.string.two_vertical),
+                        viewTag = "two_vertical",
+                    ),
+                ),
+                getSelected = { prefs.twoFingerOrientation },
+                describeSelection = { scope.getString(R.string.two_orientation_hint) },
+                onSelected = { prefs.twoFingerOrientation = it },
+            ),
+        )
+        twoFingerSlider(
+            TwoFingerLayout.spacing, R.string.set_two_spacing, R.string.two_spacing_hint,
+            prefs.twoFingerSpacingDp, unit = "dp",
+        ) { prefs.twoFingerSpacingDp = it }
         twoFingerSlider(
             TwoFingerTiming.longPress, R.string.set_two_long_press, R.string.two_long_press_hint,
             prefs.twoFingerLongPressMs,

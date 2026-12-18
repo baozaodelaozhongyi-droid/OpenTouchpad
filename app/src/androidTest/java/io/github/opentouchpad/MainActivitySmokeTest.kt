@@ -162,7 +162,7 @@ class MainActivitySmokeTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitForIdle()
             scenario.onActivity { activity ->
-                for (spec in TwoFingerTiming.sliders.values) {
+                for (spec in TwoFingerTiming.sliders.values + TwoFingerLayout.sliders.values) {
                     val row = activity.requireTag<ViewGroup>(spec.key)
                     assertTrue(row.isShown)
                     val bar = (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<SeekBar>().single()
@@ -170,10 +170,24 @@ class MainActivitySmokeTest {
                     assertEquals((spec.range.last - spec.range.first) / spec.step, bar.max)
                     bar.progress = 1
                 }
+                assertEquals(9, prefs.twoFingerHandSizeDp)
+                assertEquals(28, prefs.twoFingerSpacingDp)
+                assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
+                activity.requireTag<View>("two_vertical").performClick()
+                assertEquals(TwoFingerOrientation.VERTICAL, prefs.twoFingerOrientation)
+                activity.requireTag<View>("two_horizontal").performClick()
+                assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
+                activity.requireTag<View>("two_vertical").performClick()
+                prefs.previewTwoFingerHandSizeDp(120)
+                assertEquals(120, Prefs(targetContext).twoFingerHandSizeDp)
+                prefs.twoFingerHandSizeDp = 80
                 assertEquals(900, prefs.longPressMs)
                 assertEquals(650, prefs.padDragLockExtraHoldMs)
                 val cache = HotPrefsCache()
                 cache.refreshForKey(prefs, "twoFingerDoubleTapMs")
+                assertEquals(80, cache.twoFingerHandSizeDp)
+                assertEquals(28, cache.twoFingerSpacingDp)
+                assertEquals(TwoFingerOrientation.VERTICAL, cache.twoFingerOrientation)
                 assertEquals(200, cache.twoFingerLongPressMs)
                 assertEquals(250, cache.twoFingerStageHoldMs)
                 assertEquals(160, cache.twoFingerDoubleTapMs)
@@ -181,10 +195,16 @@ class MainActivitySmokeTest {
         }
         val snapshot = prefs.exportPortableSnapshot()
         assertTrue(prefs.applyPortableSnapshot(mapOf("longPressMs" to 800)))
+        assertEquals(40, prefs.twoFingerHandSizeDp)
+        assertEquals(64, prefs.twoFingerSpacingDp)
+        assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
         assertEquals(450, prefs.twoFingerLongPressMs)
         assertEquals(400, prefs.twoFingerStageHoldMs)
         assertEquals(240, prefs.twoFingerDoubleTapMs)
         assertTrue(prefs.applyPortableSnapshot(snapshot))
+        assertEquals(80, prefs.twoFingerHandSizeDp)
+        assertEquals(28, prefs.twoFingerSpacingDp)
+        assertEquals(TwoFingerOrientation.VERTICAL, prefs.twoFingerOrientation)
         assertEquals(200, prefs.twoFingerLongPressMs)
         assertEquals(250, prefs.twoFingerStageHoldMs)
         assertEquals(160, prefs.twoFingerDoubleTapMs)
