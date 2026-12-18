@@ -27,6 +27,17 @@ private object Api33TouchableRegion {
 internal fun resolveOverlayDimensionPx(paramSize: Int, viewSize: Int): Int =
     if (paramSize > 0) paramSize else viewSize
 
+internal interface PinholeRegionApplier {
+    fun clearRegion(): Boolean
+    fun applyRegion(
+        panelW: Int,
+        panelH: Int,
+        contentCount: Int,
+        pinholeRects: IntArray,
+        pinholeCount: Int,
+    ): Boolean
+}
+
 /**
  * 纯 JVM 可测的针孔可触摸区域状态与去重/限频核心：
  * - 使用零分配基本类型数组（`FloatArray` / `IntArray`）维护点位缓冲、已提交针孔矩形与可见内容矩形；
@@ -124,7 +135,7 @@ internal class PinholeRegionState(
         return count
     }
 
-    inline fun flushGeometryNow(
+    fun flushGeometryNow(
         force: Boolean = false,
         panelW: Int,
         panelH: Int,
@@ -135,15 +146,8 @@ internal class PinholeRegionState(
         cursorY: Float,
         hasExtraPoints: Boolean,
         panelLocationOnScreen: IntArray,
-        panelAtRest: () -> Boolean,
-        clearRegion: () -> Boolean,
-        applyRegion: (
-            panelW: Int,
-            panelH: Int,
-            contentCount: Int,
-            pinholeRects: IntArray,
-            pinholeCount: Int,
-        ) -> Boolean,
+        panelAtRest: Boolean,
+        applier: PinholeRegionApplier,
     ) {
         onClearPendingRegionUpdate()
         if (panelW <= 0 || panelH <= 0) {
@@ -157,7 +161,7 @@ internal class PinholeRegionState(
         val inTarget = isPointInsidePanelBounds(cursorX, cursorY, paramX, paramY, paramX, paramY, panelW, panelH)
         if (!inTarget) {
             // 按下时已采样屏幕位置。仅当双原点一致、窗口稳定且没有待恢复的孔时复用。
-            if (canSkipOutside && padFingerDown && !force && panelAtRest() &&
+            if (canSkipOutside && padFingerDown && !force && panelAtRest &&
                 panelLocationOnScreen[0] == paramX && panelLocationOnScreen[1] == paramY
             ) {
                 cancelTrailingCommit()
@@ -208,7 +212,7 @@ internal class PinholeRegionState(
             panelH = panelH,
         )
         if (newCount == 0 && contentCount == 0) {
-            if (!hasCustomTouchableRegionApplied || clearRegion()) {
+            if (!hasCustomTouchableRegionApplied || applier.clearRegion()) {
                 hasCustomTouchableRegionApplied = false
                 committedPinholeRectCount = 0
                 contentDirty = false
@@ -249,7 +253,7 @@ internal class PinholeRegionState(
                 }
             }
         }
-        if (applyRegion(panelW, panelH, contentCount, pinholeRectsScratch, newCount)) {
+        if (applier.applyRegion(panelW, panelH, contentCount, pinholeRectsScratch, newCount)) {
             val applyNowMs = clock.uptimeMillis()
             lastPinholeIpcUptimeMs = applyNowMs
             if (anyPointUncoveredBeforeCommit || lastCommitUptimeMs <= 0L) {
@@ -311,10 +315,11 @@ internal class PinholeRegionController(
     private val refreshPanelScreenLocation: () -> Unit,
     private val collectCandidatePoints: () -> Int,
     private val isAnyPointInsidePanel: (FloatArray) -> Boolean,
-) : GesturePointSink {
+) : GesturePointSink, PinholeRegionApplier {
     private val panelTouchableRegion = Region()
     private val panelContentRegion = Region()
     private val contentScratch = IntArray(PinholeRegionState.CONTENT_RECTS_CAPACITY * 4)
+    private var activeFlushPanel: View? = null
 
     private val state = PinholeRegionState(
         scheduler = HandlerGestureDispatchScheduler(handler),
@@ -355,6 +360,33 @@ internal class PinholeRegionController(
         return true
     }
 
+    override fun clearRegion(): Boolean = Api33TouchableRegion.apply(activeFlushPanel!!, null)
+
+    override fun applyRegion(
+        panelW: Int,
+        panelH: Int,
+        contentCount: Int,
+        pinholeRects: IntArray,
+        pinholeCount: Int,
+    ): Boolean {
+        if (contentCount > 0) {
+            panelTouchableRegion.set(panelContentRegion)
+        } else {
+            panelTouchableRegion.set(0, 0, panelW, panelH)
+        }
+        for (i in 0 until pinholeCount) {
+            val base = i * 4
+            panelTouchableRegion.op(
+                pinholeRects[base],
+                pinholeRects[base + 1],
+                pinholeRects[base + 2],
+                pinholeRects[base + 3],
+                Region.Op.DIFFERENCE,
+            )
+        }
+        return Api33TouchableRegion.apply(activeFlushPanel!!, panelTouchableRegion)
+    }
+
     fun flushNow(
         force: Boolean = false,
         isFullPanelVisible: Boolean,
@@ -377,38 +409,25 @@ internal class PinholeRegionController(
         val lp = panelParams
         val w = resolveOverlayDimensionPx(lp.width, p.width)
         val h = resolveOverlayDimensionPx(lp.height, p.height)
-        state.flushGeometryNow(
-            force = force,
-            panelW = w,
-            panelH = h,
-            paramX = lp.x,
-            paramY = lp.y,
-            padFingerDown = padFingerDown,
-            cursorX = cursorX,
-            cursorY = cursorY,
-            hasExtraPoints = hasExtraPoints,
-            panelLocationOnScreen = panelLocationOnScreen,
-            panelAtRest = { !p.isLayoutRequested && p.scaleX == 1f && p.scaleY == 1f },
-            clearRegion = { Api33TouchableRegion.apply(p, null) },
-            applyRegion = { panelW, panelH, contentCount, pinholeRects, pinholeCount ->
-                if (contentCount > 0) {
-                    panelTouchableRegion.set(panelContentRegion)
-                } else {
-                    panelTouchableRegion.set(0, 0, panelW, panelH)
-                }
-                for (i in 0 until pinholeCount) {
-                    val base = i * 4
-                    panelTouchableRegion.op(
-                        pinholeRects[base],
-                        pinholeRects[base + 1],
-                        pinholeRects[base + 2],
-                        pinholeRects[base + 3],
-                        Region.Op.DIFFERENCE,
-                    )
-                }
-                Api33TouchableRegion.apply(p, panelTouchableRegion)
-            },
-        )
+        activeFlushPanel = p
+        try {
+            state.flushGeometryNow(
+                force = force,
+                panelW = w,
+                panelH = h,
+                paramX = lp.x,
+                paramY = lp.y,
+                padFingerDown = padFingerDown,
+                cursorX = cursorX,
+                cursorY = cursorY,
+                hasExtraPoints = hasExtraPoints,
+                panelLocationOnScreen = panelLocationOnScreen,
+                panelAtRest = !p.isLayoutRequested && p.scaleX == 1f && p.scaleY == 1f,
+                applier = this,
+            )
+        } finally {
+            activeFlushPanel = null
+        }
     }
 
     fun areStartPointsCovered(

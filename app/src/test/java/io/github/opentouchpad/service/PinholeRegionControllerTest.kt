@@ -65,7 +65,7 @@ class PinholeRegionControllerTest {
         val pinholeRects: List<Int>,
     )
 
-    private class Harness {
+    private class Harness : PinholeRegionApplier {
         val clock = FakeClock(2_000L)
         val scheduler = FakeScheduler(clock)
         val panelLoc = intArrayOf(100, 200)
@@ -101,6 +101,30 @@ class PinholeRegionControllerTest {
             )
         }
 
+        override fun clearRegion(): Boolean {
+            clearRegionCount++
+            return applySucceeds
+        }
+
+        override fun applyRegion(
+            panelW: Int,
+            panelH: Int,
+            contentCount: Int,
+            pinholeRects: IntArray,
+            pinholeCount: Int,
+        ): Boolean {
+            if (applySucceeds) {
+                applied += AppliedSnapshot(
+                    panelW = panelW,
+                    panelH = panelH,
+                    contentCount = contentCount,
+                    pinholeCount = pinholeCount,
+                    pinholeRects = (0 until pinholeCount * 4).map { pinholeRects[it] },
+                )
+            }
+            return applySucceeds
+        }
+
         fun flush(
             force: Boolean = false,
             panelW: Int = 600,
@@ -121,23 +145,8 @@ class PinholeRegionControllerTest {
                 cursorY = candidatePoints.getOrNull(1) ?: Float.NaN,
                 hasExtraPoints = candidatePoints.size > 2,
                 panelLocationOnScreen = panelLoc,
-                panelAtRest = { panelAtRest },
-                clearRegion = {
-                    clearRegionCount++
-                    applySucceeds
-                },
-                applyRegion = { w, h, cCount, pRects, pCount ->
-                    if (applySucceeds) {
-                        applied += AppliedSnapshot(
-                            panelW = w,
-                            panelH = h,
-                            contentCount = cCount,
-                            pinholeCount = pCount,
-                            pinholeRects = (0 until pCount * 4).map { pRects[it] },
-                        )
-                    }
-                    applySucceeds
-                },
+                panelAtRest = panelAtRest,
+                applier = this,
             )
         }
     }
