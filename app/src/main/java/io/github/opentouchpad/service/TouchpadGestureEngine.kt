@@ -36,6 +36,9 @@ internal interface TouchpadGesturePrefs {
     val touchRingEnabled: Boolean
     val padEdgeDeadZoneDp: Int
     val longPressMs: Int
+    val twoFingerLongPressMs: Int
+    val twoFingerStageHoldMs: Int
+    val twoFingerDoubleTapMs: Int
     val padDragLockGestureEnabled: Boolean
     val padDragLockExtraHoldMs: Int
     val haptics: Boolean
@@ -155,6 +158,7 @@ internal class TouchpadGestureEngine(
     private var lastMotionNs = 0L
     private var lastDx = 0f
     private var lastDy = 0f
+    private var activeLongPressMs = 0L
     private var moved = false
     private var longPressFired = false
 
@@ -212,7 +216,7 @@ internal class TouchpadGestureEngine(
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
             val dual = drag.twoFinger
-            dual?.hold(prefs.padDragLockExtraHoldMs.toLong()) {
+            dual?.hold {
                 rebaseMotion(clock.uptimeMillis() * 1_000_000L)
             }
             val start = dual?.position
@@ -333,17 +337,18 @@ internal class TouchpadGestureEngine(
         downCursorX = cx
         downCursorY = cy
         syncEdgeHapticPosition(cx, cy)
-        feedback.onCursorTouchDown(eventTimeNs, prefs.longPressMs.toLong())
+        val dual = drag.twoFinger
+        activeLongPressMs = (if (dual == null) prefs.longPressMs else prefs.twoFingerLongPressMs).toLong()
+        feedback.onCursorTouchDown(eventTimeNs, activeLongPressMs)
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // 拖拽锁定期间触控板只移动光标，不点击、不长按，同时暂停无操作超时避免在滑动中途过期
-        val dual = drag.twoFinger
-        dual?.begin(cx, cy)
+        dual?.begin(cx, cy, prefs.twoFingerStageHoldMs, prefs.twoFingerDoubleTapMs)
         if (drag.dragging) {
             drag.pauseDragTimeout()
         } else {
             if (dual?.adjusting != true && shouldScheduleLongPress(dragging = false)) {
-                scheduler.postDelayed(longPressRunnable, prefs.longPressMs.toLong())
+                scheduler.postDelayed(longPressRunnable, activeLongPressMs)
             }
         }
     }
@@ -411,6 +416,8 @@ internal class TouchpadGestureEngine(
                 else -> host.dpToPx(prefs.cursorStartDeadzoneDp).toFloat()
             }
             val travel = maxOf(abs(dx), abs(dy))
+            // Keep B at the tap position until the contact commits to a move.
+            if (!precision && drag.twoFinger?.state == TwoFingerState.ANCHOR && travel <= tapSlop) return
             if (travel <= startSlop) return
             if (!fineStart && startSlop > 0f) {
                 // Ease out of the selected deadzone once. Fast sweeps replay
@@ -588,6 +595,7 @@ internal class TouchpadGestureEngine(
     }
 
     fun onPassThroughEntered() {
+        if (padFingerDown && drag.twoFinger != null) cancelTouchState()
         drag.twoFinger?.cancelTimers()
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
@@ -720,7 +728,7 @@ internal class TouchpadGestureEngine(
         }
         if (drag.twoFinger != null) {
             customSwipeArmed = false
-            val stationaryHold = !moved && eventTimeNs - originTimeNs >= prefs.longPressMs * 1_000_000L
+            val stationaryHold = !moved && eventTimeNs - originTimeNs >= activeLongPressMs * 1_000_000L
             drag.finishTwoFinger(moved, longPressFired || stationaryHold, vx, vy)
             host.onFlushTouchableRegion(true)
             host.onFlushCancelledTapsIfIdle()

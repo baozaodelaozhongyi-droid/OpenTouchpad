@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
@@ -479,7 +480,10 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
     @Test
     fun twoFingerModeMovesPinsAndAdjustsWithOneButton() {
         val prefs = Prefs(targetContext).apply {
-            longPressMs = 300
+            longPressMs = 1100
+            twoFingerLongPressMs = 300
+            twoFingerStageHoldMs = 500
+            twoFingerDoubleTapMs = 180
             padDragLockExtraHoldMs = 650
             padDragLockGestureEnabled = false
         }
@@ -511,6 +515,36 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     }
                 }
             }
+            var pinned: View? = null
+            fun checkPin(active: Boolean) {
+                val pin = requireNotNull(service.anchorPinForTest)
+                assertTrue(pin === pinned)
+                val lp = pin.layoutParams as WindowManager.LayoutParams
+                assertEquals(pin.source.layoutParams.width, lp.width)
+                assertEquals(lp.width, lp.height)
+                assertEquals(cx.roundToInt(), lp.x + pin.source.windowHotspotPx)
+                assertEquals(cy.roundToInt(), lp.y + pin.source.windowHotspotPx)
+                val guide = service.twoFingerGuideForTest
+                if (!active) {
+                    assertNull(guide)
+                    return
+                }
+                requireNotNull(guide)
+                val bounds = guide.layoutParams as WindowManager.LayoutParams
+                assertEquals(0, bounds.x)
+                assertEquals(0, bounds.y)
+                assertEquals(initial.screenW, bounds.width)
+                assertEquals(initial.screenH, bounds.height)
+                val location = IntArray(2)
+                guide.getLocationOnScreen(location)
+                assertEquals(0, location[0])
+                assertEquals(0, location[1])
+                pin.getLocationOnScreen(location)
+                assertEquals(lp.x, location[0])
+                assertEquals(lp.y, location[1])
+                assertEquals(cx, guide.frame.first.single().x, 0f)
+                assertEquals(cy, guide.frame.first.single().y, 0f)
+            }
             fun stroke(dx: Float, dy: Float, stage: TwoFingerState? = null) {
                 val pad = requireNotNull(service.padAreaForTest())
                 val loc = IntArray(2)
@@ -527,7 +561,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                     TwoFingerState.ZOOM, TwoFingerState.ROTATE ->
                         assertTrue(waitUntil(stepMs = 20) { state() == stage })
                     null -> Unit
-                    else -> SystemClock.sleep(prefs.longPressMs + 120L)
+                    else -> SystemClock.sleep(prefs.twoFingerLongPressMs + 120L)
                 }
                 instrumentation.runOnMainSync {
                     val now = SystemClock.uptimeMillis()
@@ -536,7 +570,9 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 SystemClock.sleep(85L)
                 assertNull(captured.get())
                 instrumentation.runOnMainSync {
+                    if (pinned != null) checkPin(active = true)
                     dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
+                    if (pinned != null) checkPin(active = false)
                 }
             }
             fun delivered(): List<TouchSample> {
@@ -563,7 +599,15 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             }
             tap(2)
             assertEquals(TwoFingerState.ANCHOR, state())
+            instrumentation.runOnMainSync {
+                pinned = service.anchorPinForTest
+                checkPin(active = false)
+            }
             stroke(48f, 0f)
+            stroke(0f, -32f)
+            tap()
+            delivered()
+            instrumentation.runOnMainSync { checkPin(active = false) }
             assertTrue(snapshotOnMain(service).cursorX > cx)
             stroke(0f, 48f, TwoFingerState.ANCHOR)
             val moves = delivered().filter { it.action == MotionEvent.ACTION_MOVE }
@@ -575,6 +619,11 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             }
             tap(2)
             assertEquals(TwoFingerState.DEFAULT, state())
+            instrumentation.runOnMainSync {
+                assertNull(service.anchorPinForTest)
+                assertNull(service.twoFingerGuideForTest)
+                assertFalse(requireNotNull(pinned).isAttachedToWindow)
+            }
             tap()
             instrumentation.runOnMainSync { service.performAction(PadAction.DRAG_LOCK, false) }
             assertTrue(snapshotOnMain(service).dragging)

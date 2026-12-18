@@ -40,6 +40,13 @@ internal fun selectTwoFingerBackend(
 ): TwoFingerBackend =
     if (requested && api >= TWO_FINGER_STREAM_MIN_API && verifiedStream != null) verifiedStream else release
 
+internal object TwoFingerTiming {
+    val longPress = CursorTuning.Slider("twoFingerLongPressMs", 150..1500, 50, 450)
+    val stageHold = CursorTuning.Slider("twoFingerStageHoldMs", 200..1500, 50, 400)
+    val doubleTap = CursorTuning.Slider("twoFingerDoubleTapMs", 140..500, 20, 240)
+    val sliders = listOf(longPress, stageHold, doubleTap).associateBy { it.key }
+}
+
 internal enum class TwoFingerState { DEFAULT, ANCHOR, ZOOM, ROTATE }
 
 /** Geometry for one contact. The anchor, when present, remains at the supplied origin. */
@@ -81,11 +88,21 @@ internal class TwoFingerMotion(
     private var value = 0f
     val anchored get() = mode == TwoFingerState.ANCHOR
     val pan get() = mode == TwoFingerState.DEFAULT
-    val position get() = trail.last()
+    var position = origin
+        private set
+
+    // Keep a live endpoint independent of the density-spaced path knots.
+    private fun sample(tip: TrailPoint) {
+        position = tip
+        appendTrailPoint(trail, tip.x, tip.y, 4f * density)
+    }
+
+    private fun path() = if (trail.last() == position) trail else trail + position
 
     fun begin(x: Float, y: Float, show: Boolean = true) {
         trail.clear()
-        trail += if (anchored) point(x, y) else pivot
+        position = if (anchored) point(x, y) else pivot
+        trail += position
         value = 0f
         if (show) preview()
     }
@@ -98,13 +115,9 @@ internal class TwoFingerMotion(
         when (mode) {
             TwoFingerState.ANCHOR -> {
                 if (!held) trail.clear()
-                val tip = point(x, y)
-                appendTrailPoint(trail, tip.x, tip.y, 0.5f)
+                sample(point(x, y))
             }
-            TwoFingerState.DEFAULT -> {
-                val tip = center(pivot.x + dx, pivot.y + dy)
-                appendTrailPoint(trail, tip.x, tip.y, 0.5f)
-            }
+            TwoFingerState.DEFAULT -> sample(center(pivot.x + dx, pivot.y + dy))
             TwoFingerState.ZOOM -> value = (-dy / density / 72f).coerceIn(-2f, 1.5f)
             else -> value = (dx / density * 1.5f).coerceIn(-360f, 360f)
         }
@@ -115,8 +128,10 @@ internal class TwoFingerMotion(
         if (horizontal) point(p.x + distance, p.y) else point(p.x, p.y + distance)
 
     private fun frame(): TwoFingerFrame = when (mode) {
-        TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), trail.toList(), anchored = true)
-        TwoFingerState.DEFAULT -> TwoFingerFrame(trail.map { offset(it, -radius) }, trail.map { offset(it, radius) })
+        TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), path().toList(), anchored = true)
+        TwoFingerState.DEFAULT -> path().let { samples ->
+            TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) })
+        }
         TwoFingerState.ZOOM -> {
             val scale = 2f.pow(value)
             val start = radius / 3f
@@ -138,6 +153,7 @@ internal class TwoFingerMotion(
         moved: Boolean, held: Boolean, vx: Float, vy: Float,
         longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
+        if (trail.last() != position) appendTrailPoint(trail, position.x, position.y, 0f)
         val plan = when {
             !pan && !anchored -> if (!moved || value == 0f) null else {
                 val duration = if (mode == TwoFingerState.ROTATE) {
@@ -153,7 +169,10 @@ internal class TwoFingerMotion(
                     pivot.x, pivot.y, position.x, position.y, vx, vy, MIN_DRAG_DISTANCE_PX,
                     density, right.toInt() + 1, bottom.toInt() + 1, settleMs,
                 ) else null
-                if (swipe?.isInertial == true) trail += center(swipe.targetX, swipe.targetY)
+                if (swipe?.isInertial == true) {
+                    position = center(swipe.targetX, swipe.targetY)
+                    if (position != trail.last()) appendTrailPoint(trail, position.x, position.y, 0f)
+                }
                 TwoFingerPlan(
                     frame(), swipe?.durationMs ?: dragMoveDurationMs(trailLength(trail)),
                     settleMs = swipe?.settleDurationMs ?: settleMs.toLong(),

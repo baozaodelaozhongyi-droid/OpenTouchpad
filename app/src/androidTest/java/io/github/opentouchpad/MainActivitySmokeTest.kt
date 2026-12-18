@@ -153,6 +153,44 @@ class MainActivitySmokeTest {
     }
 
     @Test
+    fun twoFingerTimingControlsStayVisibleAndRoundTripIndependently() {
+        val prefs = Prefs(targetContext).apply {
+            padDragLockGestureEnabled = false
+            longPressMs = 900
+            padDragLockExtraHoldMs = 650
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            scenario.onActivity { activity ->
+                for (spec in TwoFingerTiming.sliders.values) {
+                    val row = activity.requireTag<ViewGroup>(spec.key)
+                    assertTrue(row.isShown)
+                    val bar = (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<SeekBar>().single()
+                    assertEquals((spec.default - spec.range.first) / spec.step, bar.progress)
+                    assertEquals((spec.range.last - spec.range.first) / spec.step, bar.max)
+                    bar.progress = 1
+                }
+                assertEquals(900, prefs.longPressMs)
+                assertEquals(650, prefs.padDragLockExtraHoldMs)
+                val cache = HotPrefsCache()
+                cache.refreshForKey(prefs, "twoFingerDoubleTapMs")
+                assertEquals(200, cache.twoFingerLongPressMs)
+                assertEquals(250, cache.twoFingerStageHoldMs)
+                assertEquals(160, cache.twoFingerDoubleTapMs)
+            }
+        }
+        val snapshot = prefs.exportPortableSnapshot()
+        assertTrue(prefs.applyPortableSnapshot(mapOf("longPressMs" to 800)))
+        assertEquals(450, prefs.twoFingerLongPressMs)
+        assertEquals(400, prefs.twoFingerStageHoldMs)
+        assertEquals(240, prefs.twoFingerDoubleTapMs)
+        assertTrue(prefs.applyPortableSnapshot(snapshot))
+        assertEquals(200, prefs.twoFingerLongPressMs)
+        assertEquals(250, prefs.twoFingerStageHoldMs)
+        assertEquals(160, prefs.twoFingerDoubleTapMs)
+    }
+
+    @Test
     fun cursorPrecisionSlidersUseVisibleStepsAndRememberHiddenScope() {
         val prefs = Prefs(targetContext)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

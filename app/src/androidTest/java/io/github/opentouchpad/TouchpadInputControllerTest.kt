@@ -130,6 +130,9 @@ class TouchpadInputControllerTest {
             override val pressFeedback: Boolean = true
             override val touchRingEnabled: Boolean = false
             override val padEdgeDeadZoneDp: Int = 12
+            override val twoFingerLongPressMs: Int = 450
+            override val twoFingerStageHoldMs: Int = 400
+            override val twoFingerDoubleTapMs: Int = 240
             override val longPressMs: Int = 600
             override val padDragLockGestureEnabled: Boolean = true
             override val padDragLockExtraHoldMs: Int = 400

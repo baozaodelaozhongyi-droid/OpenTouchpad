@@ -15,6 +15,7 @@ import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.BallSwipeTrackMode
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TwoFingerTiming
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
@@ -59,6 +60,7 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "longPressMs" ||
         key == "padDragLockGestureEnabled" ||
         key == "padDragLockExtraHoldMs" ||
+        key in TwoFingerTiming.sliders ||
         key == "realtimeTwoFinger" ||
         key == "dragLockTimeoutMs" ||
         key == "haptics" ||
@@ -117,6 +119,12 @@ internal class HotPrefsCache(
     override var padDragLockGestureEnabled: Boolean = true
         private set
     override var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+        private set
+    override var twoFingerLongPressMs: Int = TwoFingerTiming.longPress.default
+        private set
+    override var twoFingerStageHoldMs: Int = TwoFingerTiming.stageHold.default
+        private set
+    override var twoFingerDoubleTapMs: Int = TwoFingerTiming.doubleTap.default
         private set
     var realtimeTwoFinger: Boolean = false
         private set
@@ -300,6 +308,9 @@ internal class HotPrefsCache(
         longPressMs = prefs.longPressMs
         padDragLockGestureEnabled = prefs.padDragLockGestureEnabled
         padDragLockExtraHoldMs = prefs.padDragLockExtraHoldMs
+        twoFingerLongPressMs = prefs.twoFingerLongPressMs
+        twoFingerStageHoldMs = prefs.twoFingerStageHoldMs
+        twoFingerDoubleTapMs = prefs.twoFingerDoubleTapMs
         realtimeTwoFinger = prefs.realtimeTwoFinger
         dragLockTimeoutMs = prefs.dragLockTimeoutMs
         haptics = prefs.haptics

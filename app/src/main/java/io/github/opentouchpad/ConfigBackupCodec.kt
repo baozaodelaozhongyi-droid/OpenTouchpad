@@ -244,6 +244,7 @@ object ConfigBackupCodec {
         addAll(COLOR_INT_KEYS)
         addAll(BOUNDED_INT_KEYS.keys)
         addAll(CursorTuning.sliders.keys)
+        addAll(TwoFingerTiming.sliders.keys)
         addAll(BALL_ACTION_KEYS)
         addAll(BALL_RADIAL_SLOT_KEYS)
         addAll(CUSTOM_LAYOUT_KEYS)
@@ -503,7 +504,7 @@ object ConfigBackupCodec {
         if (key in COLOR_INT_KEYS) {
             return asColorInt(raw)?.let { SanitizedValue(it) }
         }
-        CursorTuning.sliders[key]?.let { slider ->
+        (CursorTuning.sliders[key] ?: TwoFingerTiming.sliders[key])?.let { slider ->
             return asClampedInt(raw, slider.range)?.let(slider::normalize)?.let { SanitizedValue(it) }
         }
         BOUNDED_INT_KEYS[key]?.let { range ->

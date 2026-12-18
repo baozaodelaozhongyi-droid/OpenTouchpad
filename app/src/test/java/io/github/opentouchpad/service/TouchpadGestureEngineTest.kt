@@ -106,6 +106,9 @@ class TouchpadGestureEngineTest {
         override var pressFeedback: Boolean = true
         override var touchRingEnabled: Boolean = true
         override var padEdgeDeadZoneDp: Int = 8
+        override var twoFingerLongPressMs: Int = 450
+        override var twoFingerStageHoldMs: Int = 400
+        override var twoFingerDoubleTapMs: Int = 240
         override var longPressMs: Int = 500
         override var padDragLockGestureEnabled: Boolean = true
         override var padDragLockExtraHoldMs: Int = 400
@@ -194,7 +197,9 @@ class TouchpadGestureEngineTest {
             padPressReleaseCount++
         }
 
+        var chargeMs = 0L
         override fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long) {
+            chargeMs = longPressMs
             cursorTouchDownCount++
         }
 
@@ -414,11 +419,11 @@ class TouchpadGestureEngineTest {
     @Test fun laterHoldsLatchWithoutLiftingAndAdjustRepeatedlyOrExitImmediately() {
         for (rotate in listOf(false, true)) for (lift in listOf(false, true)) with(DualRig()) {
             down()
-            advance(899)
+            advance(849)
             assertEquals(TwoFingerState.DEFAULT, session.state)
             advance(1)
             assertEquals(TwoFingerState.ZOOM, session.state)
-            if (rotate) advance(380)
+            if (rotate) advance(400)
             val mode = if (rotate) TwoFingerState.ROTATE else TwoFingerState.ZOOM
             assertEquals(mode, session.state)
             assertEquals(mode, stages.last())
@@ -447,6 +452,82 @@ class TouchpadGestureEngineTest {
             assertEquals(0, scheduler.pendingCount())
             assertTrue(host.dragStartCalls.isEmpty())
         }
+    }
+
+    @Test fun timingIsCapturedPerContactAndNeverChangesSingleFingerCharging() = with(DualRig()) {
+        host.longPressMs = 1200
+        host.padDragLockExtraHoldMs = 950
+        host.twoFingerLongPressMs = 150
+        host.twoFingerStageHoldMs = 200
+        host.twoFingerDoubleTapMs = 140
+        down()
+        assertEquals(150L, host.chargeMs)
+        host.twoFingerStageHoldMs = 1500
+        advance(149)
+        assertTrue(visible == null)
+        advance(1)
+        assertTrue(visible != null)
+        advance(199)
+        assertEquals(TwoFingerState.DEFAULT, session.state)
+        advance(1)
+        assertEquals(TwoFingerState.ZOOM, session.state)
+        advance(199)
+        assertEquals(TwoFingerState.ZOOM, session.state)
+        advance(1)
+        assertEquals(TwoFingerState.ROTATE, session.state)
+        up()
+        tap()
+        tap()
+        advance(139)
+        assertTrue(plans.isEmpty())
+        advance(1)
+        assertEquals(1, plans.size)
+        session.close()
+        host.twoFinger = null
+        down()
+        assertEquals(1200L, host.chargeMs)
+        up()
+        assertEquals(1, host.tapClickCount)
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun anchorKeepsAbsolutePositionAcrossFidgetsMovesAndPassThrough() = with(DualRig()) {
+        host.twoFingerDoubleTapMs = 500
+        host.twoFingerLongPressMs = 250
+        tap()
+        advance(499)
+        tap()
+        val pin = requireNotNull(session.anchor)
+        repeat(3) {
+            val before = host.cursorX
+            down()
+            move(2f, 0f)
+            assertEquals(before, host.cursorX, 0f)
+            move(40f, 0f)
+            assertEquals(pin, visible!!.first.single())
+            assertEquals(host.cursorX, visible!!.second.single().x, 0f)
+            up()
+            assertTrue(visible!!.pinOnly)
+        }
+        val b = host.cursorX
+        down()
+        advance(250)
+        assertEquals(0, scheduler.pendingCount())
+        move(16f, 35f)
+        up()
+        val plan = plans.single().frame
+        assertEquals(pin, plan.first.single())
+        assertEquals(b, plan.second.first().x, 0f)
+        assertEquals(host.cursorX, plan.second.last().x, 0f)
+        down()
+        engine.onPassThroughEntered()
+        assertTrue(visible!!.pinOnly)
+        assertEquals(pin, session.anchor)
+        tap()
+        tap()
+        advance(501)
+        assertEquals(1, plans.size)
+        assertTrue(session.anchor == null && visible == null)
     }
 
     @Test fun everyInterruptionDisarmsTapZoomAndRotation() {

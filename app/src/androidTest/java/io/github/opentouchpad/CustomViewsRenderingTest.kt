@@ -14,7 +14,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import io.github.opentouchpad.service.TwoFingerView
+import io.github.opentouchpad.service.AnchorPinView
+import io.github.opentouchpad.service.TwoFingerGuideView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,15 +188,17 @@ class CustomViewsRenderingTest {
                     assertFalse(pair.contentEquals(finger))
                     assertEquals(h, cursor.windowHotspotPx)
                     assertTrue(Color.alpha(finger[h * size + h]) > 0)
-                    cursor.drawPinnedHand(canvas, h.toFloat(), h.toFloat())
+                    val pin = AnchorPinView(targetContext).apply { source = cursor }
+                    layoutView(pin, size, size)
+                    pin.draw(canvas)
                     assertTrue(finger.contentEquals(pixels()))
                     cursor.previewOccluded = true
                     cursor.draw(canvas)
                     assertTrue(pixels().all { it == 0 })
                     cursor.previewOccluded = false
-                    val overlay = TwoFingerView(targetContext)
+                    val overlay = TwoFingerGuideView(targetContext)
                     overlay.applyTheme(Color.MAGENTA, color == Color.WHITE)
-                    overlay.cursor = cursor
+                    overlay.pointerColor = cursor.pointerColor
                     layoutView(overlay, size, size)
                     val first = listOf(TrailPoint(42f, 88f))
                     val second = listOf(TrailPoint(145f, 88f))
@@ -207,7 +210,18 @@ class CustomViewsRenderingTest {
                     )) {
                         overlay.frame = frame
                         overlay.draw(canvas)
-                        assertTrue(pixels().any { Color.alpha(it) > 128 })
+                        val guide = pixels()
+                        if (frame.pinOnly) {
+                            assertTrue(guide.all { it == 0 })
+                        } else {
+                            assertTrue(guide.any { Color.alpha(it) > 128 })
+                            // The anchored guide contains only a horizontal dashed line.
+                            val offAxis = guide.indices.any { i ->
+                                kotlin.math.abs(i / size - 88) > 4 * targetContext.resources.displayMetrics.density &&
+                                    Color.alpha(guide[i]) > 0
+                            }
+                            assertEquals(!frame.anchored, offAxis)
+                        }
                     }
                 }
                 cursor.twoFingerState = null

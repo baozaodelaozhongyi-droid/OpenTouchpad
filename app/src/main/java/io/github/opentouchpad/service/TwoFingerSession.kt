@@ -17,10 +17,13 @@ internal class TwoFingerSession(
     var state = TwoFingerState.DEFAULT
         private set
     val adjusting get() = state == TwoFingerState.ZOOM || state == TwoFingerState.ROTATE
-    private var anchor: TrailPoint? = null
+    var anchor: TrailPoint? = null
+        private set
     private var start = TrailPoint(0f, 0f)
     private lateinit var motion: TwoFingerMotion
     val position get() = motion.position
+    private var stageHoldMs = 0L
+    private var doubleTapMs = 0L
     private var secondTap = false
     private var enteredDuringHold = false
     private var tap: Runnable? = null
@@ -40,7 +43,9 @@ internal class TwoFingerSession(
         if (!adjusting) motion.idle()
     }
 
-    fun begin(x: Float, y: Float) {
+    fun begin(x: Float, y: Float, stageHoldMs: Int, doubleTapMs: Int) {
+        this.stageHoldMs = stageHoldMs.toLong()
+        this.doubleTapMs = doubleTapMs.toLong()
         // Reserve the second DOWN. Never inject a pending tap underneath a real contact.
         secondTap = tap != null
         cancelTimers()
@@ -49,10 +54,10 @@ internal class TwoFingerSession(
         prepare(state != TwoFingerState.DEFAULT)
     }
 
-    fun hold(extraMs: Long, rebase: () -> Unit) {
+    fun hold(rebase: () -> Unit) {
         motion.preview()
         if (state != TwoFingerState.DEFAULT) return
-        fun schedule(next: TwoFingerState, delay: Long) {
+        fun schedule(next: TwoFingerState) {
             val task = object : Runnable {
                 override fun run() {
                     if (stage !== this) return
@@ -60,13 +65,13 @@ internal class TwoFingerSession(
                     enteredDuringHold = true
                     rebase()
                     switchTo(next)
-                    if (next == TwoFingerState.ZOOM) schedule(TwoFingerState.ROTATE, 380L)
+                    if (next == TwoFingerState.ZOOM) schedule(TwoFingerState.ROTATE)
                 }
             }
             stage = task
-            scheduler.postDelayed(task, delay)
+            scheduler.postDelayed(task, stageHoldMs)
         }
-        schedule(TwoFingerState.ZOOM, extraMs)
+        schedule(TwoFingerState.ZOOM)
     }
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
@@ -94,7 +99,7 @@ internal class TwoFingerSession(
                     }
                 }
                 tap = task
-                scheduler.postDelayed(task, 240L)
+                scheduler.postDelayed(task, doubleTapMs)
             }
         }
     }

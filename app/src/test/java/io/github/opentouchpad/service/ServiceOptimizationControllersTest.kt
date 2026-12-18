@@ -110,6 +110,9 @@ class ServiceOptimizationControllersTest {
             "longPressMs",
             "padDragLockGestureEnabled",
             "padDragLockExtraHoldMs",
+            "twoFingerLongPressMs",
+            "twoFingerStageHoldMs",
+            "twoFingerDoubleTapMs",
             "realtimeTwoFinger",
             "dragLockTimeoutMs",
             "haptics",
@@ -171,6 +174,9 @@ class ServiceOptimizationControllersTest {
         assertTrue(cache.ballSwipeCancelOnReturn)
         assertTrue(cache.ballSwipeCancelOnOtherDirection)
         assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, cache.padDragLockExtraHoldMs)
+        assertEquals(450, cache.twoFingerLongPressMs)
+        assertEquals(400, cache.twoFingerStageHoldMs)
+        assertEquals(240, cache.twoFingerDoubleTapMs)
         assertEquals(DRAG_LOCK_TIMEOUT_DEFAULT_MS, cache.dragLockTimeoutMs)
 
         assertEquals(BALL_CARDINAL_DIR_MASK, cache.ballActiveDirectionMask)

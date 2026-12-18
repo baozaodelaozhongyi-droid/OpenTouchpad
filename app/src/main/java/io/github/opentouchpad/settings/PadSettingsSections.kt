@@ -10,6 +10,8 @@ import io.github.opentouchpad.BUTTON_OPACITY_MIN_PERCENT
 import io.github.opentouchpad.BUTTON_SPACING_MAX_DP
 import io.github.opentouchpad.CONTROL_MAX_SIZE_DP
 import io.github.opentouchpad.CustomBackgroundManager
+import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TwoFingerTiming
 import io.github.opentouchpad.DRAG_LOCK_HOLD_MAX_MS
 import io.github.opentouchpad.DRAG_LOCK_HOLD_STEP_MS
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_MAX_MS
@@ -380,6 +382,39 @@ internal fun buildPadCard(
                 onChange = { prefs.realtimeTwoFinger = it },
             ).apply { isEnabled = !legacy },
         )
+        fun twoFingerSlider(
+            spec: CursorTuning.Slider,
+            title: Int,
+            hint: Int,
+            value: Int,
+            prefix: String = "",
+            commit: (Int) -> Unit,
+        ) {
+            padRows.add(
+                slider(
+                    scope = scope,
+                    title = scope.getString(title),
+                    hint = scope.getString(hint),
+                    min = spec.range.first / spec.step,
+                    max = spec.range.last / spec.step,
+                    value = value / spec.step,
+                    format = { prefix + (it * spec.step) + " ms" },
+                    onChange = { commit(it * spec.step) },
+                ).apply { tag = spec.key },
+            )
+        }
+        twoFingerSlider(
+            TwoFingerTiming.longPress, R.string.set_two_long_press, R.string.two_long_press_hint,
+            prefs.twoFingerLongPressMs,
+        ) { prefs.twoFingerLongPressMs = it }
+        twoFingerSlider(
+            TwoFingerTiming.stageHold, R.string.set_two_stage_hold, R.string.two_stage_hold_hint,
+            prefs.twoFingerStageHoldMs, "+",
+        ) { prefs.twoFingerStageHoldMs = it }
+        twoFingerSlider(
+            TwoFingerTiming.doubleTap, R.string.set_two_double_tap, R.string.two_double_tap_hint,
+            prefs.twoFingerDoubleTapMs,
+        ) { prefs.twoFingerDoubleTapMs = it }
         val dragTimeoutMaxStep = DRAG_LOCK_TIMEOUT_MAX_MS / DRAG_LOCK_TIMEOUT_STEP_MS
         padRows.add(
             slider(

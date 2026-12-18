@@ -521,6 +521,12 @@
     <string name="act_two_finger_mode">双指模式</string>
     <string name="two_stage_zoom">缩放</string>
     <string name="two_stage_rotate">旋转</string>
+    <string name="set_two_long_press">双指长按识别时长</string>
+    <string name="two_long_press_hint">按住达到此时长后，松手执行双指长按，拖动可双指平移。定锚后可拖动自由指。</string>
+    <string name="set_two_stage_hold">双指升阶递增时长</string>
+    <string name="two_stage_hold_hint">双指长按后再按住这段时间进入缩放，再等同样时长进入旋转。定锚时不升阶。</string>
+    <string name="set_two_double_tap">双指双击定锚间隔</string>
+    <string name="two_double_tap_hint">双击可固定或释放一指。间隔越短，双指单击响应越快；间隔越长，双击越容易触发。</string>
     <string name="realtime_two_finger">实时双指</string>
     <string name="realtime_two_legacy">Android 8–15 上触摸会打断注入，暂不支持实时双指。滑动时预览，松手后执行。</string>
     <string name="realtime_two_pending">仅保存偏好，待实时通道通过验证后生效。当前版本滑动时预览，松手后执行。</string>

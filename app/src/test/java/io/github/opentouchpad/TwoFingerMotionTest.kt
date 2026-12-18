@@ -117,6 +117,45 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertTrue(preview!!.pinOnly)
     }
 
+    @Test fun densePathsKeepLiveTipsAndCommitShortFinalSegments() {
+        val anchor = TwoFingerMotion(TwoFingerState.ANCHOR, 0f, 800f, 1001, 801, 3f, this)
+        anchor.begin(100f, 100f)
+        for (i in 1..603) {
+            val tip = TrailPoint(100f + i, 100f)
+            anchor.move(0f, 0f, tip.x, tip.y, true)
+            assertEquals(tip, anchor.position)
+            assertEquals(tip, preview!!.second.last())
+        }
+        anchor.up(held = true)
+        val drag = sent.single().frame
+        assertEquals(TrailPoint(0f, 800f), drag.first.single())
+        assertEquals(52, drag.second.size)
+        assertEquals(TrailPoint(703f, 100f), drag.second.last())
+        val pan = motion(TwoFingerState.DEFAULT)
+        pan.move(1f, 0f, 0f, 0f, true)
+        val before = preview!!.second
+        pan.up(held = true)
+        assertEquals(2, before.size)
+        assertEquals(before, sent.last().frame.second)
+    }
+
+    @Test fun independentTimingsRoundTripSnapAndLeaveLegacySnapshotsSparse() {
+        val values = mapOf("twoFingerLongPressMs" to 350, "twoFingerStageHoldMs" to 600, "twoFingerDoubleTapMs" to 480)
+        val legacy = mapOf("longPressMs" to 800, "padDragLockExtraHoldMs" to 650)
+        fun roundTrip(settings: Map<String, Int>) = (ConfigBackupCodec.decode(
+            ConfigBackupCodec.encode(settings, appVersion = "test"),
+        ) as ConfigImportResult.Success).settings
+        assertEquals(legacy, roundTrip(legacy))
+        assertEquals(legacy + values, roundTrip(legacy + values))
+        for ((key, spec) in TwoFingerTiming.sliders) {
+            assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
+            assertEquals(spec.range.first, roundTrip(mapOf(key to Int.MIN_VALUE))[key])
+            assertEquals(spec.range.last, roundTrip(mapOf(key to Int.MAX_VALUE))[key])
+            assertEquals(spec.default, roundTrip(mapOf(key to spec.default + 7))[key])
+            assertFalse(ConfigBackupCodec.sanitizeEntries(mapOf(key to false)).containsKey(key))
+        }
+    }
+
     @Test fun rotateIsSymmetricAndBoundedEvenForFullTurnsAtCorners() {
         for (x in listOf(0f, 500f, 1000f)) for (y in listOf(0f, 400f, 800f)) {
             for (dx in listOf(30f, -60f, 300f, -300f)) {

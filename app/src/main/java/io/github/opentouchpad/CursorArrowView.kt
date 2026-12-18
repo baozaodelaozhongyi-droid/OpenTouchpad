@@ -41,7 +41,6 @@ class CursorArrowView(context: Context) : View(context) {
     private var cachedHand: Bitmap? = null
     private var extendedHand: Bitmap? = null
     private val extendedDst = RectF()
-    internal val extendedSize get() = extendedDst.width()
     internal var twoFingerState: TwoFingerState? = null
         set(value) {
             if (value == field) return
@@ -75,6 +74,7 @@ class CursorArrowView(context: Context) : View(context) {
     private var handPreviewActive = false
     private var padDownTimeNs = 0L
     private var longPressDurationMs = 600L
+    private var chargeDelayMs = CURSOR_LONG_PRESS_CHARGE_DELAY_MS
     private var targetBankDeg = 0f
     private var targetSquishX = 0f
     private var targetSquishY = 0f
@@ -243,7 +243,7 @@ class CursorArrowView(context: Context) : View(context) {
                 Api35FrameRate.voteNoPreference(this@CursorArrowView)
                 if (padFingerDown && !padMoved && !dragArmed && !longPressArmed && padDownTimeNs > 0L) {
                     val elapsedMs = ((frameTimeNanos - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-                    val remainingMs = resolveCursorChargeDelayRemainingMs(elapsedMs, longPressDurationMs)
+                    val remainingMs = resolveCursorChargeDelayRemainingMs(elapsedMs, longPressDurationMs, chargeDelayMs)
                     if (remainingMs > 0L) {
                         scheduleChargeStart(remainingMs)
                     }
@@ -266,9 +266,9 @@ class CursorArrowView(context: Context) : View(context) {
 
     private fun isActivelyCharging(nowNs: Long): Boolean {
         if (!padFingerDown || padMoved || dragArmed || longPressArmed) return false
-        if (padDownTimeNs <= 0L || longPressDurationMs <= CURSOR_LONG_PRESS_CHARGE_DELAY_MS) return false
+        if (padDownTimeNs <= 0L || longPressDurationMs <= chargeDelayMs) return false
         val elapsedMs = ((nowNs - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-        return elapsedMs in CURSOR_LONG_PRESS_CHARGE_DELAY_MS until (longPressDurationMs + 50L)
+        return elapsedMs in chargeDelayMs until (longPressDurationMs + 50L)
     }
 
     private fun scheduleChargeStart(delayMs: Long) {
@@ -291,7 +291,7 @@ class CursorArrowView(context: Context) : View(context) {
         if (dragArmed || longPressArmed) return CURSOR_ARMED_GRIP_SCALE
         if (padFingerDown && !padMoved && padDownTimeNs > 0L) {
             val elapsedMs = ((nowNs - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-            val progress = computeCursorLongPressChargeProgress(elapsedMs, longPressDurationMs)
+            val progress = computeCursorLongPressChargeProgress(elapsedMs, longPressDurationMs, chargeDelayMs)
             return computeCursorLongPressChargeScale(progress)
         }
         return 1f
@@ -337,6 +337,9 @@ class CursorArrowView(context: Context) : View(context) {
         longPressArmed = false
         padDownTimeNs = eventTimeNs
         longPressDurationMs = longPressMs.coerceAtLeast(1L)
+        chargeDelayMs = if (twoFingerState != null) {
+            minOf(CURSOR_LONG_PRESS_CHARGE_DELAY_MS, longPressDurationMs / 2)
+        } else CURSOR_LONG_PRESS_CHARGE_DELAY_MS
         targetBankDeg = 0f
         targetSquishX = 0f
         targetSquishY = 0f
@@ -349,7 +352,7 @@ class CursorArrowView(context: Context) : View(context) {
         if (!dynamics.isSettled(targetScale, 0f, 0f, 0f)) {
             ensureFrameLoopRunning()
         } else if (!dragArmed) {
-            val remainingMs = resolveCursorChargeDelayRemainingMs(0L, longPressDurationMs)
+            val remainingMs = resolveCursorChargeDelayRemainingMs(0L, longPressDurationMs, chargeDelayMs)
             if (remainingMs > 0L) {
                 scheduleChargeStart(remainingMs)
             }
@@ -586,12 +589,9 @@ class CursorArrowView(context: Context) : View(context) {
     }
 
     /** Share the exact raster and contact pixel with the active index finger. */
-    internal fun drawPinnedHand(canvas: Canvas, x: Float, y: Float) {
-        val hand = extendedHand ?: return
-        canvas.save()
-        canvas.translate(x - hotspot, y - hotspot)
-        canvas.drawBitmap(hand, null, extendedDst, handPaint)
-        canvas.restore()
+    internal fun drawPinnedHand(canvas: Canvas) {
+        if (twoFingerState != TwoFingerState.ANCHOR) return
+        canvas.drawBitmap(extendedHand ?: return, null, extendedDst, handPaint)
     }
 
     private fun drawHand(bmp: Bitmap) {

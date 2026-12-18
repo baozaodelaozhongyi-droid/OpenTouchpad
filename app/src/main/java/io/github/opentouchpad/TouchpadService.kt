@@ -72,6 +72,7 @@ import io.github.opentouchpad.service.RotationGuardController
 import io.github.opentouchpad.service.RotationGuardHost
 import io.github.opentouchpad.service.ServiceActionDispatcher
 import io.github.opentouchpad.service.ServiceActionHost
+import io.github.opentouchpad.service.cursorOverlayParams
 import io.github.opentouchpad.service.TorchStateController
 import io.github.opentouchpad.service.TouchRingOverlayController
 import io.github.opentouchpad.service.TouchpadBgMemoryController
@@ -1594,6 +1595,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             cursorCommitTracker.markDesynced()
             layoutBatcher.markCursorDirty()
             scheduleLayoutFlush()
+        } else {
+            gestureDispatch.refreshTwoFingerAppearance()
         }
     }
 
@@ -1612,6 +1615,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         cp.width = size
         cp.height = size
+        gestureDispatch.refreshTwoFingerAppearance()
         return true
     }
 
@@ -1806,24 +1810,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
         val size = v.fitCursor(arrowSize, handSize)
-        val lp = WindowManager.LayoutParams(
+        val lp = cursorOverlayParams(
             size, size,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            @SuppressLint("RtlHardcoded")
-            val topLeft = Gravity.TOP or Gravity.LEFT
-            gravity = topLeft
-            x = cursorWindowOriginForHotspot(cursorX, v.windowHotspotPx)
-            y = cursorWindowOriginForHotspot(cursorY, v.windowHotspotPx)
-            windowAnimations = 0
-            applyCutoutMode(this)
-        }
+            cursorWindowOriginForHotspot(cursorX, v.windowHotspotPx),
+            cursorWindowOriginForHotspot(cursorY, v.windowHotspotPx),
+        )
         if (runCatching { wm.addView(v, lp) }.isFailure) {
             cursorView = null
             cursorParams = null
@@ -1837,6 +1828,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         cursorView = v
         cursorParams = lp
         cursorAddedToWm = true
+        gestureDispatch.refreshTwoFingerAppearance()
         cursorCommitTracker.onCommitted(lp.x, lp.y)
         if (!fromRecovery) {
             windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
@@ -3246,6 +3238,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         return null
     }
+
+    internal val anchorPinForTest get() = gestureDispatch.previewOverlay.pin
+    internal val twoFingerGuideForTest get() = gestureDispatch.previewOverlay.guide
 
     internal fun moveCursorForTest(x: Float, y: Float) {
         cursorX = x.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())

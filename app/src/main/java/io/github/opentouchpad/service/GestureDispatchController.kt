@@ -346,7 +346,12 @@ internal class GestureDispatchController(
         clock = GestureClock { SystemClock.uptimeMillis() },
     )
 
-    private val previewOverlay = TwoFingerOverlay(host)
+    val previewOverlay = TwoFingerOverlay(host)
+
+    fun refreshTwoFingerAppearance() {
+        twoFinger?.let { previewOverlay.refreshAppearance(it.anchor) }
+    }
+
     private val releaseBackend = object : TwoFingerBackend {
         override fun preview(frame: TwoFingerFrame) = previewOverlay.show(frame)
         override fun clear() = previewOverlay.clear()
@@ -425,10 +430,12 @@ internal class GestureDispatchController(
     }
 
     val hasPinholePoints: Boolean
-        get() = (dragging && dragTrail.isNotEmpty()) || engine.activeGestureStartPoints != null || engine.queueSize > 0
+        get() = twoFinger?.anchor != null || (dragging && dragTrail.isNotEmpty()) ||
+            engine.activeGestureStartPoints != null || engine.queueSize > 0
 
     fun collectPinholePointsInto(pinhole: PinholeRegionController, startIndex: Int): Int {
         var count = startIndex
+        twoFinger?.anchor?.let { count = pinhole.appendPoint(count, it.x, it.y) }
         if (dragging && dragTrail.isNotEmpty()) {
             count = pinhole.appendPoint(count, dragTrail[0].x, dragTrail[0].y)
         }

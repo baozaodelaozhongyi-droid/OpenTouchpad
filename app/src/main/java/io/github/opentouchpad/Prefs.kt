@@ -1205,6 +1205,18 @@ class Prefs internal constructor(
         get() = resolvePadDragLockExtraHoldMs(sp.safeGetInt("padDragLockExtraHoldMs", PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS))
         set(v) = sp.edit().putInt("padDragLockExtraHoldMs", resolvePadDragLockExtraHoldMs(v)).apply()
 
+    var twoFingerLongPressMs: Int
+        get() = readTuning(TwoFingerTiming.longPress)
+        set(v) = writeTuning(TwoFingerTiming.longPress, v)
+
+    var twoFingerStageHoldMs: Int
+        get() = readTuning(TwoFingerTiming.stageHold)
+        set(v) = writeTuning(TwoFingerTiming.stageHold, v)
+
+    var twoFingerDoubleTapMs: Int
+        get() = readTuning(TwoFingerTiming.doubleTap)
+        set(v) = writeTuning(TwoFingerTiming.doubleTap, v)
+
     var realtimeTwoFinger: Boolean
         get() = sp.safeGetBoolean("realtimeTwoFinger", false)
         set(v) = sp.edit().putBoolean("realtimeTwoFinger", v).apply()
