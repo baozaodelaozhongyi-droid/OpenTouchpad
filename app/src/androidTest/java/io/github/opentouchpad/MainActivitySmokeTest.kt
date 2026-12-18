@@ -162,6 +162,7 @@ class MainActivitySmokeTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             waitForIdle()
             scenario.onActivity { activity ->
+                assertTrue(activity.requireTag<View>("two_finger_guide").isShown)
                 for (spec in TwoFingerTiming.sliders.values + TwoFingerLayout.sliders.values) {
                     val row = activity.requireTag<ViewGroup>(spec.key)
                     assertTrue(row.isShown)

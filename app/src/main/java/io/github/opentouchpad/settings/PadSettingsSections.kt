@@ -2,6 +2,7 @@ package io.github.opentouchpad.settings
 
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.opentouchpad.BUTTON_CUSTOMIZE_HOLD_MAX_MS
 import io.github.opentouchpad.BUTTON_CUSTOMIZE_HOLD_MIN_MS
@@ -373,16 +374,53 @@ internal fun buildPadCard(
                 visibility = if (prefs.padDragLockGestureEnabled) View.VISIBLE else View.GONE
             },
         )
-        val legacy = android.os.Build.VERSION.SDK_INT < io.github.opentouchpad.TWO_FINGER_STREAM_MIN_API
+        val dragTimeoutMaxStep = DRAG_LOCK_TIMEOUT_MAX_MS / DRAG_LOCK_TIMEOUT_STEP_MS
+        padRows.add(
+            slider(
+                scope = scope,
+                title = scope.getString(R.string.set_drag_lock_timeout),
+                min = 0,
+                max = dragTimeoutMaxStep,
+                value = (prefs.dragLockTimeoutMs.toFloat() / DRAG_LOCK_TIMEOUT_STEP_MS).roundToInt()
+                    .coerceIn(0, dragTimeoutMaxStep),
+                offLabel = scope.getString(R.string.label_off),
+                hint = scope.getString(R.string.drag_lock_timeout_hint),
+                format = { "${it} s" },
+                onChange = { prefs.dragLockTimeoutMs = it * DRAG_LOCK_TIMEOUT_STEP_MS },
+            ),
+        )
         padRows.add(
             switchRow(
                 scope = scope,
-                title = scope.getString(R.string.realtime_two_finger),
-                checked = !legacy && prefs.realtimeTwoFinger,
-                hint = scope.getString(if (legacy) R.string.realtime_two_legacy else R.string.realtime_two_pending),
-                bind = { it.isEnabled = !legacy },
-                onChange = { prefs.realtimeTwoFinger = it },
-            ).apply { isEnabled = !legacy },
+                title = scope.getString(R.string.switch_press_feedback),
+                checked = prefs.pressFeedback,
+                onChange = { prefs.pressFeedback = it; scope.reloadService() },
+            ),
+        )
+        padRows.add(
+            switchRow(
+                scope = scope,
+                title = scope.getString(R.string.switch_haptics),
+                checked = prefs.haptics,
+                onChange = { enabled ->
+                    prefs.haptics = enabled
+                    host.allActiveBindings().mapNotNull { it.edgeHapticsRow }.forEach { row ->
+                        setCardRowVisibility(row, enabled)
+                    }
+                },
+            ),
+        )
+        padRows.add(
+            LinearLayout(scope.context).apply {
+                tag = "two_finger_guide"
+                orientation = LinearLayout.VERTICAL
+                addView(cardSubHeaderRow(scope, scope.getString(R.string.pad_group_two_finger)))
+                addView(
+                    hintText(scope, scope.getString(R.string.two_finger_guide_hint)).apply {
+                        setPadding(scope.dp(16), scope.dp(2), scope.dp(16), scope.dp(12))
+                    },
+                )
+            },
         )
         fun twoFingerSlider(
             spec: CursorTuning.Slider,
@@ -434,7 +472,12 @@ internal fun buildPadCard(
                     ),
                 ),
                 getSelected = { prefs.twoFingerOrientation },
-                describeSelection = { scope.getString(R.string.two_orientation_hint) },
+                describeSelection = { selected ->
+                    scope.getString(
+                        if (selected == TwoFingerOrientation.HORIZONTAL) R.string.two_orientation_horizontal_hint
+                        else R.string.two_orientation_vertical_hint,
+                    )
+                },
                 onSelected = { prefs.twoFingerOrientation = it },
             ),
         )
@@ -454,41 +497,16 @@ internal fun buildPadCard(
             TwoFingerTiming.doubleTap, R.string.set_two_double_tap, R.string.two_double_tap_hint,
             prefs.twoFingerDoubleTapMs,
         ) { prefs.twoFingerDoubleTapMs = it }
-        val dragTimeoutMaxStep = DRAG_LOCK_TIMEOUT_MAX_MS / DRAG_LOCK_TIMEOUT_STEP_MS
-        padRows.add(
-            slider(
-                scope = scope,
-                title = scope.getString(R.string.set_drag_lock_timeout),
-                min = 0,
-                max = dragTimeoutMaxStep,
-                value = (prefs.dragLockTimeoutMs.toFloat() / DRAG_LOCK_TIMEOUT_STEP_MS).roundToInt()
-                    .coerceIn(0, dragTimeoutMaxStep),
-                offLabel = scope.getString(R.string.label_off),
-                hint = scope.getString(R.string.drag_lock_timeout_hint),
-                format = { "${it} s" },
-                onChange = { prefs.dragLockTimeoutMs = it * DRAG_LOCK_TIMEOUT_STEP_MS },
-            ),
-        )
+        val legacy = android.os.Build.VERSION.SDK_INT < io.github.opentouchpad.TWO_FINGER_STREAM_MIN_API
         padRows.add(
             switchRow(
                 scope = scope,
-                title = scope.getString(R.string.switch_press_feedback),
-                checked = prefs.pressFeedback,
-                onChange = { prefs.pressFeedback = it; scope.reloadService() },
-            ),
-        )
-        padRows.add(
-            switchRow(
-                scope = scope,
-                title = scope.getString(R.string.switch_haptics),
-                checked = prefs.haptics,
-                onChange = { enabled ->
-                    prefs.haptics = enabled
-                    host.allActiveBindings().mapNotNull { it.edgeHapticsRow }.forEach { row ->
-                        setCardRowVisibility(row, enabled)
-                    }
-                },
-            ),
+                title = scope.getString(R.string.realtime_two_finger),
+                checked = !legacy && prefs.realtimeTwoFinger,
+                hint = scope.getString(if (legacy) R.string.realtime_two_legacy else R.string.realtime_two_pending),
+                bind = { it.isEnabled = !legacy },
+                onChange = { prefs.realtimeTwoFinger = it },
+            ).apply { isEnabled = !legacy },
         )
         padRows.add(cardSubHeaderRow(scope, scope.getString(R.string.pad_group_visibility)))
         padRows.add(

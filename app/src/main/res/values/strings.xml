@@ -83,6 +83,7 @@
     <string name="sec_pad">Touchpad Panel</string>
     <string name="pad_group_appearance">Size &amp; Appearance</string>
     <string name="pad_group_interaction">Touch &amp; Feedback</string>
+    <string name="pad_group_two_finger">Two-Finger Mode</string>
     <string name="pad_group_visibility">Visibility &amp; Auto-Hide</string>
     <string name="sec_ball">Floating Ball</string>
     <string name="sec_cursor">Screen Cursor</string>
@@ -520,21 +521,23 @@
     <string name="a11y_collapsed">Collapsed</string>
     <string name="act_two_finger_mode">Two-finger mode</string>
     <string name="two_stage_zoom">Zoom</string>
+    <string name="two_finger_guide_hint">Assign Two-finger mode to a pad button to toggle on/off (mutually exclusive with Drag Lock; stays active while idle).\n• Default: slide to move cursor without touching; tap = two-finger tap; double-tap = pin finger 1; hold until 1st vibration, then lift to long-press or drag to pan.\n• Zoom &amp; Rotate: keep holding until 2nd vibration (stays active after release; tap once to exit). Drag finger 2 in 360° while finger 1 mirrors symmetrically; straight pulls within ±12° lock pure zoom, turning further unlocks rotation.\n• Anchored: slide to move finger 2 without touching; tap = two-finger tap; hold = long-press; hold &amp; drag = move finger 2 while finger 1 stays pinned; double-tap again to unpin.</string>
     <string name="set_two_hand_size">Two-finger hand size</string>
-    <string name="two_hand_size_hint">Sets the size of the cursor, pinned hand and both preview hands in two-finger mode.</string>
+    <string name="two_hand_size_hint">Visual size of the cursor, pinned hand, and both preview hands in two-finger mode. Display only; does not change actual touch coordinates or hit area.</string>
     <string name="set_two_orientation">Finger arrangement</string>
     <string name="two_horizontal">Horizontal</string>
     <string name="two_vertical">Vertical</string>
-    <string name="two_orientation_hint">Sets the starting axis for taps, pans, and 360° zoom and rotate.</string>
+    <string name="two_orientation_horizontal_hint">Fingers sit side by side (F1 left, F2 right). In zoom stage, pull right to enlarge, left to shrink, or drag in any 360° direction to mirror-rotate.</string>
+    <string name="two_orientation_vertical_hint">Fingers sit vertically (F1 top, F2 bottom). In zoom stage, pull down to enlarge, up to shrink, or drag in any 360° direction to mirror-rotate.</string>
     <string name="set_two_spacing">Finger spacing</string>
-    <string name="two_spacing_hint">Base distance between fingertips. Shrinking automatically opens wider first so apps recognize pinches cleanly; anchored gestures use the positions you choose.</string>
+    <string name="two_spacing_hint">Fingertip distance for taps, long presses, pans, and zoom-in start (24–320 dp). Shrinking automatically opens wider first so apps recognize pinches cleanly, while fine-tuning stays smooth even at small spacing. Anchored gestures use the positions you choose.</string>
     <string name="set_two_long_press">Two-finger long press</string>
-    <string name="two_long_press_hint">Hold this long to press or pan with two fingers. With an anchor, drag the free finger.</string>
+    <string name="two_long_press_hint">In Default state, hold this long (1st vibration), then lift for a two-finger long press or drag to pan. While anchored, lift for a long press or drag finger 2 while the anchor stays pinned.</string>
     <string name="set_two_stage_hold">Zoom stage extra hold</string>
-    <string name="two_stage_hold_hint">After a two-finger long press, keep holding this long to enter 360° mirror zoom and rotate. Unavailable while anchored.</string>
+    <string name="two_stage_hold_hint">After the 1st vibration in Default state, keep holding this long (2nd vibration) to enter 360° mirror zoom and rotate. Drag immediately or lift and adjust repeatedly; tap once to return to Default. Unavailable while anchored.</string>
     <string name="set_two_double_tap">Anchor double-tap interval</string>
-    <string name="two_double_tap_hint">Double-tap to pin or release a finger. Shorter intervals send single taps sooner. Longer intervals give you more time to tap twice.</string>
+    <string name="two_double_tap_hint">Two taps within this window pin or unpin finger 1 (Anchor state). Shorter intervals send single taps sooner; longer intervals make double-tapping easier.</string>
     <string name="realtime_two_finger">Real-time two-finger gestures</string>
-    <string name="realtime_two_legacy">Android 8–15 interrupts injection on touch. Gestures preview as you move and play on release.</string>
-    <string name="realtime_two_pending">Saves your preference for a future verified backend. This build previews gestures and plays them on release.</string>
+    <string name="realtime_two_legacy">Platform limit: on Android 8–15, physical touch interrupts accessibility gesture injection. Gestures preview while you drag and execute accurately on release.</string>
+    <string name="realtime_two_pending">Physical touch still interrupts pure accessibility injection; this saves your preference only. This build previews while you drag and executes accurately on release.</string>
 </resources>

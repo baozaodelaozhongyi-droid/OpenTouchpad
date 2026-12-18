@@ -83,6 +83,7 @@
     <string name="sec_pad">触控板面板</string>
     <string name="pad_group_appearance">尺寸与外观</string>
     <string name="pad_group_interaction">触控与反馈</string>
+    <string name="pad_group_two_finger">双指模式</string>
     <string name="pad_group_visibility">显示与自动收起</string>
     <string name="sec_ball">悬浮球设置</string>
     <string name="sec_cursor">屏幕光标</string>
@@ -520,21 +521,23 @@
     <string name="a11y_collapsed">已折叠</string>
     <string name="act_two_finger_mode">双指模式</string>
     <string name="two_stage_zoom">缩放</string>
+    <string name="two_finger_guide_hint">需先在「按钮配置」中添加「双指模式」键，按下开启、再按退出（与拖拽锁定互斥，不会因闲置自动退出）。\n• 默认态：滑动仅移动光标（不触屏）；单击 = 双指轻点；双击 = 在当前光标处定锚第一指；按住至首震后，松手 = 双指长按，拖动 = 双指平移。\n• 缩放/旋转态：默认态按住至二震进入（松手仍保持，轻点一次退出）。360° 拖动第二指、第一指对称镜像；±12° 内直拉锁定纯缩放，偏转超 ±12° 解锁旋转。\n• 定锚态：滑动仅移第二指（不触屏）；单击 = 双指轻点；长按 = 双指长按；长按拖动 = 锚点不动仅移第二指；再次双击取消锚点。</string>
     <string name="set_two_hand_size">双指手型大小</string>
-    <string name="two_hand_size_hint">统一调整双指模式下的光标、锚点手和两只预览手的大小。</string>
+    <string name="two_hand_size_hint">统一调整双指模式下光标、锚点手与两只预览手的显示尺寸；仅影响视觉大小，不改变实际落点与触控判定范围。</string>
     <string name="set_two_orientation">双指排布方向</string>
     <string name="two_horizontal">横向排布</string>
     <string name="two_vertical">竖向排布</string>
-    <string name="two_orientation_hint">控制双指轻点、平移以及 360° 缩放旋转的初始排布方向。</string>
+    <string name="two_orientation_horizontal_hint">双指左右排布（左指 1、右指 2）。缩放态向右拉放大、向左拉缩小，向其他方向拖动可 360° 对称旋转。</string>
+    <string name="two_orientation_vertical_hint">双指上下排布（上指 1、下指 2）。缩放态向下拉放大、向上拉缩小，向其他方向拖动可 360° 对称旋转。</string>
     <string name="set_two_spacing">双指间距</string>
-    <string name="two_spacing_hint">双指基础间距。缩小时会自动外扩起手间距以适配系统缩放识别；定锚后两指位置由你自由指定。</string>
+    <string name="two_spacing_hint">控制双指轻点、长按、平移与放大起手时的两指尖距离（24–320 dp）。缩小时会自动外扩起手间距以适配系统缩放识别，小间距下仍保持舒适微调手感；定锚后两指位置由你自由指定。</string>
     <string name="set_two_long_press">双指长按识别时长</string>
-    <string name="two_long_press_hint">按住达到此时长后，松手执行双指长按，拖动可双指平移。定锚后可拖动自由指。</string>
+    <string name="two_long_press_hint">默认态按住达到此时长（首震）后，直接松手执行双指原地长按，拖动则双指平移。定锚态下松手为原地长按，拖动则锚点不动、仅拖动第二指。</string>
     <string name="set_two_stage_hold">双指缩放升阶时长</string>
-    <string name="two_stage_hold_hint">双指长按后再按住这段时间进入 360° 对称缩放与旋转。定锚时不升阶。</string>
+    <string name="two_stage_hold_hint">默认态触发首震后，原地继续按住这段时间（二震）进入 360° 对称缩放与旋转；可不松手直接拖动，松手后仍留在缩放态可连续调节，轻点一次退出回默认态。定锚态不升阶。</string>
     <string name="set_two_double_tap">双指双击定锚间隔</string>
-    <string name="two_double_tap_hint">双击可固定或释放一指。间隔越短，双指单击响应越快；间隔越长，双击越容易触发。</string>
+    <string name="two_double_tap_hint">两次轻点间隔在此时间内判定为双击，用于固定或取消第一指（锚点态）。间隔越短，双指单击响应越快；间隔越长，双击定锚越容易触发。</string>
     <string name="realtime_two_finger">实时双指</string>
-    <string name="realtime_two_legacy">Android 8–15 上触摸会打断注入，暂不支持实时双指。滑动时预览，松手后执行。</string>
-    <string name="realtime_two_pending">仅保存偏好，待实时通道通过验证后生效。当前版本滑动时预览，松手后执行。</string>
+    <string name="realtime_two_legacy">系统限制：Android 8–15 上真实手指触摸会打断无障碍手势注入，暂不支持实时双指。当前采用“滑动预览、松手精准执行”。</string>
+    <string name="realtime_two_pending">当前纯无障碍通道下触摸仍会打断注入，仅预留保存偏好；本版本统一采用“滑动预览、松手精准执行”。</string>
 </resources>
