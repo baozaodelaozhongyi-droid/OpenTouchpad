@@ -93,8 +93,8 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                 checkStart(preview!!)
                 when (mode) {
                     TwoFingerState.ZOOM -> {
-                        val dx = if (horizontal) 80f else 0f
-                        val dy = if (horizontal) 0f else 80f
+                        val dx = if (horizontal) 96f else 0f
+                        val dy = if (horizontal) 0f else 96f
                         motion.move(dx, dy, 0f, 0f, false)
                         val frame = preview!!
                         checkStart(frame)
@@ -130,8 +130,8 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val horizontal = axis == TwoFingerOrientation.HORIZONTAL
             val outX = if (horizontal) 200f else 0f
             val outY = if (horizontal) 0f else 200f
-            val inX = if (horizontal) -5f else 0f
-            val inY = if (horizontal) 0f else -5f
+            val inX = if (horizontal) -48f else 0f
+            val inY = if (horizontal) 0f else -48f
             val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, axis, 80)
             zoom.begin(0f, 0f)
             zoom.move(outX, outY, 0f, 0f, false)
@@ -259,25 +259,25 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val horizontal = axis == TwoFingerOrientation.HORIZONTAL
             val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 500f, 400f, 1001, 801, 1f, this, axis, 64)
             zoom.begin(500f, 400f)
-            // atan2(12, 64) = 10.62 deg stays inside the 12 deg pure-zoom deadzone.
-            val insideDx = if (horizontal) 32f else -12f
-            val insideDy = if (horizontal) 12f else 32f
+            // atan2(18, 96) = 10.62 deg stays inside the 12 deg pure-zoom deadzone (controlRadius = 48).
+            val insideDx = if (horizontal) 48f else -18f
+            val insideDy = if (horizontal) 18f else 48f
             zoom.move(insideDx, insideDy, 0f, 0f, false)
             zoom.move(insideDx, insideDy, 0f, 0f, false)
             val pure = preview!!
             assertNull(pure.degrees)
-            assertEquals(hypot(64f, 12f) / 32f, pure.scale!!, 0.001f)
+            assertEquals(hypot(96f, 18f) / 48f, pure.scale!!, 0.001f)
             assertEquals(2, pure.first.size)
             for (p in pure.first + pure.second) {
                 if (horizontal) assertEquals(400f, p.y, 0f) else assertEquals(500f, p.x, 0f)
             }
             // Past 12 deg smoothly unlocks rotation without jumping.
-            val outsideDx = if (horizontal) 32f else -20f
-            val outsideDy = if (horizontal) 20f else 32f
+            val outsideDx = if (horizontal) 48f else -30f
+            val outsideDy = if (horizontal) 30f else 48f
             zoom.move(outsideDx, outsideDy, 0f, 0f, false)
             val tilted = preview!!
             assertEquals(5.354f, tilted.degrees!!, 0.02f)
-            assertEquals(hypot(64f, 20f) / 32f, tilted.scale!!, 0.001f)
+            assertEquals(hypot(96f, 30f) / 48f, tilted.scale!!, 0.001f)
             zoom.up()
             assertEquals(250L, sent.last().durationMs)
         }
@@ -287,12 +287,12 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                 val spiral = motion(TwoFingerState.ZOOM, x, y)
                 for (step in 1..40) {
                     val theta = Math.toRadians(dir * step * 10.0)
-                    val r = 32f + step * 2f
-                    spiral.move(r * cos(theta).toFloat() - 32f, r * sin(theta).toFloat(), 0f, 0f, false)
+                    val r = 48f + step * 3f
+                    spiral.move(r * cos(theta).toFloat() - 48f, r * sin(theta).toFloat(), 0f, 0f, false)
                 }
                 val frame = preview!!
                 assertEquals(dir * 360f, frame.degrees!!, 0.02f)
-                assertEquals(112f / 32f, frame.scale!!, 0.01f)
+                assertEquals(168f / 48f, frame.scale!!, 0.01f)
                 assertEquals(91, frame.first.size)
                 val cx = (frame.first.first().x + frame.second.first().x) / 2f
                 val cy = (frame.first.first().y + frame.second.first().y) / 2f
@@ -312,24 +312,24 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
 
     @Test fun zoom360GuardsCenterSingularityDiagonalClampAndNoOpRelease() {
         val core = motion(TwoFingerState.ZOOM)
-        core.move(-28f, 0f, 0f, 0f, false)
+        core.move(-42f, 0f, 0f, 0f, false)
         assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
-        core.move(-80f, 2f, 0f, 0f, false)
+        core.move(-100f, 2f, 0f, 0f, false)
         assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
-        core.move(-16f, 0f, 0f, 0f, false)
+        core.move(-24f, 0f, 0f, 0f, false)
         assertEquals(0.5f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
         core.begin(500f, 400f)
-        core.move(-100f, 0f, 0f, 0f, false)
+        core.move(-120f, 0f, 0f, 0f, false)
         assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
 
         val diagonal = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, TwoFingerOrientation.HORIZONTAL, 80)
         diagonal.begin(0f, 0f)
         val rawAngle = Math.toRadians(57.0)
-        diagonal.move(200f * cos(rawAngle).toFloat() - 40f, 200f * sin(rawAngle).toFloat(), 0f, 0f, false)
+        diagonal.move(200f * cos(rawAngle).toFloat() - 48f, 200f * sin(rawAngle).toFloat(), 0f, 0f, false)
         val clamped = preview!!
         assertEquals(45f, clamped.degrees!!, 0.05f)
         assertTrue(clamped.scale!! > 1.25f)
@@ -351,25 +351,26 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
     @Test fun shrinkAutoExpandsStartSpanForScaleDetectorAnd360Spirals() {
         val density = 2.75f
         val radius = 32f * density
+        val control = TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP * density
         fun span(a: TrailPoint, b: TrailPoint) = hypot(b.x - a.x, b.y - a.y)
         for (axis in TwoFingerOrientation.entries) {
             val horizontal = axis == TwoFingerOrientation.HORIZONTAL
             val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 540f, 1200f, 1081, 2401, density, this, axis, 64)
             zoom.begin(540f, 1200f)
 
-            val gentle = -radius * 0.08f
+            val gentle = -control * 0.08f
             zoom.move(if (horizontal) gentle else 0f, if (horizontal) 0f else gentle, 0f, 0f, false)
             assertEquals(0.92f, preview!!.scale!!, 0.001f)
             assertNull(preview!!.degrees)
             assertTrue(span(preview!!.first.first(), preview!!.second.first()) > 2f * radius)
 
-            val half = -radius * 0.50f
+            val half = -control * 0.50f
             zoom.move(if (horizontal) half else 0f, if (horizontal) 0f else half, 0f, 0f, false)
             assertEquals(0.50f, preview!!.scale!!, 0.001f)
             assertEquals(352f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
             assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
 
-            val full = -radius * 0.80f
+            val full = -control * 0.80f
             zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
             assertEquals(0.20f, preview!!.scale!!, 0.001f)
             assertEquals(1080f, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
@@ -379,9 +380,9 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             spiral.begin(0f, 0f)
             val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
             val targetRad = baseRad + Math.toRadians(57.0)
-            val v0x = if (horizontal) radius else 0f
-            val v0y = if (horizontal) 0f else radius
-            val r = radius * 0.50f
+            val v0x = if (horizontal) control else 0f
+            val v0y = if (horizontal) 0f else control
+            val r = control * 0.50f
             spiral.move(r * cos(targetRad).toFloat() - v0x, r * sin(targetRad).toFloat() - v0y, 0f, 0f, false)
             val frame = preview!!
             assertEquals(0.50f, frame.scale!!, 0.01f)
@@ -394,6 +395,23 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                 assertEquals(cy * 2f, a.y + b.y, 0.01f)
                 for (p in listOf(a, b)) assertTrue(p.x in 0f..1080f && p.y in 0f..2400f)
             }
+
+            // Minimum 24dp spacing still supports fine-grained shrink, zoom-in, and deadzone stability.
+            val minGap = TwoFingerMotion(TwoFingerState.ZOOM, 540f, 1200f, 1081, 2401, density, this, axis, 24)
+            minGap.begin(540f, 1200f)
+            val quarterIn = -12f * density
+            minGap.move(if (horizontal) quarterIn else 0f, if (horizontal) 0f else quarterIn, 0f, 0f, false)
+            assertEquals(0.75f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+            val side = 8f * density
+            minGap.move(if (horizontal) 0f else side, if (horizontal) side else 0f, 0f, 0f, false)
+            assertNull(preview!!.degrees)
+            val doubleOut = 48f * density
+            minGap.move(if (horizontal) doubleOut else 0f, if (horizontal) 0f else doubleOut, 0f, 0f, false)
+            assertEquals(2.0f, preview!!.scale!!, 0.001f)
+            assertEquals(24f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(48f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
         }
     }
 }
