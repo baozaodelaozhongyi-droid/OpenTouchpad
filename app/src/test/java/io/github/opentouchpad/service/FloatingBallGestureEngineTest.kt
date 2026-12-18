@@ -10,6 +10,8 @@ import io.github.opentouchpad.BallSwipeStage
 import io.github.opentouchpad.BallSwipeTrackMode
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.isBallLongSwipeRepeatableAction
+import io.github.opentouchpad.isBallLongSwipeRepeatEffective as isActionBallLongSwipeRepeatEffective
 import io.github.opentouchpad.resolveBallDoubleTapTimeoutMs
 import io.github.opentouchpad.resolveBallLongSwipeRepeatInitialDelayMs
 import io.github.opentouchpad.resolveBallLongSwipeRepeatIntervalMs
@@ -206,7 +208,7 @@ class FloatingBallGestureEngineTest {
         override fun resolveBallLongSwipeDistanceDp(dir: SwipeDirection): Int =
             longSwipeDistanceDp[dir] ?: 72
         override fun isBallLongSwipeRepeatEffective(dir: SwipeDirection, action: PadAction): Boolean =
-            action != PadAction.NONE && (longSwipeRepeatEnabled[dir] == true)
+            isActionBallLongSwipeRepeatEffective(action, longSwipeRepeatEnabled[dir] == true)
 
         override fun setPressedVisual(pressed: Boolean) {
             events += "pressed($pressed)"
@@ -1027,52 +1029,111 @@ class FloatingBallGestureEngineTest {
 
     // ───────────────────────── 4. Long-Swipe Continuous Repeat ─────────────────────────
 
-    private fun repeatingVolumeDown(): Harness {
+    private fun repeatingLongSwipe(action: PadAction): Harness {
         val h = Harness()
         h.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
-        h.host.longSwipeActions[SwipeDirection.UP] = PadAction.VOLUME_DOWN
+        h.host.longSwipeActions[SwipeDirection.UP] = action
         h.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
         h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
         h.engine.onTouchMove(0, 500f, 820f, h.clock.nowMs * 1_000_000L)
-        assertEquals(1, h.host.performedActions.size)
-        assertTrue(h.host.windowY != h.host.anchorY)
+        assertEquals("Expected immediate initial fire for $action", listOf(action), h.host.performedActions)
+        assertTrue("Expected pulled window offset for $action", h.host.windowY != h.host.anchorY)
         return h
     }
 
     @Test
-    fun missingReleaseStopsRepeatAfterInactivityAndAllowsNextTouch() {
-        val h = repeatingVolumeDown()
-        h.scheduler.advanceBy(8_000L)
-        h.engine.onTouchMove(0, 500f, 819f, h.clock.nowMs * 1_000_000L)
-        h.scheduler.advanceBy(3_000L)
-        assertTrue(h.engine.isTouchDown)
-        h.scheduler.advanceBy(8_000L)
-        assertFalse(h.engine.isTouchDown)
-        assertEquals(h.host.anchorY, h.host.windowY)
-        assertEquals(0, h.scheduler.pendingCount())
-        val count = h.host.performedActions.size
-        h.engine.onTouchUp(500f, 819f, h.clock.nowMs)
-        assertEquals(count, h.host.performedActions.size)
-        assertTrue(h.engine.onTouchDown(1, 500f, 1000f, h.clock.nowMs))
+    fun missingReleaseStopsRepeatAfterInactivityAndAllowsNextTouchForAllRepeatableActions() {
+        val repeatable = PadAction.entries.filter { isBallLongSwipeRepeatableAction(it) }
+        assertEquals(listOf(PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.BACK), repeatable)
+        for (action in repeatable) {
+            val h = repeatingLongSwipe(action)
+            h.scheduler.advanceBy(8_000L)
+            h.engine.onTouchMove(0, 500f, 819f, h.clock.nowMs * 1_000_000L)
+            h.scheduler.advanceBy(3_000L)
+            assertTrue("Move should refresh inactivity window for $action", h.engine.isTouchDown)
+            h.scheduler.advanceBy(8_000L)
+            assertFalse("Inactivity timeout must stop repeat for $action", h.engine.isTouchDown)
+            assertEquals("Ball must return to anchor after timeout for $action", h.host.anchorY, h.host.windowY)
+            assertEquals("No pending timers after timeout for $action", 0, h.scheduler.pendingCount())
+            val count = h.host.performedActions.size
+            assertTrue("Every fired action must match $action", h.host.performedActions.all { it == action })
+            h.engine.onTouchUp(500f, 819f, h.clock.nowMs)
+            assertEquals("Late release after timeout must not fire extra $action", count, h.host.performedActions.size)
+            assertTrue("Next touch must recover cleanly for $action", h.engine.onTouchDown(1, 500f, 1000f, h.clock.nowMs))
+        }
     }
 
     @Test
-    fun detachPassThroughAndPointerReleaseStopActiveRepeat() {
-        for (path in 0..2) {
-            val h = repeatingVolumeDown()
-            when (path) {
-                0 -> h.engine.onWindowDetached()
-                1 -> h.engine.onEnterPassThrough()
-                else -> {
-                    h.host.isPassThroughActive = true
-                    assertTrue(h.engine.onPointerUp(0, 500f, 820f, h.clock.nowMs))
+    fun detachPassThroughAndPointerReleaseStopActiveRepeatForAllRepeatableActions() {
+        val repeatable = PadAction.entries.filter { isBallLongSwipeRepeatableAction(it) }
+        assertEquals(listOf(PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.BACK), repeatable)
+        for (action in repeatable) {
+            for (path in 0..2) {
+                val h = repeatingLongSwipe(action)
+                when (path) {
+                    0 -> h.engine.onWindowDetached()
+                    1 -> h.engine.onEnterPassThrough()
+                    else -> {
+                        h.host.isPassThroughActive = true
+                        assertTrue(h.engine.onPointerUp(0, 500f, 820f, h.clock.nowMs))
+                    }
+                }
+                if (path != 0) assertEquals("Path $path must snap ball back for $action", h.host.anchorY, h.host.windowY)
+                assertFalse("Path $path must clear touchDown for $action", h.engine.isTouchDown)
+                assertEquals("Path $path must clear timers for $action", 0, h.scheduler.pendingCount())
+                h.scheduler.advanceBy(2_000L)
+                assertEquals("Path $path must stop repeat for $action", listOf(action), h.host.performedActions)
+            }
+        }
+    }
+
+    @Test
+    fun nonRepeatableBallLongSwipeActionsNeverRepeatAndTerminateCleanlyAcrossAllActions() {
+        val nonRepeatable = PadAction.BALL_ACTIONS.filter { !isBallLongSwipeRepeatableAction(it) }
+        assertTrue(PadAction.PAGE_UP in nonRepeatable)
+        assertTrue(PadAction.PAGE_DOWN in nonRepeatable)
+        assertTrue(PadAction.PAGE_LEFT in nonRepeatable)
+        assertTrue(PadAction.PAGE_RIGHT in nonRepeatable)
+        for (action in nonRepeatable) {
+            // 1. Even if repeat flag is flipped on, holding in LONG never repeats; normal release fires at most once
+            val release = Harness()
+            release.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+            release.host.shortSwipeActions[SwipeDirection.UP] = PadAction.NONE
+            release.host.longSwipeActions[SwipeDirection.UP] = action
+            release.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
+            release.engine.onTouchDown(0, 500f, 1000f, release.clock.nowMs)
+            release.engine.onTouchMove(0, 500f, 820f, release.clock.nowMs * 1_000_000L)
+            release.scheduler.advanceBy(2_000L)
+            assertTrue("Non-repeatable $action must not fire while held", release.host.performedActions.isEmpty())
+            assertEquals("Non-repeatable $action must schedule zero repeat timers", 0, release.scheduler.pendingCount())
+            release.engine.onTouchUp(500f, 820f, release.clock.nowMs)
+            val expectedOnRelease = if (action == PadAction.NONE) emptyList() else listOf(action)
+            assertEquals("Release should fire $action exactly once", expectedOnRelease, release.host.performedActions)
+            assertFalse(release.engine.isTouchDown)
+            assertEquals(release.host.anchorY, release.host.windowY)
+
+            // 2. Cancel / pass-through / detach while pulled into LONG never commits action and leaves zero stuck state
+            for (path in 0..2) {
+                val h = Harness()
+                h.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+                h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.NONE
+                h.host.longSwipeActions[SwipeDirection.UP] = action
+                h.host.longSwipeRepeatEnabled[SwipeDirection.UP] = true
+                h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+                h.engine.onTouchMove(0, 500f, 820f, h.clock.nowMs * 1_000_000L)
+                when (path) {
+                    0 -> h.engine.onTouchCancel()
+                    1 -> h.engine.onEnterPassThrough()
+                    else -> h.engine.onWindowDetached()
+                }
+                h.scheduler.advanceBy(2_000L)
+                assertTrue("Aborted path $path must not fire $action", h.host.performedActions.isEmpty())
+                assertFalse("Aborted path $path must clear touchDown for $action", h.engine.isTouchDown)
+                assertEquals("Aborted path $path must clear timers for $action", 0, h.scheduler.pendingCount())
+                if (path != 2) {
+                    assertEquals("Aborted path $path must return window to anchor for $action", h.host.anchorY, h.host.windowY)
                 }
             }
-            if (path != 0) assertEquals(h.host.anchorY, h.host.windowY)
-            assertFalse(h.engine.isTouchDown)
-            assertEquals(0, h.scheduler.pendingCount())
-            h.scheduler.advanceBy(2_000L)
-            assertEquals(1, h.host.performedActions.size)
         }
     }
 

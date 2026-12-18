@@ -2,6 +2,8 @@ package io.github.opentouchpad.service
 
 import io.github.opentouchpad.MAX_COALESCED_TAPS
 import io.github.opentouchpad.PINHOLE_SYNC_SETTLE_MS
+import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.computePageTurnStroke
 import io.github.opentouchpad.resolveGestureWatchdogTimeoutMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -218,19 +220,31 @@ class GestureQueueEngineTest {
     }
 
     @Test
-    fun pageTurnDuringBallReturnWaitsForPassThroughEvenWhenPointsMissCurrentWindow() {
-        val h = newHarness()
-        h.host.isBallSnappingBack = true
-        h.engine.dispatch("page-left", floatArrayOf(200f, 500f, 500f, 500f, 800f, 500f),
-            floatArrayOf(200f, 500f), expectedMs = 220L)
-        assertTrue(h.host.isPanelFlagNotTouchable)
-        assertTrue(h.executor.dispatched.isEmpty())
-        h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
-        assertEquals(listOf("page-left"), h.executor.dispatched.map { it.gesture })
-        h.host.isBallSnappingBack = false
-        h.executor.completeLast()
-        h.scheduler.advanceBy(100L)
-        assertFalse(h.host.isPanelFlagNotTouchable)
+    fun allPageTurnDirectionsDuringBallReturnWaitForPassThroughEvenWhenPointsMissCurrentWindow() {
+        for (dir in SwipeDirection.CARDINAL_DIRECTIONS) {
+            val stroke = requireNotNull(computePageTurnStroke(dir, screenWidth = 1080, screenHeight = 2400))
+            val midX = (stroke.startX + stroke.endX) * 0.5f
+            val midY = (stroke.startY + stroke.endY) * 0.5f
+            val checkPoints = floatArrayOf(stroke.startX, stroke.startY, midX, midY, stroke.endX, stroke.endY)
+            val startPoints = floatArrayOf(stroke.startX, stroke.startY)
+            val label = "page-${dir.name.lowercase()}"
+
+            val h = newHarness()
+            h.host.isBallSnappingBack = true
+            h.host.insidePanelPredicate = { false }
+            h.engine.dispatch(label, checkPoints, startPoints, expectedMs = 220L)
+            assertTrue("Expected FLAG_NOT_TOUCHABLE during snap-back for $dir", h.host.isPanelFlagNotTouchable)
+            assertTrue("Expected pass-through active during snap-back for $dir", h.engine.isPassThroughActive)
+            assertTrue("Expected delayed dispatch before settle for $dir", h.executor.dispatched.isEmpty())
+
+            h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            assertEquals(listOf(label), h.executor.dispatched.map { it.gesture })
+            h.host.isBallSnappingBack = false
+            h.executor.completeLast()
+            h.scheduler.advanceBy(100L)
+            assertFalse("Expected touchability restored after completion for $dir", h.host.isPanelFlagNotTouchable)
+            assertFalse("Expected pass-through cleared after completion for $dir", h.engine.isPassThroughActive)
+        }
     }
 
     @Test

@@ -1,17 +1,27 @@
 package io.github.opentouchpad.e2e
 
+import android.content.Context
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
+import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.TouchpadService
+import io.github.opentouchpad.computePageTurnStroke
 import io.github.opentouchpad.service.RadialMenuKind
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -392,6 +402,283 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, t + 1, t + 32, x, end)
             assertFalse(ball.isPressed)
             assertTrue(service.floatingBallForTest() === ball)
+        }
+    }
+
+    @Test
+    fun mismatchedPointerUpAndStaleReleaseObeyStreamGuardsAcrossRepeatableActions() {
+        val repeatableActions = listOf(PadAction.VOLUME_DOWN, PadAction.VOLUME_UP, PadAction.BACK)
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+            ballLongSwipeDistanceDp = 64
+            ballActionSwipeUp = PadAction.NONE
+            ballActionSwipeDown = PadAction.NONE
+            ballActionLongSwipeUp = PadAction.MINIMIZE
+            ballLongSwipeRepeatDown = true
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForBallReady(service))
+
+        // 1. Stale ACTION_UP with eventTime < streamStartTime must be ignored (must not cancel active touch)
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val endY = cy - 110f * targetContext.resources.displayMetrics.density
+            val t = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 16L, cx, endY)
+            assertTrue(ball.isPressed)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, t - 50L, t - 10L, cx, endY)
+            assertTrue("Stale older-stream ACTION_UP must not cancel active touch", ball.isPressed)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_CANCEL, t, t + 32L, cx, endY)
+            assertFalse(ball.isPressed)
+            assertTrue(service.floatingBallForTest() === ball)
+        }
+
+        // 2. Across all repeatable actions, mismatched non-active POINTER_UP is ignored while active POINTER_UP cancels
+        for (action in repeatableActions) {
+            Prefs(targetContext).apply {
+                ballActionLongSwipeDown = action
+                ballLongSwipeRepeatDown = true
+            }
+            instrumentation.runOnMainSync { service.reload() }
+            assertTrue("Ball should be ready for $action", waitForBallReady(service))
+
+            instrumentation.runOnMainSync {
+                val ball = requireNotNull(service.floatingBallForTest())
+                val loc = IntArray(2)
+                ball.getLocationOnScreen(loc)
+                val cx = loc[0] + ball.width * 0.5f
+                val cy = loc[1] + ball.height * 0.5f
+                val endY = cy + 110f * targetContext.resources.displayMetrics.density
+                val t = SystemClock.uptimeMillis()
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 16L, cx, endY)
+                assertTrue("Ball should stay pressed while repeating $action", ball.isPressed)
+
+                val props = arrayOf(
+                    MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                    MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                )
+                val coords = arrayOf(
+                    MotionEvent.PointerCoords().apply { x = cx; y = endY; pressure = 1f; size = 1f },
+                    MotionEvent.PointerCoords().apply { x = cx + 40f; y = endY; pressure = 1f; size = 1f },
+                )
+                val nonActiveUp = MotionEvent.obtain(
+                    t + 1L,
+                    t + 24L,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2,
+                    props,
+                    coords,
+                    0, 0, 1f, 1f, 0, 0, 0, 0,
+                )
+                try {
+                    nonActiveUp.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    ball.dispatchTouchEvent(nonActiveUp)
+                } finally {
+                    nonActiveUp.recycle()
+                }
+                assertTrue("Mismatched non-active POINTER_UP must be ignored for $action", ball.isPressed)
+
+                val activeUp = MotionEvent.obtain(
+                    t + 1L,
+                    t + 32L,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2,
+                    props,
+                    coords,
+                    0, 0, 1f, 1f, 0, 0, 0, 0,
+                )
+                try {
+                    activeUp.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    ball.dispatchTouchEvent(activeUp)
+                } finally {
+                    activeUp.recycle()
+                }
+                assertFalse("Mismatched active POINTER_UP must cancel repeat for $action", ball.isPressed)
+                assertTrue(service.floatingBallForTest() === ball)
+            }
+            SystemClock.sleep(260L)
+            val snap = snapshotOnMain(service)
+            assertTrue("Ball should stay attached after cancel for $action", snap.floatingBallAttached)
+            assertFalse("Pass-through should remain inactive after cancel for $action", snap.passThroughActive)
+        }
+    }
+
+    @Test
+    fun floatingBallDetachDuringPulledRepeatCancelsStateAndRestoresAnchorParams() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+            ballLongSwipeDistanceDp = 64
+            ballActionLongSwipeUp = PadAction.VOLUME_UP
+            ballLongSwipeRepeatUp = true
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForBallReady(service))
+
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val endY = cy - 110f * targetContext.resources.displayMetrics.density
+            val t = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_MOVE, t, t + 16L, cx, endY)
+            assertTrue(ball.isPressed)
+        }
+        assertTrue(
+            "Pulled swipe should offset ball window before detach",
+            waitUntil(timeoutMs = 2_000L, stepMs = 30L) {
+                val s = snapshotOnMain(service)
+                s.panelY != s.ballY
+            },
+        )
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.removeViewImmediate(ball)
+            assertFalse("Window detach must clear pressed visual immediately", ball.isPressed)
+            val afterDetach = service.snapshotOverlayStateForTest()
+            assertEquals("Window detach must restore panelX to anchor", afterDetach.ballX, afterDetach.panelX)
+            assertEquals("Window detach must restore panelY to anchor", afterDetach.ballY, afterDetach.panelY)
+            service.reload()
+        }
+        assertTrue("Floating ball should recover cleanly after reload", waitForBallReady(service))
+    }
+
+    @Test
+    fun floatingBallLongSwipeAllPageTurnActionsIsolateSelfInjection() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballActionSingleTap = PadAction.NONE
+            ballActionDoubleTap = PadAction.NONE
+            ballActionSwipeUp = PadAction.NONE
+            ballActionSwipeDown = PadAction.NONE
+            ballActionSwipeLeft = PadAction.NONE
+            ballActionSwipeRight = PadAction.NONE
+            ballLongSwipeMode = BallLongSwipeMode.DISTANCE
+            ballLongSwipeDistanceDp = 64
+            ballActionLongSwipeRight = PadAction.PAGE_LEFT
+            ballActionLongSwipeLeft = PadAction.PAGE_RIGHT
+            ballActionLongSwipeDown = PadAction.PAGE_UP
+            ballActionLongSwipeUp = PadAction.PAGE_DOWN
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForBallReady(service))
+
+        val completedGestures = AtomicInteger(0)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                content.addView(
+                    object : View(activity) {
+                        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                                event.actionMasked == MotionEvent.ACTION_CANCEL
+                            ) {
+                                completedGestures.incrementAndGet()
+                            }
+                            return true
+                        }
+                    },
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(150L)
+
+            val longDistPx = 110f * targetContext.resources.displayMetrics.density
+            val cases = listOf(
+                Triple(SwipeDirection.LEFT, longDistPx, 0f),
+                Triple(SwipeDirection.RIGHT, -longDistPx, 0f),
+                Triple(SwipeDirection.UP, 0f, longDistPx),
+                Triple(SwipeDirection.DOWN, 0f, -longDistPx),
+            )
+            for ((pageDir, swipeDx, swipeDy) in cases) {
+                val snap0 = snapshotOnMain(service)
+                val stroke = requireNotNull(computePageTurnStroke(pageDir, snap0.screenW, snap0.screenH))
+                val ballSize = snap0.panelW.coerceAtLeast(1)
+                val targetX = (stroke.startX - ballSize * 0.5f).roundToInt()
+                val targetY = (stroke.startY - ballSize * 0.5f).roundToInt()
+                Prefs(targetContext).setBallPosition(
+                    snap0.isLandscape,
+                    targetX,
+                    targetY,
+                    snap0.screenW,
+                    snap0.screenH,
+                    ballSize,
+                )
+                instrumentation.runOnMainSync { service.reload() }
+                assertTrue("Ball should re-attach on $pageDir start point", waitForBallReady(service))
+                SystemClock.sleep(100L)
+                completedGestures.set(0)
+
+                instrumentation.runOnMainSync {
+                    val ball = requireNotNull(service.floatingBallForTest())
+                    val loc = IntArray(2)
+                    ball.getLocationOnScreen(loc)
+                    val cx = loc[0] + ball.width * 0.5f
+                    val cy = loc[1] + ball.height * 0.5f
+                    val t = SystemClock.uptimeMillis()
+                    dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, t, t, cx, cy)
+                    for (step in 1..4) {
+                        val frac = step / 4f
+                        dispatchScreenTouch(
+                            ball,
+                            loc,
+                            MotionEvent.ACTION_MOVE,
+                            t,
+                            t + step * 16L,
+                            cx + swipeDx * frac,
+                            cy + swipeDy * frac,
+                        )
+                    }
+                    dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, t, t + 80L, cx + swipeDx, cy + swipeDy)
+                    assertTrue(
+                        "Page turn $pageDir release must engage floating-ball pass-through immediately",
+                        service.snapshotOverlayStateForTest().passThroughActive,
+                    )
+                }
+
+                assertTrue(
+                    "Page turn $pageDir should deliver injected stroke to underlying Activity",
+                    waitUntil(timeoutMs = 4_000L) { completedGestures.get() >= 1 },
+                )
+                SystemClock.sleep(650L)
+                assertEquals(
+                    "Page turn $pageDir must fire once without self-triggering loop",
+                    1,
+                    completedGestures.get(),
+                )
+                assertTrue(
+                    "Pass-through should restore cleanly after $pageDir",
+                    waitUntil(timeoutMs = 3_000L) { !snapshotOnMain(service).passThroughActive },
+                )
+                assertTrue(
+                    "Ball should settle back at anchor and not remain pressed after $pageDir",
+                    waitUntil(timeoutMs = 3_000L) {
+                        var settled = false
+                        instrumentation.runOnMainSync {
+                            val s = service.snapshotOverlayStateForTest()
+                            val b = service.floatingBallForTest()
+                            settled = b != null && !b.isPressed &&
+                                abs(s.panelX - s.ballX) <= 2 && abs(s.panelY - s.ballY) <= 2
+                        }
+                        settled
+                    },
+                )
+            }
         }
     }
 
