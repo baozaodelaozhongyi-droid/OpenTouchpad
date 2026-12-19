@@ -167,6 +167,34 @@ class CustomViewsRenderingTest {
     }
 
     @Test
+    fun twoFingerTrailsStaySeparateAndShorterFramesClearOldSegments() {
+        instrumentation.runOnMainSync {
+            val guide = TwoFingerGuideView(targetContext).apply { applyTheme(Color.MAGENTA, false) }
+            layoutView(guide, 300, 300)
+            val bitmap = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                val left = List(101) { TrailPoint(50f, 40f + 2f * it) }
+                val right = List(101) { TrailPoint(250f, 40f + 2f * it) }
+                guide.frame = TwoFingerFrame(left, right, anchored = true)
+                guide.draw(canvas)
+                assertTrue(Color.alpha(bitmap.getPixel(50, 140)) > 0)
+                assertTrue(Color.alpha(bitmap.getPixel(250, 140)) > 0)
+                assertEquals(0, bitmap.getPixel(150, 140))
+
+                bitmap.eraseColor(Color.TRANSPARENT)
+                guide.frame = TwoFingerFrame(left.takeLast(2), right.takeLast(2), anchored = true)
+                guide.draw(canvas)
+                assertEquals(0, bitmap.getPixel(50, 140))
+                assertEquals(0, bitmap.getPixel(250, 140))
+                assertTrue(Color.alpha(bitmap.getPixel(50, 239)) > 0)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    @Test
     fun extendedHandsShareHotspotRasterAndYieldToSymmetricPreviews() {
         instrumentation.runOnMainSync {
             val cursor = CursorArrowView(targetContext).apply { dynamicsEnabled = false }

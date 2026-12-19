@@ -133,7 +133,11 @@ internal class TwoFingerMotion(
         appendTrailPoint(trail, tip.x, tip.y, 4f * density)
     }
 
-    private fun path() = if (trail.last() == position) trail else trail + position
+    private fun path(snapshot: Boolean): List<TrailPoint> = when {
+        trail.last() != position -> trail + position
+        snapshot -> trail.toList()
+        else -> trail
+    }
 
     fun begin(x: Float, y: Float, show: Boolean = true) {
         trail.clear()
@@ -190,7 +194,7 @@ internal class TwoFingerMotion(
         prevVy = vy
     }
 
-    fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
+    fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean, show: Boolean = true) {
         when (mode) {
             TwoFingerState.ANCHOR -> {
                 if (!held) trail.clear()
@@ -200,7 +204,7 @@ internal class TwoFingerMotion(
             TwoFingerState.ZOOM -> updateZoom(dx, dy)
             TwoFingerState.ROTATE -> degrees = (dx / density * ROTATION_DEGREES_PER_DP).coerceIn(-360f, 360f)
         }
-        backend.preview(frame())
+        if (show) preview()
     }
 
     private fun offset(p: TrailPoint, distance: Float) =
@@ -218,8 +222,10 @@ internal class TwoFingerMotion(
     }
 
     private fun zoomFrame(): TwoFingerFrame {
-        val ux = cos(zoomAngleRad).toFloat()
-        val uy = sin(zoomAngleRad).toFloat()
+        val cosAngle = cos(zoomAngleRad)
+        val sinAngle = sin(zoomAngleRad)
+        val ux = cosAngle.toFloat()
+        val uy = sinAngle.toFloat()
         val shrinking = zoomScale < 1f
         // Keep shrink start points off status/nav bars and side back-gesture edges so Android
         // delivers both pointers to the target app instead of pulling the notification shade.
@@ -228,8 +234,8 @@ internal class TwoFingerMotion(
         val halfW = right / 2f - insetX
         val halfH = bottom / 2f - insetY
         val rMax = minOf(
-            halfW.toDouble() / abs(cos(zoomAngleRad)),
-            halfH.toDouble() / abs(sin(zoomAngleRad)),
+            halfW.toDouble() / abs(cosAngle),
+            halfH.toDouble() / abs(sinAngle),
         ).toFloat()
         val (start, end) = if (shrinking) {
             shrinkPair(zoomScale, rMax)
@@ -265,8 +271,8 @@ internal class TwoFingerMotion(
     }
 
     private fun frame(): TwoFingerFrame = when (mode) {
-        TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), path().toList(), anchored = true)
-        TwoFingerState.DEFAULT -> path().let { samples ->
+        TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), path(snapshot = true), anchored = true)
+        TwoFingerState.DEFAULT -> path(snapshot = false).let { samples ->
             TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) })
         }
         TwoFingerState.ZOOM -> zoomFrame()
@@ -279,9 +285,10 @@ internal class TwoFingerMotion(
     ) {
         if (trail.last() != position) appendTrailPoint(trail, position.x, position.y, 0f)
         val plan = when {
+            mode == TwoFingerState.ZOOM && (!moved || held) -> null
             mode == TwoFingerState.ZOOM -> {
                 val zoom = zoomFrame()
-                if (!moved || held || abs(zoom.scale!! - 1f) < 1e-4f) null else TwoFingerPlan(zoom, pinchMs)
+                if (abs(zoom.scale!! - 1f) < 1e-4f) null else TwoFingerPlan(zoom, pinchMs)
             }
             mode == TwoFingerState.ROTATE -> {
                 if (!moved || degrees == 0f) null

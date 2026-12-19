@@ -326,14 +326,24 @@ class TouchpadGestureEngineTest {
         )
     }
 
-    private inner class DualRig(state: TwoFingerState = TwoFingerState.DEFAULT) : TwoFingerBackend {
+    private class PreviewFrames : OverlayFrameScheduler {
+        val pending = mutableListOf<Runnable>()
+        override fun postFrame(callback: Runnable) { pending += callback }
+        override fun removeFrame(callback: Runnable) { pending.remove(callback) }
+        fun draw() = pending.removeAt(0).run()
+    }
+
+    private inner class DualRig(
+        state: TwoFingerState = TwoFingerState.DEFAULT,
+        frames: OverlayFrameScheduler? = null,
+    ) : TwoFingerBackend {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost().apply { padDragLockGestureEnabled = false }
         val engine = host.engine(scheduler, clock)
         val plans = mutableListOf<TwoFingerPlan>()
         var visible: TwoFingerFrame? = null
-        val session = TwoFingerSession(1080, 2400, 2f, this, state, host.cursorX, host.cursorY)
+        val session = TwoFingerSession(1080, 2400, 2f, this, state, host.cursorX, host.cursorY, frames)
         init { host.twoFinger = session }
         override fun preview(frame: TwoFingerFrame) { visible = frame }
         override fun release(plan: TwoFingerPlan) { plans += plan }
@@ -345,6 +355,67 @@ class TouchpadGestureEngineTest {
         fun move(dx: Float = 60f, dy: Float = -60f) {
             advance(16)
             engine.onTouchMove(0, 300f + dx, 1500f + dy, 200f + dx, 200f + dy, clock.nowNs)
+        }
+    }
+
+    @Test fun coalescedPreviewsKeepEveryTurnAndReleaseBeforeTheNextFrame() {
+        for (mode in TwoFingerState.entries) {
+            val frames = PreviewFrames()
+            val live = DualRig(mode)
+            val batched = DualRig(mode, frames)
+            for (rig in listOf(live, batched)) {
+                rig.down()
+                if (!mode.adjusting) rig.advance(500)
+            }
+            val initial = batched.visible
+            for ((x, y) in listOf(40f to 60f, -70f to 10f, -120f to -24f, 50f to 90f)) {
+                live.move(x, y)
+                batched.move(x, y)
+                assertEquals(live.session.position, batched.session.position)
+                assertTrue(initial === batched.visible)
+            }
+            assertEquals(1, frames.pending.size)
+            frames.draw()
+            assertEquals(live.visible!!.first, batched.visible!!.first)
+            assertEquals(live.visible!!.second, batched.visible!!.second)
+            for (rig in listOf(live, batched)) {
+                rig.move(90f, 50f)
+                rig.advance(100)
+                rig.up()
+            }
+            assertTrue(frames.pending.isEmpty())
+            val expected = live.plans.single()
+            val actual = batched.plans.single()
+            assertEquals(expected.frame.first, actual.frame.first)
+            assertEquals(expected.frame.second, actual.frame.second)
+            assertEquals(expected.durationMs, actual.durationMs)
+            assertEquals(expected.settleMs, actual.settleMs)
+            if (mode == TwoFingerState.ANCHOR) assertTrue(batched.visible!!.pinOnly)
+            else assertNull(batched.visible)
+        }
+    }
+
+    @Test fun pendingPreviewCannotReopenGuideAfterCancelNewContactOrModeExit() {
+        val frames = PreviewFrames()
+        with(DualRig(TwoFingerState.ROTATE, frames)) {
+            down()
+            move()
+            val stale = frames.pending.single()
+            engine.onTouchCancel()
+            assertTrue(frames.pending.isEmpty())
+            stale.run()
+            assertNull(visible)
+            down()
+            move()
+            down()
+            assertTrue(frames.pending.isEmpty())
+            assertEquals(0f, visible!!.degrees!!, 0f)
+            move()
+            assertEquals(1, frames.pending.size)
+            session.close()
+            assertTrue(frames.pending.isEmpty())
+            assertNull(visible)
+            assertTrue(plans.isEmpty())
         }
     }
 

@@ -166,12 +166,21 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         isFakeBoldText = true
     }
 
-    private fun trail(canvas: Canvas, points: List<TrailPoint>) {
+    // Independent segments keep the round caps and never join the two contacts.
+    // Pack once for both paint passes, growing only when a longer path arrives.
+    private var segments = FloatArray(8)
+
+    private fun packTrail(points: List<TrailPoint>, offset: Int): Int {
+        var index = offset
         for (i in 1 until points.size) {
             val from = points[i - 1]
             val to = points[i]
-            canvas.drawLine(from.x, from.y, to.x, to.y, pen)
+            segments[index++] = from.x
+            segments[index++] = from.y
+            segments[index++] = to.x
+            segments[index++] = to.y
         }
+        return index
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -180,6 +189,9 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         val b = frame.second.last()
         val x = (a.x + b.x) / 2
         val y = (a.y + b.y) / 2
+        val needed = (frame.first.lastIndex + frame.second.lastIndex) * 4
+        if (needed > segments.size) segments = FloatArray(maxOf(needed, segments.size * 2))
+        val count = packTrail(frame.second, packTrail(frame.first, 0))
         pen.style = Paint.Style.STROKE
         for (pass in 0..1) {
             pen.color = if (pass == 0) contrast else accent
@@ -190,8 +202,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
             if (frame.degrees != null) canvas.drawCircle(x, y, hypot(a.x - x, a.y - y), pen)
             pen.pathEffect = null
             pen.strokeWidth += 0.8f * d
-            trail(canvas, frame.first)
-            trail(canvas, frame.second)
+            if (count > 0) canvas.drawLines(segments, 0, count, pen)
         }
         if (frame.anchored) return
         source?.drawContactHand(canvas, a)

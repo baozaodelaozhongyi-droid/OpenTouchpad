@@ -14,13 +14,31 @@ internal class TwoFingerSession(
     val state: TwoFingerState,
     cursorX: Float,
     cursorY: Float,
+    private val frames: OverlayFrameScheduler? = null,
 ) {
     val adjusting get() = state.adjusting
     val anchor = if (state == TwoFingerState.ANCHOR) TrailPoint(cursorX, cursorY) else null
     private lateinit var motion: TwoFingerMotion
     val position get() = motion.position
 
+    // Keep every path knot and zoom-axis transition. Only materialize the two
+    // preview paths once per display frame, never delay the release itself.
+    private var previewPending = false
+    private val render = Runnable {
+        if (previewPending) {
+            previewPending = false
+            motion.preview()
+        }
+    }
+
+    private fun cancelPreview() {
+        if (!previewPending) return
+        previewPending = false
+        frames?.removeFrame(render)
+    }
+
     fun begin(x: Float, y: Float, prefs: TouchpadGesturePrefs) {
+        cancelPreview()
         motion = TwoFingerMotion(
             state, anchor?.x ?: x, anchor?.y ?: y, width, height, density, backend,
             prefs.twoFingerOrientation, prefs.twoFingerSpacingDp,
@@ -31,21 +49,29 @@ internal class TwoFingerSession(
     fun hold() = motion.preview()
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
-        if (state != TwoFingerState.DEFAULT || held) motion.move(dx, dy, x, y, held)
+        if (state == TwoFingerState.DEFAULT && !held) return
+        motion.move(dx, dy, x, y, held, show = frames == null)
+        if (frames != null && !previewPending) {
+            previewPending = true
+            frames.postFrame(render)
+        }
     }
 
     fun finish(
         moved: Boolean, held: Boolean, vx: Float, vy: Float,
         longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
+        cancelPreview()
         motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)
     }
 
     fun cancelContact() {
+        cancelPreview()
         if (::motion.isInitialized) motion.idle()
     }
 
     fun close() {
+        cancelPreview()
         backend.clear()
     }
 }

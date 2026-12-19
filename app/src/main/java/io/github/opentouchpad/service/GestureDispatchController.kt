@@ -371,6 +371,7 @@ internal class GestureDispatchController(
             host.screenW, host.screenH, host.density,
             selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
             state, host.cursorX, host.cursorY,
+            frames = ChoreographerFrameScheduler(),
         )
         // Fit the cursor and attach the static anchor at the new hand size.
         host.onDragStateChanged()
