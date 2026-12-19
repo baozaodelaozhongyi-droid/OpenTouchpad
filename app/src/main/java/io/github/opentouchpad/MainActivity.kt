@@ -65,7 +65,7 @@ class MainActivity : Activity() {
 
     private var loadedBackground: LoadedBackground? = null
     private val settingsBgBitmap: Bitmap? get() = loadedBackground?.bitmap
-    private var settingsBgLoadGen: Long = 0L
+    @Volatile private var settingsBgLoadGen: Long = 0L
     private var isSettingsBgHidden: Boolean = false
     private var backInvokedCallback: OnBackInvokedCallback? = null
     private var bgIoExecutor: ThreadPoolExecutor? = null
@@ -799,6 +799,7 @@ class MainActivity : Activity() {
         val expectedRevision = CustomBackgroundManager.settingsRevision
         val appContext = applicationContext
         getBgIoExecutor().execute {
+            if (gen != settingsBgLoadGen || expectedRevision != CustomBackgroundManager.settingsRevision) return@execute
             val bgFile = CustomBackgroundManager.getSettingsBgFile(appContext)
             val decoded = if (bgFile.exists() && bgFile.length() > 0L) {
                 CustomBackgroundManager.loadBackgroundBitmap(bgFile, maxDim)
