@@ -142,7 +142,16 @@ internal class AnchorPinView(context: Context) : View(context) {
 }
 
 internal class TwoFingerGuideView(context: Context) : View(context) {
-    lateinit var frame: TwoFingerFrame
+    private lateinit var currentFrame: TwoFingerFrame
+    var frame: TwoFingerFrame
+        get() = currentFrame
+        set(value) {
+            currentFrame = value
+            val needed = (value.first.lastIndex + value.second.lastIndex) * 4
+            if (needed > segments.size) segments = FloatArray(maxOf(needed, segments.size * 2))
+            val firstEnd = packTrail(value.first, 0)
+            segmentFloatCount = packTrail(value.second, firstEnd)
+        }
     var source: CursorArrowView? = null
     private val d = resources.displayMetrics.density
     private var accent = 0
@@ -169,6 +178,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
     // Independent segments keep the round caps and never join the two contacts.
     // Pack once for both paint passes, growing only when a longer path arrives.
     private var segments = FloatArray(8)
+    private var segmentFloatCount = 0
 
     private fun packTrail(points: List<TrailPoint>, offset: Int): Int {
         var index = offset
@@ -184,14 +194,12 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        val frame = currentFrame
         if (frame.pinOnly) return
         val a = frame.first.last()
         val b = frame.second.last()
         val x = (a.x + b.x) / 2
         val y = (a.y + b.y) / 2
-        val needed = (frame.first.lastIndex + frame.second.lastIndex) * 4
-        if (needed > segments.size) segments = FloatArray(maxOf(needed, segments.size * 2))
-        val count = packTrail(frame.second, packTrail(frame.first, 0))
         pen.style = Paint.Style.STROKE
         for (pass in 0..1) {
             pen.color = if (pass == 0) contrast else accent
@@ -202,7 +210,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
             if (frame.degrees != null) canvas.drawCircle(x, y, hypot(a.x - x, a.y - y), pen)
             pen.pathEffect = null
             pen.strokeWidth += 0.8f * d
-            if (count > 0) canvas.drawLines(segments, 0, count, pen)
+            if (segmentFloatCount > 0) canvas.drawLines(segments, 0, segmentFloatCount, pen)
         }
         if (frame.anchored) return
         source?.drawContactHand(canvas, a)
