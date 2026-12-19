@@ -245,6 +245,16 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertEquals(before, sent.last().frame.second)
     }
 
+    @Test fun legacyBackupKeepsPanAndLongPressAndIgnoresRetiredTimers() {
+        val json = requireNotNull(javaClass.getResource("/legacy-two-finger.json")).readText()
+        val imported = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+        assertEquals(2, imported.ignoredKeyCount)
+        assertEquals(
+            mapOf("buttons_8" to "two_pan,click,drag,movepanel,none,none,none,none", "twoFingerLongPressMs" to 350),
+            imported.settings,
+        )
+    }
+
     @Test fun longPressRoundTripsSnapsAndLeavesLegacySnapshotsSparse() {
         val values = mapOf("twoFingerLongPressMs" to 350)
         val legacy = mapOf("longPressMs" to 800, "padDragLockExtraHoldMs" to 650)

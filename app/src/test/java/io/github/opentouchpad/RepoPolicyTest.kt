@@ -303,6 +303,11 @@ class RepoPolicyTest {
             assertTrue("PadAction.${action.name}.iconRes must be non-zero", action.iconRes != 0)
         }
 
+        val dual = PadAction.entries.filter { it.isTwoFinger }
+        assertEquals(4, dual.size)
+        assertEquals(dual.size, dual.map { it.iconRes }.distinct().size)
+        assertEquals(dual.size, dual.map { it.labelRes }.distinct().size)
+
         val themeIds = ThemeMode.entries.map { it.id }
         assertEquals("ThemeMode ids must be unique", themeIds.size, themeIds.toSet().size)
         for (mode in ThemeMode.entries) {
@@ -420,10 +425,11 @@ class RepoPolicyTest {
         val readme = File(root, "README.md")
         if (readme.isFile) {
             val readmeText = readme.readText()
-            assertFalse(
-                "README.md must not reference removed Dwell click feature",
-                readmeText.contains("Dwell click", ignoreCase = true) || readmeText.contains("停留点击"),
-            )
+            val removedNames = File(root, "app/src/test/resources/removed-feature-names.txt").readLines()
+            assertTrue(removedNames.size >= 2)
+            for (name in removedNames) {
+                assertFalse("README.md must not reference removed $name feature", readmeText.contains(name, ignoreCase = true))
+            }
             assertFalse(
                 "README.md must not claim stale 180dp minimum width (real PANEL_MIN_WIDTH_DP=$PANEL_MIN_WIDTH_DP)",
                 readmeText.contains("180dp"),
@@ -687,7 +693,7 @@ class RepoPolicyTest {
     @Test
     fun kotlinSourcesContainNoHardcodedCjkStrings() {
         val root = repoRoot()
-        val srcDir = File(root, "app/src/main/java")
+        val srcDir = File(root, "app/src")
         assertTrue("Expected Kotlin sources directory at ${srcDir.path}", srcDir.isDirectory)
         val ktFiles = srcDir.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }

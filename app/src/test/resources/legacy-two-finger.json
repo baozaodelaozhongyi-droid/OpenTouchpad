@@ -1,0 +1,10 @@
+{
+  "format": "opentouchpad-config",
+  "schemaVersion": 1,
+  "settings": {
+    "buttons_8": "two_finger,click,drag,movepanel,none,none,none,none",
+    "twoFingerLongPressMs": 350,
+    "twoFingerStageHoldMs": 400,
+    "twoFingerDoubleTapMs": 240
+  }
+}
