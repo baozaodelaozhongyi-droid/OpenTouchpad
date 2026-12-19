@@ -5,6 +5,7 @@ import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.sin
 
 internal const val TWO_FINGER_STREAM_MIN_API = 36
@@ -160,13 +161,19 @@ internal class TwoFingerMotion(
         return hypot(x0 + t * dx, y0 + t * dy)
     }
 
+    private fun mapZoomScale(raw: Float): Float = if (raw < 1f) {
+        2.0.pow((raw - 1f).toDouble()).toFloat().coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
+    } else {
+        raw
+    }
+
     private fun updateZoom(dx: Float, dy: Float) {
         val vx = v0x + dx
         val vy = v0y + dy
         if (coreLocked) {
             val proj = vx * cos(zoomAngleRad).toFloat() + vy * sin(zoomAngleRad).toFloat()
             if (proj < coreLockRadius) {
-                zoomScale = (proj / controlRadius).coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
+                zoomScale = mapZoomScale(proj / controlRadius)
                 return
             }
             coreLocked = false
@@ -174,11 +181,11 @@ internal class TwoFingerMotion(
             // Pulling through the center core freezes the pinch axis and clamps scale cleanly instead of flipping.
             coreLocked = true
             val proj = vx * cos(zoomAngleRad).toFloat() + vy * sin(zoomAngleRad).toFloat()
-            zoomScale = (proj / controlRadius).coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
+            zoomScale = mapZoomScale(proj / controlRadius)
             return
         }
         zoomAngleRad = atan2(vy.toDouble(), vx.toDouble())
-        zoomScale = hypot(vx.toDouble(), vy.toDouble()).toFloat() / controlRadius
+        zoomScale = mapZoomScale(hypot(vx.toDouble(), vy.toDouble()).toFloat() / controlRadius)
         prevVx = vx
         prevVy = vy
     }
@@ -274,7 +281,7 @@ internal class TwoFingerMotion(
         val plan = when {
             mode == TwoFingerState.ZOOM -> {
                 val zoom = zoomFrame()
-                if (!moved || abs(zoom.scale!! - 1f) < 1e-4f) null else TwoFingerPlan(zoom, pinchMs)
+                if (!moved || held || abs(zoom.scale!! - 1f) < 1e-4f) null else TwoFingerPlan(zoom, pinchMs)
             }
             mode == TwoFingerState.ROTATE -> {
                 if (!moved || degrees == 0f) null

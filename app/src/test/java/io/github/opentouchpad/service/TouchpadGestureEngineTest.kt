@@ -10,6 +10,8 @@ import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
 import io.github.opentouchpad.computePointerAccelerationMultiplier
 import io.github.opentouchpad.dragPrecisionMultiplier
+import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -415,21 +417,29 @@ class TouchpadGestureEngineTest {
             host.sensitivity = 2f
             tap()
             down()
-            assertEquals(0, scheduler.pendingCount())
+            assertEquals(if (mode == TwoFingerState.ZOOM) 1 else 0, scheduler.pendingCount())
             advance(6500)
+            if (mode == TwoFingerState.ZOOM) assertNull(visible)
             up()
             down()
             move(4f, 4f)
             up()
             down()
             move()
-            move(0f, 0f)
+            assertEquals(0, scheduler.pendingCount())
+            if (mode == TwoFingerState.ZOOM) {
+                val advance = 12f / hypot(60f, -60f)
+                move(60f * advance, -60f * advance)
+            } else {
+                move(0f, 0f)
+            }
             up()
             assertTrue(plans.isEmpty())
             for (dx in listOf(24f, -24f)) {
                 down()
                 val dy = if (mode == TwoFingerState.ZOOM) 0f else -180f
                 move(dx, dy)
+                assertEquals(0, scheduler.pendingCount())
                 val preview = requireNotNull(visible)
                 up()
                 assertNull(visible)
@@ -438,7 +448,8 @@ class TouchpadGestureEngineTest {
                 assertEquals(preview.second, plan.frame.second)
                 assertEquals(260L, plan.durationMs)
                 if (mode == TwoFingerState.ZOOM) {
-                    assertEquals(1f + dx / 48f, plan.frame.scale!!, 0.001f)
+                    val expectedScale = if (dx > 0f) 1.25f else 2.0.pow(-0.25).toFloat()
+                    assertEquals(expectedScale, plan.frame.scale!!, 0.001f)
                     assertNull(plan.frame.degrees)
                 } else {
                     assertEquals(dx * 1.5f, plan.frame.degrees!!, 0.001f)
@@ -446,6 +457,24 @@ class TouchpadGestureEngineTest {
                 }
             }
             if (mode == TwoFingerState.ZOOM) {
+                // Crossing slop inward starts smoothly near 1.0x without a first-frame jump.
+                down()
+                move(-13f, 0f)
+                assertEquals(0, scheduler.pendingCount())
+                assertEquals(2.0.pow(-2.0 / 96.0).toFloat(), visible!!.scale!!, 0.001f)
+                up()
+                // Pure vertical movement in HORIZONTAL orientation still arms via 360-degree radial slop.
+                down()
+                move(0f, -13f)
+                assertEquals(0, scheduler.pendingCount())
+                assertTrue(visible!!.scale!! in 1f..1.01f)
+                move(0f, -36f)
+                up()
+                val vertical = plans.last().frame
+                assertTrue(vertical.scale!! > 1.1f)
+                assertNull(vertical.degrees)
+                assertTrue(vertical.second.first().y < vertical.first.first().y)
+
                 down()
                 move(24f, -48f)
                 up()
@@ -454,7 +483,7 @@ class TouchpadGestureEngineTest {
                 assertNull(diag.degrees)
                 assertTrue(diag.second.first().y < diag.first.first().y)
             }
-            assertEquals(if (mode == TwoFingerState.ZOOM) 3 else 2, plans.size)
+            assertEquals(if (mode == TwoFingerState.ZOOM) 5 else 2, plans.size)
             assertEquals(mode, session.state)
             assertEquals(540f, host.cursorX, 0f)
             assertEquals(1200f, host.cursorY, 0f)
@@ -463,15 +492,83 @@ class TouchpadGestureEngineTest {
         }
     }
 
+    @Test fun zoomLongPressSlidesCursorAndRepositionsNextZoomCenter() = with(DualRig(TwoFingerState.ZOOM)) {
+        host.twoFingerLongPressMs = 450
+        down()
+        assertEquals(1, scheduler.pendingCount())
+        assertTrue(visible != null)
+        advance(449)
+        assertTrue(visible != null)
+        assertFalse(engine.isLongPressFired)
+        advance(1)
+        assertTrue(engine.isLongPressFired)
+        assertFalse(engine.isCustomSwipeArmed)
+        assertNull(visible)
+        assertEquals(1, host.cursorLongPressLatchedCount)
+        assertEquals(1, host.hapticLatchCount)
+        assertEquals(0, scheduler.pendingCount())
+        up()
+        assertTrue(plans.isEmpty())
+        assertEquals(540f, host.cursorX, 0f)
+        assertEquals(1200f, host.cursorY, 0f)
+        assertEquals(TwoFingerState.ZOOM, session.state)
+
+        // Small deliberate post-hold nudge (< 6 dp tap slop) commits instead of rolling back.
+        down()
+        advance(450)
+        assertNull(visible)
+        move(6f, 0f)
+        assertTrue(engine.isMoved)
+        assertNull(visible)
+        assertEquals(549f, host.cursorX, 0.01f)
+        up()
+        assertTrue(plans.isEmpty())
+        assertEquals(549f, host.cursorX, 0.01f)
+
+        // Full cursor slide runs at normal speed without reviving the zoom preview.
+        down()
+        advance(450)
+        assertNull(visible)
+        move(60f, -40f)
+        assertNull(visible)
+        assertEquals(639f, host.cursorX, 0.01f)
+        assertEquals(1140f, host.cursorY, 0.01f)
+        up()
+        assertTrue(plans.isEmpty())
+        assertEquals(TwoFingerState.ZOOM, session.state)
+        assertEquals(639f, host.cursorX, 0.01f)
+        assertEquals(1140f, host.cursorY, 0.01f)
+
+        // Subsequent zoom contact centers around the new cursor position.
+        down()
+        val start = requireNotNull(visible)
+        assertEquals(639f, (start.first.first().x + start.second.first().x) / 2f, 0.01f)
+        assertEquals(1140f, (start.first.first().y + start.second.first().y) / 2f, 0.01f)
+        move(24f, 0f)
+        up()
+        val zoomed = plans.single().frame
+        assertEquals(639f, (zoomed.first.first().x + zoomed.second.first().x) / 2f, 0.01f)
+        assertEquals(1140f, (zoomed.first.first().y + zoomed.second.first().y) / 2f, 0.01f)
+
+        // Cancelling after hold clears longPressFired and leaves no plan.
+        down()
+        advance(450)
+        assertTrue(engine.isLongPressFired)
+        engine.onTouchCancel()
+        assertFalse(engine.isLongPressFired)
+        assertNull(visible)
+        assertEquals(1, plans.size)
+    }
+
     @Test fun verticalZoomSnapshotsDirectionAndUsesFinalUpPosition() = with(DualRig(TwoFingerState.ZOOM)) {
         host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
         down()
         host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
         move(0f, 16f)
-        assertEquals(1.25f, visible!!.scale!!, 0.001f)
+        assertEquals(1.0625f, visible!!.scale!!, 0.001f)
         assertEquals(visible!!.first.first().x, visible!!.second.first().x, 0.01f)
         engine.onTouchUp(clock.nowNs, 300f, 1532f)
-        assertEquals(1.5f, plans.single().frame.scale!!, 0.001f)
+        assertEquals(1.3125f, plans.single().frame.scale!!, 0.001f)
         assertEquals(plans.single().frame.first.first().x, plans.single().frame.second.first().x, 0.01f)
         assertNull(plans.single().frame.degrees)
     }

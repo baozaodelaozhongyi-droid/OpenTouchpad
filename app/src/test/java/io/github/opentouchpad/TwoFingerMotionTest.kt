@@ -2,6 +2,7 @@ package io.github.opentouchpad
 
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.sin
 import org.junit.Assert.*
 import org.junit.Test
@@ -113,7 +114,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                         assertEquals(320f, hypot(a.x - b.x, a.y - b.y), 0f)
                         assertEquals(a.x + b.x, frame.first.first().x + frame.second.first().x, 0f)
                         assertEquals(a.y + b.y, frame.first.first().y + frame.second.first().y, 0f)
-                        motion.up(held = true)
+                        motion.up(held = false)
                         assertEquals(frame.first, sent.last().frame.first)
                         assertEquals(frame.second, sent.last().frame.second)
                     }
@@ -153,7 +154,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             assertTrue(sent.isEmpty())
             tiny.begin(0f, 0f)
             tiny.move(inX, inY, 0f, 0f, false)
-            assertEquals(0.5f, preview!!.scale!!, 0f)
+            assertEquals(2.0.pow(-0.5).toFloat(), preview!!.scale!!, 0.001f)
         }
     }
 
@@ -336,15 +337,19 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         // Pulling straight through the center core freezes the axis and clamps cleanly down to 0.20x without flipping.
         val core = motion(TwoFingerState.ZOOM)
         core.move(-34f, 0f, 0f, 0f, false)
-        assertEquals(14f / 48f, preview!!.scale!!, 0.001f)
+        assertEquals(2.0.pow(14.0 / 48.0 - 1.0).toFloat(), preview!!.scale!!, 0.001f)
         assertCollinearMirror(preview!!, 1000f, 800f)
-        core.move(-80f, 12f, 0f, 0f, false)
+        core.move(-48f, 0f, 0f, 0f, false)
+        assertEquals(0.50f, preview!!.scale!!, 0.001f)
+        core.move(-96f, 0f, 0f, 0f, false)
+        assertEquals(0.25f, preview!!.scale!!, 0.001f)
+        core.move(-113f, 12f, 0f, 0f, false)
         assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertEquals(preview!!.first[0].y, preview!!.second[0].y, 0.001f)
         core.move(-24f, 0f, 0f, 0f, false)
-        assertEquals(0.50f, preview!!.scale!!, 0.001f)
+        assertEquals(2.0.pow(-0.5).toFloat(), preview!!.scale!!, 0.001f)
         core.begin(500f, 400f)
-        core.move(-70f, 12f, 0f, 0f, false)
+        core.move(-113f, 12f, 0f, 0f, false)
         assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertEquals(preview!!.first[0].y, preview!!.second[0].y, 0.001f)
 
@@ -352,6 +357,9 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         motion(TwoFingerState.ZOOM).up(false, false)
         motion(TwoFingerState.ZOOM).up(false, true)
         motion(TwoFingerState.ZOOM).up(true)
+        val heldZoom = motion(TwoFingerState.ZOOM)
+        heldZoom.move(48f, 0f, 0f, 0f, false)
+        heldZoom.up(true, true)
         assertTrue(sent.isEmpty())
     }
 
@@ -413,18 +421,26 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
 
             val gentle = -control * 0.08f
             zoom.move(if (horizontal) gentle else 0f, if (horizontal) 0f else gentle, 0f, 0f, false)
-            assertEquals(0.92f, preview!!.scale!!, 0.001f)
+            assertEquals(2.0.pow(-0.08).toFloat(), preview!!.scale!!, 0.001f)
             assertNull(preview!!.degrees)
             assertTrue(span(preview!!.first.first(), preview!!.second.first()) > 2f * radius)
 
-            val half = -control * 0.50f
+            val halfPull = -control * 0.50f
+            zoom.move(if (horizontal) halfPull else 0f, if (horizontal) 0f else halfPull, 0f, 0f, false)
+            assertEquals(2.0.pow(-0.5).toFloat(), preview!!.scale!!, 0.001f)
+
+            val half = -control * 1.0f
             zoom.move(if (horizontal) half else 0f, if (horizontal) 0f else half, 0f, 0f, false)
             assertEquals(0.50f, preview!!.scale!!, 0.001f)
             val expectedHalfStart = if (horizontal) safeWidth else 352f * density
             assertEquals(expectedHalfStart, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
             assertEquals(expectedHalfStart * 0.50f, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
 
-            val full = -control * 0.80f
+            val quarter = -control * 2.0f
+            zoom.move(if (horizontal) quarter else 0f, if (horizontal) 0f else quarter, 0f, 0f, false)
+            assertEquals(0.25f, preview!!.scale!!, 0.001f)
+
+            val full = -control * 2.35f
             zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
             assertEquals(0.20f, preview!!.scale!!, 0.001f)
             assertEquals(if (horizontal) safeWidth else 540f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
@@ -438,7 +454,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             for ((ox, oy) in listOf(540f to 1200f, 0f to 0f)) {
                 val diag = TwoFingerMotion(TwoFingerState.ZOOM, ox, oy, 1081, 2401, density, this, axis, 64)
                 diag.begin(ox, oy)
-                for (r in listOf(control * 0.50f, control * 0.20f)) {
+                for (r in listOf(control * 0.50f, control * 0.20f, -control * 1.35f)) {
                     diag.move(r * cos(diagRad).toFloat() - v0x, r * sin(diagRad).toFloat() - v0y, 0f, 0f, false)
                 }
                 val frame = preview!!
@@ -468,7 +484,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             minGap.begin(540f, 1200f)
             val quarterIn = -12f * density
             minGap.move(if (horizontal) quarterIn else 0f, if (horizontal) 0f else quarterIn, 0f, 0f, false)
-            assertEquals(0.75f, preview!!.scale!!, 0.001f)
+            assertEquals(2.0.pow(-0.25).toFloat(), preview!!.scale!!, 0.001f)
             assertNull(preview!!.degrees)
             assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
             val side = 8f * density
@@ -484,7 +500,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         // Compact phone portrait (e.g. 320x640 API 28): vertical shrink stays clear of status & nav bars.
         val compact = TwoFingerMotion(TwoFingerState.ZOOM, 160f, 224f, 320, 640, 1f, this, TwoFingerOrientation.VERTICAL, 80)
         compact.begin(160f, 224f)
-        compact.move(0f, -48f, 0f, 0f, false)
+        compact.move(0f, -48f * 2.35f, 0f, 0f, false)
         val compactFrame = preview!!
         assertEquals(0.20f, compactFrame.scale!!, 0.001f)
         assertEquals(639f - 2f * TWO_FINGER_SHRINK_EDGE_INSET_Y_DP, span(compactFrame.first.first(), compactFrame.second.first()), 0.5f)
@@ -518,14 +534,14 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 800f, 1280f, 1601, 2561, density, this, axis, 64)
             zoom.begin(800f, 1280f)
 
-            val half = -control * 0.50f
+            val half = -control * 1.0f
             zoom.move(if (horizontal) half else 0f, if (horizontal) 0f else half, 0f, 0f, false)
             assertEquals(0.50f, preview!!.scale!!, 0.001f)
             assertNull(preview!!.degrees)
             assertEquals(352f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
             assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
 
-            val full = -control * 0.80f
+            val full = -control * 2.35f
             zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
             assertEquals(0.20f, preview!!.scale!!, 0.001f)
             assertNull(preview!!.degrees)
@@ -539,7 +555,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val v0x = if (horizontal) control else 0f
             val v0y = if (horizontal) 0f else control
             val diagRad = baseRad + Math.toRadians(45.0)
-            for (r in listOf(control * 0.50f, control * 0.20f)) {
+            for (r in listOf(control * 0.50f, control * 0.20f, -control * 1.35f)) {
                 corner.move(r * cos(diagRad).toFloat() - v0x, r * sin(diagRad).toFloat() - v0y, 0f, 0f, false)
             }
             val frame = preview!!

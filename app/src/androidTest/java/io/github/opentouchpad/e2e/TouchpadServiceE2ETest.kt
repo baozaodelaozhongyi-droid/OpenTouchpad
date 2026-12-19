@@ -648,6 +648,36 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             delivered()
             stroke(0f, -48f)
             delivered()
+            run {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                val down = SystemClock.uptimeMillis()
+                var x = 0f
+                var y = 0f
+                lateinit var cursor: io.github.opentouchpad.CursorArrowView
+                instrumentation.runOnMainSync {
+                    pad.getLocationOnScreen(loc)
+                    x = loc[0] + pad.width / 2f
+                    y = loc[1] + pad.height / 2f
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                    cursor = requireNotNull(service.twoFingerGuideForTest?.source)
+                    assertTrue(cursor.previewOccluded)
+                }
+                SystemClock.sleep(prefs.twoFingerLongPressMs + 120L)
+                instrumentation.runOnMainSync {
+                    assertNull(service.twoFingerGuideForTest)
+                    assertFalse(cursor.previewOccluded)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, SystemClock.uptimeMillis(), x + 48f, y)
+                    assertNull(service.twoFingerGuideForTest)
+                    assertFalse(cursor.previewOccluded)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + 48f, y)
+                }
+                SystemClock.sleep(85L)
+                assertNull(captured.get())
+                assertTrue(snapshotOnMain(service).cursorX > cx)
+                assertEquals(TwoFingerState.ZOOM, state())
+                instrumentation.runOnMainSync { service.moveCursorForTest(cx, cy) }
+            }
             assertEquals(TwoFingerState.ZOOM, state())
             select(PadAction.TWO_FINGER_ROTATE)
             tap()

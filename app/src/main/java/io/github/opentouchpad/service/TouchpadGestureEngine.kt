@@ -206,6 +206,15 @@ internal class TouchpadGestureEngine(
         if (!moved && padFingerDown && !host.isPassThroughActive) {
             restoreAnchor()
             longPressFired = true
+            val dual = drag.twoFinger
+            if (dual?.state == TwoFingerState.ZOOM) {
+                dual.cancelContact()
+                host.onFlushTouchableRegion(true)
+                rebaseMotion(clock.uptimeMillis() * 1_000_000L)
+                feedback.onCursorLongPressLatched()
+                host.onHapticLatch()
+                return@Runnable
+            }
             customSwipeArmed = true
             val cx = host.cursorX
             val cy = host.cursorY
@@ -216,16 +225,15 @@ internal class TouchpadGestureEngine(
             host.onFlushTouchableRegion(true)
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
-            val dual = drag.twoFinger
             dual?.hold()
             val start = dual?.position
             swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
-            if (drag.twoFinger == null && prefs.touchRingEnabled) {
+            if (dual == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(cx, cy, cx, cy)
             }
             feedback.onCursorLongPressLatched()
             host.onHapticLatch()
-            if (drag.twoFinger == null && shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)) {
+            if (dual == null && shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)) {
                 scheduler.removeCallbacks(dragLockStage2Runnable)
                 scheduler.postDelayed(dragLockStage2Runnable, prefs.padDragLockExtraHoldMs.toLong())
             }
@@ -346,7 +354,7 @@ internal class TouchpadGestureEngine(
         if (drag.dragging) {
             drag.pauseDragTimeout()
         } else {
-            if (dual?.adjusting != true && shouldScheduleLongPress(dragging = false)) {
+            if (dual?.state != TwoFingerState.ROTATE && shouldScheduleLongPress(dragging = false)) {
                 scheduler.postDelayed(longPressRunnable, activeLongPressMs)
             }
         }
@@ -375,16 +383,31 @@ internal class TouchpadGestureEngine(
 
     private fun applyMotion(rawX: Float, rawY: Float, eventTimeNs: Long, release: Boolean = false) {
         if (!rawX.isFinite() || !rawY.isFinite()) return
-        // Project before testing slop. Cross-axis drift must never arm an adjustment.
         val dual = drag.twoFinger
-        if (dual != null && dual.adjusting) {
-            val dx = rawX - downRawX
-            val dy = rawY - downRawY
-            val travel = if (dual.verticalAdjustment) dy else dx
-            if (!moved) {
-                if (abs(travel) <= host.dpToPx(PAD_MOVE_SLOP_DP)) return
-                moved = true
-                feedback.onCursorMovedPastSlop()
+        if (dual != null && dual.adjusting && !(dual.state == TwoFingerState.ZOOM && longPressFired)) {
+            var dx = rawX - downRawX
+            var dy = rawY - downRawY
+            if (dual.state == TwoFingerState.ZOOM) {
+                if (!moved) {
+                    val slopPx = host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
+                    val dist = hypot(dx, dy)
+                    if (dist <= slopPx) return
+                    moved = true
+                    scheduler.removeCallbacks(longPressRunnable)
+                    feedback.onCursorMovedPastSlop()
+                    val advance = slopPx / dist
+                    downRawX += dx * advance
+                    downRawY += dy * advance
+                    dx = rawX - downRawX
+                    dy = rawY - downRawY
+                }
+            } else {
+                // Project before testing slop. Cross-axis drift must never arm rotation.
+                if (!moved) {
+                    if (abs(dx) <= host.dpToPx(PAD_MOVE_SLOP_DP)) return
+                    moved = true
+                    feedback.onCursorMovedPastSlop()
+                }
             }
             if (rawX == lastRawX && rawY == lastRawY) return
             lastRawX = rawX
@@ -452,8 +475,9 @@ internal class TouchpadGestureEngine(
                 precisionFloor = prefs.dragPrecisionFloor,
             )
         }
+        val zoomCursorSlide = dual?.state == TwoFingerState.ZOOM && longPressFired
         // Crossing the tap boundary never replays earlier preview samples.
-        if (!moved && (precision || maxOf(abs(rawX - downRawX), abs(rawY - downRawY)) > tapSlop)) {
+        if (!moved && (precision || zoomCursorSlide || maxOf(abs(rawX - downRawX), abs(rawY - downRawY)) > tapSlop)) {
             moved = true
             scheduler.removeCallbacks(longPressRunnable)
             scheduler.removeCallbacks(dragLockStage2Runnable)
@@ -502,7 +526,7 @@ internal class TouchpadGestureEngine(
         val nextX = clampGestureCoord(rawNextX, host.screenW)
         val nextY = clampGestureCoord(rawNextY, host.screenH)
         host.onCursorMoved(nextX, nextY)
-        if (moved) dual?.move(0f, 0f, nextX, nextY, customSwipeArmed)
+        if (moved && dual != null && !dual.adjusting) dual.move(0f, 0f, nextX, nextY, customSwipeArmed)
         if (!moved) return // Tentative motion must not trigger edge feedback.
 
         val maxCursorX = (host.screenW - 1).coerceAtLeast(0).toFloat()
@@ -628,6 +652,7 @@ internal class TouchpadGestureEngine(
         padFingerDown = false
         padActivePointerId = INVALID_POINTER_ID
         padTouchIgnored = false
+        longPressFired = false
         dragLockTriggeredByPadHold = false
         customSwipeArmed = false
         resetPointerTrackers()
@@ -646,6 +671,7 @@ internal class TouchpadGestureEngine(
         padFingerDown = false
         padActivePointerId = INVALID_POINTER_ID
         padTouchIgnored = false
+        longPressFired = false
         dragLockTriggeredByPadHold = false
         customSwipeArmed = false
         resetPointerTrackers()
@@ -661,6 +687,7 @@ internal class TouchpadGestureEngine(
         padFingerDown = false
         padActivePointerId = INVALID_POINTER_ID
         padTouchIgnored = false
+        longPressFired = false
         dragLockTriggeredByPadHold = false
         customSwipeArmed = false
         scheduler.removeCallbacks(longPressRunnable)
@@ -681,6 +708,7 @@ internal class TouchpadGestureEngine(
         padFingerDown = false
         padActivePointerId = INVALID_POINTER_ID
         padTouchIgnored = false
+        longPressFired = false
         dragLockTriggeredByPadHold = false
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
