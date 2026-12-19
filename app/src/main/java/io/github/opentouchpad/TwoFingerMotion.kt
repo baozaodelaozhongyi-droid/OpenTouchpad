@@ -13,6 +13,8 @@ internal const val TWO_FINGER_ZOOM_CORE_LOCK_SCALE = 0.35f
 internal const val TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP = 48f
 internal const val TWO_FINGER_SHRINK_MIN_END_DP = 88f
 internal const val TWO_FINGER_SHRINK_MAX_START_RADIUS_DP = 270f
+internal const val TWO_FINGER_SHRINK_EDGE_INSET_X_DP = 24f
+internal const val TWO_FINGER_SHRINK_EDGE_INSET_Y_DP = 56f
 internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
 private const val ROTATION_DEGREES_PER_DP = 1.5f
 
@@ -211,20 +213,29 @@ internal class TwoFingerMotion(
     private fun zoomFrame(): TwoFingerFrame {
         val ux = cos(zoomAngleRad).toFloat()
         val uy = sin(zoomAngleRad).toFloat()
+        val shrinking = zoomScale < 1f
+        // Keep shrink start points off status/nav bars and side back-gesture edges so Android
+        // delivers both pointers to the target app instead of pulling the notification shade.
+        val insetX = if (shrinking) minOf(TWO_FINGER_SHRINK_EDGE_INSET_X_DP * density, right / 2f - radius) else 0f
+        val insetY = if (shrinking) minOf(TWO_FINGER_SHRINK_EDGE_INSET_Y_DP * density, bottom / 2f - radius) else 0f
+        val halfW = right / 2f - insetX
+        val halfH = bottom / 2f - insetY
         val rMax = minOf(
-            right.toDouble() / 2.0 / abs(cos(zoomAngleRad)),
-            bottom.toDouble() / 2.0 / abs(sin(zoomAngleRad)),
+            halfW.toDouble() / abs(cos(zoomAngleRad)),
+            halfH.toDouble() / abs(sin(zoomAngleRad)),
         ).toFloat()
-        val (start, end) = if (zoomScale < 1f) {
+        val (start, end) = if (shrinking) {
             shrinkPair(zoomScale, rMax)
         } else {
             radius to minOf(radius * zoomScale, rMax)
         }
         val reach = maxOf(start, end)
-        val ox = minOf(reach * abs(ux), right / 2f)
-        val oy = minOf(reach * abs(uy), bottom / 2f)
-        val midX = origin.x.coerceIn(ox, right - ox)
-        val midY = origin.y.coerceIn(oy, bottom - oy)
+        val ox = minOf(reach * abs(ux), halfW)
+        val oy = minOf(reach * abs(uy), halfH)
+        val spanX = halfW - ox
+        val spanY = halfH - oy
+        val midX = origin.x.coerceIn(right / 2f - spanX, right / 2f + spanX)
+        val midY = origin.y.coerceIn(bottom / 2f - spanY, bottom / 2f + spanY)
         fun straight(sign: Float) = listOf(
             point(midX + sign * start * ux, midY + sign * start * uy),
             point(midX + sign * end * ux, midY + sign * end * uy),

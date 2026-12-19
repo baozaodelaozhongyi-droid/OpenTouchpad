@@ -402,6 +402,9 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         val density = 2.75f
         val radius = 32f * density
         val control = TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP * density
+        val insetX = TWO_FINGER_SHRINK_EDGE_INSET_X_DP * density
+        val insetY = TWO_FINGER_SHRINK_EDGE_INSET_Y_DP * density
+        val safeWidth = 1080f - 2f * insetX
         fun span(a: TrailPoint, b: TrailPoint) = hypot(b.x - a.x, b.y - a.y)
         for (axis in TwoFingerOrientation.entries) {
             val horizontal = axis == TwoFingerOrientation.HORIZONTAL
@@ -417,19 +420,21 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val half = -control * 0.50f
             zoom.move(if (horizontal) half else 0f, if (horizontal) 0f else half, 0f, 0f, false)
             assertEquals(0.50f, preview!!.scale!!, 0.001f)
-            assertEquals(352f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
-            assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+            val expectedHalfStart = if (horizontal) safeWidth else 352f * density
+            assertEquals(expectedHalfStart, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(expectedHalfStart * 0.50f, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
 
             val full = -control * 0.80f
             zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
             assertEquals(0.20f, preview!!.scale!!, 0.001f)
-            assertEquals(if (horizontal) 1080f else 540f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
-            assertEquals(if (horizontal) 216f else 108f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+            assertEquals(if (horizontal) safeWidth else 540f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(if (horizontal) safeWidth * 0.20f else 108f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
 
             val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
             val v0x = if (horizontal) control else 0f
             val v0y = if (horizontal) 0f else control
             val diagRad = baseRad + Math.toRadians(45.0)
+            val expectedDiagStart = minOf(safeWidth * hypot(1f, 1f), 540f * density)
             for ((ox, oy) in listOf(540f to 1200f, 0f to 0f)) {
                 val diag = TwoFingerMotion(TwoFingerState.ZOOM, ox, oy, 1081, 2401, density, this, axis, 64)
                 diag.begin(ox, oy)
@@ -444,16 +449,19 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
                 val startSpan = span(a0, b0)
                 assertEquals(0.20f, frame.scale!!, 0.001f)
                 assertNull(frame.degrees)
-                assertEquals(540f * density, startSpan, 0.5f)
+                assertEquals(expectedDiagStart, startSpan, 0.5f)
                 assertTrue(startSpan > 1080f)
-                assertEquals(108f * density, span(a1, b1), 0.5f)
+                assertEquals(expectedDiagStart * 0.20f, span(a1, b1), 0.5f)
                 val cx = (a0.x + b0.x) / 2f
                 val cy = (a0.y + b0.y) / 2f
                 assertEquals(cx * 2f, a1.x + b1.x, 0.01f)
                 assertEquals(cy * 2f, a1.y + b1.y, 0.01f)
                 val cross = (b0.x - cx) * (b1.y - cy) - (b0.y - cy) * (b1.x - cx)
                 assertEquals(0f, cross, 0.1f)
-                for (p in frame.first + frame.second) assertTrue(p.x in 0f..1080f && p.y in 0f..2400f)
+                for (p in frame.first + frame.second) {
+                    assertTrue(p.x in (insetX - 0.1f)..(1080f - insetX + 0.1f))
+                    assertTrue(p.y in (insetY - 0.1f)..(2400f - insetY + 0.1f))
+                }
             }
 
             val minGap = TwoFingerMotion(TwoFingerState.ZOOM, 540f, 1200f, 1081, 2401, density, this, axis, 24)
@@ -472,11 +480,25 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             assertEquals(24f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
             assertEquals(48f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
         }
+
+        // Compact phone portrait (e.g. 320x640 API 28): vertical shrink stays clear of status & nav bars.
+        val compact = TwoFingerMotion(TwoFingerState.ZOOM, 160f, 224f, 320, 640, 1f, this, TwoFingerOrientation.VERTICAL, 80)
+        compact.begin(160f, 224f)
+        compact.move(0f, -48f, 0f, 0f, false)
+        val compactFrame = preview!!
+        assertEquals(0.20f, compactFrame.scale!!, 0.001f)
+        assertEquals(639f - 2f * TWO_FINGER_SHRINK_EDGE_INSET_Y_DP, span(compactFrame.first.first(), compactFrame.second.first()), 0.5f)
+        for (p in compactFrame.first + compactFrame.second) {
+            assertTrue(p.x in (TWO_FINGER_SHRINK_EDGE_INSET_X_DP - 0.1f)..(319f - TWO_FINGER_SHRINK_EDGE_INSET_X_DP + 0.1f))
+            assertTrue(p.y in (TWO_FINGER_SHRINK_EDGE_INSET_Y_DP - 0.1f)..(639f - TWO_FINGER_SHRINK_EDGE_INSET_Y_DP + 0.1f))
+        }
     }
 
     @Test fun shrinkStartSpanCapsAtComfortLimitOnLargeTablets() {
         val density = 2f
         val maxSpan = TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * 2f * density
+        val insetX = TWO_FINGER_SHRINK_EDGE_INSET_X_DP * density
+        val insetY = TWO_FINGER_SHRINK_EDGE_INSET_Y_DP * density
         val control = TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP * density
         fun span(a: TrailPoint, b: TrailPoint) = hypot(b.x - a.x, b.y - a.y)
         fun assertSymmetricInBounds(frame: TwoFingerFrame) {
@@ -485,7 +507,10 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             frame.first.zip(frame.second).forEach { (a, b) ->
                 assertEquals(cx * 2f, a.x + b.x, 0.01f)
                 assertEquals(cy * 2f, a.y + b.y, 0.01f)
-                for (p in listOf(a, b)) assertTrue(p.x in 0f..1600f && p.y in 0f..2560f)
+                for (p in listOf(a, b)) {
+                    assertTrue(p.x in (insetX - 0.1f)..(1600f - insetX + 0.1f))
+                    assertTrue(p.y in (insetY - 0.1f)..(2560f - insetY + 0.1f))
+                }
             }
         }
         for (axis in TwoFingerOrientation.entries) {
