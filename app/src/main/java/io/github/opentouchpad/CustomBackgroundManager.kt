@@ -167,7 +167,8 @@ object CustomBackgroundManager {
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     }
                 } catch (e: Throwable) {
-                    Log.w(TAG, "ImageDecoder failed, falling back to cached stream decode: ${e.message}")
+                    // Provider exception messages and causes can contain the original URI.
+                    Log.w(TAG, "ImageDecoder failed (${e.javaClass.simpleName}), trying cached stream")
                     decodedBitmap = null
                 }
             }
@@ -233,7 +234,7 @@ object CustomBackgroundManager {
                 }
             }
         } catch (e: Throwable) {
-            Log.e(TAG, "Failed to save background from uri: $uri", e)
+            Log.e(TAG, "Background import failed (${e.javaClass.simpleName})")
             decodedBitmap?.recycle()
             return false
         }

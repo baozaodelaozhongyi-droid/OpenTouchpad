@@ -279,6 +279,9 @@ class ReceiversAndKeepAliveTest {
             val missing = File(targetContext.cacheDir, "nonexistent_bg.webp")
             assertEquals(null, CustomBackgroundManager.loadBackgroundBitmap(missing))
             assertEquals(null, CustomBackgroundManager.loadBackgroundBitmapForCrop(missing, 200, 200))
+            val saved = targetSave.readBytes()
+            assertFalse(CustomBackgroundManager.saveBackgroundFromUri(targetContext, Uri.fromFile(missing), targetSave))
+            assertTrue(saved.contentEquals(targetSave.readBytes()))
 
             val corrupt = File(targetContext.cacheDir, "corrupt_bg.bin").apply { writeText("not-an-image") }
             try {
