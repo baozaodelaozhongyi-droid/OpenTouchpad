@@ -519,14 +519,14 @@
     <string name="act_two_anchor">Two-finger anchor</string>
     <string name="two_stage_zoom">Zoom</string>
     <string name="two_stage_rotate">Rotate</string>
-    <string name="two_finger_guide_hint">Assign each action to its own pad button. Only one can be active, including Drag Lock. Press another button to switch or the highlighted one to exit. Modes stay active between gestures and while idle.\n• Two-finger pan — Slide to move the cursor freely. Hold and drag to pan.\n• Two-finger zoom — Drag right to enlarge or left to shrink. With vertical fingers, drag down to enlarge or up to shrink.\n• Two-finger rotate — Drag right for clockwise or left for counterclockwise, up to a full turn.\n• Two-finger anchor — Pin finger 1 at the cursor immediately. Slide to position finger 2 freely. Hold and drag to move only finger 2.\nIn Pan and Anchor, tap to send a two-finger tap immediately on release or hold and lift for a long press. Zoom and Rotate need no hold.</string>
+    <string name="two_finger_guide_hint">Assign each action to its own pad button. Only one can be active, including Drag Lock. Press another button to switch or the highlighted one to exit. Modes stay active between gestures and while idle.\n• Two-finger pan — Slide to move the cursor freely. Hold and drag to pan.\n• Two-finger zoom — Drag finger 2 in any 360° direction while finger 1 mirrors symmetrically along a straight line (pure zoom, no rotation).\n• Two-finger rotate — Drag right for clockwise or left for counterclockwise, up to a full turn.\n• Two-finger anchor — Pin finger 1 at the cursor immediately. Slide to position finger 2 freely. Hold and drag to move only finger 2.\nIn Pan and Anchor, tap to send a two-finger tap immediately on release or hold and lift for a long press. Zoom and Rotate need no hold.</string>
     <string name="set_two_hand_size">Two-finger hand size</string>
     <string name="two_hand_size_hint">Sets the size of the cursor, pin and preview hands in all four modes. Touch positions stay the same.</string>
     <string name="set_two_orientation">Finger arrangement</string>
     <string name="two_horizontal">Horizontal</string>
     <string name="two_vertical">Vertical</string>
-    <string name="two_orientation_horizontal_hint">Finger 1 starts on the left and finger 2 on the right. Zoom uses only horizontal movement. Drag right to enlarge or left to shrink.</string>
-    <string name="two_orientation_vertical_hint">Finger 1 starts above finger 2. Zoom uses only vertical movement. Drag down to enlarge or up to shrink. Rotation still uses left and right.</string>
+    <string name="two_orientation_horizontal_hint">Finger 1 starts on the left and finger 2 on the right. In zoom, drag finger 2 in any 360° direction for symmetric straight-line pinch (outward enlarges, inward shrinks, zero rotation).</string>
+    <string name="two_orientation_vertical_hint">Finger 1 starts above finger 2. In zoom, drag finger 2 in any 360° direction for symmetric straight-line pinch (outward enlarges, inward shrinks, zero rotation). Rotation still uses left and right.</string>
     <string name="set_two_spacing">Finger spacing</string>
     <string name="two_spacing_hint">Sets the distance between fingertips for Pan, Rotate and the start of zooming in (24–320 dp). Zooming out starts wider to help apps detect the pinch. Anchor uses the positions you choose.</string>
     <string name="set_two_long_press">Two-finger long press</string>

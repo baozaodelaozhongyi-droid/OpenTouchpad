@@ -410,7 +410,7 @@ class TouchpadGestureEngineTest {
         assertEquals(0, host.dragPauseTimeoutCount + host.dragRefreshTimeoutCount)
     }
 
-    @Test fun adjustmentsLatchImmediatelyAndUseOnlyTheActiveAxis() {
+    @Test fun adjustmentsLatchImmediatelyAndMirrorWithoutSpuriousTaps() {
         for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) with(DualRig(mode)) {
             host.sensitivity = 2f
             tap()
@@ -419,16 +419,17 @@ class TouchpadGestureEngineTest {
             advance(6500)
             up()
             down()
-            move(4f, 120f)
+            move(4f, 4f)
             up()
             down()
             move()
-            move(0f, 100f)
+            move(0f, 0f)
             up()
             assertTrue(plans.isEmpty())
             for (dx in listOf(24f, -24f)) {
                 down()
-                move(dx, -180f)
+                val dy = if (mode == TwoFingerState.ZOOM) 0f else -180f
+                move(dx, dy)
                 val preview = requireNotNull(visible)
                 up()
                 assertNull(visible)
@@ -444,7 +445,16 @@ class TouchpadGestureEngineTest {
                     assertNull(plan.frame.scale)
                 }
             }
-            assertEquals(2, plans.size)
+            if (mode == TwoFingerState.ZOOM) {
+                down()
+                move(24f, -48f)
+                up()
+                val diag = plans.last().frame
+                assertTrue(diag.scale!! > 1f)
+                assertNull(diag.degrees)
+                assertTrue(diag.second.first().y < diag.first.first().y)
+            }
+            assertEquals(if (mode == TwoFingerState.ZOOM) 3 else 2, plans.size)
             assertEquals(mode, session.state)
             assertEquals(540f, host.cursorX, 0f)
             assertEquals(1200f, host.cursorY, 0f)
@@ -457,10 +467,12 @@ class TouchpadGestureEngineTest {
         host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
         down()
         host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
-        move(150f, 0f)
-        assertEquals(1f, visible!!.scale!!, 0f)
-        engine.onTouchUp(clock.nowNs, 450f, 1532f)
-        assertEquals(1.5f, plans.single().frame.scale!!, 0f)
+        move(0f, 16f)
+        assertEquals(1.25f, visible!!.scale!!, 0.001f)
+        assertEquals(visible!!.first.first().x, visible!!.second.first().x, 0.01f)
+        engine.onTouchUp(clock.nowNs, 300f, 1532f)
+        assertEquals(1.5f, plans.single().frame.scale!!, 0.001f)
+        assertEquals(plans.single().frame.first.first().x, plans.single().frame.second.first().x, 0.01f)
         assertNull(plans.single().frame.degrees)
     }
 

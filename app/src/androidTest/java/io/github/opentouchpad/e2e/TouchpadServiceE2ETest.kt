@@ -30,6 +30,7 @@ import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -586,23 +587,36 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                         assertEquals((60 * density).roundToInt(), cursor.twoFingerHandSizePx)
                         val a = guide.frame.first.first()
                         val b = guide.frame.second.first()
-                        assertEquals(a.x, b.x, 0.01f)
+                        val startSpan = hypot(b.x - a.x, b.y - a.y)
                         if (cursor.twoFingerState == TwoFingerState.ROTATE) {
+                            assertEquals(a.x, b.x, 0.01f)
                             assertNull(guide.frame.scale)
                             assertTrue(requireNotNull(guide.frame.degrees) * dx > 0f)
                             assertTrue(guide.frame.first.size > 2)
                         } else {
                             assertNull(guide.frame.degrees)
                             if (cursor.twoFingerState == TwoFingerState.ZOOM) {
-                                assertTrue((requireNotNull(guide.frame.scale) - 1f) * dy > 0f)
+                                assertEquals(2, guide.frame.first.size)
+                                val ea = guide.frame.first.last()
+                                val eb = guide.frame.second.last()
+                                assertEquals(0f, (b.x - a.x) * (eb.y - ea.y) - (b.y - a.y) * (eb.x - ea.x), 1f)
+                                if (dx != 0f) {
+                                    assertTrue(b.x > a.x)
+                                    assertTrue(requireNotNull(guide.frame.scale) > 1f)
+                                } else {
+                                    assertEquals(a.x, b.x, 0.01f)
+                                    assertTrue((requireNotNull(guide.frame.scale) - 1f) * dy > 0f)
+                                }
+                            } else {
+                                assertEquals(a.x, b.x, 0.01f)
                             }
                         }
                         val shrinking = (guide.frame.scale ?: 1f) < 1f
                         if (shrinking) {
-                            assertTrue(b.y - a.y > 80 * density)
-                            assertTrue(b.y - a.y <= TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * 2f * density + 0.5f)
+                            assertTrue(startSpan > 80 * density)
+                            assertTrue(startSpan <= TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * 2f * density + 0.5f)
                         } else {
-                            assertEquals(80 * density, b.y - a.y, 0.01f)
+                            assertEquals(80 * density, startSpan, 0.01f)
                         }
                     }
                     dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)

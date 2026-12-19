@@ -519,14 +519,14 @@
     <string name="act_two_anchor">双指定锚</string>
     <string name="two_stage_zoom">缩放</string>
     <string name="two_stage_rotate">旋转</string>
-    <string name="two_finger_guide_hint">在按钮配置中分别添加以下按键。四种模式与拖拽锁定只能选一种，按其他模式键直接切换，再按高亮键退出。松手或闲置后仍保持当前模式。\n• 双指平移：滑动只移动光标，按住后拖动可平移双指。\n• 双指缩放：横向排布时向右放大、向左缩小；竖向排布时向下放大、向上缩小。\n• 双指旋转：向右顺时针、向左逆时针，单次最多旋转一圈。\n• 双指定锚：立即将第一指固定在光标处。滑动只移动第二指光标，按住后拖动可单独拖动第二指。\n平移和定锚模式下，轻点松手立即发送双指轻点，长按后松手执行双指长按。缩放和旋转无需长按。</string>
+    <string name="two_finger_guide_hint">在按钮配置中分别添加以下按键。四种模式与拖拽锁定只能选一种，按其他模式键直接切换，再按高亮键退出。松手或闲置后仍保持当前模式。\n• 双指平移：滑动只移动光标，按住后拖动可平移双指。\n• 双指缩放：360° 任意角度拖动第二指，第一指沿同一直线对称镜像移动（纯直线缩放，不旋转画面）。\n• 双指旋转：向右顺时针、向左逆时针，单次最多旋转一圈。\n• 双指定锚：立即将第一指固定在光标处。滑动只移动第二指光标，按住后拖动可单独拖动第二指。\n平移和定锚模式下，轻点松手立即发送双指轻点，长按后松手执行双指长按。缩放和旋转无需长按。</string>
     <string name="set_two_hand_size">双指手型大小</string>
     <string name="two_hand_size_hint">统一调整四种模式下光标、锚点手和预览手的显示尺寸，不改变触摸位置。</string>
     <string name="set_two_orientation">双指排布方向</string>
     <string name="two_horizontal">横向排布</string>
     <string name="two_vertical">竖向排布</string>
-    <string name="two_orientation_horizontal_hint">第一指在左，第二指在右。缩放只响应水平移动，向右放大、向左缩小。</string>
-    <string name="two_orientation_vertical_hint">第一指在上，第二指在下。缩放只响应垂直移动，向下放大、向上缩小。旋转仍使用左右拖动。</string>
+    <string name="two_orientation_horizontal_hint">第一指起始在左，第二指起始在右。缩放支持 360° 任意角度拖动第二指，第一指对称镜像直线拉开或捏合（不旋转）。</string>
+    <string name="two_orientation_vertical_hint">第一指起始在上，第二指起始在下。缩放支持 360° 任意角度拖动第二指，第一指对称镜像直线拉开或捏合（不旋转）。旋转仍使用左右拖动。</string>
     <string name="set_two_spacing">双指间距</string>
     <string name="two_spacing_hint">设置平移和旋转时的指尖间距以及放大的起始间距（24–320 dp）。缩小时会自动扩大起始间距，便于应用识别。定锚时两指位置由你指定。</string>
     <string name="set_two_long_press">双指长按识别时长</string>

@@ -273,34 +273,86 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertFalse(ConfigBackupCodec.sanitizeEntries(mapOf(key to false)).containsKey(key))
     }
 
-    @Test fun zoomIgnoresAllCrossAxisTravelAndSuppressesNoOps() {
+    @Test fun zoomMirrorsStraightPinchAcrossAllAnglesWithoutRotating() {
+        fun assertCollinearMirror(frame: TwoFingerFrame, maxX: Float, maxY: Float) {
+            assertNull(frame.degrees)
+            assertEquals(2, frame.first.size)
+            assertEquals(2, frame.second.size)
+            val a0 = frame.first[0]
+            val a1 = frame.first[1]
+            val b0 = frame.second[0]
+            val b1 = frame.second[1]
+            val cx = (a0.x + b0.x) / 2f
+            val cy = (a0.y + b0.y) / 2f
+            assertEquals(cx * 2f, a1.x + b1.x, 0.01f)
+            assertEquals(cy * 2f, a1.y + b1.y, 0.01f)
+            // Zero rotation: start and end vectors from center are strictly collinear.
+            val cross = (b0.x - cx) * (b1.y - cy) - (b0.y - cy) * (b1.x - cx)
+            assertEquals(0f, cross, 0.05f)
+            for (p in frame.first + frame.second) assertTrue(p.x in 0f..maxX && p.y in 0f..maxY)
+        }
+
         for (axis in TwoFingerOrientation.entries) {
-            val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 801, 801, 1f, this, axis, 64)
-            for (along in listOf(0f, 48f, -24f, -900f)) {
-                zoom.begin(0f, 0f)
-                fun drag(across: Float): TwoFingerFrame {
-                    if (axis == TwoFingerOrientation.HORIZONTAL) zoom.move(along, across, 0f, 0f, false)
-                    else zoom.move(across, along, 0f, 0f, false)
-                    return preview!!
+            val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+            val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
+            val v0x = if (horizontal) 48f else 0f
+            val v0y = if (horizontal) 0f else 48f
+            for (x in listOf(0f, 400f, 800f)) for (y in listOf(0f, 400f, 800f)) {
+                val zoom = TwoFingerMotion(TwoFingerState.ZOOM, x, y, 801, 801, 1f, this, axis, 64)
+                zoom.begin(x, y)
+                // Sweep full 360 deg around center while enlarging to 2.5x.
+                for (step in 1..36) {
+                    val theta = baseRad + Math.toRadians(step * 10.0)
+                    val r = 48f + step * 2f
+                    val dx = r * cos(theta).toFloat() - v0x
+                    val dy = r * sin(theta).toFloat() - v0y
+                    zoom.move(dx, dy, 0f, 0f, false)
+                    val frame = preview!!
+                    assertEquals(r / 48f, frame.scale!!, 0.005f)
+                    assertCollinearMirror(frame, 800f, 800f)
                 }
-                val straight = drag(0f)
-                for (wobble in listOf(-900f, 900f)) {
-                    val frame = drag(wobble)
-                    assertNull(frame.degrees)
-                    assertEquals(straight.first, frame.first)
-                    assertEquals(straight.second, frame.second)
-                    assertEquals(2, frame.first.size)
-                    assertEquals(maxOf(0.2f, 1f + along / 48f), frame.scale!!, 0.001f)
-                }
+                // Duplicate move hits lenSq == 0f cleanly without drifting.
+                val last = preview!!
+                val endRad = baseRad + Math.toRadians(360.0)
+                zoom.move(120f * cos(endRad).toFloat() - v0x, 120f * sin(endRad).toFloat() - v0y, 0f, 0f, false)
+                assertEquals(last.first, preview!!.first)
+                assertEquals(last.second, preview!!.second)
                 sent.clear()
                 zoom.up()
-                if (along == 0f) assertTrue(sent.isEmpty()) else {
-                    assertEquals(250L, sent.single().durationMs)
-                    assertEquals(straight.first, sent.single().frame.first)
-                    assertEquals(straight.second, sent.single().frame.second)
-                }
+                assertEquals(250L, sent.single().durationMs)
+                assertEquals(last.first, sent.single().frame.first)
+                assertEquals(last.second, sent.single().frame.second)
             }
         }
+
+        // Diagonal 45 deg zoom utilizes the corner-to-corner span beyond the horizontal half-width.
+        val diagonal = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, TwoFingerOrientation.HORIZONTAL, 80)
+        diagonal.begin(0f, 0f)
+        val diagRad = Math.toRadians(45.0)
+        diagonal.move(200f * cos(diagRad).toFloat() - 48f, 200f * sin(diagRad).toFloat(), 0f, 0f, false)
+        assertTrue(preview!!.scale!! > 1.7f)
+        assertCollinearMirror(preview!!, 100f, 100f)
+
+        // Pulling straight through the center core freezes the axis and clamps cleanly down to 0.20x without flipping.
+        val core = motion(TwoFingerState.ZOOM)
+        core.move(-34f, 0f, 0f, 0f, false)
+        assertEquals(14f / 48f, preview!!.scale!!, 0.001f)
+        assertCollinearMirror(preview!!, 1000f, 800f)
+        core.move(-80f, 12f, 0f, 0f, false)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
+        assertEquals(preview!!.first[0].y, preview!!.second[0].y, 0.001f)
+        core.move(-24f, 0f, 0f, 0f, false)
+        assertEquals(0.50f, preview!!.scale!!, 0.001f)
+        core.begin(500f, 400f)
+        core.move(-70f, 12f, 0f, 0f, false)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
+        assertEquals(preview!!.first[0].y, preview!!.second[0].y, 0.001f)
+
+        sent.clear()
+        motion(TwoFingerState.ZOOM).up(false, false)
+        motion(TwoFingerState.ZOOM).up(false, true)
+        motion(TwoFingerState.ZOOM).up(true)
+        assertTrue(sent.isEmpty())
     }
 
     @Test fun rotationKeepsMirroredRadiiAndFixedPivotForBothAxesAtEdges() {
@@ -428,9 +480,18 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
 
             val corner = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 1601, 2561, density, this, axis, 64)
             corner.begin(0f, 0f)
-            corner.move(full, full, 0f, 0f, false)
+            val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
+            val v0x = if (horizontal) control else 0f
+            val v0y = if (horizontal) 0f else control
+            val diagRad = baseRad + Math.toRadians(45.0)
+            for (r in listOf(control * 0.50f, control * 0.20f)) {
+                corner.move(r * cos(diagRad).toFloat() - v0x, r * sin(diagRad).toFloat() - v0y, 0f, 0f, false)
+            }
             val frame = preview!!
+            assertEquals(0.20f, frame.scale!!, 0.001f)
+            assertNull(frame.degrees)
             assertEquals(maxSpan, span(frame.first.first(), frame.second.first()), 0.5f)
+            assertEquals(84f * density, span(frame.first.last(), frame.second.last()), 0.5f)
             assertSymmetricInBounds(frame)
         }
     }
