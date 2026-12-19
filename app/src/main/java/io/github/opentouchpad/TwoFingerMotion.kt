@@ -12,6 +12,7 @@ internal const val TWO_FINGER_STREAM_MIN_API = 36
 internal const val TWO_FINGER_ZOOM_MIN_SCALE = 0.20f
 internal const val TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP = 48f
 internal const val TWO_FINGER_SHRINK_MIN_END_DP = 88f
+internal const val TWO_FINGER_SHRINK_MAX_START_RADIUS_DP = 210f
 internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
 internal const val TWO_FINGER_ZOOM_DEADZONE_DEG = 12f
 internal const val TWO_FINGER_ZOOM_MAX_ROTATE_DEG = 360f
@@ -209,7 +210,7 @@ internal class TwoFingerMotion(
     // When shrinking, open the starting fingertips wide first while preserving scale.
     private fun shrinkPair(scale: Float, maxStart: Float): Pair<Float, Float> {
         val boost = ((1f - scale) / TWO_FINGER_SHRINK_BOOST_SPAN).coerceIn(0f, 1f)
-        val cap = minOf(maxStart, minOf(right, bottom) / 2f)
+        val cap = minOf(maxStart, minOf(right, bottom) / 2f, TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * density)
         val targetEnd = minOf(cap, maxOf(radius, TWO_FINGER_SHRINK_MIN_END_DP * density))
         val desiredEnd = radius + (targetEnd - radius) * boost
         val start = (desiredEnd / scale).coerceIn(radius, cap)

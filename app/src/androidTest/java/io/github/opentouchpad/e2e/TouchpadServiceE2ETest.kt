@@ -21,6 +21,7 @@ import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.TwoFingerOrientation
+import io.github.opentouchpad.TWO_FINGER_SHRINK_MAX_START_RADIUS_DP
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
 import io.github.opentouchpad.TouchpadService
@@ -589,6 +590,7 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                         val shrinking = (guide.frame.scale ?: 1f) < 1f
                         if (shrinking) {
                             assertTrue(b.y - a.y > 80 * density)
+                            assertTrue(b.y - a.y <= TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * 2f * density + 0.5f)
                         } else {
                             assertEquals(80 * density, b.y - a.y, 0.01f)
                         }

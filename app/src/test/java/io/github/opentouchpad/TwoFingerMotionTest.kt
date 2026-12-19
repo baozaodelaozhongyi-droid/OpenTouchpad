@@ -414,4 +414,74 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             assertEquals(48f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
         }
     }
+
+    @Test fun shrinkStartSpanCapsAtComfortLimitOnLargeTablets() {
+        val density = 2f
+        val maxSpan = TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * 2f * density
+        val control = TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP * density
+        fun span(a: TrailPoint, b: TrailPoint) = hypot(b.x - a.x, b.y - a.y)
+        fun assertSymmetricInBounds(frame: TwoFingerFrame) {
+            val cx = (frame.first.first().x + frame.second.first().x) / 2f
+            val cy = (frame.first.first().y + frame.second.first().y) / 2f
+            frame.first.zip(frame.second).forEach { (a, b) ->
+                assertEquals(cx * 2f, a.x + b.x, 0.01f)
+                assertEquals(cy * 2f, a.y + b.y, 0.01f)
+                for (p in listOf(a, b)) assertTrue(p.x in 0f..1600f && p.y in 0f..2560f)
+            }
+        }
+        for (axis in TwoFingerOrientation.entries) {
+            val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+            val zoom = TwoFingerMotion(TwoFingerState.ZOOM, 800f, 1280f, 1601, 2561, density, this, axis, 64)
+            zoom.begin(800f, 1280f)
+
+            val half = -control * 0.50f
+            zoom.move(if (horizontal) half else 0f, if (horizontal) 0f else half, 0f, 0f, false)
+            assertEquals(0.50f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            assertEquals(352f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(176f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+
+            val full = -control * 0.80f
+            zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
+            assertEquals(0.20f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            assertEquals(maxSpan, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(84f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+            assertSymmetricInBounds(preview!!)
+
+            val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
+            val v0x = if (horizontal) control else 0f
+            val v0y = if (horizontal) 0f else control
+
+            val corner = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 1601, 2561, density, this, axis, 64)
+            corner.begin(0f, 0f)
+            val targetRad = baseRad + Math.toRadians(57.0)
+            // Rotate before pulling to 0.20x so float rounding at the center core cannot swallow the angle.
+            for (r in listOf(control * 0.50f, control * 0.20f)) {
+                corner.move(r * cos(targetRad).toFloat() - v0x, r * sin(targetRad).toFloat() - v0y, 0f, 0f, false)
+            }
+            val angled = preview!!
+            assertEquals(0.20f, angled.scale!!, 0.001f)
+            assertEquals(45f, angled.degrees!!, 0.05f)
+            assertEquals(maxSpan, span(angled.first.first(), angled.second.first()), 0.5f)
+            assertEquals(84f * density, span(angled.first.last(), angled.second.last()), 0.5f)
+            assertSymmetricInBounds(angled)
+
+            val spiral = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 1601, 2561, density, this, axis, 64)
+            spiral.begin(0f, 0f)
+            for (step in 1..40) {
+                val theta = baseRad + Math.toRadians(step * 10.0)
+                val r = control * (1f - 0.75f * step / 40f)
+                spiral.move(r * cos(theta).toFloat() - v0x, r * sin(theta).toFloat() - v0y, 0f, 0f, false)
+            }
+            spiral.move(-v0x, -v0y, 0f, 0f, false)
+            val fullTurn = preview!!
+            assertEquals(0.20f, fullTurn.scale!!, 0.001f)
+            assertEquals(360f, fullTurn.degrees!!, 0.02f)
+            assertEquals(91, fullTurn.first.size)
+            assertEquals(maxSpan, span(fullTurn.first.first(), fullTurn.second.first()), 0.5f)
+            assertEquals(84f * density, span(fullTurn.first.last(), fullTurn.second.last()), 0.5f)
+            assertSymmetricInBounds(fullTurn)
+        }
+    }
 }
