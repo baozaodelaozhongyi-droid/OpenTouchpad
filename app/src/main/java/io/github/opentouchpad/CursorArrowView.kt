@@ -345,7 +345,7 @@ class CursorArrowView(context: Context) : View(context) {
     fun onPadTouchDown(eventTimeNs: Long, longPressMs: Long) {
         clearHandPreview()
         cancelScheduledChargeStart()
-        if (twoFingerState == TwoFingerState.ZOOM) return
+        if (twoFingerState?.adjusting == true) return
         padFingerDown = true
         padMoved = false
         longPressArmed = false

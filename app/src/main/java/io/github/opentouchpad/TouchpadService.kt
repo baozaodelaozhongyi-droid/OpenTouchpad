@@ -358,10 +358,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val cursor get() = cursorView
             override val darkTheme get() = isDarkTheme()
             override val accent get() = getAccentColor(darkTheme)
-            override fun onTwoFingerStage(stage: TwoFingerState) {
-                cursorView?.twoFingerState = stage
-                if (stage == TwoFingerState.ZOOM) haptic() else hapticLatch()
-            }
 
             override fun dpToPx(dp: Int): Int = dp(dp)
             override fun isUserTouchingOverlay(): Boolean = this@TouchpadService.isUserTouchingOverlay()
@@ -2582,8 +2578,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun checkTwoFingerExit(pages: List<List<PadAction>>) {
-        if (gestureDispatch.twoFinger == null) return
-        val mode = PadAction.TWO_FINGER_MODE
+        val mode = gestureDispatch.activeMode?.takeIf { it.isTwoFinger } ?: return
         if (!canExitPadMode(pages, activePage, mode)) {
             if (touchpadGesture.isFingerDown) cancelPadTouchState()
             gestureDispatch.exitTwoFinger()

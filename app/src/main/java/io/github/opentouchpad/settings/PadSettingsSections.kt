@@ -427,7 +427,6 @@ internal fun buildPadCard(
             title: Int,
             hint: Int,
             value: Int,
-            prefix: String = "",
             unit: String = "ms",
             preview: ((Int) -> Unit)? = null,
             commit: (Int) -> Unit,
@@ -440,7 +439,7 @@ internal fun buildPadCard(
                     min = spec.range.first / spec.step,
                     max = spec.range.last / spec.step,
                     value = value / spec.step,
-                    format = { prefix + (it * spec.step) + " " + unit },
+                    format = { "${it * spec.step} $unit" },
                     onPreview = { preview?.invoke(it * spec.step) },
                     onChange = { commit(it * spec.step) },
                 ).apply { tag = spec.key },
@@ -489,14 +488,6 @@ internal fun buildPadCard(
             TwoFingerTiming.longPress, R.string.set_two_long_press, R.string.two_long_press_hint,
             prefs.twoFingerLongPressMs,
         ) { prefs.twoFingerLongPressMs = it }
-        twoFingerSlider(
-            TwoFingerTiming.stageHold, R.string.set_two_stage_hold, R.string.two_stage_hold_hint,
-            prefs.twoFingerStageHoldMs, "+",
-        ) { prefs.twoFingerStageHoldMs = it }
-        twoFingerSlider(
-            TwoFingerTiming.doubleTap, R.string.set_two_double_tap, R.string.two_double_tap_hint,
-            prefs.twoFingerDoubleTapMs,
-        ) { prefs.twoFingerDoubleTapMs = it }
         val legacy = android.os.Build.VERSION.SDK_INT < io.github.opentouchpad.TWO_FINGER_STREAM_MIN_API
         padRows.add(
             switchRow(

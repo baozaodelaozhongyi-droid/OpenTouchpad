@@ -11,7 +11,6 @@ import android.view.WindowManager
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
-import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.CursorArrowView
 import io.github.opentouchpad.TwoFingerPlan
 import io.github.opentouchpad.selectTwoFingerBackend
@@ -54,7 +53,6 @@ internal interface GestureDispatchHost {
     val cursor: CursorArrowView?
     val darkTheme: Boolean
     val accent: Int
-    fun onTwoFingerStage(stage: TwoFingerState)
 
     fun dpToPx(dp: Int): Int
     fun isUserTouchingOverlay(): Boolean
@@ -363,6 +361,7 @@ internal class GestureDispatchController(
     }
 
     fun toggleTwoFinger(action: PadAction, realtime: Boolean) {
+        val state = requireNotNull(action.twoFingerState)
         val previous = activeMode
         if (previous != null) cancelDrag()
         if (previous == action || host.screenW < 2 || host.screenH < 2) return
@@ -371,9 +370,11 @@ internal class GestureDispatchController(
         twoFinger = TwoFingerSession(
             host.screenW, host.screenH, host.density,
             selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
-            HandlerGestureDispatchScheduler(handler), host::onTwoFingerStage,
+            state, host.cursorX, host.cursorY,
         )
+        // Fit the cursor and attach the static anchor at the new hand size.
         host.onDragStateChanged()
+        if (twoFinger?.anchor != null) host.flushPinholeRegionNow(force = true)
     }
 
     fun exitTwoFinger() {

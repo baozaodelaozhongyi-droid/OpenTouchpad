@@ -40,8 +40,6 @@ internal interface TouchpadGesturePrefs {
     val twoFingerOrientation: TwoFingerOrientation
     val twoFingerSpacingDp: Int
     val twoFingerLongPressMs: Int
-    val twoFingerStageHoldMs: Int
-    val twoFingerDoubleTapMs: Int
     val padDragLockGestureEnabled: Boolean
     val padDragLockExtraHoldMs: Int
     val haptics: Boolean
@@ -219,9 +217,7 @@ internal class TouchpadGestureEngine(
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
             val dual = drag.twoFinger
-            dual?.hold {
-                rebaseMotion(clock.uptimeMillis() * 1_000_000L)
-            }
+            dual?.hold()
             val start = dual?.position
             swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
             if (drag.twoFinger == null && prefs.touchRingEnabled) {
@@ -379,6 +375,23 @@ internal class TouchpadGestureEngine(
 
     private fun applyMotion(rawX: Float, rawY: Float, eventTimeNs: Long, release: Boolean = false) {
         if (!rawX.isFinite() || !rawY.isFinite()) return
+        // Project before testing slop. Cross-axis drift must never arm an adjustment.
+        val dual = drag.twoFinger
+        if (dual != null && dual.adjusting) {
+            val dx = rawX - downRawX
+            val dy = rawY - downRawY
+            val travel = if (dual.verticalAdjustment) dy else dx
+            if (!moved) {
+                if (abs(travel) <= host.dpToPx(PAD_MOVE_SLOP_DP)) return
+                moved = true
+                feedback.onCursorMovedPastSlop()
+            }
+            if (rawX == lastRawX && rawY == lastRawY) return
+            lastRawX = rawX
+            lastRawY = rawY
+            dual.move(dx * prefs.sensitivity, dy * prefs.sensitivity, 0f, 0f, held = false)
+            return
+        }
         val density = host.density.coerceAtLeast(1f)
         val precision = customSwipeArmed || drag.dragging
         var dx = rawX - lastRawX
@@ -473,14 +486,14 @@ internal class TouchpadGestureEngine(
         val stepX = dx * effectiveGain
         val stepY = dy * effectiveGain
         val dual = drag.twoFinger
-        if (dual != null && (dual.adjusting || (customSwipeArmed && dual.state == TwoFingerState.DEFAULT))) {
+        if (customSwipeArmed && dual?.state == TwoFingerState.DEFAULT) {
             if (moved) {
                 dual.move(
                     (lastRawX - downRawX) * prefs.sensitivity,
                     (lastRawY - downRawY) * prefs.sensitivity,
                     0f, 0f, customSwipeArmed,
                 )
-                if (!dual.adjusting) swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
+                swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
             }
             return
         }
@@ -580,7 +593,6 @@ internal class TouchpadGestureEngine(
     }
 
     fun onTouchCancel() {
-        drag.twoFinger?.cancelTimers()
         if (host.isPassThroughActive) {
             cancelTouchState()
             host.onFlushCancelledTapsIfIdle()
@@ -602,7 +614,6 @@ internal class TouchpadGestureEngine(
 
     fun onPassThroughEntered() {
         if (padFingerDown && drag.twoFinger != null) cancelTouchState()
-        drag.twoFinger?.cancelTimers()
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         dragLockTriggeredByPadHold = false

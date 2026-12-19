@@ -183,6 +183,11 @@ class CustomViewsRenderingTest {
                     val pair = pixels()
                     assertEquals(h, cursor.windowHotspotPx)
                     assertTrue(pair.any { Color.alpha(it) > 128 })
+                    for (state in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {
+                        cursor.twoFingerState = state
+                        cursor.draw(canvas)
+                        assertTrue(pair.contentEquals(pixels()))
+                    }
                     cursor.twoFingerState = TwoFingerState.ANCHOR
                     cursor.draw(canvas)
                     val finger = pixels()
@@ -208,8 +213,8 @@ class CustomViewsRenderingTest {
                         TwoFingerFrame(first, second, anchored = true),
                         TwoFingerFrame(first, second),
                         TwoFingerFrame(first, second, scale = 1.8f),
-                        TwoFingerFrame(first, second, scale = 1.8f, degrees = -90f),
-                        TwoFingerFrame(first, second, scale = 1.0f, degrees = 0.2f),
+                        TwoFingerFrame(first, second, degrees = 0f),
+                        TwoFingerFrame(first, second, degrees = 45f),
                         TwoFingerFrame(first, second, degrees = -90f),
                     )) {
                         overlay.frame = frame

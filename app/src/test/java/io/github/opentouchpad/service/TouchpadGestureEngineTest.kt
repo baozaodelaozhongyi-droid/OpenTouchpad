@@ -110,8 +110,6 @@ class TouchpadGestureEngineTest {
         override var twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
         override var twoFingerSpacingDp = 64
         override var twoFingerLongPressMs: Int = 450
-        override var twoFingerStageHoldMs: Int = 400
-        override var twoFingerDoubleTapMs: Int = 240
         override var longPressMs: Int = 500
         override var padDragLockGestureEnabled: Boolean = true
         override var padDragLockExtraHoldMs: Int = 400
@@ -326,15 +324,14 @@ class TouchpadGestureEngineTest {
         )
     }
 
-    private inner class DualRig : TwoFingerBackend {
+    private inner class DualRig(state: TwoFingerState = TwoFingerState.DEFAULT) : TwoFingerBackend {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost().apply { padDragLockGestureEnabled = false }
         val engine = host.engine(scheduler, clock)
         val plans = mutableListOf<TwoFingerPlan>()
-        val stages = mutableListOf<TwoFingerState>()
         var visible: TwoFingerFrame? = null
-        val session = TwoFingerSession(1080, 2400, 2f, this, scheduler) { stages += it }
+        val session = TwoFingerSession(1080, 2400, 2f, this, state, host.cursorX, host.cursorY)
         init { host.twoFinger = session }
         override fun preview(frame: TwoFingerFrame) { visible = frame }
         override fun release(plan: TwoFingerPlan) { plans += plan }
@@ -349,11 +346,10 @@ class TouchpadGestureEngineTest {
         }
     }
 
-    @Test fun layoutIsStableThroughDelayedTapAndUpdatesOnNextContact() = with(DualRig()) {
+    @Test fun layoutIsCapturedOnDownAndUpdatesOnNextContact() = with(DualRig()) {
         tap()
         host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
         host.twoFingerSpacingDp = 88
-        advance(240)
         val tap = plans.single().frame
         assertEquals(128f, tap.second.single().x - tap.first.single().x, 0f)
         down()
@@ -365,50 +361,29 @@ class TouchpadGestureEngineTest {
         assertEquals(hold.first.single().x, hold.second.single().x, 0f)
     }
 
-    @Test fun tapsWaitOnlyInDefaultAndAnchorAndDoubleTapNeverLeaks() = with(DualRig()) {
-        tap()
-        advance(239)
-        assertTrue(plans.isEmpty())
-        advance(1)
-        assertEquals(1, plans.size)
-        tap()
-        advance(239)
-        down()
-        advance(80)
-        up()
-        assertEquals(TwoFingerState.ANCHOR, session.state)
-        assertTrue(visible!!.pinOnly)
-        down()
-        move()
-        up()
-        assertTrue(host.cursorX > 540f)
-        assertEquals(1, plans.size)
-        tap()
-        advance(240)
-        val anchored = plans.last().frame
-        assertEquals(540f, anchored.first.single().x, 0f)
-        assertEquals(host.cursorX, anchored.second.single().x, 0.01f)
-        down()
-        advance(2500)
-        assertEquals(0, scheduler.pendingCount())
-        up()
-        assertEquals(800L, plans.last().durationMs)
-        down()
-        advance(1000)
-        move()
-        up()
-        assertTrue(plans.last().frame.second.size > 1)
-        tap()
-        tap()
-        advance(300)
-        assertEquals(4, plans.size)
-        assertEquals(TwoFingerState.DEFAULT, session.state)
-        assertTrue(visible == null)
-        session.close()
-        host.twoFinger = null
-        tap()
-        assertEquals(1, host.tapClickCount)
-        assertEquals(0, scheduler.pendingCount())
+    @Test fun eachTapReleasesSynchronouslyWithoutChangingMode() {
+        for (mode in listOf(TwoFingerState.DEFAULT, TwoFingerState.ANCHOR)) with(DualRig(mode)) {
+            repeat(3) { index ->
+                tap()
+                assertEquals(index + 1, plans.size)
+                assertEquals(io.github.opentouchpad.TAP_STROKE_DURATION_MS, plans.last().durationMs)
+                assertEquals(mode == TwoFingerState.ANCHOR, plans.last().frame.anchored)
+                assertEquals(0, scheduler.pendingCount())
+            }
+            advance(6000)
+            assertEquals(3, plans.size)
+            assertEquals(mode, session.state)
+            down()
+            advance(2500)
+            assertEquals(0, scheduler.pendingCount())
+            up()
+            assertEquals(800L, plans.last().durationMs)
+            session.close()
+            assertNull(visible)
+            host.twoFinger = null
+            tap()
+            assertEquals(1, host.tapClickCount)
+        }
     }
 
     @Test fun defaultMovesNormallyAndFirstHoldPansWithoutMovingCursor() = with(DualRig()) {
@@ -435,74 +410,75 @@ class TouchpadGestureEngineTest {
         assertEquals(0, host.dragPauseTimeoutCount + host.dragRefreshTimeoutCount)
     }
 
-    @Test fun zoomStageLatchesWithoutLiftingAndAdjusts360RepeatedlyOrExitsImmediately() {
-        for (lift in listOf(false, true)) with(DualRig()) {
-            down()
-            advance(849)
-            assertEquals(TwoFingerState.DEFAULT, session.state)
-            advance(1)
-            assertEquals(TwoFingerState.ZOOM, session.state)
-            assertEquals(TwoFingerState.ZOOM, stages.last())
-            // Staying held past stage 2 never advances into a third stage.
-            advance(1000)
-            assertEquals(TwoFingerState.ZOOM, session.state)
-            assertEquals(0, scheduler.pendingCount())
-            if (lift) {
-                up()
-                advance(6000)
-                assertEquals(TwoFingerState.ZOOM, session.state)
-                assertTrue(plans.isEmpty())
-                down()
-                assertEquals(0, scheduler.pendingCount())
-            }
-            move(60f, -60f)
-            advance(500)
-            assertEquals(TwoFingerState.ZOOM, session.state)
-            up()
-            assertTrue(visible == null)
-            val combined = plans.single().frame
-            assertTrue(combined.scale!! > 1f)
-            assertTrue(combined.degrees!! < 0f)
-            down()
-            move(-20f, 0f)
-            up()
-            assertEquals(2, plans.size)
-            assertTrue(plans.last().frame.scale!! < 1f)
-            assertNull(plans.last().frame.degrees)
-            assertEquals(TwoFingerState.ZOOM, session.state)
+    @Test fun adjustmentsLatchImmediatelyAndUseOnlyTheActiveAxis() {
+        for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) with(DualRig(mode)) {
+            host.sensitivity = 2f
             tap()
-            assertEquals(TwoFingerState.DEFAULT, session.state)
+            down()
+            assertEquals(0, scheduler.pendingCount())
+            advance(6500)
+            up()
+            down()
+            move(4f, 120f)
+            up()
+            down()
+            move()
+            move(0f, 100f)
+            up()
+            assertTrue(plans.isEmpty())
+            for (dx in listOf(24f, -24f)) {
+                down()
+                move(dx, -180f)
+                val preview = requireNotNull(visible)
+                up()
+                assertNull(visible)
+                val plan = plans.last()
+                assertEquals(preview.first, plan.frame.first)
+                assertEquals(preview.second, plan.frame.second)
+                assertEquals(260L, plan.durationMs)
+                if (mode == TwoFingerState.ZOOM) {
+                    assertEquals(1f + dx / 48f, plan.frame.scale!!, 0.001f)
+                    assertNull(plan.frame.degrees)
+                } else {
+                    assertEquals(dx * 1.5f, plan.frame.degrees!!, 0.001f)
+                    assertNull(plan.frame.scale)
+                }
+            }
+            assertEquals(2, plans.size)
+            assertEquals(mode, session.state)
+            assertEquals(540f, host.cursorX, 0f)
+            assertEquals(1200f, host.cursorY, 0f)
             assertEquals(0, scheduler.pendingCount())
             assertTrue(host.dragStartCalls.isEmpty())
         }
+    }
+
+    @Test fun verticalZoomSnapshotsDirectionAndUsesFinalUpPosition() = with(DualRig(TwoFingerState.ZOOM)) {
+        host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
+        down()
+        host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
+        move(150f, 0f)
+        assertEquals(1f, visible!!.scale!!, 0f)
+        engine.onTouchUp(clock.nowNs, 450f, 1532f)
+        assertEquals(1.5f, plans.single().frame.scale!!, 0f)
+        assertNull(plans.single().frame.degrees)
     }
 
     @Test fun timingIsCapturedPerContactAndNeverChangesSingleFingerCharging() = with(DualRig()) {
         host.longPressMs = 1200
         host.padDragLockExtraHoldMs = 950
         host.twoFingerLongPressMs = 150
-        host.twoFingerStageHoldMs = 200
-        host.twoFingerDoubleTapMs = 140
         down()
         assertEquals(150L, host.chargeMs)
-        host.twoFingerStageHoldMs = 1500
+        host.twoFingerLongPressMs = 1500
         advance(149)
-        assertTrue(visible == null)
+        assertNull(visible)
         advance(1)
         assertTrue(visible != null)
-        advance(199)
-        assertEquals(TwoFingerState.DEFAULT, session.state)
-        advance(1)
-        assertEquals(TwoFingerState.ZOOM, session.state)
         advance(2000)
-        assertEquals(TwoFingerState.ZOOM, session.state)
+        assertEquals(TwoFingerState.DEFAULT, session.state)
         up()
-        tap()
-        tap()
-        advance(139)
-        assertTrue(plans.isEmpty())
-        advance(1)
-        assertEquals(1, plans.size)
+        assertEquals(800L, plans.single().durationMs)
         session.close()
         host.twoFinger = null
         down()
@@ -512,12 +488,8 @@ class TouchpadGestureEngineTest {
         assertEquals(0, scheduler.pendingCount())
     }
 
-    @Test fun anchorKeepsAbsolutePositionAcrossFidgetsMovesAndPassThrough() = with(DualRig()) {
-        host.twoFingerDoubleTapMs = 500
+    @Test fun anchorKeepsAbsolutePositionAcrossFidgetsMovesAndPassThrough() = with(DualRig(TwoFingerState.ANCHOR)) {
         host.twoFingerLongPressMs = 250
-        tap()
-        advance(499)
-        tap()
         val pin = requireNotNull(session.anchor)
         repeat(3) {
             val before = host.cursorX
@@ -546,28 +518,27 @@ class TouchpadGestureEngineTest {
         assertEquals(pin, session.anchor)
         tap()
         tap()
-        advance(501)
-        assertEquals(1, plans.size)
-        assertTrue(session.anchor == null && visible == null)
+        assertEquals(3, plans.size)
+        assertEquals(pin, plans.last().frame.first.single())
+        assertEquals(host.cursorX, plans.last().frame.second.single().x, 0f)
+        assertTrue(visible!!.pinOnly)
     }
 
-    @Test fun everyInterruptionDisarmsTapZoomAndRotation() {
-        for (delay in listOf(0L, 510L, 910L)) for (hook in 0..6) with(DualRig()) {
+    @Test fun everyInterruptionDisarmsCurrentContactWithoutInjection() {
+        for (mode in TwoFingerState.entries) for (hook in 0..5) with(DualRig(mode)) {
             down()
-            if (delay == 0L) up() else advance(delay)
+            advance(510L)
+            move()
             when (hook) {
                 0 -> engine.onTouchCancel()
                 1 -> engine.onPassThroughEntered()
                 2 -> engine.onInterrupt()
                 3 -> engine.onScreenOff()
                 4 -> engine.onPanelRemoved()
-                5 -> engine.onLandscapeAutoHide()
-                else -> session.close()
+                else -> engine.onLandscapeAutoHide()
             }
             assertEquals(0, scheduler.pendingCount())
-            val count = stages.size
             advance(6000)
-            assertEquals(count, stages.size)
             assertTrue(plans.isEmpty())
         }
     }

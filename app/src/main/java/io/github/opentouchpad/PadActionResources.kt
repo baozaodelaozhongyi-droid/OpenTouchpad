@@ -8,7 +8,10 @@ internal val PadAction.labelRes: Int
         PadAction.CLICK -> R.string.act_click
         PadAction.LONG_PRESS -> R.string.act_long_press
         PadAction.DRAG_LOCK -> R.string.act_drag_lock
-        PadAction.TWO_FINGER_MODE -> R.string.act_two_finger_mode
+        PadAction.TWO_FINGER_PAN -> R.string.act_two_pan
+        PadAction.TWO_FINGER_ZOOM -> R.string.act_two_zoom
+        PadAction.TWO_FINGER_ROTATE -> R.string.act_two_rotate
+        PadAction.TWO_FINGER_ANCHOR -> R.string.act_two_anchor
         PadAction.ZOOM_IN -> R.string.act_zoom_in
         PadAction.ZOOM_OUT -> R.string.act_zoom_out
         PadAction.SCROLL_UP -> R.string.act_scroll_up
@@ -64,7 +67,10 @@ internal val PadAction.iconRes: Int
         PadAction.CLICK -> R.drawable.ic_lu_mouse_pointer_click
         PadAction.LONG_PRESS -> R.drawable.ic_lu_pointer
         PadAction.DRAG_LOCK -> R.drawable.ic_lu_hand
-        PadAction.TWO_FINGER_MODE -> R.drawable.ic_lu_two_fingers
+        PadAction.TWO_FINGER_PAN -> R.drawable.ic_lu_two_pan
+        PadAction.TWO_FINGER_ZOOM -> R.drawable.ic_lu_two_zoom
+        PadAction.TWO_FINGER_ROTATE -> R.drawable.ic_lu_two_rotate
+        PadAction.TWO_FINGER_ANCHOR -> R.drawable.ic_lu_two_anchor
         PadAction.ZOOM_IN -> R.drawable.ic_zoom_in
         PadAction.ZOOM_OUT -> R.drawable.ic_zoom_out
         PadAction.SCROLL_UP -> R.drawable.ic_lu_chevron_up

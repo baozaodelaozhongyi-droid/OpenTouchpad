@@ -163,7 +163,7 @@ class MainActivitySmokeTest {
             waitForIdle()
             scenario.onActivity { activity ->
                 assertTrue(activity.requireTag<View>("two_finger_guide").isShown)
-                for (spec in TwoFingerTiming.sliders.values + TwoFingerLayout.sliders.values) {
+                for (spec in twoFingerSliders.values) {
                     val row = activity.requireTag<ViewGroup>(spec.key)
                     assertTrue(row.isShown)
                     val bar = (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<SeekBar>().single()
@@ -185,13 +185,11 @@ class MainActivitySmokeTest {
                 assertEquals(900, prefs.longPressMs)
                 assertEquals(650, prefs.padDragLockExtraHoldMs)
                 val cache = HotPrefsCache()
-                cache.refreshForKey(prefs, "twoFingerDoubleTapMs")
+                cache.refreshForKey(prefs, "twoFingerLongPressMs")
                 assertEquals(80, cache.twoFingerHandSizeDp)
                 assertEquals(28, cache.twoFingerSpacingDp)
                 assertEquals(TwoFingerOrientation.VERTICAL, cache.twoFingerOrientation)
                 assertEquals(200, cache.twoFingerLongPressMs)
-                assertEquals(250, cache.twoFingerStageHoldMs)
-                assertEquals(160, cache.twoFingerDoubleTapMs)
             }
         }
         val snapshot = prefs.exportPortableSnapshot()
@@ -200,15 +198,11 @@ class MainActivitySmokeTest {
         assertEquals(64, prefs.twoFingerSpacingDp)
         assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
         assertEquals(450, prefs.twoFingerLongPressMs)
-        assertEquals(400, prefs.twoFingerStageHoldMs)
-        assertEquals(240, prefs.twoFingerDoubleTapMs)
         assertTrue(prefs.applyPortableSnapshot(snapshot))
         assertEquals(80, prefs.twoFingerHandSizeDp)
         assertEquals(28, prefs.twoFingerSpacingDp)
         assertEquals(TwoFingerOrientation.VERTICAL, prefs.twoFingerOrientation)
         assertEquals(200, prefs.twoFingerLongPressMs)
-        assertEquals(250, prefs.twoFingerStageHoldMs)
-        assertEquals(160, prefs.twoFingerDoubleTapMs)
     }
 
     @Test

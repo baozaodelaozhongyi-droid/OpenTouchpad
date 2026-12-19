@@ -72,8 +72,17 @@ class PanelRenderingTest {
         instrumentation.runOnMainSync {
             val renderer = PanelButtonRenderer()
             val actions = PadAction.entries.filter { it.isPadMode }
-            assertEquals(listOf(PadAction.DRAG_LOCK, PadAction.TWO_FINGER_MODE), actions)
-            assertEquals(R.drawable.ic_lu_two_fingers, PadAction.TWO_FINGER_MODE.iconRes)
+            assertEquals(
+                listOf(PadAction.DRAG_LOCK, PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ZOOM,
+                    PadAction.TWO_FINGER_ROTATE, PadAction.TWO_FINGER_ANCHOR),
+                actions,
+            )
+            assertEquals(
+                listOf(R.drawable.ic_lu_two_pan, R.drawable.ic_lu_two_zoom,
+                    R.drawable.ic_lu_two_rotate, R.drawable.ic_lu_two_anchor),
+                actions.drop(1).map { it.iconRes },
+            )
+            for (mode in actions) requireNotNull(instrumentation.targetContext.getDrawable(mode.iconRes))
             val views = actions.map { ImageView(instrumentation.targetContext).apply { layout(0, 0, 40, 40) } }
             val palette = TouchpadPalette(Color.BLACK, Color.GRAY, Color.RED, Color.BLACK, Color.GRAY, Color.CYAN)
             for (active in actions) {

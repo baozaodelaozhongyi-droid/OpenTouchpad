@@ -50,7 +50,7 @@ internal fun isContinuousPageAction(action: PadAction): Boolean = when (action) 
  *
  * - 单页 / 已在第 1 页：不处理；
  * - 切页键、面板把手不打断切页；
- * - 激活中的拖拽锁定（含刚刚启动它）不打断切页，保证用户还能在本页再按一次结束；
+ * - 拖拽锁定或任一双指模式激活时不回首页，保留高亮键以便再次按下退出；
  * - 关闭「自动回首页」时，若本页没有任何翻页键（会被困住）仍强制回首页。
  */
 internal fun resolvePageAutoReturn(
@@ -84,7 +84,7 @@ internal fun reachableButtonPages(pages: List<List<PadAction>>): List<Int> {
 }
 
 internal fun canExitPadMode(pages: List<List<PadAction>>, startPage: Int, mode: PadAction): Boolean {
-    if (startPage !in pages.indices) return false
+    if (!mode.isPadMode || startPage !in pages.indices) return false
     var page = startPage
     do {
         if (mode in pages[page]) return true

@@ -6,78 +6,36 @@ import io.github.opentouchpad.TwoFingerMotion
 import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.TwoFingerState
 
-/** Owns every delayed action from mode entry through exit, independently of Drag Lock. */
+/** One latched button per session. Only the contact geometry changes on each DOWN. */
 internal class TwoFingerSession(
     private val width: Int,
     private val height: Int,
     private val density: Float,
     private val backend: TwoFingerBackend,
-    private val scheduler: GestureDispatchScheduler,
-    private val onState: (TwoFingerState) -> Unit,
+    val state: TwoFingerState,
+    cursorX: Float,
+    cursorY: Float,
 ) {
-    var state = TwoFingerState.DEFAULT
+    val adjusting get() = state.adjusting
+    val anchor = if (state == TwoFingerState.ANCHOR) TrailPoint(cursorX, cursorY) else null
+    var verticalAdjustment = false
         private set
-    val adjusting get() = state == TwoFingerState.ZOOM
-    var anchor: TrailPoint? = null
-        private set
-    private var start = TrailPoint(0f, 0f)
     private lateinit var motion: TwoFingerMotion
     val position get() = motion.position
-    private var orientation = TwoFingerOrientation.HORIZONTAL
-    private var spacingDp = 0
-    private var stageHoldMs = 0L
-    private var doubleTapMs = 0L
-    private var secondTap = false
-    private var enteredDuringHold = false
-    private var tap: Runnable? = null
-    private var stage: Runnable? = null
-
-    private fun prepare(show: Boolean) {
-        val origin = anchor ?: start
-        motion = TwoFingerMotion(state, origin.x, origin.y, width, height, density, backend, orientation, spacingDp)
-        motion.begin(start.x, start.y, show)
-    }
-
-    private fun switchTo(next: TwoFingerState) {
-        state = next
-        anchor = if (next == TwoFingerState.ANCHOR) start else null
-        onState(next)
-        prepare(adjusting)
-        if (!adjusting) motion.idle()
-    }
 
     fun begin(x: Float, y: Float, prefs: TouchpadGesturePrefs) {
-        // Preserve one geometry from DOWN through any stage transitions and delayed tap.
-        orientation = prefs.twoFingerOrientation
-        spacingDp = prefs.twoFingerSpacingDp
-        stageHoldMs = prefs.twoFingerStageHoldMs.toLong()
-        doubleTapMs = prefs.twoFingerDoubleTapMs.toLong()
-        // Reserve the second DOWN. Never inject a pending tap underneath a real contact.
-        secondTap = tap != null
-        cancelTimers()
-        enteredDuringHold = false
-        start = TrailPoint(x, y)
-        prepare(state != TwoFingerState.DEFAULT)
+        val orientation = prefs.twoFingerOrientation
+        verticalAdjustment = state == TwoFingerState.ZOOM && orientation == TwoFingerOrientation.VERTICAL
+        motion = TwoFingerMotion(
+            state, anchor?.x ?: x, anchor?.y ?: y, width, height, density, backend,
+            orientation, prefs.twoFingerSpacingDp,
+        )
+        motion.begin(x, y, show = state != TwoFingerState.DEFAULT)
     }
 
-    fun hold(rebase: () -> Unit) {
-        motion.preview()
-        if (state != TwoFingerState.DEFAULT) return
-        val task = object : Runnable {
-            override fun run() {
-                if (stage !== this) return
-                stage = null
-                enteredDuringHold = true
-                rebase()
-                switchTo(TwoFingerState.ZOOM)
-            }
-        }
-        stage = task
-        scheduler.postDelayed(task, stageHoldMs)
-    }
+    fun hold() = motion.preview()
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
-        cancelStage()
         if (state != TwoFingerState.DEFAULT || held) motion.move(dx, dy, x, y, held)
     }
 
@@ -85,45 +43,14 @@ internal class TwoFingerSession(
         moved: Boolean, held: Boolean, vx: Float, vy: Float,
         longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
-        cancelStage()
-        when {
-            adjusting && !moved && !held && !enteredDuringHold -> switchTo(TwoFingerState.DEFAULT)
-            adjusting || moved || held -> motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)
-            secondTap -> switchTo(if (anchor == null) TwoFingerState.ANCHOR else TwoFingerState.DEFAULT)
-            else -> {
-                motion.idle()
-                val contact = motion
-                val task = object : Runnable {
-                    override fun run() {
-                        if (tap !== this) return
-                        tap = null
-                        contact.finish(false, false, 0f, 0f, longPressMs, settleMs, pinchMs)
-                    }
-                }
-                tap = task
-                scheduler.postDelayed(task, doubleTapMs)
-            }
-        }
-    }
-
-    private fun cancelStage() {
-        stage?.let(scheduler::removeCallbacks)
-        stage = null
-    }
-
-    fun cancelTimers() {
-        cancelStage()
-        tap?.let(scheduler::removeCallbacks)
-        tap = null
+        motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)
     }
 
     fun cancelContact() {
-        cancelTimers()
         if (::motion.isInitialized) motion.idle()
     }
 
     fun close() {
-        cancelTimers()
         backend.clear()
     }
 }

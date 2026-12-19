@@ -17,17 +17,20 @@ Reference: [Android Developers blog](https://developer.android.com/blog/posts/en
 
 ## One finger, two contacts / 单指模拟双指
 
-Assign **Two-finger mode** to one pad button. Press it again to exit. Moving the cursor and changing the anchor do not inject touches. The mode stays active while idle. Android 8–15 disables the real-time switch. On Android 16+ this build saves the preference for future use. In both cases gestures preview as you move and play on release.
+Assign any of these four actions to separate pad buttons. Only one mode, including Drag Lock, can be active at a time. Press the highlighted button to exit or another mode to switch. Each stays selected across releases and idle time.
 
-在触控板键位设置中添加 **双指模式**，再按一次高亮键退出。移动光标、设定或取消锚点都不会向应用发送触摸。双指模式不会因闲置而退出。滑动时预览，抬手后执行。Android 8–15 禁用实时双指开关，Android 16 及以上当前仅保存偏好。
+在触控板键位设置中按需添加以下独立按键。四种模式与拖拽锁定互斥。再按高亮键退出，按其他模式键可直接切换。松手或闲置后仍保持当前模式。
 
-| State / 状态 | Pad gesture / 触控板操作 |
+| Pad button / 触控板按键 | Gesture / 操作 |
 | --- | --- |
-| Default / 默认 | Move the cursor freely. Tap for a two-finger tap or double-tap to pin the first finger. Hold for a long press or drag after the first vibration to pan. 滑动移动光标，轻点模拟双指轻点，双击定锚。第一次震动后松手执行双指长按，拖动则平移。 |
-| Anchor / 锚点 | Move the second finger, then tap, hold or hold and drag. Double-tap to unpin. 移动第二指后轻点、长按或长按拖动。双击拔锚。 |
-| Zoom & Rotate / 缩放旋转 | Hold still in Default until the second vibration. Drag in any 360° direction to move finger 2 while finger 1 mirrors symmetrically around the center (straight drags lock to pure zoom within ±12°). 默认态按住至第二次震动，360° 任意方向拖动第二指，第一指围绕中心对称镜像移动（±12° 内直线拖动锁定纯缩放，超过后解锁旋转）。 |
+| Two-finger pan / 双指平移 | Slide to move the cursor freely. Hold and drag to pan both fingers together. 滑动只移动光标，按住后拖动可平移双指。 |
+| Two-finger zoom / 双指缩放 | Drag right to enlarge or left to shrink. With vertical fingers, drag down to enlarge or up to shrink. Only movement along that axis counts. 横向排布时向右放大、向左缩小，竖向排布时向下放大、向上缩小。忽略垂直于排布方向的移动。 |
+| Two-finger rotate / 双指旋转 | Drag right for clockwise or left for counterclockwise, up to 360° at fixed spacing. 向右顺时针、向左逆时针，间距固定，单次最多旋转一圈。 |
+| Two-finger anchor / 双指定锚 | Pin finger 1 immediately at the cursor. Slide to position finger 2 freely. Hold and drag to move only finger 2. 立即将第一指固定在光标处。滑动只移动第二指光标，按住后拖动可单独拖动第二指。 |
 
-Zoom & rotate stays selected after release. Tap once to return to Default. 缩放旋转松手后可连续调节，轻点一次回到默认态。
+In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wait), or hold and lift for a two-finger long press. Zoom and Rotate need no hold. Drags preview as you move and execute on release. The real-time switch is disabled on Android 8–15 and saves the preference only on Android 16+.
+
+平移或定锚时，轻点松手立即发送双指轻点（额外等待 0 毫秒），长按后松手执行双指长按。缩放和旋转无需长按。拖动时预览，松手后执行。Android 8–15 禁用实时双指开关，Android 16 及以上当前仅保存偏好。
 
 ## Build / 编译
 

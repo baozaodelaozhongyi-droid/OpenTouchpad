@@ -1,11 +1,8 @@
 package io.github.opentouchpad
 
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.pow
 import kotlin.math.sin
 
 internal const val TWO_FINGER_STREAM_MIN_API = 36
@@ -14,10 +11,7 @@ internal const val TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP = 48f
 internal const val TWO_FINGER_SHRINK_MIN_END_DP = 88f
 internal const val TWO_FINGER_SHRINK_MAX_START_RADIUS_DP = 210f
 internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
-internal const val TWO_FINGER_ZOOM_DEADZONE_DEG = 12f
-internal const val TWO_FINGER_ZOOM_MIN_ROTATE_PERP_DP = 18f
-private const val TWO_FINGER_SHRINK_LOCK_TAN = 0.4877326f // tan(26 deg)
-internal const val TWO_FINGER_ZOOM_MAX_ROTATE_DEG = 360f
+private const val ROTATION_DEGREES_PER_DP = 1.5f
 
 /** A frame in screen coordinates. A singleton path means stationary contact. */
 internal class TwoFingerFrame(
@@ -53,9 +47,6 @@ internal fun selectTwoFingerBackend(
 
 internal object TwoFingerTiming {
     val longPress = CursorTuning.Slider("twoFingerLongPressMs", 150..1500, 50, 450)
-    val stageHold = CursorTuning.Slider("twoFingerStageHoldMs", 200..1500, 50, 400)
-    val doubleTap = CursorTuning.Slider("twoFingerDoubleTapMs", 140..500, 20, 240)
-    val sliders = listOf(longPress, stageHold, doubleTap).associateBy { it.key }
 }
 
 enum class TwoFingerOrientation(val id: String) {
@@ -70,10 +61,15 @@ enum class TwoFingerOrientation(val id: String) {
 internal object TwoFingerLayout {
     val handSize = CursorTuning.Slider("twoFingerHandSizeDp", CURSOR_MIN_DP..CURSOR_MAX_DP, 1, 40)
     val spacing = CursorTuning.Slider("twoFingerSpacingDp", 24..320, 4, 64)
-    val sliders = listOf(handSize, spacing).associateBy { it.key }
 }
 
-internal enum class TwoFingerState { DEFAULT, ANCHOR, ZOOM }
+internal val twoFingerSliders = listOf(
+    TwoFingerLayout.handSize, TwoFingerLayout.spacing, TwoFingerTiming.longPress,
+).associateBy { it.key }
+
+internal enum class TwoFingerState(val adjusting: Boolean = false) {
+    DEFAULT, ANCHOR, ZOOM(true), ROTATE(true)
+}
 
 /** Geometry for one contact. The anchor, when present, remains at the supplied origin. */
 internal class TwoFingerMotion(
@@ -98,30 +94,21 @@ internal class TwoFingerMotion(
     private val origin = point(x, y)
     private val horizontal = orientation == TwoFingerOrientation.HORIZONTAL
     private val limit = if (horizontal) right else bottom
-    private val diameterLimit = if (mode == TwoFingerState.ZOOM) minOf(right, bottom) else limit
+    private val diameterLimit = if (mode == TwoFingerState.ROTATE) minOf(right, bottom) else limit
     private val radius = minOf(TwoFingerLayout.spacing.normalize(spacingDp) * density, diameterLimit) / 2f
-    // Keep a comfortable virtual lever arm for zoom/rotate input even at minimum fingertip spacing.
+    // Keep a comfortable virtual lever arm for zoom input even at minimum fingertip spacing.
     private val controlRadius = maxOf(radius, TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP * density)
-    private val minControlRadius = controlRadius * TWO_FINGER_ZOOM_MIN_SCALE
-    private val marginX = if (horizontal) radius else 0f
-    private val marginY = if (!horizontal) radius else 0f
+    // Reserve the entire circle up front so the pivot never walks during a turn.
+    private val marginX = if (horizontal || mode == TwoFingerState.ROTATE) radius else 0f
+    private val marginY = if (!horizontal || mode == TwoFingerState.ROTATE) radius else 0f
     private fun center(x: Float, y: Float) = TrailPoint(
         x.coerceIn(marginX, right - marginX), y.coerceIn(marginY, bottom - marginY),
     )
     private val pivot = center(origin.x, origin.y)
     private val trail = mutableListOf(origin)
     private val baseAngleRad = if (horizontal) 0.0 else Math.PI / 2.0
-    private val v0x = if (horizontal) controlRadius else 0f
-    private val v0y = if (horizontal) 0f else controlRadius
-    private var prevVx = v0x
-    private var prevVy = v0y
-    private var lastAngleRad = baseAngleRad
-    private var unwrappedDeg = 0f
+    private var degrees = 0f
     private var zoomScale = 1f
-    private var coreLocked = false
-    private var rotationUnlocked = false
-    private var rotationDeadzoneDeg = TWO_FINGER_ZOOM_DEADZONE_DEG
-    private var lockedAngleDeg = 0f
     val anchored get() = mode == TwoFingerState.ANCHOR
     val pan get() = mode == TwoFingerState.DEFAULT
     var position = origin
@@ -139,96 +126,13 @@ internal class TwoFingerMotion(
         trail.clear()
         position = if (anchored) point(x, y) else pivot
         trail += position
-        prevVx = v0x
-        prevVy = v0y
-        lastAngleRad = baseAngleRad
-        unwrappedDeg = 0f
+        degrees = 0f
         zoomScale = 1f
-        coreLocked = false
-        rotationUnlocked = false
-        rotationDeadzoneDeg = TWO_FINGER_ZOOM_DEADZONE_DEG
-        lockedAngleDeg = 0f
         if (show) preview()
     }
 
     fun preview() {
         backend.preview(frame())
-    }
-
-    private fun segmentDistanceToOrigin(x0: Float, y0: Float, x1: Float, y1: Float): Float {
-        val dx = x1 - x0
-        val dy = y1 - y0
-        val lenSq = dx * dx + dy * dy
-        if (lenSq == 0f) return hypot(x0, y0)
-        val t = (-(x0 * dx + y0 * dy) / lenSq).coerceIn(0f, 1f)
-        return hypot(x0 + t * dx, y0 + t * dy)
-    }
-
-    private fun updateZoom(dx: Float, dy: Float) {
-        val vx = v0x + dx
-        val vy = v0y + dy
-        if (!rotationUnlocked) {
-            val along = if (horizontal) dx else dy
-            val perp = if (horizontal) dy else -dx
-            val absPerp = abs(perp)
-            val axial = controlRadius + along
-            val minPerp = TWO_FINGER_ZOOM_MIN_ROTATE_PERP_DP * density
-            val polarDeg = if (axial > minControlRadius) {
-                Math.toDegrees(atan2(perp.toDouble(), axial.toDouble())).toFloat()
-            } else 0f
-            // Shrinking approaches the center where a fixed polar cone narrows to a few pixels.
-            // Require a deliberate sideways break beyond both minPerp and the inward shrink cone.
-            val shouldUnlock = axial > minControlRadius && absPerp >= minPerp && if (along < 0f) {
-                absPerp > -along * TWO_FINGER_SHRINK_LOCK_TAN
-            } else {
-                abs(polarDeg) > TWO_FINGER_ZOOM_DEADZONE_DEG
-            }
-            if (!shouldUnlock) {
-                zoomScale = if (along < 0f) {
-                    (axial / controlRadius).coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
-                } else {
-                    hypot(axial.toDouble(), perp.toDouble()).toFloat() / controlRadius
-                }
-                if (axial > minControlRadius) lockedAngleDeg = polarDeg
-                return
-            }
-            rotationUnlocked = true
-            rotationDeadzoneDeg = maxOf(TWO_FINGER_ZOOM_DEADZONE_DEG, abs(lockedAngleDeg))
-            lastAngleRad = baseAngleRad
-            unwrappedDeg = 0f
-            prevVx = v0x
-            prevVy = v0y
-        }
-        if (coreLocked) {
-            val proj = vx * cos(lastAngleRad).toFloat() + vy * sin(lastAngleRad).toFloat()
-            if (proj < minControlRadius) {
-                zoomScale = TWO_FINGER_ZOOM_MIN_SCALE
-                return
-            }
-            coreLocked = false
-        } else if (segmentDistanceToOrigin(prevVx, prevVy, vx, vy) < minControlRadius) {
-            // Pulling through the center core clamps to minimum scale instead of flipping 180 degrees.
-            coreLocked = true
-            zoomScale = TWO_FINGER_ZOOM_MIN_SCALE
-            return
-        }
-        val angleRad = atan2(vy.toDouble(), vx.toDouble())
-        var deltaRad = angleRad - lastAngleRad
-        if (deltaRad > Math.PI) deltaRad -= 2.0 * Math.PI
-        else if (deltaRad < -Math.PI) deltaRad += 2.0 * Math.PI
-        lastAngleRad = angleRad
-        val maxRaw = TWO_FINGER_ZOOM_MAX_ROTATE_DEG + rotationDeadzoneDeg
-        unwrappedDeg = (unwrappedDeg + Math.toDegrees(deltaRad).toFloat()).coerceIn(-maxRaw, maxRaw)
-        zoomScale = (hypot(vx.toDouble(), vy.toDouble()).toFloat() / controlRadius)
-            .coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
-        prevVx = vx
-        prevVy = vy
-    }
-
-    private fun effectiveDegrees(): Float = when {
-        abs(unwrappedDeg) <= rotationDeadzoneDeg -> 0f
-        unwrappedDeg > 0f -> unwrappedDeg - rotationDeadzoneDeg
-        else -> unwrappedDeg + rotationDeadzoneDeg
     }
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
@@ -238,7 +142,11 @@ internal class TwoFingerMotion(
                 sample(point(x, y))
             }
             TwoFingerState.DEFAULT -> sample(center(pivot.x + dx, pivot.y + dy))
-            TwoFingerState.ZOOM -> updateZoom(dx, dy)
+            TwoFingerState.ZOOM -> {
+                val along = if (horizontal) dx else dy
+                zoomScale = (1f + along / controlRadius).coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
+            }
+            TwoFingerState.ROTATE -> degrees = (dx / density * ROTATION_DEGREES_PER_DP).coerceIn(-360f, 360f)
         }
         backend.preview(frame())
     }
@@ -248,9 +156,10 @@ internal class TwoFingerMotion(
 
     // Android ScaleGestureDetector ignores pinches below ~27mm (~170dp).
     // When shrinking, open the starting fingertips wide first while preserving scale.
-    private fun shrinkPair(scale: Float, maxStart: Float): Pair<Float, Float> {
+    private fun shrinkPair(scale: Float): Pair<Float, Float> {
         val boost = ((1f - scale) / TWO_FINGER_SHRINK_BOOST_SPAN).coerceIn(0f, 1f)
-        val cap = minOf(maxStart, minOf(right, bottom) / 2f, TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * density)
+        val cap = minOf(minOf(right, bottom) / 2f, TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * density)
+            .coerceAtLeast(radius)
         val targetEnd = minOf(cap, maxOf(radius, TWO_FINGER_SHRINK_MIN_END_DP * density))
         val desiredEnd = radius + (targetEnd - radius) * boost
         val start = (desiredEnd / scale).coerceIn(radius, cap)
@@ -258,71 +167,32 @@ internal class TwoFingerMotion(
     }
 
     private fun zoomFrame(): TwoFingerFrame {
-        val deg = effectiveDegrees()
-        val rawScale = zoomScale
-        if (deg == 0f) {
-            // Use the same center for both endpoints. Shift only as far as the wider pair needs.
-            val (start, end) = if (rawScale < 1f) {
-                shrinkPair(rawScale, limit / 2f)
-            } else {
-                radius to minOf(radius * rawScale, limit / 2f)
-            }
-            val reach = maxOf(start, end)
-            val mid = if (horizontal) point(origin.x.coerceIn(reach, right - reach), origin.y)
-            else point(origin.x, origin.y.coerceIn(reach, bottom - reach))
-            fun straight(sign: Float) = listOf(offset(mid, start * sign), offset(mid, end * sign))
-            return TwoFingerFrame(straight(-1f), straight(1f), scale = end / start)
-        }
-        // At most 4 degrees per chord. Radial error between samples is below 0.061%.
-        val steps = ceil(abs(deg) / 4f).toInt()
-        val halfW = right.toDouble() / 2.0
-        val halfH = bottom.toDouble() / 2.0
-        val (start, end) = if (rawScale < 1f) {
-            val s = rawScale.toDouble()
-            var maxStart = Double.POSITIVE_INFINITY
-            for (i in 0..steps) {
-                val t = i.toDouble() / steps
-                val angle = baseAngleRad + Math.toRadians(deg.toDouble() * t)
-                val rMax = minOf(halfW / abs(cos(angle)), halfH / abs(sin(angle)))
-                maxStart = minOf(maxStart, rMax / s.pow(t))
-            }
-            shrinkPair(rawScale, maxStart.toFloat())
+        val (start, end) = if (zoomScale < 1f) {
+            shrinkPair(zoomScale)
         } else {
-            val r0 = radius.toDouble()
-            var maxEnd = hypot(halfW, halfH)
-            for (i in 1..steps) {
-                val t = i.toDouble() / steps
-                val angle = baseAngleRad + Math.toRadians(deg.toDouble() * t)
-                val rMax = minOf(halfW / abs(cos(angle)), halfH / abs(sin(angle)))
-                maxEnd = minOf(maxEnd, r0 * (rMax / r0).pow(1.0 / t))
-            }
-            radius to minOf(radius * rawScale, maxEnd.toFloat())
+            radius to minOf(radius * zoomScale, limit / 2f)
         }
-        val r0 = start.toDouble()
-        val ratio = (end / start).toDouble()
-        val ox = FloatArray(steps + 1)
-        val oy = FloatArray(steps + 1)
-        var maxAbsX = 0f
-        var maxAbsY = 0f
+        val reach = maxOf(start, end)
+        val mid = if (horizontal) point(origin.x.coerceIn(reach, right - reach), origin.y)
+        else point(origin.x, origin.y.coerceIn(reach, bottom - reach))
+        fun straight(sign: Float) = listOf(offset(mid, start * sign), offset(mid, end * sign))
+        return TwoFingerFrame(straight(-1f), straight(1f), scale = end / start)
+    }
+
+    private fun rotationFrame(): TwoFingerFrame {
+        // At most 4 degrees per chord. Both contacts use exactly opposite offsets.
+        val steps = ceil(abs(degrees) / 4f).toInt()
+        val first = ArrayList<TrailPoint>(steps + 1)
+        val second = ArrayList<TrailPoint>(steps + 1)
+        val radians = Math.toRadians(degrees.toDouble())
         for (i in 0..steps) {
-            val t = i.toDouble() / steps
-            val r = r0 * ratio.pow(t)
-            val angle = baseAngleRad + Math.toRadians(deg.toDouble() * t)
-            val dx = (r * cos(angle)).toFloat()
-            val dy = (r * sin(angle)).toFloat()
-            ox[i] = dx
-            oy[i] = dy
-            maxAbsX = maxOf(maxAbsX, abs(dx))
-            maxAbsY = maxOf(maxAbsY, abs(dy))
+            val angle = baseAngleRad + radians * i / steps.coerceAtLeast(1)
+            val dx = radius * cos(angle).toFloat()
+            val dy = radius * sin(angle).toFloat()
+            first += point(pivot.x - dx, pivot.y - dy)
+            second += point(pivot.x + dx, pivot.y + dy)
         }
-        val clampedX = minOf(maxAbsX, right / 2f)
-        val clampedY = minOf(maxAbsY, bottom / 2f)
-        val midX = origin.x.coerceIn(clampedX, right - clampedX)
-        val midY = origin.y.coerceIn(clampedY, bottom - clampedY)
-        fun spiral(sign: Float) = List(steps + 1) { i ->
-            point(midX + sign * ox[i], midY + sign * oy[i])
-        }
-        return TwoFingerFrame(spiral(-1f), spiral(1f), degrees = deg, scale = end / start)
+        return TwoFingerFrame(first, second, degrees = degrees)
     }
 
     private fun frame(): TwoFingerFrame = when (mode) {
@@ -331,6 +201,7 @@ internal class TwoFingerMotion(
             TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) })
         }
         TwoFingerState.ZOOM -> zoomFrame()
+        TwoFingerState.ROTATE -> rotationFrame()
     }
 
     fun finish(
@@ -341,11 +212,11 @@ internal class TwoFingerMotion(
         val plan = when {
             mode == TwoFingerState.ZOOM -> {
                 val zoom = zoomFrame()
-                val unchanged = zoom.degrees == null && abs(zoom.scale!! - 1f) < 1e-4f
-                if (!moved || unchanged) null else {
-                    val deg = abs(zoom.degrees ?: 0f)
-                    TwoFingerPlan(zoom, maxOf(pinchMs, (deg * 3f).toLong()))
-                }
+                if (!moved || abs(zoom.scale!! - 1f) < 1e-4f) null else TwoFingerPlan(zoom, pinchMs)
+            }
+            mode == TwoFingerState.ROTATE -> {
+                if (!moved || degrees == 0f) null
+                else TwoFingerPlan(rotationFrame(), maxOf(pinchMs, (abs(degrees) * 3f).toLong()))
             }
             moved && !held -> null
             !moved -> TwoFingerPlan(frame(), if (held) longPressMs.toLong() else TAP_STROKE_DURATION_MS)
