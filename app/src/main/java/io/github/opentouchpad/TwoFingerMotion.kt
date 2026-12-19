@@ -230,12 +230,10 @@ internal class TwoFingerMotion(
             radius to minOf(radius * zoomScale, rMax)
         }
         val reach = maxOf(start, end)
-        val ox = minOf(reach * abs(ux), halfW)
-        val oy = minOf(reach * abs(uy), halfH)
-        val spanX = halfW - ox
-        val spanY = halfH - oy
-        val midX = origin.x.coerceIn(right / 2f - spanX, right / 2f + spanX)
-        val midY = origin.y.coerceIn(bottom / 2f - spanY, bottom / 2f + spanY)
+        val loX = minOf(insetX + reach * abs(ux), right / 2f)
+        val loY = minOf(insetY + reach * abs(uy), bottom / 2f)
+        val midX = origin.x.coerceIn(loX, right - loX)
+        val midY = origin.y.coerceIn(loY, bottom - loY)
         fun straight(sign: Float) = listOf(
             point(midX + sign * start * ux, midY + sign * start * uy),
             point(midX + sign * end * ux, midY + sign * end * uy),
