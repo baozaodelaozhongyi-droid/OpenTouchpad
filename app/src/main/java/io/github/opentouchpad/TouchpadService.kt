@@ -1572,6 +1572,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         return resolveUiAccentColor(prefs.uiAccentColor, dark)
     }
 
+    override fun updateBallColor() = floatingBall.updateColor()
+
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
     override fun updateBallAppearance() {
         if (panel === floatingBall.ballView) panelTransition.cancelEntrance()

@@ -80,10 +80,7 @@ internal fun buildAppearanceCard(
                 onChange = {
                     prefs.dynamicColor = it
                     host.invalidateThemeCache()
-                    scope.touchpad()?.let { svc ->
-                        svc.reload()
-                        svc.updateTouchRingAppearance()
-                    }
+                    scope.touchpad()?.updateThemeAppearance()
                     host.scheduleDelayedRecreate()
                 },
             ),
@@ -94,10 +91,7 @@ internal fun buildAppearanceCard(
                 get = { prefs.uiAccentColor },
                 set = { prefs.uiAccentColor = it; host.invalidateThemeCache() },
                 onServiceUpdate = {
-                    scope.touchpad()?.let { svc ->
-                        svc.reload()
-                        svc.updateTouchRingAppearance()
-                    }
+                    scope.touchpad()?.updateThemeAppearance()
                 },
                 allowCustomHex = true,
                 recreateOnChange = true,

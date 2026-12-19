@@ -723,11 +723,7 @@ class MainActivity : Activity() {
         }
 
         override fun onServiceThemeChanged() {
-            TouchpadService.instance?.let { svc ->
-                svc.updatePanelAppearance()
-                svc.updateBallAppearance()
-                svc.updateTouchRingAppearance()
-            }
+            TouchpadService.instance?.updateThemeAppearance()
         }
 
         override fun onThemeTransitionCommitted(winnerScroller: ScrollView, winnerBindings: UiBindings, newDark: Boolean) {
@@ -748,7 +744,6 @@ class MainActivity : Activity() {
 
         override fun onFallbackImmediateThemeSwitch(targetDark: Boolean) {
             this@MainActivity.baseThemeDark = targetDark
-            reload()
             recreateKeepingScroll()
         }
     }

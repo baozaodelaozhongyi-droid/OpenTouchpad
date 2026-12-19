@@ -91,7 +91,7 @@ internal fun buildFloatingBallCard(
                 palette = BALL_COLORS,
                 get = { prefs.floatingBallColor },
                 set = { prefs.floatingBallColor = it },
-                onServiceUpdate = { scope.touchpad()?.updateBallAppearance() },
+                onServiceUpdate = { scope.touchpad()?.updateBallColor() },
                 allowCustomHex = true,
                 recreateOnChange = false,
             ),

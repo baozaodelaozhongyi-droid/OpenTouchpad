@@ -777,6 +777,28 @@ internal class FloatingBallController(
         return rippleBg
     }
 
+    // A palette change must leave the window, gesture highlight and running animations intact.
+    fun updateColor() {
+        if (!host.isPrefsReady || !host.isPanelThisBall || ballView == null) return
+        val color = currentFloatingBallColor(host.isDarkTheme())
+        if (color == ballCachedColor) return
+        applyColor(color, ballRingDrawable ?: return, ballDiscDrawable ?: return, ballRippleDrawable ?: return)
+    }
+
+    private fun applyColor(ballColor: Int, ring: GradientDrawable, disc: GradientDrawable, ripple: RippleDrawable) {
+        val light = Color.luminance(ballColor) > 0.55f
+        ring.setColor((ballCurrentRingAlpha shl 24) or (ballColor and 0x00FFFFFF))
+        ballDiscColors[0] = lightenColor(ballColor, 0.18f)
+        ballDiscColors[1] = ballColor
+        ballDiscColors[2] = darkenColor(ballColor, 0.06f)
+        disc.colors = ballDiscColors
+        disc.setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
+        ripple.setColor(ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5))
+        ballIconView?.imageTintList = ColorStateList.valueOf(if (light) 0xFF141413.toInt() else 0xFFFAF9F5.toInt())
+        ballCachedColor = ballColor
+        ballBgView?.invalidate()
+    }
+
     /** 实时平滑更新悬浮球尺寸、透明度与颜色（零闪烁、原地复用 Drawable 与 LayoutParams）。 */
     fun updateAppearance() {
         if (!host.isPrefsReady) return
@@ -807,20 +829,8 @@ internal class FloatingBallController(
         val layer = ballLayerDrawable
         val ripple = ballRippleDrawable
         if (ring != null && disc != null && layer != null && ripple != null) {
-            if (colorChanged) {
-                ring.setColor((ballColor and 0x00FFFFFF) or 0x40000000)
-                ballCurrentRingAlpha = BALL_RING_ALPHA_REST
-                ballDiscColors[0] = lightenColor(ballColor, 0.18f)
-                ballDiscColors[1] = ballColor
-                ballDiscColors[2] = darkenColor(ballColor, 0.06f)
-                disc.colors = ballDiscColors
-                disc.setStroke(maxOf(1, host.dpToPx(1)), if (light) 0x33141413 else 0x55FAF9F5)
-                ripple.setColor(ColorStateList.valueOf(if (light) 0x26141413 else 0x40FAF9F5))
-                ballIconView?.imageTintList = ColorStateList.valueOf(if (light) 0xFF141413.toInt() else 0xFFFAF9F5.toInt())
-                ballCachedColor = ballColor
-            } else {
-                setBallRingHighlight(BALL_RING_ALPHA_REST)
-            }
+            setBallRingHighlight(BALL_RING_ALPHA_REST)
+            if (colorChanged) applyColor(ballColor, ring, disc, ripple)
             if (halo != ballCachedHalo) {
                 layer.setLayerInset(1, halo, halo, halo, halo)
                 ballCachedHalo = halo

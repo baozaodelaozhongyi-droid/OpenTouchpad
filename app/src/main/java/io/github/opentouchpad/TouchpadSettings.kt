@@ -8,6 +8,13 @@ internal interface TouchpadSettingsTarget {
     fun updatePanelAppearance()
     fun updateTouchRingAppearance()
     fun updateBallAppearance()
+    fun updateBallColor()
+    fun updateThemeAppearance() {
+        updatePanelAppearance()
+        updateBallColor()
+        updateTouchRingAppearance()
+        updateRadialMenuAppearance()
+    }
     fun updateRadialMenuAppearance()
     fun updateCursorAppearance(previewHand: Boolean = false)
     fun toggleMinimize()
