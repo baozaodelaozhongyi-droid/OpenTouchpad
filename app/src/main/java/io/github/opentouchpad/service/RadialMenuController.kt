@@ -148,7 +148,6 @@ internal class RadialMenuController(
     private var radialMenuButtonNormalElevationPx: Float = 0f
     private var radialMenuButtonHoverElevationPx: Float = 0f
     private var radialMenuHubBaseElevationPx: Float = 0f
-    private var radialMenuTitlePillBaseElevationPx: Float = 0f
     private var radialMenuDismissAnimator: ValueAnimator? = null
     private var radialMenuCancelDeadzonePx = 0f
     private var radialMenuButtonHitRadiusPx = 0f
@@ -375,7 +374,6 @@ internal class RadialMenuController(
         radialMenuButtonNormalElevationPx = 0f
         radialMenuButtonHoverElevationPx = 0f
         radialMenuHubBaseElevationPx = 0f
-        radialMenuTitlePillBaseElevationPx = 0f
         radialMenuCancelDeadzonePx = 0f
         radialMenuButtonHitRadiusPx = 0f
         radialMenuOuterCaptureRadiusPx = 0f
@@ -877,13 +875,9 @@ internal class RadialMenuController(
             radialMenuHubView?.elevation = radialMenuHubBaseElevationPx * palette.elevationScale
         }
 
-        radialMenuTitlePillBg?.apply {
-            setColor(palette.titlePillFill)
-            setStroke(strokePx, palette.titlePillBorder)
-        }
+        radialMenuTitlePillBg?.setColor(palette.titlePillFill)
         radialMenuTitleIcon?.setColorFilter(palette.titlePillIconTint)
         radialMenuTitleText?.setTextColor(palette.titlePillTextColor)
-        radialMenuTitlePill?.elevation = radialMenuTitlePillBaseElevationPx * palette.elevationScale
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -958,7 +952,6 @@ internal class RadialMenuController(
         val btnNormalElevPx = dp(6).toFloat()
         val btnHoverElevPx = dp(10).toFloat()
         val hubBaseElevPx = dp(4).toFloat()
-        val titlePillBaseElevPx = dp(8).toFloat()
 
         radialMenuNormalIconTint = palette.buttonNormalIconTint
         radialMenuHoverIconTint = palette.buttonHoverIconTint
@@ -970,7 +963,6 @@ internal class RadialMenuController(
         radialMenuButtonNormalElevationPx = btnNormalElevPx
         radialMenuButtonHoverElevationPx = btnHoverElevPx
         radialMenuHubBaseElevationPx = hubBaseElevPx
-        radialMenuTitlePillBaseElevationPx = titlePillBaseElevPx
 
         val showLabels = hotPrefs.ballRadialShowLabels
         val containerW = if (showLabels) maxOf(btnSizePx, dp(72)) else btnSizePx
@@ -1349,13 +1341,11 @@ internal class RadialMenuController(
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(20).toFloat()
             setColor(palette.titlePillFill)
-            setStroke(strokePx, palette.titlePillBorder)
         }
         val titlePill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(8), dp(14), dp(8))
-            elevation = titlePillBaseElevPx * palette.elevationScale
             background = titlePillBg
             addView(titleIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) })
             addView(titleText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))

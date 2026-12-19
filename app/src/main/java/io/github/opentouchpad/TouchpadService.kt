@@ -409,7 +409,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 get() = if (::wm.isInitialized) wm else null
             override val screenW: Int get() = this@TouchpadService.screenW
             override val screenH: Int get() = this@TouchpadService.screenH
-            override val density: Float get() = resources.displayMetrics.density
 
             override fun isDarkTheme(): Boolean = this@TouchpadService.isDarkTheme()
             override fun resolveCachedServiceTheme(dark: Boolean): SettingsTheme =
