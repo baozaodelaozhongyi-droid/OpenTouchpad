@@ -135,6 +135,13 @@ class CustomViewsRenderingTest {
                 view.draw(canvas)
                 assertTrue("Dark CursorArrowView must render visible arrow pixels", hasVisiblePixel(bitmap, step = 1))
 
+                view.pointerColor = CURSOR_SPLIT_WHITE
+                bitmap.eraseColor(Color.TRANSPARENT)
+                view.draw(canvas)
+                assertTrue("Upper wing should show the background", Color.alpha(bitmap.getPixel(42, 31)) < 64)
+                val wing = bitmap.getPixel(26, 44)
+                assertTrue("Lower wing should be white", Color.alpha(wing) > 200 && Color.red(wing) > 245)
+
                 // Light pointer + full dynamics exercise
                 view.pointerColor = 0xFFF5F5F0.toInt()
                 val nowNs = SystemClock.elapsedRealtimeNanos()

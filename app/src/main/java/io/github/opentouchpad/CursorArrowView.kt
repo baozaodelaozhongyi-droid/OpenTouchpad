@@ -14,6 +14,9 @@ import android.view.View
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+// Reserved outside the opaque RGB range used by custom cursor colors.
+internal const val CURSOR_SPLIT_WHITE = 0x00FFFFFF
+
 /**
  * The arrow tip and the center of the closed hand share one screen hotspot.
  * Prepare both supersampled bitmaps together so latching, dropping and decorative
@@ -554,7 +557,33 @@ class CursorArrowView(context: Context) : View(context) {
         pointer.lineTo(o + 5.2f * u, o + 21f * u)
         pointer.close()
 
-        drawSilhouette(c, size, ring * 2f, CornerPathEffect(u * 2.6f))
+        val corner = CornerPathEffect(u * 2.6f)
+        if (pointerColor != CURSOR_SPLIT_WHITE) {
+            drawSilhouette(c, size, ring * 2f, corner)
+            return
+        }
+
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.35f * u
+            strokeJoin = Paint.Join.ROUND
+            pathEffect = corner
+            color = Color.WHITE
+            setShadowLayer(size * 0.06f, 0f, size * 0.03f, 0x80141413.toInt())
+        }
+        c.drawPath(pointer, rim)
+        // Clip along the tip-to-notch diagonal in the supersampled bitmap.
+        val lowerHalf = Path().apply {
+            moveTo(o, o)
+            lineTo(o + 21.2f * u, o + 24.8f * u)
+            lineTo(0f, o + 24.8f * u)
+            lineTo(0f, o)
+            close()
+        }
+        c.clipPath(lowerHalf)
+        fill.pathEffect = corner
+        fill.color = Color.WHITE
+        c.drawPath(pointer, fill)
     }
 
     /** Tip centers are (14, 6) and (21, 6) on this 40-unit grid. */
@@ -671,11 +700,12 @@ class CursorArrowView(context: Context) : View(context) {
     private fun drawSilhouette(canvas: Canvas, size: Float, stroke: Float, corner: CornerPathEffect? = null) {
         outline.pathEffect = corner
         outline.strokeWidth = stroke
-        outline.color = if (Color.luminance(pointerColor) > 0.5f) 0xF2141413.toInt() else 0xFFFAF9F5.toInt()
+        val bodyColor = if (pointerColor == CURSOR_SPLIT_WHITE) Color.WHITE else pointerColor
+        outline.color = if (Color.luminance(bodyColor) > 0.5f) 0xF2141413.toInt() else 0xFFFAF9F5.toInt()
         outline.setShadowLayer(size * 0.06f, 0f, size * 0.03f, 0x59141413)
         canvas.drawPath(pointer, outline)
         fill.pathEffect = corner
-        fill.color = pointerColor
+        fill.color = bodyColor
         canvas.drawPath(pointer, fill)
     }
 
