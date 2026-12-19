@@ -275,6 +275,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val outsideDx = if (horizontal) 48f else -30f
             val outsideDy = if (horizontal) 30f else 48f
             zoom.move(outsideDx, outsideDy, 0f, 0f, false)
+            zoom.move(outsideDx, outsideDy, 0f, 0f, false)
             val tilted = preview!!
             assertEquals(5.354f, tilted.degrees!!, 0.02f)
             assertEquals(hypot(96f, 30f) / 48f, tilted.scale!!, 0.001f)
@@ -325,6 +326,44 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         core.move(-120f, 0f, 0f, 0f, false)
         assertEquals(0.20f, preview!!.scale!!, 0.001f)
         assertNull(preview!!.degrees)
+
+        // Sloppy thumb drift while shrinking stays locked to pure zoom in both orientations.
+        for (axis in TwoFingerOrientation.entries) {
+            val horizontal = axis == TwoFingerOrientation.HORIZONTAL
+            val shrink = TwoFingerMotion(TwoFingerState.ZOOM, 500f, 400f, 1001, 801, 1f, this, axis, 64)
+            shrink.begin(500f, 400f)
+            fun drag(along: Float, perp: Float) =
+                shrink.move(if (horizontal) along else -perp, if (horizontal) perp else along, 0f, 0f, false)
+            drag(-24f, 16f)
+            assertEquals(0.50f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            drag(-36f, 17f)
+            assertEquals(0.25f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            drag(-60f, 25f)
+            assertEquals(0.20f, preview!!.scale!!, 0.001f)
+            assertNull(preview!!.degrees)
+            // Pulling back into the front half-plane and deliberately curving sideways unlocks smoothly without jumping.
+            drag(-20f, 17f)
+            assertNull(preview!!.degrees)
+            drag(-20f, 19f)
+            assertTrue(preview!!.degrees!! in 0.5f..5f)
+        }
+
+        // Core lock also freezes angle without 180-deg flip after rotation is already unlocked.
+        val rotatedCore = motion(TwoFingerState.ZOOM)
+        val rotAngle = Math.toRadians(57.0)
+        rotatedCore.move(48f * cos(rotAngle).toFloat() - 48f, 48f * sin(rotAngle).toFloat(), 0f, 0f, false)
+        assertEquals(45f, preview!!.degrees!!, 0.05f)
+        rotatedCore.move(-48f, 0f, 0f, 0f, false)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
+        assertEquals(45f, preview!!.degrees!!, 0.05f)
+        rotatedCore.move(-80f * cos(rotAngle).toFloat() - 48f, -80f * sin(rotAngle).toFloat(), 0f, 0f, false)
+        assertEquals(0.20f, preview!!.scale!!, 0.001f)
+        assertEquals(45f, preview!!.degrees!!, 0.05f)
+        rotatedCore.move(24f * cos(rotAngle).toFloat() - 48f, 24f * sin(rotAngle).toFloat(), 0f, 0f, false)
+        assertEquals(0.50f, preview!!.scale!!, 0.001f)
+        assertEquals(45f, preview!!.degrees!!, 0.05f)
 
         val diagonal = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 101, 101, 1f, this, TwoFingerOrientation.HORIZONTAL, 80)
         diagonal.begin(0f, 0f)

@@ -15,6 +15,8 @@ internal const val TWO_FINGER_SHRINK_MIN_END_DP = 88f
 internal const val TWO_FINGER_SHRINK_MAX_START_RADIUS_DP = 210f
 internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
 internal const val TWO_FINGER_ZOOM_DEADZONE_DEG = 12f
+internal const val TWO_FINGER_ZOOM_MIN_ROTATE_PERP_DP = 18f
+private const val TWO_FINGER_SHRINK_LOCK_TAN = 0.4877326f // tan(26 deg)
 internal const val TWO_FINGER_ZOOM_MAX_ROTATE_DEG = 360f
 
 /** A frame in screen coordinates. A singleton path means stationary contact. */
@@ -117,6 +119,9 @@ internal class TwoFingerMotion(
     private var unwrappedDeg = 0f
     private var zoomScale = 1f
     private var coreLocked = false
+    private var rotationUnlocked = false
+    private var rotationDeadzoneDeg = TWO_FINGER_ZOOM_DEADZONE_DEG
+    private var lockedAngleDeg = 0f
     val anchored get() = mode == TwoFingerState.ANCHOR
     val pan get() = mode == TwoFingerState.DEFAULT
     var position = origin
@@ -140,6 +145,9 @@ internal class TwoFingerMotion(
         unwrappedDeg = 0f
         zoomScale = 1f
         coreLocked = false
+        rotationUnlocked = false
+        rotationDeadzoneDeg = TWO_FINGER_ZOOM_DEADZONE_DEG
+        lockedAngleDeg = 0f
         if (show) preview()
     }
 
@@ -159,6 +167,38 @@ internal class TwoFingerMotion(
     private fun updateZoom(dx: Float, dy: Float) {
         val vx = v0x + dx
         val vy = v0y + dy
+        if (!rotationUnlocked) {
+            val along = if (horizontal) dx else dy
+            val perp = if (horizontal) dy else -dx
+            val absPerp = abs(perp)
+            val axial = controlRadius + along
+            val minPerp = TWO_FINGER_ZOOM_MIN_ROTATE_PERP_DP * density
+            val polarDeg = if (axial > minControlRadius) {
+                Math.toDegrees(atan2(perp.toDouble(), axial.toDouble())).toFloat()
+            } else 0f
+            // Shrinking approaches the center where a fixed polar cone narrows to a few pixels.
+            // Require a deliberate sideways break beyond both minPerp and the inward shrink cone.
+            val shouldUnlock = axial > minControlRadius && absPerp >= minPerp && if (along < 0f) {
+                absPerp > -along * TWO_FINGER_SHRINK_LOCK_TAN
+            } else {
+                abs(polarDeg) > TWO_FINGER_ZOOM_DEADZONE_DEG
+            }
+            if (!shouldUnlock) {
+                zoomScale = if (along < 0f) {
+                    (axial / controlRadius).coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
+                } else {
+                    hypot(axial.toDouble(), perp.toDouble()).toFloat() / controlRadius
+                }
+                if (axial > minControlRadius) lockedAngleDeg = polarDeg
+                return
+            }
+            rotationUnlocked = true
+            rotationDeadzoneDeg = maxOf(TWO_FINGER_ZOOM_DEADZONE_DEG, abs(lockedAngleDeg))
+            lastAngleRad = baseAngleRad
+            unwrappedDeg = 0f
+            prevVx = v0x
+            prevVy = v0y
+        }
         if (coreLocked) {
             val proj = vx * cos(lastAngleRad).toFloat() + vy * sin(lastAngleRad).toFloat()
             if (proj < minControlRadius) {
@@ -177,7 +217,7 @@ internal class TwoFingerMotion(
         if (deltaRad > Math.PI) deltaRad -= 2.0 * Math.PI
         else if (deltaRad < -Math.PI) deltaRad += 2.0 * Math.PI
         lastAngleRad = angleRad
-        val maxRaw = TWO_FINGER_ZOOM_MAX_ROTATE_DEG + TWO_FINGER_ZOOM_DEADZONE_DEG
+        val maxRaw = TWO_FINGER_ZOOM_MAX_ROTATE_DEG + rotationDeadzoneDeg
         unwrappedDeg = (unwrappedDeg + Math.toDegrees(deltaRad).toFloat()).coerceIn(-maxRaw, maxRaw)
         zoomScale = (hypot(vx.toDouble(), vy.toDouble()).toFloat() / controlRadius)
             .coerceAtLeast(TWO_FINGER_ZOOM_MIN_SCALE)
@@ -186,9 +226,9 @@ internal class TwoFingerMotion(
     }
 
     private fun effectiveDegrees(): Float = when {
-        abs(unwrappedDeg) <= TWO_FINGER_ZOOM_DEADZONE_DEG -> 0f
-        unwrappedDeg > 0f -> unwrappedDeg - TWO_FINGER_ZOOM_DEADZONE_DEG
-        else -> unwrappedDeg + TWO_FINGER_ZOOM_DEADZONE_DEG
+        abs(unwrappedDeg) <= rotationDeadzoneDeg -> 0f
+        unwrappedDeg > 0f -> unwrappedDeg - rotationDeadzoneDeg
+        else -> unwrappedDeg + rotationDeadzoneDeg
     }
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
