@@ -170,6 +170,9 @@ class RepoPolicyTest {
         assertTrue("Missing zh-rCN translations: $missingInZh", missingInZh.isEmpty())
         assertTrue("Missing default (EN) translations: $missingInEn", missingInEn.isEmpty())
 
+        fun pluralNames(doc: Element) = childElements(doc, "plurals").map { it.getAttribute("name") }.toSet()
+        assertEquals("Missing localized plural resources", pluralNames(enRoot), pluralNames(zhRoot))
+
         fun extractArraySizes(doc: Element): Map<String, Int> =
             childElements(doc, "string-array").associate { arr ->
                 arr.getAttribute("name") to childElements(arr, "item").size

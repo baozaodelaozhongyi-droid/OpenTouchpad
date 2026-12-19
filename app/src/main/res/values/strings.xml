@@ -117,7 +117,7 @@
     <string name="set_pad_height">Touchpad Extra Height</string>
     <string name="set_pad_width">Total Panel Width</string>
     <string name="set_touchpad_opacity">Touchpad Opacity</string>
-    <string name="set_touchpad_opacity_hint">Supports down to 0% (fully transparent) while keeping touch tracking active</string>
+    <string name="set_touchpad_opacity_hint" formatted="false">At 0% opacity the touchpad is invisible and still tracks your finger.</string>
     <string name="set_button_opacity">Button Opacity</string>
     <string name="set_ball_size">Floating Ball Diameter</string>
     <string name="set_ball_opacity">Floating Ball Opacity</string>
@@ -289,14 +289,14 @@
     <string name="set_ball_long_swipe_repeat_interval">Continuous Repeat Interval</string>
     <string name="ball_long_swipe_repeat_interval_hint">Time between repeated triggers while holding a Stage 2 swipe; the first repeat waits slightly longer so a single quick step is never doubled.</string>
     <string name="ball_group_radial_menu">Radial Quick Tools</string>
-    <string name="ball_radial_menu_hint">Bind "Radial Quick Tools" to any tap, swipe, or Stage 1/2 long-press gesture above to pop open a customizable radial toolbar around the floating ball.</string>
+    <string name="ball_radial_menu_hint">Assign Radial Quick Tools to a tap, a swipe, or either long-press stage to open a customizable toolbar around the floating ball.</string>
     <string name="set_ball_radial_interaction_mode">Interaction Mode</string>
     <string name="ball_radial_mode_hybrid">Hybrid</string>
     <string name="ball_radial_mode_tap_only">Tap Only</string>
     <string name="ball_radial_mode_drag_only">Drag Pie</string>
-    <string name="ball_radial_mode_hybrid_desc">Recommended: supports both tapping icons after opening and press-hold-drag-release pie selection when bound to Stage 1/2 Long Press.</string>
+    <string name="ball_radial_mode_hybrid_desc">Tap an icon after the menu opens. With either long-press stage, you can also drag to an icon and release to select it.</string>
     <string name="ball_radial_mode_tap_only_desc">Always stays open after triggering and waits for you to tap an icon (or tap the center/backdrop to close).</string>
-    <string name="ball_radial_mode_drag_only_desc">Pure pie control on Stage 1/2 Long Press: slide straight to an icon and release to trigger, or return to center to cancel. Tap/swipe triggers still open in tap mode.</string>
+    <string name="ball_radial_mode_drag_only_desc">With either long-press stage, slide to an icon and release to select it. Return to the center to cancel. Tap and swipe gestures still open the menu in tap mode.</string>
     <string name="set_ball_radial_radius">Expansion Radius</string>
     <string name="ball_radial_radius_hint">Distance from the floating ball center to the radial action ring; automatically adapts near screen edges and corners.</string>
     <string name="set_ball_radial_color">Radial Menu Color</string>
@@ -376,8 +376,14 @@
     <string name="panel_position_locked_toast">Panel position is locked (unlock in Settings to move)</string>
     <string name="switch_panel_position_lock">Lock Panel Position</string>
     <string name="switch_panel_position_lock_hint">Prevents accidental dragging out of your comfortable zone and lets you remove all "Move Touchpad" handles to free up button slots.</string>
-    <string name="btn_mode_custom_short">Custom · %d Keys</string>
-    <string name="btn_mode_custom_desc">Custom (%d keys): Elastic per-edge capsule counts, independent corner claims, and adjustable capsule widths.</string>
+    <plurals name="btn_mode_custom_short">
+        <item quantity="one">Custom · %d Key</item>
+        <item quantity="other">Custom · %d Keys</item>
+    </plurals>
+    <plurals name="btn_mode_custom_desc">
+        <item quantity="one">Custom (%d key). Adjust button widths, the number of buttons on each edge, and which edge occupies each corner.</item>
+        <item quantity="other">Custom (%d keys). Adjust button widths, the number of buttons on each edge, and which edge occupies each corner.</item>
+    </plurals>
     <string name="btn_mode_pill_4">4 Keys</string>
     <string name="btn_mode_pill_8">8 Keys</string>
     <string name="btn_mode_pill_12">12 Keys</string>
@@ -397,8 +403,10 @@
     <string name="custom_edge_right">Right</string>
     <string name="custom_edge_need_one_toast">Keep at least 1 button on the panel</string>
     <string name="set_button_page_count">Key Pages (Page Ring)</string>
-    <string name="button_page_count_fmt">%d Page</string>
-    <string name="button_page_count_plural_fmt">%d Pages</string>
+    <plurals name="button_page_count">
+        <item quantity="one">%d Page</item>
+        <item quantity="other">%d Pages</item>
+    </plurals>
     <string name="button_page_tab_fmt">Page %d</string>
     <string name="switch_button_page_auto_return">Auto-Return to Page 1</string>
     <string name="switch_button_page_auto_return_hint">Single actions return immediately. Scrolling, swiping, zooming and volume changes return after 1.5 seconds of inactivity.</string>
@@ -409,8 +417,10 @@
     <string name="custom_btn_narrow">Narrow −</string>
     <string name="custom_btn_widen">Widen +</string>
     <string name="custom_btn_equalize">Equalize Edge</string>
-    <string name="custom_divider_drag_desc">Resize divider between capsules</string>
-    <string name="custom_corner_seam_desc">Toggle or drag corner ownership</string>
+    <string name="custom_edge_count_fmt">%d</string>
+    <string name="custom_divider_drag_desc">Resize divider between %1$s and %2$s</string>
+    <string name="custom_corner_seam_desc">%1$s corner, %2$s. Tap or drag to change ownership.</string>
+    <string name="custom_corner_open">Unassigned</string>
     <string name="custom_corner_tl">Top-Left</string>
     <string name="custom_corner_tr">Top-Right</string>
     <string name="custom_corner_bl">Bottom-Left</string>

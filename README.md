@@ -24,7 +24,7 @@ Assign any of these four actions to separate pad buttons. Only one mode, includi
 | Pad button / 触控板按键 | Gesture / 操作 |
 | --- | --- |
 | Two-finger pan / 双指平移 | Slide to move the cursor freely. Hold and drag to pan both fingers together. 滑动只移动光标，按住后拖动可平移双指。 |
-| Two-finger zoom / 双指缩放 | Drag finger 2 in any 360° direction while finger 1 mirrors symmetrically along a straight line (pure zoom, zero rotation). 360° 任意角度拖动第二指，第一指沿同一直线对称镜像拉开或捏合（纯缩放，不旋转）。 |
+| Two-finger zoom / 双指缩放 | Slide in any direction to zoom along a straight line without rotation. Hold and slide to move the zoom center. 任意方向滑动可沿直线对称缩放，不旋转。按住后滑动可移动缩放中心。 |
 | Two-finger rotate / 双指旋转 | Drag right for clockwise or left for counterclockwise, up to 360° at fixed spacing. 向右顺时针、向左逆时针，间距固定，单次最多旋转一圈。 |
 | Two-finger anchor / 双指定锚 | Pin finger 1 immediately at the cursor. Slide to position finger 2 freely. Hold and drag to move only finger 2. 立即将第一指固定在光标处。滑动只移动第二指光标，按住后拖动可单独拖动第二指。 |
 

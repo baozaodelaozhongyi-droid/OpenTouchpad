@@ -19,6 +19,7 @@ import io.github.opentouchpad.service.trySetOverlayTouchable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -1091,11 +1092,27 @@ class MainActivitySmokeTest {
             }
 
             // 2. Drag an edge divider handle in the visual button map
-            val dividerDesc = targetContext.getString(R.string.custom_divider_drag_desc)
+            val dividerDesc = targetContext.getString(
+                R.string.custom_divider_drag_desc,
+                targetContext.getString(R.string.slot_top_indexed, 1),
+                targetContext.getString(R.string.slot_top_indexed, 2),
+            )
+            val prefs = Prefs(targetContext)
+            val originalActions = prefs.buttonPages()
             scenario.onActivity { activity ->
                 val handle = requireNotNull(findViewByContentDesc(activity.window.decorView, dividerDesc)) {
                     "Expected edge divider drag handle"
                 }
+                val before = prefs.customLayoutForPage(0).topWeights
+                val node = handle.createAccessibilityNodeInfo()
+                assertTrue(node.isScrollable)
+                assertTrue(node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD))
+                assertTrue(node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD))
+                assertTrue(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+                val forward = prefs.customLayoutForPage(0).topWeights
+                assertTrue(forward.first() > before.first())
+                assertTrue(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null))
+                assertTrue(prefs.customLayoutForPage(0).topWeights.first() < forward.first())
                 val loc = IntArray(2)
                 handle.getLocationOnScreen(loc)
                 val sx = loc[0] + handle.width * 0.5f
@@ -1111,17 +1128,26 @@ class MainActivitySmokeTest {
                     }
                 }
                 send(MotionEvent.ACTION_DOWN, sx, sy, down)
+                assertFalse(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
                 send(MotionEvent.ACTION_MOVE, sx + 28f, sy + 28f, down + 24L)
                 send(MotionEvent.ACTION_UP, sx + 28f, sy + 28f, down + 48L)
             }
             waitForIdle()
 
             // 3. Tap (cycle owner) AND drag a corner seam handle
-            val seamDesc = targetContext.getString(R.string.custom_corner_seam_desc)
+            fun seamDescription(owner: Int) = targetContext.getString(
+                R.string.custom_corner_seam_desc,
+                targetContext.getString(R.string.custom_corner_tl),
+                targetContext.getString(owner),
+            )
+            val seamDesc = seamDescription(R.string.custom_edge_top)
             scenario.onActivity { activity ->
                 val seam = requireNotNull(findViewByContentDesc(activity.window.decorView, seamDesc)) {
                     "Expected corner seam handle"
                 }
+                assertTrue(seam.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                assertEquals(CornerOwner.VERTICAL, prefs.customLayoutForPage(0).topLeft)
+                assertEquals(seamDescription(R.string.custom_edge_left), seam.contentDescription)
                 val loc = IntArray(2)
                 seam.getLocationOnScreen(loc)
                 val sx = loc[0] + seam.width * 0.5f
@@ -1138,12 +1164,15 @@ class MainActivitySmokeTest {
                 val t1 = SystemClock.uptimeMillis()
                 send(MotionEvent.ACTION_DOWN, t1, sx, sy, t1)
                 send(MotionEvent.ACTION_UP, t1, sx, sy, t1 + 20L)
+                assertEquals(CornerOwner.OPEN, prefs.customLayoutForPage(0).topLeft)
+                assertEquals(seamDescription(R.string.custom_corner_open), seam.contentDescription)
 
                 val t2 = SystemClock.uptimeMillis() + 50L
                 send(MotionEvent.ACTION_DOWN, t2, sx, sy, t2)
                 send(MotionEvent.ACTION_MOVE, t2, sx + 60f, sy + 60f, t2 + 20L)
                 send(MotionEvent.ACTION_MOVE, t2, sx - 60f, sy - 60f, t2 + 40L)
                 send(MotionEvent.ACTION_UP, t2, sx - 60f, sy - 60f, t2 + 60L)
+                assertEquals(originalActions, prefs.buttonPages())
             }
             waitForIdle()
 

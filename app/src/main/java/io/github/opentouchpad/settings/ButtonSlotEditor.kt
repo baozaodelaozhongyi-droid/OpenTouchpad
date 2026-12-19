@@ -5,12 +5,14 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -91,7 +93,7 @@ internal fun buttonSummaryText(context: Context, prefs: Prefs): String {
     if (prefs.customLayoutEnabled) {
         val counts = prefs.activeCustomLayouts().map { it.totalSlots }.distinct()
         val base = if (counts.size == 1) {
-            context.getString(R.string.btn_mode_custom_short, counts[0])
+            context.resources.getQuantityString(R.plurals.btn_mode_custom_short, counts[0], counts[0])
         } else {
             context.getString(R.string.btn_mode_pill_custom)
         }
@@ -142,7 +144,8 @@ internal fun buttonLayoutModeRow(
 
     fun currentDescText(): String = if (prefs.customLayoutEnabled) {
         val editPage = getEditingPage().coerceIn(0, prefs.buttonPageCount - 1)
-        scope.getString(R.string.btn_mode_custom_desc, prefs.customLayoutForPage(editPage).totalSlots)
+        val count = prefs.customLayoutForPage(editPage).totalSlots
+        ctx.resources.getQuantityString(R.plurals.btn_mode_custom_desc, count, count)
     } else {
         val res = when (prefs.buttonCount) {
             4 -> R.string.btn_mode_4_desc
@@ -358,7 +361,7 @@ internal fun customLayoutEditorRow(
         val total = cfg.totalSlots
         CustomEdge.ALL.forEach { edge ->
             val cnt = cfg.countOf(edge)
-            edgeCountLabels[edge]?.text = cnt.toString()
+            edgeCountLabels[edge]?.text = scope.getString(R.string.custom_edge_count_fmt, cnt)
             val canDec = cnt > 0 && total > 1
             val canInc = cnt < CUSTOM_EDGE_MAX_COUNT
             edgeMinusBtns[edge]?.apply {
@@ -408,7 +411,8 @@ internal fun customLayoutEditorRow(
         onLayoutChanged(true)
     }
 
-    fun buildStepper(edge: CustomEdge, labelRes: Int): View {
+    fun buildStepper(edge: CustomEdge): View {
+        val labelRes = edgeNameRes(edge)
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -457,11 +461,11 @@ internal fun customLayoutEditorRow(
     }
 
     val stepRow1 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-    stepRow1.addView(buildStepper(CustomEdge.TOP, R.string.custom_edge_top), LinearLayout.LayoutParams(0, scope.dp(40), 1f).apply { marginEnd = scope.dp(6) })
-    stepRow1.addView(buildStepper(CustomEdge.BOTTOM, R.string.custom_edge_bottom), LinearLayout.LayoutParams(0, scope.dp(40), 1f))
+    stepRow1.addView(buildStepper(CustomEdge.TOP), LinearLayout.LayoutParams(0, scope.dp(40), 1f).apply { marginEnd = scope.dp(6) })
+    stepRow1.addView(buildStepper(CustomEdge.BOTTOM), LinearLayout.LayoutParams(0, scope.dp(40), 1f))
     val stepRow2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-    stepRow2.addView(buildStepper(CustomEdge.LEFT, R.string.custom_edge_left), LinearLayout.LayoutParams(0, scope.dp(40), 1f).apply { marginEnd = scope.dp(6) })
-    stepRow2.addView(buildStepper(CustomEdge.RIGHT, R.string.custom_edge_right), LinearLayout.LayoutParams(0, scope.dp(40), 1f))
+    stepRow2.addView(buildStepper(CustomEdge.LEFT), LinearLayout.LayoutParams(0, scope.dp(40), 1f).apply { marginEnd = scope.dp(6) })
+    stepRow2.addView(buildStepper(CustomEdge.RIGHT), LinearLayout.LayoutParams(0, scope.dp(40), 1f))
     col.addView(stepRow1)
     col.addView(stepRow2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
         topMargin = scope.dp(6)
@@ -558,10 +562,9 @@ internal fun buttonPagesControlRow(
     bindRefresh(::renderPageSelector)
 
     for (n in BUTTON_PAGE_MIN..BUTTON_PAGE_MAX) {
-        val labelRes = if (n == 1) R.string.button_page_count_fmt else R.string.button_page_count_plural_fmt
         val tv = TextView(ctx).apply {
             tag = "btn_page_count_$n"
-            text = scope.getString(labelRes, n)
+            text = resources.getQuantityString(R.plurals.button_page_count, n, n)
             textSize = 13.5f
             gravity = Gravity.CENTER
             isClickable = true
@@ -669,6 +672,13 @@ private fun safeSlotIconPadding(scope: SettingsUiScope, rect: ControlRect, cell:
     val padHoriz = ((rect.w - iconPx) / 2).coerceAtLeast(0)
     val padVert = ((rect.h - iconPx) / 2).coerceAtLeast(0)
     return padHoriz to padVert
+}
+
+private fun edgeNameRes(edge: CustomEdge): Int = when (edge) {
+    CustomEdge.TOP -> R.string.custom_edge_top
+    CustomEdge.BOTTOM -> R.string.custom_edge_bottom
+    CustomEdge.LEFT -> R.string.custom_edge_left
+    CustomEdge.RIGHT -> R.string.custom_edge_right
 }
 
 private fun cornerNameRes(corner: CustomCorner): Int = when (corner) {
@@ -1245,9 +1255,44 @@ private fun attachEdgeDividerHandles(
                 FrameLayout.LayoutParams(scope.dp(14), scope.dp(3), Gravity.CENTER)
             }
             val box = FrameLayout(ctx).apply {
-                contentDescription = scope.getString(R.string.custom_divider_drag_desc)
+                val cfg = getLiveCfg()
+                val before = cfg.edgeStart(edge) + divIdx
+                contentDescription = scope.getString(
+                    R.string.custom_divider_drag_desc,
+                    slotPositionDescription(before, cfg, ctx),
+                    slotPositionDescription(before + 1, cfg, ctx),
+                )
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 addView(grip, gripLp)
             }
+            box.setAccessibilityDelegate(object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.isScrollable = true
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+                }
+
+                override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+                    val step = when (action) {
+                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> -8
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> 8
+                        else -> return super.performAccessibilityAction(host, action, args)
+                    }
+                    if (activeDrag != null || !host.isEnabled) return false
+                    val cfg = getLiveCfg()
+                    val weights = dragEdgeDivider(
+                        cfg.weightsOf(edge), divIdx, scope.dp(step).toFloat(),
+                        edgeTotalSpan(edge, cfg), gap, edgeMinSizes(edge, cfg),
+                    )
+                    val next = cfg.withWeights(edge, weights)
+                    if (next == cfg) return false
+                    onEdgeGeometryUpdated(edge, next)
+                    onDragFinished(cfg)
+                    scope.haptic(host)
+                    return true
+                }
+            })
             var startRaw = 0f
             var drag: DividerDrag? = null
             box.setOnTouchListener { v, ev ->
@@ -1334,6 +1379,14 @@ private fun attachCornerSeamHandles(
         for ((corner, pair) in cornerHandles) {
             val (box, grip) = pair
             val owner = getLiveCfg().cornerOf(corner)
+            val ownerRes = when (owner) {
+                CornerOwner.HORIZONTAL -> edgeNameRes(corner.horizontalEdge)
+                CornerOwner.VERTICAL -> edgeNameRes(corner.verticalEdge)
+                CornerOwner.OPEN -> R.string.custom_corner_open
+            }
+            box.contentDescription = scope.getString(
+                R.string.custom_corner_seam_desc, scope.getString(cornerNameRes(corner)), scope.getString(ownerRes),
+            )
             val cx: Int
             val cy: Int
             val gw: Int
@@ -1380,8 +1433,12 @@ private fun attachCornerSeamHandles(
         if (hCnt <= 0 || vCnt <= 0) return@forEach
         val grip = View(ctx)
         val box = FrameLayout(ctx).apply {
-            contentDescription = scope.getString(R.string.custom_corner_seam_desc)
-            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val live = getLiveCfg()
+                onApplyFullGeometry(live.withCorner(corner, nextCornerOwnerCycle(live.cornerOf(corner))))
+                scope.haptic(it)
+            }
             addView(grip, FrameLayout.LayoutParams(scope.dp(14), scope.dp(3), Gravity.CENTER))
         }
         var startRawX = 0f
@@ -1421,10 +1478,7 @@ private fun attachCornerSeamHandles(
                     v.parent?.requestDisallowInterceptTouchEvent(false)
                     draggingCorner = null
                     if (!dragged) {
-                        val live = getLiveCfg()
-                        val nextOwner = nextCornerOwnerCycle(live.cornerOf(corner))
-                        onApplyFullGeometry(live.withCorner(corner, nextOwner))
-                        scope.haptic(v)
+                        v.performClick()
                     } else {
                         styleCornerHandle(corner, dragging = false)
                     }

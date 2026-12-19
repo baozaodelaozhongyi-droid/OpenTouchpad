@@ -117,7 +117,7 @@
     <string name="set_pad_height">触控板额外高度</string>
     <string name="set_pad_width">面板总宽度</string>
     <string name="set_touchpad_opacity">触控板不透明度</string>
-    <string name="set_touchpad_opacity_hint">支持低至 0% 全透明，触控区域仍可正常滑动操控光标</string>
+    <string name="set_touchpad_opacity_hint" formatted="false">支持低至 0% 全透明，触控区域仍可正常滑动操控光标</string>
     <string name="set_button_opacity">按键不透明度</string>
     <string name="set_ball_size">悬浮球直径尺寸</string>
     <string name="set_ball_opacity">悬浮球不透明度</string>
@@ -376,8 +376,12 @@
     <string name="panel_position_locked_toast">面板位置已锁定（可在设置中解锁后移动）</string>
     <string name="switch_panel_position_lock">锁定面板位置（可隐藏移动键）</string>
     <string name="switch_panel_position_lock_hint">开启后禁止拖动面板，防止误触滑出固定顺手区域；同时允许移除全部「移动触控板」按键，把槽位全让给高频功能。</string>
-    <string name="btn_mode_custom_short">自定义 · %d 键</string>
-    <string name="btn_mode_custom_desc">自定义（共 %d 键）：四边独立键数、跨角贯通与同边胶囊宽度均可自由调节。</string>
+    <plurals name="btn_mode_custom_short">
+        <item quantity="other">自定义 · %d 键</item>
+    </plurals>
+    <plurals name="btn_mode_custom_desc">
+        <item quantity="other">自定义（共 %d 键）：四边独立键数、跨角贯通与同边胶囊宽度均可自由调节。</item>
+    </plurals>
     <string name="btn_mode_pill_4">4 键</string>
     <string name="btn_mode_pill_8">8 键</string>
     <string name="btn_mode_pill_12">12 键</string>
@@ -397,8 +401,9 @@
     <string name="custom_edge_right">右</string>
     <string name="custom_edge_need_one_toast">面板至少需要保留 1 个功能按键</string>
     <string name="set_button_page_count">键位翻页数</string>
-    <string name="button_page_count_fmt">%d 页</string>
-    <string name="button_page_count_plural_fmt">%d 页</string>
+    <plurals name="button_page_count">
+        <item quantity="other">%d 页</item>
+    </plurals>
     <string name="button_page_tab_fmt">第 %d 页</string>
     <string name="switch_button_page_auto_return">执行后自动返回第 1 页</string>
     <string name="switch_button_page_auto_return_hint">在副页点击单次功能后立即回到第 1 页。滚动、翻屏、缩放和音量键在停止操作 1.5 秒后返回。</string>
@@ -409,8 +414,10 @@
     <string name="custom_btn_narrow">缩窄 −</string>
     <string name="custom_btn_widen">加宽 +</string>
     <string name="custom_btn_equalize">均分本边</string>
-    <string name="custom_divider_drag_desc">调节胶囊宽度手柄</string>
-    <string name="custom_corner_seam_desc">拖动或轻点切换角落归属</string>
+    <string name="custom_edge_count_fmt">%d</string>
+    <string name="custom_divider_drag_desc">调节%1$s与%2$s之间的分隔位置</string>
+    <string name="custom_corner_seam_desc">%1$s，当前归属为%2$s，轻点或拖动可切换归属</string>
+    <string name="custom_corner_open">留白</string>
     <string name="custom_corner_tl">左上角</string>
     <string name="custom_corner_tr">右上角</string>
     <string name="custom_corner_bl">左下角</string>
