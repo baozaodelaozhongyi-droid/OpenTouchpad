@@ -2,6 +2,7 @@ package io.github.opentouchpad
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.widget.ImageView
 import java.io.File
@@ -369,6 +370,17 @@ class MainActivitySmokeTest {
                     val view = it.requireTag<ImageView>("settings_background")
                     view.visibility == View.VISIBLE && view.drawable != null
                 })
+                lateinit var original: Bitmap
+                scenario.onActivity {
+                    original = (it.requireTag<ImageView>("settings_background").drawable as BitmapDrawable).bitmap
+                }
+                scenario.recreate()
+                scenario.onActivity {
+                    val view = it.requireTag<ImageView>("settings_background")
+                    assertEquals(View.VISIBLE, view.visibility)
+                    assertFalse(original.isRecycled)
+                    assertTrue(original === (view.drawable as BitmapDrawable).bitmap)
+                }
             }
         } finally {
             manager.clearSettingsBg(targetContext)
