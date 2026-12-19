@@ -423,8 +423,38 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             val full = -control * 0.80f
             zoom.move(if (horizontal) full else 0f, if (horizontal) 0f else full, 0f, 0f, false)
             assertEquals(0.20f, preview!!.scale!!, 0.001f)
-            assertEquals(1080f, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
-            assertEquals(216f, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+            assertEquals(if (horizontal) 1080f else 540f * density, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
+            assertEquals(if (horizontal) 216f else 108f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+
+            val baseRad = if (horizontal) 0.0 else Math.PI / 2.0
+            val v0x = if (horizontal) control else 0f
+            val v0y = if (horizontal) 0f else control
+            val diagRad = baseRad + Math.toRadians(45.0)
+            for ((ox, oy) in listOf(540f to 1200f, 0f to 0f)) {
+                val diag = TwoFingerMotion(TwoFingerState.ZOOM, ox, oy, 1081, 2401, density, this, axis, 64)
+                diag.begin(ox, oy)
+                for (r in listOf(control * 0.50f, control * 0.20f)) {
+                    diag.move(r * cos(diagRad).toFloat() - v0x, r * sin(diagRad).toFloat() - v0y, 0f, 0f, false)
+                }
+                val frame = preview!!
+                val a0 = frame.first.first()
+                val b0 = frame.second.first()
+                val a1 = frame.first.last()
+                val b1 = frame.second.last()
+                val startSpan = span(a0, b0)
+                assertEquals(0.20f, frame.scale!!, 0.001f)
+                assertNull(frame.degrees)
+                assertEquals(540f * density, startSpan, 0.5f)
+                assertTrue(startSpan > 1080f)
+                assertEquals(108f * density, span(a1, b1), 0.5f)
+                val cx = (a0.x + b0.x) / 2f
+                val cy = (a0.y + b0.y) / 2f
+                assertEquals(cx * 2f, a1.x + b1.x, 0.01f)
+                assertEquals(cy * 2f, a1.y + b1.y, 0.01f)
+                val cross = (b0.x - cx) * (b1.y - cy) - (b0.y - cy) * (b1.x - cx)
+                assertEquals(0f, cross, 0.1f)
+                for (p in frame.first + frame.second) assertTrue(p.x in 0f..1080f && p.y in 0f..2400f)
+            }
 
             val minGap = TwoFingerMotion(TwoFingerState.ZOOM, 540f, 1200f, 1081, 2401, density, this, axis, 24)
             minGap.begin(540f, 1200f)
@@ -475,7 +505,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             assertEquals(0.20f, preview!!.scale!!, 0.001f)
             assertNull(preview!!.degrees)
             assertEquals(maxSpan, span(preview!!.first.first(), preview!!.second.first()), 0.5f)
-            assertEquals(84f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
+            assertEquals(108f * density, span(preview!!.first.last(), preview!!.second.last()), 0.5f)
             assertSymmetricInBounds(preview!!)
 
             val corner = TwoFingerMotion(TwoFingerState.ZOOM, 0f, 0f, 1601, 2561, density, this, axis, 64)
@@ -491,7 +521,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
             assertEquals(0.20f, frame.scale!!, 0.001f)
             assertNull(frame.degrees)
             assertEquals(maxSpan, span(frame.first.first(), frame.second.first()), 0.5f)
-            assertEquals(84f * density, span(frame.first.last(), frame.second.last()), 0.5f)
+            assertEquals(108f * density, span(frame.first.last(), frame.second.last()), 0.5f)
             assertSymmetricInBounds(frame)
         }
     }

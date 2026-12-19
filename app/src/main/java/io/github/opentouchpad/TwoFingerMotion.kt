@@ -12,7 +12,7 @@ internal const val TWO_FINGER_ZOOM_MIN_SCALE = 0.20f
 internal const val TWO_FINGER_ZOOM_CORE_LOCK_SCALE = 0.35f
 internal const val TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP = 48f
 internal const val TWO_FINGER_SHRINK_MIN_END_DP = 88f
-internal const val TWO_FINGER_SHRINK_MAX_START_RADIUS_DP = 210f
+internal const val TWO_FINGER_SHRINK_MAX_START_RADIUS_DP = 270f
 internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
 private const val ROTATION_DEGREES_PER_DP = 1.5f
 
@@ -199,9 +199,9 @@ internal class TwoFingerMotion(
 
     // Android ScaleGestureDetector ignores pinches below ~27mm (~170dp).
     // When shrinking, open the starting fingertips wide first while preserving scale.
-    private fun shrinkPair(scale: Float): Pair<Float, Float> {
+    private fun shrinkPair(scale: Float, maxStart: Float): Pair<Float, Float> {
         val boost = ((1f - scale) / TWO_FINGER_SHRINK_BOOST_SPAN).coerceIn(0f, 1f)
-        val cap = minOf(minOf(right, bottom) / 2f, TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * density)
+        val cap = minOf(maxStart, TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * density)
         val targetEnd = minOf(cap, maxOf(radius, TWO_FINGER_SHRINK_MIN_END_DP * density))
         val desiredEnd = radius + (targetEnd - radius) * boost
         val start = (desiredEnd / scale).coerceIn(radius, cap)
@@ -216,7 +216,7 @@ internal class TwoFingerMotion(
             bottom.toDouble() / 2.0 / abs(sin(zoomAngleRad)),
         ).toFloat()
         val (start, end) = if (zoomScale < 1f) {
-            shrinkPair(zoomScale)
+            shrinkPair(zoomScale, rMax)
         } else {
             radius to minOf(radius * zoomScale, rMax)
         }
