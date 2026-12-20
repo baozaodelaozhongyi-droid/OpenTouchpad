@@ -254,4 +254,17 @@ class AssistanceRuntimeTest {
             }
         }
     }
+
+    @Test
+    fun tileLifecycleHandlesMissingQuickSettingsTileAndClickFallbacks() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tile = TestTileService(context)
+        tile.onStartListening()
+        tile.onClick()
+        tile.onStartListening()
+    }
+
+    private class TestTileService(context: Context) : TouchpadTileService() {
+        init { attachBaseContext(context) }
+    }
 }
