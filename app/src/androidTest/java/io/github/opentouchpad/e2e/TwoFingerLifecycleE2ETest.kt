@@ -3,6 +3,7 @@ package io.github.opentouchpad.e2e
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
@@ -57,13 +58,42 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
         assertNull(service.anchorPinForTest)
     }
 
+    private fun awaitRotation(service: TouchpadService, expected: Int, awake: Boolean) {
+        var display: Int? = null
+        var landscape = false
+        val ready = waitUntil(timeoutMs = 10_000L) {
+            var aligned = false
+            instrumentation.runOnMainSync {
+                display = service.panelViewForTest()?.display?.rotation
+                landscape = service.resources.configuration.orientation ==
+                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                val state = service.snapshotOverlayStateForTest()
+                aligned = display == expected && if (awake) {
+                    !state.screenOff && state.rotation == expected && state.isLandscape == landscape &&
+                        state.panelAttached && state.cursorAttached && state.cursorVisible
+                } else {
+                    // Only the system display should have moved. The sleeping service keeps old bounds.
+                    state.screenOff && landscape != state.isLandscape
+                }
+            }
+            aligned
+        }
+        if (!ready) throw AssertionError(
+            "Expected rotation=$expected awake=$awake, display=$display landscape=$landscape " +
+                "state=${snapshotOnMain(service)}",
+        )
+    }
+
     @Test
     fun screenOffDuringPreviewDefersRotationAndSurvivesInterruptAndWake() {
+        // Restoring automatic rotation in the preceding test may still be asynchronous.
+        setUserRotation(Surface.ROTATION_0)
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use {
+            awaitRotation(service, Surface.ROTATION_0, awake = true)
             assertTrue(waitForPadReady(service))
             val initial = snapshotOnMain(service)
-            val next = (initial.rotation + 1) % 4
+            val next = Surface.ROTATION_90
             lateinit var old: Contact
             try {
                 instrumentation.runOnMainSync {
@@ -79,22 +109,15 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                     assertIdle(service)
                 }
                 setUserRotation(next)
-                assertTrue("Display did not rotate", waitUntil(timeoutMs = 8000) {
-                    service.resources.configuration.orientation ==
-                        if (initial.isLandscape) android.content.res.Configuration.ORIENTATION_PORTRAIT
-                        else android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                })
+                awaitRotation(service, next, awake = false)
                 instrumentation.runOnMainSync {
                     assertTrue(old.pad === service.padAreaForTest())
                     assertEquals(initial.rotation, service.snapshotOverlayStateForTest().rotation)
                     assertIdle(service)
                     service.simulateScreenPowerForTest(false)
                 }
-                assertTrue(waitUntil(timeoutMs = 8000) {
-                    val state = snapshotOnMain(service)
-                    state.rotation == next && state.isLandscape != initial.isLandscape &&
-                        !state.screenOff && state.panelAttached && state.cursorVisible
-                })
+                awaitRotation(service, next, awake = true)
+                assertTrue(snapshotOnMain(service).isLandscape != initial.isLandscape)
                 assertTrue(waitForPadReady(service))
                 instrumentation.runOnMainSync {
                     assertNotSame(old.pad, service.padAreaForTest())
@@ -102,6 +125,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                     begin(service, PadAction.TWO_FINGER_ZOOM)
                 }
                 setUserRotation(initial.rotation)
+                awaitRotation(service, initial.rotation, awake = true)
                 assertTrue("Live rotation failed to retire zoom", waitUntil(timeoutMs = 8000) {
                     val state = snapshotOnMain(service)
                     state.rotation == initial.rotation && state.panelAttached && !state.padFingerDown &&
