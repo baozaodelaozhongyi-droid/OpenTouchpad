@@ -2,6 +2,7 @@
 
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,42 @@ import time
 from pathlib import Path
 
 import grpc
+
+
+def exercise_power():
+    def wakefulness():
+        output = subprocess.check_output(
+            ["adb", "shell", "dumpsys", "power"], text=True, timeout=8,
+        )
+        match = re.search(r"\bmWakefulness\s*=\s*(\w+)", output)
+        if not match:
+            raise RuntimeError("PowerManager did not report wakefulness")
+        print(f"PowerManager wakefulness={match[1]}", flush=True)
+        return match[1]
+
+    def key(name):
+        subprocess.run(["adb", "shell", "input", "keyevent", name], check=True, timeout=10)
+
+    # Wait for the OS transition, independently of the app's broadcast assertions.
+    # A fixed delay can expire before the emulator has finished going to sleep.
+    try:
+        key("KEYCODE_SLEEP")
+        deadline = time.monotonic() + 10
+        while wakefulness() not in ("Asleep", "Dozing"):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Emulator did not enter sleep")
+            time.sleep(0.3)
+        time.sleep(1)
+    finally:
+        # A sleeping guest may pause instrumentation, so always wake it from the host.
+        for _ in range(3):
+            key("KEYCODE_WAKEUP")
+            time.sleep(0.5)
+            if wakefulness() == "Awake":
+                break
+        else:
+            raise TimeoutError("Emulator did not wake")
+        subprocess.run(["adb", "shell", "wm", "dismiss-keyguard"], check=True, timeout=10)
 
 
 def run_tests(controller, proto):
@@ -66,12 +103,7 @@ def run_tests(controller, proto):
                     elif message == "lift":
                         stop.set()
                     elif message == "sleep":
-                        # The sleeping guest may pause its own instrumentation thread.
-                        # Wake it from outside, independently of Android's uptime clock.
-                        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_SLEEP"], check=True, timeout=10)
-                        time.sleep(2)
-                        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP"], check=True, timeout=10)
-                        subprocess.run(["adb", "shell", "wm", "dismiss-keyguard"], check=True, timeout=10)
+                        exercise_power()
                     elif message.startswith("result="):
                         result = message
                 if "OK (4 tests)" in line:

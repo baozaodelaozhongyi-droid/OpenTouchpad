@@ -127,13 +127,19 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
             assertTrue(waitForPadReady(service))
             instrumentation.runOnMainSync { begin(service, PadAction.TWO_FINGER_ROTATE) }
             instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", "sleep") })
-            assertTrue("Missing screen-off broadcast", waitUntil { snapshotOnMain(service).screenOff })
+            assertTrue("Missing screen-off broadcast", waitUntil(15_000, 50) { snapshotOnMain(service).screenOff })
             instrumentation.runOnMainSync {
+                assertIdle(service)
                 service.onInterrupt()
                 assertIdle(service)
             }
-            assertTrue(waitUntil { !snapshotOnMain(service).screenOff })
+            instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", "screenOff idle=true") })
+            assertTrue("Missing screen-on broadcast after system sleep", waitUntil(25_000) {
+                !snapshotOnMain(service).screenOff
+            })
             assertTrue(waitForPadReady(service))
+            instrumentation.runOnMainSync { assertIdle(service) }
+            instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", "screenOn idle=true") })
             val initial = snapshotOnMain(service)
             val opposite = (initial.rotation + 2) % 4
             lateinit var original: Contact
