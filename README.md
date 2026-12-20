@@ -32,10 +32,21 @@ In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wa
 
 平移或定锚时，轻点松手立即发送双指轻点（额外等待 0 毫秒），长按后松手执行双指长按。缩放和旋转无需长按。拖动时预览，松手后执行。Android 8–15 禁用实时双指开关，Android 16 及以上当前仅保存偏好。
 
+## Android 16+ trial / Android 16 及以上实验版
+
+The separate `io.github.opentouchpad.trial` package can coexist with the standard app. Enable only the trial accessibility service during testing. Turn on **Live two-finger gestures (trial)** under the touchpad settings. The four mode buttons are on the right of the default 16-button panel. Start above the pad. Try a left or right drag in Rotate, then lift and tap the highlighted button to exit.
+
+实验版包名为 `io.github.opentouchpad.trial`，与原版数据独立。试用时请只开启「OpenTouchpad 实时实验版」无障碍服务，在「触控板面板 → 双指模式」打开「实时双指（实验）」。默认 16 键面板右侧依次为旋转、缩放、平移、定锚。把光标移到面板上方，选择旋转并左右拖动。再点一次高亮键即可退出模式。
+
+Live zoom uses a fixed axis and center. Pan and Anchor start streaming after a hold and drag. If the starting points overlap the panel or the injector is busy, the gesture keeps the usual release behavior. Interrupted live gestures are never replayed. Turn off the switch to restore release-only gestures.
+
+实时缩放采用固定轴线和中心，平移、定锚长按后拖动生效。若起点落在面板上或注入通道忙，本次按原有方式松手执行。已开始的实时手势中断后不会重放。关闭开关即可恢复松手执行。
+
 ## Build / 编译
 
 ```bash
 ./gradlew --no-daemon test assembleRelease   # JDK 17+ & Android SDK 35 (Gradle 8.9 via wrapper)
+./gradlew --no-daemon -PliveTrial=true assembleRelease   # separate trial package
 ```
 
 ## Verifying two-finger input / 验证双指输入
@@ -51,6 +62,8 @@ Open the `two-finger-api36` artifact to inspect the result. A green job means th
 下载 `two-finger-api36` 产物可查看原始记录。任务通过表示实验及对照有效。只有 `observed-on-emulator` 表示观察到了并发输入，要求源触摸仍在、六段均完成、两个触点连续且至少三个不同角度的相对位置按序匹配。实验不改变正式版的松手执行策略。
 
 `currentOnly` 只统计各事件最新坐标的匹配数，`withHistory` 也计入同一事件批量送达的历史坐标。两者都要求双指相对向量误差不超过 4 像素，匹配角度之间至少相差 6°。`deliveryMs` 从派发计到接收视图收到事件，包含等待批量投递的时间。
+
+The same artifact includes `LiveTrialE2ETest`, which exercises rotation before lift and switching off during zoom through the trial service. 同一产物中的 `LiveTrialE2ETest` 通过实验版服务验证了松手前的双指旋转输入及缩放中关闭开关的清理行为。
 
 ## License / 许可证
 

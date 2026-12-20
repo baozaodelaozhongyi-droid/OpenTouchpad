@@ -141,3 +141,25 @@ if printf '%s\n' "$CRASH_LOG_AFTER" | grep -E "FATAL EXCEPTION|Process: ${PKG}" 
 fi
 
 echo "==> Release APK R8 smoke test passed (PID=$PID_AFTER remained healthy throughout)"
+
+TRIAL_APK="$(dirname "$APK_PATH")/OpenTouchpad-live.apk"
+if [ -f "$TRIAL_APK" ]; then
+  echo "==> Installing the signed trial alongside the regular release"
+  TRIAL="$PKG.trial"
+  adb install "$TRIAL_APK"
+  adb shell pm path "$PKG" | grep -F 'package:'
+  adb shell pm path "$TRIAL" | grep -F 'package:'
+  adb shell am start -W -n "$TRIAL/$PKG.MainActivity" | grep -F 'Status: ok'
+  adb shell settings put secure enabled_accessibility_services "$TRIAL/$PKG.TouchpadService"
+  adb shell settings put secure accessibility_enabled 1
+  for _ in $(seq 1 30); do
+    adb shell dumpsys window windows > "$LOG_DIR/trial-windows.txt"
+    if grep -F -A 18 "$TRIAL" "$LOG_DIR/trial-windows.txt" | grep 'ty=ACCESSIBILITY_OVERLAY' >/dev/null; then
+      echo "==> Signed trial service attached its overlay"
+      exit 0
+    fi
+    sleep 1
+  done
+  echo "::error::No signed trial overlay"
+  exit 1
+fi
