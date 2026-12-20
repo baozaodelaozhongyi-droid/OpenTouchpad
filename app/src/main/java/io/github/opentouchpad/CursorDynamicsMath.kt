@@ -392,6 +392,9 @@ internal class MutablePressSpringState(
     var tiltY: Float = 0f,
     var tiltVelY: Float = 0f,
 ) {
+    val pressStep = SpringStepMath()
+    val tiltStep = SpringStepMath()
+
     val isIdentity: Boolean
         get() = kotlin.math.abs(press) < 0.002f &&
             kotlin.math.abs(pressVel) < 0.02f &&
@@ -434,7 +437,7 @@ internal class MutablePressSpringState(
 }
 
 /**
- * 原地步进按压与 3D 倾斜弹簧（子步欧拉积分，近临界阻尼，VRR 60–240Hz 一致，零堆分配）。
+ * 按实际帧间隔解析推进按压与 3D 倾斜弹簧。
  */
 internal fun stepPressSpringInPlace(
     state: MutablePressSpringState,
@@ -443,73 +446,23 @@ internal fun stepPressSpringInPlace(
     targetTiltY: Float,
     dtSec: Float,
 ) {
-    val safeTargetPress = targetPress.coerceIn(0f, 1f)
-    val safeTargetTiltX = targetTiltX.coerceIn(-1f, 1f)
-    val safeTargetTiltY = targetTiltY.coerceIn(-1f, 1f)
-
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = when {
-        clampedDt > 0.032f -> 5
-        clampedDt > 0.024f -> 4
-        clampedDt > 0.016f -> 3
-        clampedDt > 0.008f -> 2
-        else -> 1
-    }
-    val stepDt = clampedDt / subSteps
-
-    val pressK = PRESS_SPRING_OMEGA * PRESS_SPRING_OMEGA
-    val pressC = 2f * PRESS_SPRING_ZETA * PRESS_SPRING_OMEGA
-    val tiltK = PRESS_TILT_OMEGA * PRESS_TILT_OMEGA
-    val tiltC = 2f * PRESS_TILT_ZETA * PRESS_TILT_OMEGA
-
-    var press = state.press
-    var pressVel = state.pressVel
-    var tiltX = state.tiltX
-    var tiltVelX = state.tiltVelX
-    var tiltY = state.tiltY
-    var tiltVelY = state.tiltVelY
-
-    repeat(subSteps) {
-        val aPress = pressK * (safeTargetPress - press) - pressC * pressVel
-        pressVel += aPress * stepDt
-        press += pressVel * stepDt
-        if (press < -0.04f) {
-            press = -0.04f
-            if (pressVel < 0f) pressVel = 0f
-        } else if (press > 1.08f) {
-            press = 1.08f
-            if (pressVel > 0f) pressVel = 0f
+    val dt = dtSec.coerceIn(0.001f, 0.040f)
+    with(state) {
+        pressStep.prepare(dt, PRESS_SPRING_OMEGA, PRESS_SPRING_ZETA)
+        pressStep.advance(press, pressVel, targetPress.coerceIn(0f, 1f), -0.04f, 1.08f) { x, v ->
+            press = x
+            pressVel = v
         }
-
-        val aTiltX = tiltK * (safeTargetTiltX - tiltX) - tiltC * tiltVelX
-        tiltVelX += aTiltX * stepDt
-        tiltX += tiltVelX * stepDt
-        if (tiltX < -1.1f) {
-            tiltX = -1.1f
-            if (tiltVelX < 0f) tiltVelX = 0f
-        } else if (tiltX > 1.1f) {
-            tiltX = 1.1f
-            if (tiltVelX > 0f) tiltVelX = 0f
+        tiltStep.prepare(dt, PRESS_TILT_OMEGA, PRESS_TILT_ZETA)
+        tiltStep.advance(tiltX, tiltVelX, targetTiltX.coerceIn(-1f, 1f), -1.1f, 1.1f) { x, v ->
+            tiltX = x
+            tiltVelX = v
         }
-
-        val aTiltY = tiltK * (safeTargetTiltY - tiltY) - tiltC * tiltVelY
-        tiltVelY += aTiltY * stepDt
-        tiltY += tiltVelY * stepDt
-        if (tiltY < -1.1f) {
-            tiltY = -1.1f
-            if (tiltVelY < 0f) tiltVelY = 0f
-        } else if (tiltY > 1.1f) {
-            tiltY = 1.1f
-            if (tiltVelY > 0f) tiltVelY = 0f
+        tiltStep.advance(tiltY, tiltVelY, targetTiltY.coerceIn(-1f, 1f), -1.1f, 1.1f) { y, v ->
+            tiltY = y
+            tiltVelY = v
         }
     }
-
-    state.press = press
-    state.pressVel = pressVel
-    state.tiltX = tiltX
-    state.tiltVelX = tiltVelX
-    state.tiltY = tiltY
-    state.tiltVelY = tiltVelY
 }
 
 internal const val CURSOR_DYNAMICS_MIN_SCALE = 0.85f
@@ -623,6 +576,10 @@ internal class MutableCursorDynamicsState(
     var shakeElapsedSec: Float = -1f,
     var shakeDeg: Float = 0f,
 ) {
+    val scaleStep = SpringStepMath()
+    val bankStep = SpringStepMath()
+    val squishStep = SpringStepMath()
+
     val renderScaleX: Float
         get() = (scale * (1f - CURSOR_EDGE_SQUISH_MAX * squishX.coerceIn(0f, 1f)))
             .coerceIn(CURSOR_DYNAMICS_MIN_SCALE, CURSOR_DYNAMICS_MAX_SCALE)
@@ -702,7 +659,7 @@ internal class MutableCursorDynamicsState(
 }
 
 /**
- * 原地步进光标本体弹簧动力学（子步欧拉积分，近临界阻尼，适应 30–240Hz 任意 VRR 帧间隔，零堆分配）。
+ * 解析推进光标缩放、侧倾和边缘挤压，抖动仍按实际经过时间计算。
  */
 internal fun stepCursorDynamicsInPlace(
     state: MutableCursorDynamicsState,
@@ -712,78 +669,31 @@ internal fun stepCursorDynamicsInPlace(
     targetSquishY: Float,
     dtSec: Float,
 ) {
-    val safeTargetScale = targetScale.coerceIn(CURSOR_DYNAMICS_MIN_SCALE, CURSOR_DYNAMICS_MAX_SCALE)
-    val safeTargetBank = targetBankDeg.coerceIn(-CURSOR_DYNAMICS_MAX_BANK_DEG, CURSOR_DYNAMICS_MAX_BANK_DEG)
-    val safeTargetSqX = targetSquishX.coerceIn(0f, 1f)
-    val safeTargetSqY = targetSquishY.coerceIn(0f, 1f)
-
     val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = when {
-        clampedDt > 0.032f -> 5
-        clampedDt > 0.024f -> 4
-        clampedDt > 0.016f -> 3
-        clampedDt > 0.008f -> 2
-        else -> 1
-    }
-    val stepDt = clampedDt / subSteps
-
-    val scaleOmega = 18f
-    val scaleZeta = 0.85f
-    val scaleK = scaleOmega * scaleOmega
-    val scaleC = 2f * scaleZeta * scaleOmega
-
-    val bankOmega = 20f
-    val bankZeta = 0.90f
-    val bankK = bankOmega * bankOmega
-    val bankC = 2f * bankZeta * bankOmega
-
-    val squishOmega = 22f
-    val squishZeta = 0.88f
-    val squishK = squishOmega * squishOmega
-    val squishC = 2f * squishZeta * squishOmega
-
-    var scale = state.scale
-    var scaleVel = state.scaleVel
-    var bank = state.bankDeg
-    var bankVel = state.bankVelDeg
-    var sqX = state.squishX
-    var sqVelX = state.squishVelX
-    var sqY = state.squishY
-    var sqVelY = state.squishVelY
-
-    repeat(subSteps) {
-        val aScale = scaleK * (safeTargetScale - scale) - scaleC * scaleVel
-        scaleVel += aScale * stepDt
-        scale += scaleVel * stepDt
-        if (scale < CURSOR_DYNAMICS_MIN_SCALE) {
-            scale = CURSOR_DYNAMICS_MIN_SCALE
-            if (scaleVel < 0f) scaleVel = 0f
-        } else if (scale > CURSOR_DYNAMICS_MAX_SCALE) {
-            scale = CURSOR_DYNAMICS_MAX_SCALE
-            if (scaleVel > 0f) scaleVel = 0f
+    val minScale = CURSOR_DYNAMICS_MIN_SCALE
+    val maxScale = CURSOR_DYNAMICS_MAX_SCALE
+    val maxBank = CURSOR_DYNAMICS_MAX_BANK_DEG
+    with(state) {
+        scaleStep.prepare(clampedDt, omega = 18f, zeta = 0.85f)
+        scaleStep.advance(scale, scaleVel, targetScale.coerceIn(minScale, maxScale), minScale, maxScale) { x, v ->
+            scale = x
+            scaleVel = v
         }
-
-        val aBank = bankK * (safeTargetBank - bank) - bankC * bankVel
-        bankVel += aBank * stepDt
-        bank = (bank + bankVel * stepDt).coerceIn(-CURSOR_DYNAMICS_MAX_BANK_DEG, CURSOR_DYNAMICS_MAX_BANK_DEG)
-
-        val aSqX = squishK * (safeTargetSqX - sqX) - squishC * sqVelX
-        sqVelX += aSqX * stepDt
-        sqX = (sqX + sqVelX * stepDt).coerceIn(0f, 1.1f)
-
-        val aSqY = squishK * (safeTargetSqY - sqY) - squishC * sqVelY
-        sqVelY += aSqY * stepDt
-        sqY = (sqY + sqVelY * stepDt).coerceIn(0f, 1.1f)
+        bankStep.prepare(clampedDt, omega = 20f, zeta = 0.90f)
+        bankStep.advance(bankDeg, bankVelDeg, targetBankDeg.coerceIn(-maxBank, maxBank), -maxBank, maxBank) { x, v ->
+            bankDeg = x
+            bankVelDeg = v
+        }
+        squishStep.prepare(clampedDt, omega = 22f, zeta = 0.88f)
+        squishStep.advance(squishX, squishVelX, targetSquishX.coerceIn(0f, 1f), 0f, 1f) { x, v ->
+            squishX = x
+            squishVelX = v
+        }
+        squishStep.advance(squishY, squishVelY, targetSquishY.coerceIn(0f, 1f), 0f, 1f) { y, v ->
+            squishY = y
+            squishVelY = v
+        }
     }
-
-    state.scale = scale
-    state.scaleVel = scaleVel
-    state.bankDeg = bank
-    state.bankVelDeg = bankVel
-    state.squishX = sqX.coerceIn(0f, 1f)
-    state.squishVelX = sqVelX
-    state.squishY = sqY.coerceIn(0f, 1f)
-    state.squishVelY = sqVelY
 
     if (state.shakeElapsedSec >= 0f) {
         val nextElapsed = state.shakeElapsedSec + clampedDt

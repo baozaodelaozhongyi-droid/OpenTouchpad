@@ -229,11 +229,7 @@ internal data class PanelSpringState(
             kotlin.math.abs(swingVel) < 0.015f
 }
 
-/**
- * 半隐式欧拉子步弹簧积分：
- * - 拖动中：高响应欠阻尼弹簧紧跟手指方向与速度，独立钟摆通道呈现惯性滞后与急转甩尾；
- * - 停顿或松手时：欠阻尼弹性弹簧自然回弹，呈现出 Q 弹果冻惯性收尾，绝不僵硬卡顿。
- */
+/** 不可变入口与逐帧动画使用同一套动力学。 */
 internal fun stepPanelDragSpring(
     state: PanelSpringState,
     targetX: Float,
@@ -243,69 +239,9 @@ internal fun stepPanelDragSpring(
     isDragging: Boolean,
     targetSwing: Float = 0f,
 ): PanelSpringState {
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = if (clampedDt > 0.012f) 2 else 1
-    val stepDt = clampedDt / subSteps
-
-    val motionOmega = if (isDragging) 22f else 25f
-    val motionZeta = if (isDragging) 0.62f else 0.50f
-    val motionK = motionOmega * motionOmega
-    val motionC = 2f * motionZeta * motionOmega
-
-    val grabOmega = if (isDragging) 28f else 26f
-    val grabZeta = if (isDragging) 0.82f else 0.80f
-    val grabK = grabOmega * grabOmega
-    val grabC = 2f * grabZeta * grabOmega
-
-    val swingOmega = if (isDragging) 17.5f else 21f
-    val swingZeta = if (isDragging) 0.52f else 0.48f
-    val swingK = swingOmega * swingOmega
-    val swingC = 2f * swingZeta * swingOmega
-
-    var x = state.x
-    var y = state.y
-    var vx = state.vx
-    var vy = state.vy
-    var grab = state.grab
-    var grabVel = state.grabVel
-    var swing = state.swing
-    var swingVel = state.swingVel
-
-    repeat(subSteps) {
-        val ax = motionK * (targetX - x) - motionC * vx
-        val ay = motionK * (targetY - y) - motionC * vy
-        vx += ax * stepDt
-        vy += ay * stepDt
-        x += vx * stepDt
-        y += vy * stepDt
-
-        val aGrab = grabK * (targetGrab - grab) - grabC * grabVel
-        grabVel += aGrab * stepDt
-        grab = (grab + grabVel * stepDt).coerceIn(0f, 1.15f)
-
-        val aSwing = swingK * (targetSwing - swing) - swingC * swingVel
-        swingVel += aSwing * stepDt
-        swing = (swing + swingVel * stepDt).coerceIn(-1.45f, 1.45f)
-    }
-
-    // 安全限幅，防止极端输入产生数值发散
-    val mag = kotlin.math.hypot(x, y)
-    if (mag > 1.35f) {
-        val s = 1.35f / mag
-        x *= s
-        y *= s
-    }
-
-    return PanelSpringState(
-        x = x,
-        y = y,
-        vx = vx,
-        vy = vy,
-        grab = grab,
-        grabVel = grabVel,
-        swing = swing,
-        swingVel = swingVel,
-    )
+    val s = MutablePanelSpringState(state.x, state.y, state.vx, state.vy, state.grab, state.grabVel, state.swing, state.swingVel)
+    stepPanelDragSpringInPlace(s, targetX, targetY, targetGrab, dtSec, isDragging, targetSwing)
+    return PanelSpringState(s.x, s.y, s.vx, s.vy, s.grab, s.grabVel, s.swing, s.swingVel)
 }
 
 /** 使用 3×3 齐次矩阵（Android Matrix 行优先顺序）投影二维点 (x, y)。 */
@@ -906,6 +842,10 @@ internal class MutablePanelSpringState(
     var swing: Float = 0f,
     var swingVel: Float = 0f,
 ) {
+    val motionStep = SpringStepMath()
+    val grabStep = SpringStepMath()
+    val swingStep = SpringStepMath()
+
     val isSettled: Boolean
         get() = kotlin.math.abs(x) < 0.002f &&
             kotlin.math.abs(y) < 0.002f &&
@@ -966,64 +906,45 @@ internal fun stepPanelDragSpringInPlace(
     isDragging: Boolean,
     targetSwing: Float = 0f,
 ) {
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = if (clampedDt > 0.012f) 2 else 1
-    val stepDt = clampedDt / subSteps
+    val dt = dtSec.coerceIn(0.001f, 0.040f)
+    with(state) {
+        if (isDragging) {
+            motionStep.prepare(dt, omega = 22f, zeta = 0.62f)
+            grabStep.prepare(dt, omega = 28f, zeta = 0.82f)
+            swingStep.prepare(dt, omega = 17.5f, zeta = 0.52f)
+        } else {
+            motionStep.prepare(dt, omega = 25f, zeta = 0.50f)
+            grabStep.prepare(dt, omega = 26f, zeta = 0.80f)
+            swingStep.prepare(dt, omega = 21f, zeta = 0.48f)
+        }
 
-    val motionOmega = if (isDragging) 22f else 25f
-    val motionZeta = if (isDragging) 0.62f else 0.50f
-    val motionK = motionOmega * motionOmega
-    val motionC = 2f * motionZeta * motionOmega
+        motionStep.advance(x, vx, targetX) { value, speed ->
+            x = value
+            vx = speed
+        }
+        motionStep.advance(y, vy, targetY) { value, speed ->
+            y = value
+            vy = speed
+        }
+        grabStep.advance(grab, grabVel, targetGrab, 0f, 1.15f) { value, speed ->
+            grab = value
+            grabVel = speed
+        }
+        swingStep.advance(swing, swingVel, targetSwing, -1.45f, 1.45f) { value, speed ->
+            swing = value
+            swingVel = speed
+        }
 
-    val grabOmega = if (isDragging) 28f else 26f
-    val grabZeta = if (isDragging) 0.82f else 0.80f
-    val grabK = grabOmega * grabOmega
-    val grabC = 2f * grabZeta * grabOmega
-
-    val swingOmega = if (isDragging) 17.5f else 21f
-    val swingZeta = if (isDragging) 0.52f else 0.48f
-    val swingK = swingOmega * swingOmega
-    val swingC = 2f * swingZeta * swingOmega
-
-    var x = state.x
-    var y = state.y
-    var vx = state.vx
-    var vy = state.vy
-    var grab = state.grab
-    var grabVel = state.grabVel
-    var swing = state.swing
-    var swingVel = state.swingVel
-
-    repeat(subSteps) {
-        val ax = motionK * (targetX - x) - motionC * vx
-        val ay = motionK * (targetY - y) - motionC * vy
-        vx += ax * stepDt
-        vy += ay * stepDt
-        x += vx * stepDt
-        y += vy * stepDt
-
-        val aGrab = grabK * (targetGrab - grab) - grabC * grabVel
-        grabVel += aGrab * stepDt
-        grab = (grab + grabVel * stepDt).coerceIn(0f, 1.15f)
-
-        val aSwing = swingK * (targetSwing - swing) - swingC * swingVel
-        swingVel += aSwing * stepDt
-        swing = (swing + swingVel * stepDt).coerceIn(-1.45f, 1.45f)
+        // Keep tangential and inward motion at the deformation limit.
+        val mag = kotlin.math.hypot(x, y)
+        if (mag > 1.35f) {
+            val nx = x / mag
+            val ny = y / mag
+            val outward = (vx * nx + vy * ny).coerceAtLeast(0f)
+            x = 1.35f * nx
+            y = 1.35f * ny
+            vx -= outward * nx
+            vy -= outward * ny
+        }
     }
-
-    val mag = kotlin.math.hypot(x, y)
-    if (mag > 1.35f) {
-        val s = 1.35f / mag
-        x *= s
-        y *= s
-    }
-
-    state.x = x
-    state.y = y
-    state.vx = vx
-    state.vy = vy
-    state.grab = grab
-    state.grabVel = grabVel
-    state.swing = swing
-    state.swingVel = swingVel
 }
