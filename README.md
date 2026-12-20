@@ -44,9 +44,13 @@ The [GMD workflow](.github/workflows/smoke-gmd.yml) checks interrupted previews,
 
 Open the `two-finger-api36` artifact to inspect the result. A green job means the experiment ran with valid controls. Only `observed-on-emulator` indicates simultaneous input. It requires a live source contact, six completed segments, one uninterrupted pair and at least three ordered position matches. This test never changes the release backend.
 
+`currentOnly` counts matches at the latest position of each event. `withHistory` also includes earlier samples batched into the same event. Both use a 4 px tolerance on the vector between contacts and require distinct angles at least 6° apart. `deliveryMs` measures dispatch to receipt by the view, including time spent waiting for the batch.
+
 [GMD 工作流](.github/workflows/smoke-gmd.yml)覆盖预览中断、熄屏期间旋转、窗口重建和松手执行。API 36 实验用模拟器虚拟触屏持续拖动触控板，服务按实时旋转预览连续派发六段双指轨迹。接收视图记录触点编号与相对位置，实验前后的对照手势都必须完整结束。
 
 下载 `two-finger-api36` 产物可查看原始记录。任务通过表示实验及对照有效。只有 `observed-on-emulator` 表示观察到了并发输入，要求源触摸仍在、六段均完成、两个触点连续且至少三个不同角度的相对位置按序匹配。实验不改变正式版的松手执行策略。
+
+`currentOnly` 只统计各事件最新坐标的匹配数，`withHistory` 也计入同一事件批量送达的历史坐标。两者都要求双指相对向量误差不超过 4 像素，匹配角度之间至少相差 6°。`deliveryMs` 从派发计到接收视图收到事件，包含等待批量投递的时间。
 
 ## License / 许可证
 

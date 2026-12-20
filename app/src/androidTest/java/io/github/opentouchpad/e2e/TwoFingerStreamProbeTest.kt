@@ -33,9 +33,15 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 36)
 class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
-    private data class Sample(val action: Int, val ids: List<Int>, val dx: Float, val dy: Float) {
-        val receivedMs = SystemClock.uptimeMillis()
-
+    private data class Sample(
+        val action: Int,
+        val ids: List<Int>,
+        val dx: Float,
+        val dy: Float,
+        val eventMs: Long,
+        val receivedMs: Long,
+        val historical: Boolean = false,
+    ) {
         fun matches(frame: TwoFingerFrame): Boolean {
             val a = frame.first.last()
             val b = frame.second.last()
@@ -119,7 +125,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         val transitions = trace.map { it.action }.filter { it != MotionEvent.ACTION_MOVE }
         val moves = trace.filter { it.action == MotionEvent.ACTION_MOVE }
         val ids = trace.firstOrNull { it.action == MotionEvent.ACTION_POINTER_DOWN }?.ids
-        status("target actions=$transitions moves=${moves.size} ids=$ids")
+        status("target actions=$transitions moves=${moves.size} ids=$ids historical=${moves.count { it.historical }}")
         return transitions == listOf(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP,
         ) && ids?.distinct()?.size == 2 && moves.isNotEmpty() && moves.all { it.ids == ids } &&
@@ -178,19 +184,29 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         val continuous = continuous(trace)
         // Match relative positions so activity insets cannot masquerade as tracking error.
         // Require different target angles in the same order on the receiving surface.
-        val matchedAngles = mutableListOf<Float>()
-        val deliveryMs = mutableListOf<Long>()
-        var cursor = 0
-        for ((index, target) in targets.withIndex()) {
-            val degrees = requireNotNull(target.degrees)
-            if (matchedAngles.any { kotlin.math.abs(degrees - it) < 6f }) continue
-            val hit = (cursor until trace.size).firstOrNull {
-                trace[it].receivedMs >= sentMs[index] && trace[it].matches(target)
-            } ?: continue
-            cursor = hit + 1
-            matchedAngles += degrees
-            deliveryMs += trace[hit].receivedMs - sentMs[index]
+        fun matches(includeHistory: Boolean): Map<Int, Sample> {
+            val hits = linkedMapOf<Int, Sample>()
+            var cursor = 0
+            for ((index, target) in targets.withIndex()) {
+                val degrees = requireNotNull(target.degrees)
+                if (hits.keys.any { kotlin.math.abs(degrees - requireNotNull(targets[it].degrees)) < 6f }) continue
+                val hit = (cursor until trace.size).firstOrNull {
+                    val sample = trace[it]
+                    (includeHistory || !sample.historical) &&
+                        sample.eventMs >= sentMs[index] && sample.receivedMs >= sentMs[index] &&
+                        sample.matches(target)
+                } ?: continue
+                cursor = hit + 1
+                hits[index] = trace[hit]
+            }
+            return hits
         }
+        val hits = matches(includeHistory = true)
+        val matchedAngles = hits.keys.map { targets[it].degrees }
+        val deliveryMs = hits.map { (index, sample) -> sample.receivedMs - sentMs[index] }
+        status("tracking currentOnly=${matches(includeHistory = false).size} " +
+            "withHistory=${hits.size} segments=${hits.keys.map { it + 1 }} " +
+            "vectors=${hits.values.map { it.dx to it.dy }}")
         status("live callbacks=$callbacks callbackMs=$elapsed sourceDown=$sourceStillDown " +
             "angles=${targets.map { it.degrees }} matched=${matchedAngles.size} continuous=$continuous " +
             "matchedAngles=$matchedAngles deliveryMs=$deliveryMs")
@@ -205,10 +221,23 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             scenario.onActivity { activity ->
                 activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
                     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        val receivedMs = SystemClock.uptimeMillis()
                         val ids = (0 until event.pointerCount).map { event.getPointerId(it) }
+                        // A busy display can deliver several moves in one MotionEvent.
+                        // Preserve sample time for ordering and receipt time for latency.
+                        if (event.actionMasked == MotionEvent.ACTION_MOVE && ids.size == 2) {
+                            for (h in 0 until event.historySize) {
+                                samples.add(Sample(
+                                    event.actionMasked, ids,
+                                    event.getHistoricalX(1, h) - event.getHistoricalX(0, h),
+                                    event.getHistoricalY(1, h) - event.getHistoricalY(0, h),
+                                    event.getHistoricalEventTime(h), receivedMs, historical = true,
+                                ))
+                            }
+                        }
                         val dx = if (ids.size == 2) event.getX(1) - event.getX(0) else 0f
                         val dy = if (ids.size == 2) event.getY(1) - event.getY(0) else 0f
-                        samples.add(Sample(event.actionMasked, ids, dx, dy))
+                        samples.add(Sample(event.actionMasked, ids, dx, dy, event.eventTime, receivedMs))
                         return true
                     }
                 }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
