@@ -99,6 +99,12 @@ internal class PanelDragVelocityTracker {
         count++
     }
 
+    /** Only release uses the tail direction. The live deformation still follows the full fit. */
+    fun computeReleaseGlideInto(out: FloatArray, nowNs: Long, density: Float): Boolean {
+        computeVelocityInto(out, nowNs, suppressReversedTail = true)
+        return computePanelReleaseGlideVelocityInto(out, out[0], out[1], density)
+    }
+
     fun computeVelocityInto(
         out: FloatArray,
         nowNs: Long,
@@ -731,15 +737,30 @@ internal fun computePanelReleaseGlideVelocityInto(
     val t = ((speed - minSpeed) / (PANEL_GLIDE_RAMP_SPAN_DP_PER_SEC * safeDensity)).coerceIn(0f, 1f)
     val smoothRamp = t * t * (3f - 2f * t)
     val glideSpeed = (speed * PANEL_GLIDE_VELOCITY_GAIN * smoothRamp).coerceAtMost(maxSpeed)
+    if (glideSpeed <= PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * safeDensity) {
+        out[0] = 0f
+        out[1] = 0f
+        return false
+    }
     val invSpeed = 1f / speed
     out[0] = vxPxPerSec * invSpeed * glideSpeed
     out[1] = vyPxPerSec * invSpeed * glideSpeed
     return true
 }
 
+private fun glideWallFactor(position: Float, velocity: Float, limit: Float): Float = when {
+    velocity > 0f -> (limit - position) / velocity
+    velocity < 0f -> -position / velocity
+    else -> Float.POSITIVE_INFINITY
+}
+
 /**
- * 解析指数衰减单步推进面板滑行状态 [posAndVel] = [x, y, vx, vy]（帧率无关、零分配）。
- * 撞击屏幕边界时将对应轴速度归零，并返回命中的边界掩码（[PANEL_GLIDE_HIT_LEFT] 等）。
+ * Advance [posAndVel] = [x, y, vx, vy]. Return the wall mask and optionally
+ * write signed normal velocities at contact into [impactOut].
+ *
+ * Use s = tau * (1 - exp(-t/tau)) as the integration variable. Position is
+ * x0 + vx0 * s and velocity is vx0 * (1 - s/tau). In this coordinate both
+ * wall crossings and the stop threshold are linear, even within a long frame.
  */
 internal fun stepPanelGlideInPlace(
     posAndVel: FloatArray,
@@ -748,60 +769,52 @@ internal fun stepPanelGlideInPlace(
     maxY: Float,
     density: Float,
     tauSec: Float = PANEL_GLIDE_TAU_SEC,
+    impactOut: FloatArray? = null,
 ): Int {
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val safeTau = tauSec.coerceAtLeast(0.005f)
-    val decay = kotlin.math.exp((-clampedDt / safeTau).toDouble()).toFloat()
-    val distFactor = safeTau * (1f - decay)
-    val safeMaxX = maxX.coerceAtLeast(0f)
-    val safeMaxY = maxY.coerceAtLeast(0f)
-
-    val vx0 = posAndVel[2]
-    val vy0 = posAndVel[3]
-    var nx = posAndVel[0] + vx0 * distFactor
-    var ny = posAndVel[1] + vy0 * distFactor
-    var nvx = vx0 * decay
-    var nvy = vy0 * decay
-    var hits = 0
-
-    if (nx <= 0f) {
-        if (vx0 < 0f) {
-            hits = hits or PANEL_GLIDE_HIT_LEFT
-            nvx = 0f
-        }
-        nx = 0f
-    } else if (nx >= safeMaxX) {
-        if (vx0 > 0f) {
-            hits = hits or PANEL_GLIDE_HIT_RIGHT
-            nvx = 0f
-        }
-        nx = safeMaxX
-    }
-
-    if (ny <= 0f) {
-        if (vy0 < 0f) {
-            hits = hits or PANEL_GLIDE_HIT_TOP
-            nvy = 0f
-        }
-        ny = 0f
-    } else if (ny >= safeMaxY) {
-        if (vy0 > 0f) {
-            hits = hits or PANEL_GLIDE_HIT_BOTTOM
-            nvy = 0f
-        }
-        ny = safeMaxY
-    }
-
+    val dt = dtSec.coerceIn(0.001f, 0.040f)
+    val tau = tauSec.coerceAtLeast(0.005f)
+    val limitX = maxX.coerceAtLeast(0f)
+    val limitY = maxY.coerceAtLeast(0f)
+    val x = posAndVel[0].coerceIn(0f, limitX)
+    val y = posAndVel[1].coerceIn(0f, limitY)
+    val vx = posAndVel[2]
+    val vy = posAndVel[3]
+    val speed = kotlin.math.hypot(vx, vy)
     val stopSpeed = PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
-    if (kotlin.math.hypot(nvx, nvy) < stopSpeed) {
-        nvx = 0f
-        nvy = 0f
+    if (speed <= stopSpeed) {
+        posAndVel[0] = x
+        posAndVel[1] = y
+        posAndVel[2] = 0f
+        posAndVel[3] = 0f
+        impactOut?.fill(0f, 0, 2)
+        return 0
     }
 
-    posAndVel[0] = nx
-    posAndVel[1] = ny
-    posAndVel[2] = nvx
-    posAndVel[3] = nvy
+    val wallX = glideWallFactor(x, vx, limitX)
+    val wallY = glideWallFactor(y, vy, limitY)
+    val firstWall = minOf(wallX, wallY)
+    val decay = kotlin.math.exp(-dt / tau)
+    val frame = tau * (1f - decay)
+    var stop = tau * (1f - stopSpeed / speed)
+    if (firstWall <= minOf(frame, stop)) {
+        // On contact, only the tangent keeps moving. It may already be too slow.
+        val tangent = kotlin.math.abs(if (wallX <= wallY) vy else vx)
+        stop = if (tangent <= stopSpeed) firstWall else maxOf(firstWall, tau * (1f - stopSpeed / tangent))
+    }
+    val travel = minOf(frame, stop)
+    val hitX = wallX <= travel
+    val hitY = wallY <= travel
+    var hits = 0
+    if (hitX) hits = hits or (if (vx < 0f) PANEL_GLIDE_HIT_LEFT else PANEL_GLIDE_HIT_RIGHT)
+    if (hitY) hits = hits or (if (vy < 0f) PANEL_GLIDE_HIT_TOP else PANEL_GLIDE_HIT_BOTTOM)
+    if (impactOut != null) {
+        impactOut[0] = if (hitX) vx * (1f - wallX / tau) else 0f
+        impactOut[1] = if (hitY) vy * (1f - wallY / tau) else 0f
+    }
+    posAndVel[0] = if (hitX) (if (vx < 0f) 0f else limitX) else (x + vx * travel).coerceIn(0f, limitX)
+    posAndVel[1] = if (hitY) (if (vy < 0f) 0f else limitY) else (y + vy * travel).coerceIn(0f, limitY)
+    posAndVel[2] = if (hitX || frame >= stop) 0f else vx * decay
+    posAndVel[3] = if (hitY || frame >= stop) 0f else vy * decay
     return hits
 }
 
