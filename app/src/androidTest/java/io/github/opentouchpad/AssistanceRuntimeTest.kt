@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.hardware.SensorEvent
+import android.gesture.Gesture
+import android.gesture.GestureLibraries
+import android.gesture.GesturePoint
+import android.gesture.GestureStroke
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.Surface
@@ -19,6 +23,38 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AssistanceRuntimeTest {
+    @Test
+    fun gestureShortcutCacheAndEmptyStorePathsAreCovered() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = java.io.File(context.filesDir, "assist-gestures")
+        val original = file.takeIf { it.exists() }?.readBytes()
+        try {
+            file.delete()
+            assertTrue(GestureShortcuts.names(context).isEmpty())
+            assertNull(GestureShortcuts.match(emptyList()))
+            val store = GestureLibraries.fromFile(file)
+            val gesture = Gesture().apply {
+                addStroke(GestureStroke(arrayListOf(
+                    GesturePoint(0f, 0f, 0L),
+                    GesturePoint(100f, 0f, 30L),
+                    GesturePoint(100f, 100f, 60L),
+                )))
+            }
+            store.addGesture("cache-shape", gesture)
+            assertTrue(store.save())
+            GestureShortcuts.preload(context)
+            assertTrue(GestureShortcuts.names(context).contains("cache-shape"))
+            assertEquals("cache-shape", GestureShortcuts.match(listOf(0f to 0f, 100f to 0f, 100f to 100f)))
+            assertNull(GestureShortcuts.match(listOf(1f to 1f)))
+            GestureShortcuts.remove(context, "cache-shape", Prefs(context))
+            assertFalse(GestureShortcuts.names(context).contains("cache-shape"))
+            GestureShortcuts.remove(context, "missing", Prefs(context))
+        } finally {
+            if (original == null) file.delete() else file.writeBytes(original)
+            GestureShortcuts.preload(context)
+        }
+    }
+
     private class AssistService(context: Context, private val missingHardware: Boolean) : AccessibilityService() {
         init { attachBaseContext(context) }
         override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
