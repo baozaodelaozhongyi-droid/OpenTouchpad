@@ -94,27 +94,40 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
         status("result=trial-live-rotation-single-lift")
     }
 
-    @Test fun fineMotionThenRestAndReversalKeepOneContact() = trial(PadAction.TWO_FINGER_ROTATE) { service ->
-        val start = SystemClock.uptimeMillis()
-        fun send(action: Int, dx: Float) = instrumentation.runOnMainSync {
-            val pad = requireNotNull(service.padAreaForTest())
+    // The pad animates under a press. Keep raw input relative to the original
+    // screen coordinate and only update the view-local offset between events.
+    private inner class Contact(private val pad: View) {
+        private val start = SystemClock.uptimeMillis()
+        private val origin = IntArray(2).also { pad.getLocationOnScreen(it) }
+        private val x = origin[0] + pad.width * 0.5f
+        private val y = origin[1] + pad.height * 0.5f
+
+        fun send(action: Int, dx: Float, dy: Float = 0f) = instrumentation.runOnMainSync {
             val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
-            val x = loc[0] + pad.width * 0.5f + dx
-            val y = loc[1] + pad.height * 0.5f
-            dispatchScreenTouch(pad, loc, action, start, SystemClock.uptimeMillis(), x, y)
+            dispatchScreenTouch(pad, loc, action, start, SystemClock.uptimeMillis(), x + dx, y + dy)
         }
+    }
+
+    private fun press(service: TouchpadService): Contact {
+        lateinit var contact: Contact
+        instrumentation.runOnMainSync { contact = Contact(requireNotNull(service.padAreaForTest())) }
+        contact.send(MotionEvent.ACTION_DOWN, 0f)
+        return contact
+    }
+
+    @Test fun fineMotionThenRestAndReversalKeepOneContact() = trial(PadAction.TWO_FINGER_ROTATE) { service ->
         fun angle(): Float? {
             var value: Float? = null
             instrumentation.runOnMainSync { value = service.twoFingerGuideForTest?.frame?.degrees }
             return value
         }
-        send(MotionEvent.ACTION_DOWN, 0f)
-        send(MotionEvent.ACTION_MOVE, 50f)
+        val contact = press(service)
+        contact.send(MotionEvent.ACTION_MOVE, 50f)
         assertTrue("No initial rotation", waitUntil { actions.contains(MotionEvent.ACTION_MOVE) })
         // Wait for distinct preview frames so coalescing cannot hide the fine steps.
         for (step in 1..5) {
             val previous = requireNotNull(angle())
-            send(MotionEvent.ACTION_MOVE, 50f + step * 0.005f)
+            contact.send(MotionEvent.ACTION_MOVE, 50f + step * 0.005f)
             assertTrue("No preview after micro-move $step", waitUntil(2_000, 20) {
                 angle()?.let { it > previous } == true
             })
@@ -123,39 +136,30 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
         val state = snapshotOnMain(service)
         assertTrue("Contact lost during rest: $actions", state.padFingerDown && state.gestureBusy)
         val before = actions.size
-        send(MotionEvent.ACTION_MOVE, -40f)
+        contact.send(MotionEvent.ACTION_MOVE, -40f)
         assertTrue("No reversal after rest", waitUntil {
             actions.drop(before).contains(MotionEvent.ACTION_MOVE)
         })
         assertEquals(listOf(0, 5), actions.filter { it != MotionEvent.ACTION_MOVE })
-        send(MotionEvent.ACTION_UP, -40f)
+        contact.send(MotionEvent.ACTION_UP, -40f)
         assertTrue(waitUntil { actions.lastOrNull() == MotionEvent.ACTION_UP && !snapshotOnMain(service).gestureBusy })
         assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
         status("trial microMoves=5 restMs=6500 resumed=true singleLift=true")
     }
 
     @Test fun diagonalPinchReversesOnTheSameLineBeforeLift() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
-        val start = SystemClock.uptimeMillis()
-        fun send(action: Int, dx: Float, dy: Float) = instrumentation.runOnMainSync {
-            val pad = requireNotNull(service.padAreaForTest())
-            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
-            dispatchScreenTouch(
-                pad, loc, action, start, SystemClock.uptimeMillis(),
-                loc[0] + pad.width * 0.5f + dx, loc[1] + pad.height * 0.5f + dy,
-            )
-        }
-        send(MotionEvent.ACTION_DOWN, 0f, 0f)
-        send(MotionEvent.ACTION_MOVE, 48f, 48f)
+        val contact = press(service)
+        contact.send(MotionEvent.ACTION_MOVE, 48f, 48f)
         assertTrue("No expansion: $pinch", waitUntil {
             pinch.size >= 2 && pinch.last().dx > pinch.first().dx + 10f
         })
         val initial = pinch.first()
         // Change the physical direction while reversing. The injected axis must not follow it.
-        send(MotionEvent.ACTION_MOVE, -60f, -10f)
+        contact.send(MotionEvent.ACTION_MOVE, -60f, -10f)
         assertTrue("No contraction: $pinch", waitUntil { pinch.last().dx < initial.dx - 10f })
         assertTrue(snapshotOnMain(service).padFingerDown)
         assertEquals(listOf(0, 5), actions.filter { it != MotionEvent.ACTION_MOVE })
-        send(MotionEvent.ACTION_UP, -60f, -10f)
+        contact.send(MotionEvent.ACTION_UP, -60f, -10f)
         assertTrue(waitUntil { actions.lastOrNull() == MotionEvent.ACTION_UP && !snapshotOnMain(service).gestureBusy })
         assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
         for (sample in pinch) {
@@ -167,15 +171,7 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
     }
 
     @Test fun switchingOffDuringLiveZoomEndsBothPointersAndClearsMode() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
-        instrumentation.runOnMainSync {
-            val pad = requireNotNull(service.padAreaForTest())
-            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
-            val x = loc[0] + pad.width * 0.4f
-            val y = loc[1] + pad.height * 0.5f
-            val start = SystemClock.uptimeMillis()
-            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, start, start, x, y)
-            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, start, SystemClock.uptimeMillis(), x + 80f, y)
-        }
+        press(service).send(MotionEvent.ACTION_MOVE, 80f)
         assertTrue("No live pinch", waitUntil(8_000) { actions.contains(MotionEvent.ACTION_MOVE) })
         assertTrue(snapshotOnMain(service).padFingerDown)
         instrumentation.runOnMainSync { Prefs(targetContext).realtimeTwoFinger = false }
