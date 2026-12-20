@@ -546,7 +546,7 @@
     <string name="assist_haptics">Advanced haptic feedback</string>
     <string name="assist_haptics_hint">Light movement ticks, stronger target feedback and accelerating dwell pulses. Also requires the main haptic feedback switch.</string>
     <string name="assist_gestures">Recorded gesture shortcuts</string>
-    <string name="assist_gestures_hint">Record a single-stroke shape below. Assign a panel button to Draw shortcut, tap it and draw with one finger on the pad. You can also place two fingers to enter shortcut mode, draw with the first finger and lift both to run the action.</string>
+    <string name="assist_gestures_hint">Record a single-stroke shape below. Assign a panel button to Draw shortcut, tap it and draw with one finger on the pad. Optional two-finger entry has a separate switch below.</string>
     <string name="assist_draw_mode">Draw shortcut</string>
     <string name="assist_record">Record a gesture</string>
     <string name="assist_manage">Manage recorded gestures</string>

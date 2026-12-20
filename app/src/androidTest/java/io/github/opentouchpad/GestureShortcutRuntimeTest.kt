@@ -110,7 +110,8 @@ class GestureShortcutRuntimeTest {
                 scenario.onActivity {
                     val overlay = requireNotNull(findOverlay(requireNotNull(dialog).window!!.decorView))
                     val start = SystemClock.uptimeMillis()
-                    val points = listOf(20f to 20f, 200f to 20f, 200f to 200f)
+                    val points = (20..200 step 20).map { it.toFloat() to 20f } +
+                        (40..200 step 20).map { 200f to it.toFloat() }
                     for ((index, point) in points.withIndex()) {
                         val action = if (index == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE
                         MotionEvent.obtain(start, start + index * 30L, action, point.first, point.second, 0).also { event ->
@@ -118,7 +119,8 @@ class GestureShortcutRuntimeTest {
                             event.recycle()
                         }
                     }
-                    MotionEvent.obtain(start, start + 100, MotionEvent.ACTION_UP, 200f, 200f, 0).also { event ->
+                    assertTrue("The recorded stroke should be recognized as a gesture", overlay.isGesturing)
+                    MotionEvent.obtain(start, start + points.size * 30L, MotionEvent.ACTION_UP, 200f, 200f, 0).also { event ->
                         overlay.dispatchTouchEvent(event)
                         event.recycle()
                     }
