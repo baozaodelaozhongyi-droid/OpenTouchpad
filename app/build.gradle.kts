@@ -38,7 +38,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 147
-        if (liveTrial) versionCode = 149
+        if (liveTrial) versionCode = 150
         versionName = "0.6.34"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -61,7 +61,7 @@ android {
 
     buildTypes {
         configureEach {
-            if (liveTrial) versionNameSuffix = "-live.3"
+            if (liveTrial) versionNameSuffix = "-live.4"
         }
         debug {
             enableUnitTestCoverage = providers.gradleProperty("enableUnitTestCoverage").orNull.toBoolean()

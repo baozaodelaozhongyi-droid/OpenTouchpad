@@ -14,6 +14,7 @@ import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
 import io.github.opentouchpad.CursorArrowView
 import io.github.opentouchpad.TwoFingerPlan
+import io.github.opentouchpad.LIVE_GESTURE_MIN_API
 import io.github.opentouchpad.selectTwoFingerBackend
 import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
 import io.github.opentouchpad.MAX_COALESCED_TAPS
@@ -46,6 +47,7 @@ internal interface GestureDispatchHost {
     val isBallSnappingBack: Boolean
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
+    val realtimeSingleSwipe: Boolean
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
@@ -68,7 +70,7 @@ internal interface GestureDispatchHost {
     fun onCursorClickPeck()
     fun onCursorDragArmedChanged(armed: Boolean, triggerPop: Boolean)
     fun onGestureBlocked()
-    fun onLiveGestureFailure(reason: LiveGestureFailure)
+    fun onLiveGestureFailure(reason: LiveGestureFailure, single: Boolean)
     fun hapticLatch()
     fun hapticRelease()
     fun dispatchAccessibilityGesture(
@@ -352,6 +354,24 @@ internal class GestureDispatchController(
 
     val previewOverlay = TwoFingerOverlay(host)
 
+    private val singleStream = if (BuildConfig.LIVE_TRIAL && Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
+        LiveStrokeStream(
+            HandlerGestureDispatchScheduler(handler),
+            AndroidLiveStrokeSink<TrailPoint>(host, handler, 1) { point, _ -> point },
+            canStart = { start ->
+                !host.isCleanedUp && host.isFullPanelVisible && activeMode == null &&
+                    !engine.isBusy && !engine.isPassThroughActive && !isPointInsidePanel(start.x, start.y)
+            },
+            onIdle = { host.flushPendingBoundsRebuild() },
+            onFailure = { host.onLiveGestureFailure(it, single = true) },
+        )
+    } else null
+
+    override val singleSwipe: LiveStrokeStream<TrailPoint>?
+        get() = singleStream?.takeIf { host.realtimeSingleSwipe }
+
+    val singleSwipeBusy get() = singleStream?.busy == true
+
     fun refreshTwoFingerAppearance() {
         twoFinger?.let { previewOverlay.refreshAppearance(it.anchor) }
     }
@@ -375,15 +395,16 @@ internal class GestureDispatchController(
         activeMode = action
         val live = if (BuildConfig.LIVE_TRIAL && realtime) {
             LiveTwoFingerBackend(
-                releaseBackend, HandlerGestureDispatchScheduler(handler), AndroidLiveStrokeSink(host, handler),
+                releaseBackend, HandlerGestureDispatchScheduler(handler),
+                AndroidLiveStrokeSink<FingerPair>(host, handler, 2) { pair, i -> if (i == 0) pair.a else pair.b },
                 canStart = { start ->
-                    !host.isCleanedUp && !engine.isBusy && !engine.isPassThroughActive &&
+                    !host.isCleanedUp && !singleSwipeBusy && !engine.isBusy && !engine.isPassThroughActive &&
                         !isPointInsidePanel(start.a.x, start.a.y) && !isPointInsidePanel(start.b.x, start.b.y)
                 },
                 onIdle = { host.flushPendingBoundsRebuild() },
                 onFailure = { reason ->
                     previewOverlay.removeGuide()
-                    host.onLiveGestureFailure(reason)
+                    host.onLiveGestureFailure(reason, single = false)
                 },
             )
         } else null
@@ -415,7 +436,7 @@ internal class GestureDispatchController(
         get() = engine.hasPendingPassThrough
 
     val isBusy: Boolean
-        get() = engine.isBusy || twoFinger?.stream?.busy == true
+        get() = engine.isBusy || singleSwipeBusy || twoFinger?.stream?.busy == true
 
     val isPassThroughActive: Boolean
         get() = engine.isPassThroughActive
@@ -425,6 +446,7 @@ internal class GestureDispatchController(
 
     fun resetState(clearQueue: Boolean) {
         touchableFlagController.cancelRetry()
+        singleStream?.cancel()
         if (clearQueue) exitTwoFinger()
         if (clearQueue && !dragging) {
             dragLockTimeout.pause()
@@ -435,12 +457,14 @@ internal class GestureDispatchController(
     fun setOverlayTouchable(touchable: Boolean) = engine.setOverlayTouchable(touchable)
 
     fun onPanelDetachedForTransition() {
+        singleStream?.cancel()
         if (twoFinger != null) resetState(clearQueue = true)
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelDetachedForTransition()
     }
 
     fun onPanelRemoved() {
+        singleStream?.cancel()
         if (twoFinger != null) resetState(clearQueue = true)
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelRemoved()

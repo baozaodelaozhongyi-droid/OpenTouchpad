@@ -34,6 +34,10 @@ In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wa
 
 ## Android 16+ trial / Android 16 及以上实验版
 
+In `0.6.34-live.4`, enable **Live one-finger swipe (trial)** under **Touch & Feedback**. It defaults to off and works independently of the two-finger switch. Exit any active mode, move the cursor onto a scrollable list above the panel, and hold the pad. Start moving at the first vibration. Reverse direction before lifting to check that the list follows. Lifting without moving still sends a long press. Holding still until the second vibration enters Drag Lock if enabled.
+
+`0.6.34-live.4` 新增「触控板面板 → 触控与反馈 → 单指实时长按滑动（实验）」，默认关闭，与双指开关独立。退出其他模式，把光标移到面板上方的列表中，按住触控板，第一次振动后就上下拖动。试着在松手前反向，列表应随手指改变方向。第一次振动后原地松手仍执行长按，继续原地按住到第二次振动仍可进入已开启的拖拽锁定。
+
 The separate `io.github.opentouchpad.trial` package can coexist with the standard app. Enable only the trial accessibility service during testing. Turn on **Live two-finger gestures (trial)** under the touchpad settings. The four mode buttons are on the right of the default 16-button panel. Start above the pad. Try a left or right drag in Rotate, then lift and tap the highlighted button to exit.
 
 实验版包名为 `io.github.opentouchpad.trial`，与原版数据独立。试用时请只开启「OpenTouchpad 实时实验版」无障碍服务，在「触控板面板 → 双指模式」打开「实时双指（实验）」。默认 16 键面板右侧依次为旋转、缩放、平移、定锚。把光标移到面板上方，选择旋转并左右拖动。再点一次高亮键即可退出模式。

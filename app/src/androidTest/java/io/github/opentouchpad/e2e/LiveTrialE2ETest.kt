@@ -1,80 +1,36 @@
 package io.github.opentouchpad.e2e
 
-import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
-import androidx.test.platform.app.InstrumentationRegistry
-import io.github.opentouchpad.BuildConfig
-import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
-import io.github.opentouchpad.TouchpadService
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Drive the installed trial through the service, without calling dispatchGesture from the test. */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 36)
-class LiveTrialE2ETest : ServiceE2ETestBase() {
-    private val actions = CopyOnWriteArrayList<Int>()
+class LiveTrialE2ETest : LiveTrialTestBase() {
     private data class PairSample(val dx: Float, val dy: Float, val cx: Float, val cy: Float)
     private val pinch = CopyOnWriteArrayList<PairSample>()
-    private fun status(message: String) {
-        instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", message) })
-    }
-
-    private fun trial(action: PadAction, exercise: (TouchpadService) -> Unit) {
-        assumeTrue(BuildConfig.LIVE_TRIAL && InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
-        assertEquals("io.github.opentouchpad.trial", targetContext.packageName)
-        val prefs = Prefs(targetContext)
-        assertFalse(prefs.realtimeTwoFinger)
-        assertEquals(4, prefs.buttons.count { it.isTwoFinger })
-        prefs.realtimeTwoFinger = true
-        val service = enableAccessibilityService()
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
-                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                        if (action == PadAction.TWO_FINGER_ZOOM && event.pointerCount == 2) {
-                            pinch += PairSample(
-                                event.getX(1) - event.x, event.getY(1) - event.y,
-                                (event.getX(1) + event.x) / 2f, (event.getY(1) + event.y) / 2f,
-                            )
-                        }
-                        actions.add(event.actionMasked)
-                        return true
-                    }
-                }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            }
-            assertTrue(waitForPadReady(service))
-            instrumentation.waitForIdleSync()
-            instrumentation.runOnMainSync {
-                val state = service.snapshotOverlayStateForTest()
-                service.moveCursorForTest(state.screenW * 0.5f, state.screenH * 0.3f)
-                service.performAction(action, false)
-            }
-            exercise(service)
+    override fun recordTarget(event: MotionEvent) {
+        if (event.pointerCount == 2) {
+            pinch += PairSample(
+                event.getX(1) - event.x, event.getY(1) - event.y,
+                (event.getX(1) + event.x) / 2f, (event.getY(1) + event.y) / 2f,
+            )
         }
     }
 
     @Test fun physicalDragMovesTargetBeforeLiftAndReleasesOnlyOnce() = trial(PadAction.TWO_FINGER_ROTATE) { service ->
-        var request = ""
-        instrumentation.runOnMainSync {
-            val pad = requireNotNull(service.padAreaForTest())
-            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
-            request = "touch ${loc[0] + pad.width / 2} ${loc[1] + pad.height / 2} ${pad.width / 4}"
-        }
+        val request = touchRequest(service)
         try {
             status(request)
             assertTrue("No live target movement: $actions", waitUntil(9_000, 25) {
@@ -92,27 +48,6 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
         })
         assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
         status("result=trial-live-rotation-single-lift")
-    }
-
-    // The pad animates under a press. Keep raw input relative to the original
-    // screen coordinate and only update the view-local offset between events.
-    private inner class Contact(private val pad: View) {
-        private val start = SystemClock.uptimeMillis()
-        private val origin = IntArray(2).also { pad.getLocationOnScreen(it) }
-        private val x = origin[0] + pad.width * 0.5f
-        private val y = origin[1] + pad.height * 0.5f
-
-        fun send(action: Int, dx: Float, dy: Float = 0f) = instrumentation.runOnMainSync {
-            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
-            dispatchScreenTouch(pad, loc, action, start, SystemClock.uptimeMillis(), x + dx, y + dy)
-        }
-    }
-
-    private fun press(service: TouchpadService): Contact {
-        lateinit var contact: Contact
-        instrumentation.runOnMainSync { contact = Contact(requireNotNull(service.padAreaForTest())) }
-        contact.send(MotionEvent.ACTION_DOWN, 0f)
-        return contact
     }
 
     @Test fun fineMotionThenRestAndReversalKeepOneContact() = trial(PadAction.TWO_FINGER_ROTATE) { service ->

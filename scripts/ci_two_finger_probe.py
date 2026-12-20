@@ -51,15 +51,24 @@ def exercise_power():
 
 def run_tests(controller, proto):
     namespace = "io.github.opentouchpad"
-    trial = "--trial" in sys.argv
+    single = "--single" in sys.argv
+    trial = single or "--trial" in sys.argv
     package = namespace + (".trial" if trial else "")
-    tests = ("LiveTrialE2ETest",) if trial else ("TwoFingerStreamProbeTest", "TwoFingerLifecycleE2ETest")
+    if single:
+        tests = ("LiveSingleSwipeE2ETest",)
+    elif trial:
+        tests = ("LiveTrialE2ETest",)
+    else:
+        tests = ("TwoFingerStreamProbeTest", "TwoFingerLifecycleE2ETest")
     classes = ",".join(f"{namespace}.e2e.{name}" for name in tests)
     command = [
         "adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
         "-e", "virtualTouch", "true", f"{package}.test/androidx.test.runner.AndroidJUnitRunner",
     ]
     stop = threading.Event()
+    move = threading.Event()
+    if not single:
+        move.set()
     errors = []
     samples = []
 
@@ -70,13 +79,19 @@ def run_tests(controller, proto):
 
         px = x
         start = time.monotonic()
+        moving_since = None
         try:
             while not stop.is_set():
-                elapsed = time.monotonic() - start
-                if elapsed > 12:
+                now = time.monotonic()
+                if now - start > (22 if single else 12):
                     errors.append(TimeoutError("Test did not request a lift"))
                     break
-                px = x + round(radius * math.sin(elapsed * 5))
+                # For an ordinary swipe, keep the source stationary until the
+                # service on the guest has recognized the first long press.
+                if move.is_set():
+                    if moving_since is None:
+                        moving_since = now
+                    px = x + round(radius * math.sin((now - moving_since) * 5))
                 touch(px, 512)
                 samples.append(px)
                 stop.wait(0.025)
@@ -101,6 +116,8 @@ def run_tests(controller, proto):
                     if message.startswith("touch "):
                         worker = threading.Thread(target=drag, args=tuple(map(int, message.split()[1:])))
                         worker.start()
+                    elif message == "move":
+                        move.set()
                     elif message == "lift":
                         stop.set()
                     elif message == "sleep":

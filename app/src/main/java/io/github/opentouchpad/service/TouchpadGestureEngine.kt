@@ -8,6 +8,7 @@ import io.github.opentouchpad.MutablePointerBallisticsState
 import io.github.opentouchpad.MutablePointerFilter
 import io.github.opentouchpad.PadTouchOutcome
 import io.github.opentouchpad.SwipeVelocityTracker
+import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.clampGestureCoord
@@ -68,6 +69,7 @@ internal interface TouchpadFeedback {
 }
 
 internal interface TouchpadDrag {
+    val singleSwipe: LiveStrokeStream<TrailPoint>? get() = null
     val twoFinger: TwoFingerSession? get() = null
     fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {}
     val dragging: Boolean
@@ -164,6 +166,14 @@ internal class TouchpadGestureEngine(
     private var longPressFired = false
 
     private var customSwipeArmed = false
+    private var liveSwipe: LiveStrokeStream<TrailPoint>? = null
+    val hasLiveSwipe get() = liveSwipe != null
+
+    private fun cancelLiveSwipe() {
+        val stream = liveSwipe
+        liveSwipe = null
+        stream?.cancel()
+    }
     private var dragLockTriggeredByPadHold = false
     private var customSwipeStartX = 0f
     private var customSwipeStartY = 0f
@@ -194,6 +204,7 @@ internal class TouchpadGestureEngine(
             prefs.padDragLockGestureEnabled
         ) {
             restoreAnchor()
+            cancelLiveSwipe()
             customSwipeArmed = false
             dragLockTriggeredByPadHold = true
             rebaseMotion(clock.uptimeMillis() * 1_000_000L)
@@ -226,9 +237,14 @@ internal class TouchpadGestureEngine(
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
             dual?.hold()
+            // A stationary hold is still eligible for long press or stage two.
+            // Do not put a finger down in the target app until actual movement.
+            if (dual == null && !drag.dragging) {
+                liveSwipe = drag.singleSwipe?.also { it.begin() }
+            }
             val start = dual?.position
             swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
-            if (dual == null && prefs.touchRingEnabled) {
+            if (dual == null && liveSwipe == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(cx, cy, cx, cy)
             }
             feedback.onCursorLongPressLatched()
@@ -306,6 +322,7 @@ internal class TouchpadGestureEngine(
         eventTimeNs: Long,
     ) {
         if (host.isPassThroughActive || !rawX.isFinite() || !rawY.isFinite()) return
+        cancelLiveSwipe()
         discardTentativeMotion()
         host.onCancelPanelGlide()
         host.onSyncScreenBounds()
@@ -502,10 +519,10 @@ internal class TouchpadGestureEngine(
         )
         val strength = if (precision || !prefs.pointerSmoothingDragOnly) prefs.pointerSmoothingMs else 0
         pointerFilter.step(dx, dy, dt, density, strength)
-        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, gain)
+        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, gain, release)
     }
 
-    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float) {
+    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float, release: Boolean) {
         val effectiveGain = prefs.sensitivity * gain
         val stepX = dx * effectiveGain
         val stepY = dy * effectiveGain
@@ -551,7 +568,11 @@ internal class TouchpadGestureEngine(
             customSwipeEndX = nextX
             customSwipeEndY = nextY
             swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
-            if (drag.twoFinger == null && prefs.touchRingEnabled) {
+            val live = liveSwipe
+            if (live?.eligible == true && !release && dual == null && !drag.dragging) {
+                live.move(TrailPoint(nextX, nextY).pixel()) { TrailPoint(customSwipeStartX, customSwipeStartY).pixel() }
+            }
+            if (dual == null && live?.claimed != true && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
             }
         }
@@ -637,13 +658,14 @@ internal class TouchpadGestureEngine(
     }
 
     fun onPassThroughEntered() {
-        if (padFingerDown && drag.twoFinger != null) cancelTouchState()
+        if (padFingerDown && (drag.twoFinger != null || hasLiveSwipe)) cancelTouchState()
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         dragLockTriggeredByPadHold = false
     }
 
     fun onScreenOff() {
+        cancelLiveSwipe()
         if (drag.twoFinger != null) drag.cancelDrag()
         discardTentativeMotion()
         scheduler.removeCallbacks(longPressRunnable)
@@ -663,6 +685,7 @@ internal class TouchpadGestureEngine(
     }
 
     fun onInterrupt() {
+        cancelLiveSwipe()
         if (drag.twoFinger != null) drag.cancelDrag()
         discardTentativeMotion()
         feedback.resetPressFeedback()
@@ -679,6 +702,7 @@ internal class TouchpadGestureEngine(
     }
 
     fun onPanelRemoved() {
+        cancelLiveSwipe()
         if (drag.twoFinger != null) drag.cancelDrag()
         discardTentativeMotion()
         feedback.resetPressFeedback()
@@ -702,6 +726,7 @@ internal class TouchpadGestureEngine(
     }
 
     fun cancelTouchState() {
+        cancelLiveSwipe()
         discardTentativeMotion()
         val wasDown = padFingerDown
         val wasCustomSwipeArmed = customSwipeArmed
@@ -759,7 +784,10 @@ internal class TouchpadGestureEngine(
         }
         resetPointerTrackers()
         feedback.onCursorTouchUp()
+        val live = liveSwipe
+        liveSwipe = null
         if (!wasDown) {
+            live?.cancel()
             customSwipeArmed = false
             if (drag.dragging) {
                 drag.refreshDragTimeout()
@@ -767,6 +795,15 @@ internal class TouchpadGestureEngine(
             if (wasCustomSwipeArmed || host.hasPendingTouchableRegion || host.isTrailingPinholeScheduled) {
                 host.onFlushTouchableRegion(true)
             }
+            host.onFlushCancelledTapsIfIdle()
+            host.onFlushPendingBoundsRebuild()
+            return
+        }
+        if (live?.finish(TrailPoint(customSwipeEndX, customSwipeEndY).pixel()) == true) {
+            // Even after a failed or cancelled continuation this contact is consumed.
+            customSwipeArmed = false
+            feedback.onTouchRingRelease()
+            host.onFlushTouchableRegion(true)
             host.onFlushCancelledTapsIfIdle()
             host.onFlushPendingBoundsRebuild()
             return

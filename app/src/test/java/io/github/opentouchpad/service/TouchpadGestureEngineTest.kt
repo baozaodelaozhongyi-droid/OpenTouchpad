@@ -1,6 +1,7 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
 import io.github.opentouchpad.TwoFingerState
@@ -86,6 +87,7 @@ class TouchpadGestureEngineTest {
         override var density: Float = 2f
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
+        override var singleSwipe: LiveStrokeStream<TrailPoint>? = null
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
             twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
@@ -325,6 +327,153 @@ class TouchpadGestureEngineTest {
             hasPad = true,
             eventTimeNs = clock.nowNs,
         )
+    }
+
+    private data class Segment(
+        val from: TrailPoint, val to: TrailPoint, val lift: Boolean, val done: (Boolean) -> Unit,
+    )
+
+    private inner class SingleRig : LiveStrokeSink<TrailPoint> {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val segments = mutableListOf<Segment>()
+        val failures = mutableListOf<LiveGestureFailure>()
+        var allowed = true
+        var stops = 0
+        val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
+        val engine = host.engine(scheduler, clock)
+        init { host.singleSwipe = stream }
+        override fun send(from: TrailPoint, to: TrailPoint, lift: Boolean, done: (Boolean) -> Unit): Boolean {
+            segments += Segment(from, to, lift, done)
+            return true
+        }
+        override fun stop() { stops++ }
+        fun down() = downInsidePad(engine, clock)
+        fun hold() {
+            down()
+            scheduler.advanceBy(500)
+        }
+        fun move(dy: Float) {
+            scheduler.advanceBy(16)
+            engine.onTouchMove(0, 300f, 1500f + dy, 200f, 200f + dy, clock.nowNs)
+        }
+        fun up() = engine.onTouchUp(clock.nowNs)
+        fun cursor() = TrailPoint(host.cursorX, host.cursorY).pixel()
+    }
+
+    @Test fun liveSwipeFollowsCursorAndCoalescesToTheActualUpPosition() = with(SingleRig()) {
+        val origin = cursor()
+        hold()
+        assertTrue(engine.hasLiveSwipe)
+        move(1f)
+        assertTrue(segments.isEmpty())
+        move(-45f)
+        val first = segments.single()
+        assertEquals(origin, first.from)
+        assertEquals(cursor(), first.to)
+        assertFalse(first.lift)
+        first.done(true)
+        scheduler.advanceBy(6_500)
+        assertTrue(stream.busy)
+        assertFalse(host.dragging)
+        move(30f)
+        val second = segments.last()
+        assertEquals(first.to, second.from)
+        assertTrue(second.to.y > first.to.y)
+        move(70f)
+        scheduler.advanceBy(16)
+        engine.onTouchUp(clock.nowNs, 300f, 1620f)
+        assertEquals(2, segments.size)
+        second.done(true)
+        val last = segments.last()
+        assertEquals(3, segments.size)
+        assertTrue(last.lift)
+        assertEquals(second.to, last.from)
+        assertEquals(cursor(), last.to)
+        assertTrue(last.to.y > second.to.y)
+        last.done(true)
+        assertFalse(stream.busy)
+        assertEquals(0, host.previewCount)
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+        assertTrue(host.customSwipes.isEmpty())
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun optingInKeepsTapCursorMotionStationaryHoldAndDragLock() = with(SingleRig()) {
+        down()
+        up()
+        down()
+        move(-80f)
+        up()
+        assertEquals(1, host.tapClickCount)
+        hold()
+        up()
+        assertEquals(1, host.longPressAtCursorCount)
+        hold()
+        scheduler.advanceBy(400)
+        assertTrue(host.dragging)
+        assertFalse(engine.hasLiveSwipe)
+        move(40f)
+        up()
+        assertTrue(segments.isEmpty())
+        assertTrue(host.customSwipes.isEmpty())
+    }
+
+    @Test fun unavailableStartAndUpOnlyFlickKeepReleaseBehavior() {
+        for (upOnly in listOf(false, true)) with(SingleRig()) {
+            hold()
+            if (!upOnly) {
+                allowed = false
+                move(-60f)
+                allowed = true
+                move(-80f)
+            }
+            scheduler.advanceBy(16)
+            engine.onTouchUp(clock.nowNs, 300f, 1380f)
+            assertTrue(segments.isEmpty())
+            assertEquals(1, host.customSwipes.size)
+        }
+    }
+
+    @Test fun interruptedLiveContactCannotReplayOrEndNextDrag() {
+        val interruptions = listOf<TouchpadGestureEngine.() -> Unit>(
+            { onTouchCancel() }, { onScreenOff() }, { onInterrupt() }, { onPanelRemoved() },
+            { onLandscapeAutoHide() }, { onPassThroughEntered() }, { onPointerUp(0, 0, canceled = true) },
+        )
+        for (interrupt in interruptions) with(SingleRig()) {
+            hold()
+            move(-50f)
+            val old = segments.single()
+            engine.interrupt()
+            up()
+            assertFalse(stream.busy)
+            assertEquals(1, stops)
+            assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+            assertTrue(host.customSwipes.isEmpty())
+            hold()
+            move(60f)
+            old.done(false)
+            assertTrue(stream.busy)
+            assertTrue(failures.isEmpty())
+            up()
+            segments.last().done(true)
+            assertTrue(segments.last().lift)
+            segments.last().done(true)
+            assertFalse(stream.busy)
+        }
+    }
+
+    @Test fun liveFailureDoesNotSendASecondSwipeOnRelease() = with(SingleRig()) {
+        hold()
+        move(-50f)
+        segments.single().done(false)
+        move(-90f)
+        up()
+        assertEquals(listOf(LiveGestureFailure.CANCELLED), failures)
+        assertEquals(1, segments.size)
+        assertTrue(host.customSwipes.isEmpty())
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
     }
 
     private class PreviewFrames : OverlayFrameScheduler {

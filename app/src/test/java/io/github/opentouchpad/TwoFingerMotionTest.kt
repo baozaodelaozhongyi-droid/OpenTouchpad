@@ -54,12 +54,17 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         assertSame(this, selectTwoFingerBackend(36, false, this, stream))
         assertSame(this, selectTwoFingerBackend(36, true, this))
         assertSame(stream, selectTwoFingerBackend(36, true, this, stream))
-        val key = "realtimeTwoFinger"
-        for (enabled in listOf(true, false)) {
-            val json = ConfigBackupCodec.encode(mapOf(key to enabled), appVersion = "test")
-            assertEquals(enabled, (ConfigBackupCodec.decode(json) as ConfigImportResult.Success).settings[key])
+    }
+
+    @Test fun liveSwitchesRoundTripIndependently() {
+        for (key in listOf("realtimeTwoFinger", "realtimeSingleSwipe")) {
+            assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(key))
+            for (enabled in listOf(true, false)) {
+                val json = ConfigBackupCodec.encode(mapOf(key to enabled), appVersion = "test")
+                assertEquals(enabled, (ConfigBackupCodec.decode(json) as ConfigImportResult.Success).settings[key])
+            }
+            assertFalse(ConfigBackupCodec.sanitizeEntries(mapOf(key to "yes")).containsKey(key))
         }
-        assertFalse(ConfigBackupCodec.sanitizeEntries(mapOf(key to "yes")).containsKey(key))
     }
 
     @Test fun layoutRoundTripsWithSafeLegacyDefaults() {

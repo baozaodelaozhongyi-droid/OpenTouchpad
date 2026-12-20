@@ -351,6 +351,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val isBallSnappingBack: Boolean get() = floatingBall.isSnappingBack
             override val isFullPanelVisible: Boolean get() = this@TouchpadService.isFullPanelVisible()
             override val isTouchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
+            override val realtimeSingleSwipe: Boolean get() = prefs.realtimeSingleSwipe
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs
             override val pinchTiming: PinchTiming get() = PinchTiming(prefs.pinchDurationMs, prefs.pinchGapMs)
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
@@ -391,10 +392,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 cursorView?.triggerBlockedShake()
                 hapticReject()
             }
-            override fun onLiveGestureFailure(reason: LiveGestureFailure) {
+            override fun onLiveGestureFailure(reason: LiveGestureFailure, single: Boolean) {
                 if (cleanedUp) return
                 if (reason != LiveGestureFailure.IDLE_TIMEOUT) onGestureBlocked()
-                val message = when (reason) {
+                val message = if (single) when (reason) {
+                    LiveGestureFailure.CANCELLED -> R.string.live_swipe_cancelled
+                    LiveGestureFailure.REJECTED -> R.string.live_swipe_rejected
+                    LiveGestureFailure.CALLBACK_TIMEOUT -> R.string.live_swipe_timeout
+                    LiveGestureFailure.IDLE_TIMEOUT -> R.string.live_swipe_idle
+                } else when (reason) {
                     LiveGestureFailure.CANCELLED -> R.string.live_gesture_cancelled
                     LiveGestureFailure.REJECTED -> R.string.live_gesture_rejected
                     LiveGestureFailure.CALLBACK_TIMEOUT -> R.string.live_gesture_timeout
@@ -797,6 +803,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
+        if (touchpadGesture.hasLiveSwipe && (key == null || key == "realtimeSingleSwipe")) {
+            cancelPadTouchState()
+        }
         if (BuildConfig.LIVE_TRIAL && gestureDispatch.twoFinger != null && (key == null || key == "realtimeTwoFinger")) {
             if (touchpadGesture.isFingerDown) cancelPadTouchState()
             gestureDispatch.exitTwoFinger()
@@ -1756,7 +1765,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             // A half turn changes the physical coordinate system without swapping dimensions.
             val coordinatesChanged = previousRotation != screenDisplayRotation ||
                 screenW != resolved.width || screenH != resolved.height
-            if (gestureDispatch.twoFinger != null && coordinatesChanged) {
+            if (coordinatesChanged && (gestureDispatch.twoFinger != null || touchpadGesture.hasLiveSwipe ||
+                    gestureDispatch.singleSwipeBusy)) {
                 if (touchpadGesture.isFingerDown) cancelPadTouchState()
                 gestureDispatch.resetState(clearQueue = true)
             }
@@ -2089,7 +2099,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 if (v !== padArea || powerThermal.isScreenOff || cleanedUp) return@setOnTouchListener true
                 // A 180 degree turn may not send a new orientation configuration.
                 if ((e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_POINTER_UP) &&
-                    gestureDispatch.twoFinger != null && attachedPanelWindowRotation() != screenDisplayRotation
+                    (gestureDispatch.twoFinger != null || touchpadGesture.hasLiveSwipe) &&
+                    attachedPanelWindowRotation() != screenDisplayRotation
                 ) {
                     syncScreenBoundsIfChanged(rebuildNow = false)
                 }
@@ -3248,6 +3259,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal fun padAreaForTest(): View? = padArea
+    internal val singleSwipeArmedForTest get() = touchpadGesture.hasLiveSwipe
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
     internal fun radialOverlayViewForTest(): View? = radialMenu.overlayViewForTest

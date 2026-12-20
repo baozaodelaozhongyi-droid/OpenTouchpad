@@ -8,7 +8,7 @@ import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
 
-internal const val TWO_FINGER_STREAM_MIN_API = 36
+internal const val LIVE_GESTURE_MIN_API = 36
 internal const val TWO_FINGER_ZOOM_MIN_SCALE = 0.20f
 internal const val TWO_FINGER_ZOOM_CORE_LOCK_SCALE = 0.35f
 internal const val TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP = 48f
@@ -50,7 +50,7 @@ internal fun selectTwoFingerBackend(
     release: TwoFingerBackend,
     verifiedStream: TwoFingerBackend? = null,
 ): TwoFingerBackend =
-    if (requested && api >= TWO_FINGER_STREAM_MIN_API && verifiedStream != null) verifiedStream else release
+    if (requested && api >= LIVE_GESTURE_MIN_API && verifiedStream != null) verifiedStream else release
 
 internal object TwoFingerTiming {
     val longPress = CursorTuning.Slider("twoFingerLongPressMs", 150..1500, 50, 450)

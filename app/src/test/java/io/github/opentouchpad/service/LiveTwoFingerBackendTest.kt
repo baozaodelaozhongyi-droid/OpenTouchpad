@@ -10,7 +10,7 @@ import org.junit.Test
 
 internal class LiveTwoFingerBackendTest {
     private data class Part(val from: FingerPair, val to: FingerPair, val lift: Boolean, val done: (Boolean) -> Unit)
-    private class Rig(val mode: TwoFingerState) : LiveStrokeSink, GestureDispatchScheduler, TwoFingerBackend {
+    private class Rig(val mode: TwoFingerState) : LiveStrokeSink<FingerPair>, GestureDispatchScheduler, TwoFingerBackend {
         var allowed = true
         var accepted = true
         var timeout: Runnable? = null

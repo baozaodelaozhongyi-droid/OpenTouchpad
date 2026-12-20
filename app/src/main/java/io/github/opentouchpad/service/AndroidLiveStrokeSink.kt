@@ -5,22 +5,25 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
 import android.os.Handler
+import io.github.opentouchpad.TrailPoint
 
 /** Only used by an opted-in trial session. Keep each continuation attached to its own stroke. */
-internal class AndroidLiveStrokeSink(
+internal class AndroidLiveStrokeSink<T : Any>(
     private val host: GestureDispatchHost,
     private val handler: Handler,
-) : LiveStrokeSink {
+    private val count: Int,
+    private val point: (T, Int) -> TrailPoint,
+) : LiveStrokeSink<T> {
     private var open: List<StrokeDescription>? = null
-    private var last: FingerPair? = null
+    private var last: T? = null
 
-    override fun send(from: FingerPair, to: FingerPair, lift: Boolean, done: (Boolean) -> Unit): Boolean {
+    override fun send(from: T, to: T, lift: Boolean, done: (Boolean) -> Unit): Boolean {
         val previous = open
         val duration = if (from == to) 1L else 32L
         val builder = GestureDescription.Builder()
-        val strokes = List(2) { i ->
-            val start = if (i == 0) from.a else from.b
-            val end = if (i == 0) to.a else to.b
+        val strokes = List(count) { i ->
+            val start = point(from, i)
+            val end = point(to, i)
             val path = Path().apply {
                 moveTo(start.x, start.y)
                 if (start != end) lineTo(end.x, end.y)

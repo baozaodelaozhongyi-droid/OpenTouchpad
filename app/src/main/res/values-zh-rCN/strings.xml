@@ -140,6 +140,12 @@
     <string name="set_pointer_accel_threshold">提速触发速度</string>
     <string name="set_pointer_accel_threshold_hint">普通移动时，手指滑动超过此速度才会额外提速。慢移最低倍率设为 1.00× 时，阈值内保持原有灵敏度。</string>
     <string name="set_long_press">触控板长按手势识别时长</string>
+    <string name="realtime_single_swipe">单指实时长按滑动（实验）</string>
+    <string name="realtime_single_swipe_hint">把光标移到面板外。长按触控板至首次振动后拖动，目标内容立即跟随，抬手结束。原地松手仍执行长按，继续按住可进入已开启的二阶拖拽锁定。</string>
+    <string name="live_swipe_cancelled">系统取消了单指滑动，请抬手重试</string>
+    <string name="live_swipe_rejected">单指滑动发送失败，请抬手重试</string>
+    <string name="live_swipe_timeout">单指滑动等待系统响应超时，请抬手重试</string>
+    <string name="live_swipe_idle">单指滑动已静止 60 秒，请抬手重试</string>
     <string name="switch_pad_drag_lock_gesture">触控板二阶长按触发拖拽锁定</string>
     <string name="switch_pad_drag_lock_gesture_hint">在触控板触发一阶长按后原地继续按住，待第二次震动反馈即进入拖拽锁定；移动光标后在触控板原地轻点即可落位松手，无需绑定拖拽锁定按键也能使用。</string>
     <string name="set_pad_drag_lock_extra_hold">二阶长按额外按住时长</string>

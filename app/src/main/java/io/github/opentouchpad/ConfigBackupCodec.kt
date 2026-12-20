@@ -165,6 +165,7 @@ object ConfigBackupCodec {
         "buttonPageAutoReturn",
         "panelPositionLocked",
         "realtimeTwoFinger",
+        "realtimeSingleSwipe",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",
