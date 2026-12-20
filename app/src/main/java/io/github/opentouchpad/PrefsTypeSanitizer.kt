@@ -33,6 +33,10 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
     // Appearance, cursor, touchpad, behavior, keep-alive, and button toggles
     putAll(
         PrefValueKind.BOOLEAN,
+        "assist_snap", "assist_smoothing", "assist_dwell", "assist_relay", "assist_gyro",
+        "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
+        "assist_gestures", "assist_talkback", "assist_recovery",
+        "assist_gesture_two_finger",
         "dynamicColor",
         "pointerAccelEnabled",
         CursorTuning.DRAG_ONLY_KEY,
@@ -74,6 +78,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
     // Integer settings: colors, sizes, opacities, positions, durations, counts
     putAll(
         PrefValueKind.INT,
+        "assistDwellDelay", "assistKey_0", "assistKey_1", "assistKey_2", "assistKey_3",
         "uiAccentColor",
         "settingsBgScrimPercent",
         "touchpadBgFocusXPercent",
@@ -222,6 +227,10 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
 }
 
 internal fun expectedPrefValueKind(key: String): PrefValueKind? = EXACT_PREF_KEY_KINDS[key]
+    ?: when {
+        key.matches(Regex("assistKeyAction_[0-3]")) || key.startsWith("assistGesture_") -> PrefValueKind.STRING
+        else -> null
+    }
 
 private fun matchesPrefValueKind(value: Any?, expected: PrefValueKind): Boolean = when (expected) {
     PrefValueKind.BOOLEAN -> value is Boolean

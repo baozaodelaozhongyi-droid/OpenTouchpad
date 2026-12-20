@@ -1118,6 +1118,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         instance = this
 
         prefs = Prefs(this)
+        GestureShortcuts.preload(this)
         powerThermal.initScreenState()
         refreshHotPrefs()
         cachedScaledTouchSlopPx = runCatching { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }.getOrDefault(0f)
@@ -1157,14 +1158,14 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        ServiceRecovery.remindIfDisconnected(this)
         cleanupService()
+        ServiceRecovery.remindIfDisconnected(this)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        ServiceRecovery.remindIfDisconnected(this)
         cleanupService()
+        ServiceRecovery.remindIfDisconnected(this)
         super.onDestroy()
     }
 
@@ -2997,7 +2998,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             return false
         }
         if (!shortcutDrawing) {
-            if (event.actionMasked != MotionEvent.ACTION_POINTER_DOWN || event.pointerCount != 2 || !touchpadGesture.isFingerDown) return false
+            if (!prefs.gestureTwoFingerEntryEnabled ||
+                event.actionMasked != MotionEvent.ACTION_POINTER_DOWN ||
+                event.pointerCount != 2 || !touchpadGesture.isFingerDown
+            ) return false
             shortcutPointerId = touchpadGesture.activePointerId
             cancelPadTouchState()
             shortcutDrawing = true
@@ -3008,7 +3012,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             shortcutPoints.add(event.getX(index) to event.getY(index))
         }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            val name = if (event.actionMasked == MotionEvent.ACTION_UP) GestureShortcuts.match(this, shortcutPoints) else null
+            val name = if (event.actionMasked == MotionEvent.ACTION_UP) GestureShortcuts.match(shortcutPoints) else null
             resetShortcutDrawing()
             name?.let { assist?.execute(prefs.gestureAction(it)) }
             flushPendingBoundsRebuild()

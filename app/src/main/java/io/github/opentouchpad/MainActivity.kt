@@ -709,7 +709,8 @@ class MainActivity : Activity() {
                     Triple("talkback", R.string.assist_talkback, R.string.assist_talkback_hint),
                 )
                 for ((key, title, hint) in features) {
-                    rows += switchRow(scope, getString(title), prefs.featureEnabled(key), hint = getString(hint)) { enabled ->
+                    val explanation = getString(hint) + if (key == "switch") "\n" + getString(R.string.assist_permissions_hint) else ""
+                    rows += switchRow(scope, getString(title), prefs.featureEnabled(key), hint = explanation) { enabled ->
                         when {
                             key == "voice" && enabled -> {
                                 if (Build.VERSION.SDK_INT < 31 || !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
@@ -730,6 +731,12 @@ class MainActivity : Activity() {
                 rows += actionRow(scope, getString(R.string.assist_switch_config)) { showSwitchConfiguration() }
                 rows += actionRow(scope, getString(R.string.assist_record)) { showGestureRecorder() }
                 rows += actionRow(scope, getString(R.string.assist_manage)) { showGestureManager() }
+                rows += switchRow(
+                    scope,
+                    getString(R.string.assist_two_finger_entry),
+                    prefs.gestureTwoFingerEntryEnabled,
+                    hint = getString(R.string.assist_two_finger_entry_hint),
+                ) { prefs.gestureTwoFingerEntryEnabled = it }
                 rows
         }
 
@@ -781,7 +788,7 @@ class MainActivity : Activity() {
                 val name = input.text.toString().trim().take(40)
                 if (name.isNotEmpty()) {
                     chooseAssistAction { action ->
-                        GestureShortcuts.record(this, name) { prefs.setGestureAction(name, action) }
+                        GestureShortcuts.record(this, name, ::showTrackedDialog) { prefs.setGestureAction(name, action) }
                     }
                 }
             }.create())
@@ -799,7 +806,9 @@ class MainActivity : Activity() {
                 showTrackedDialog(AlertDialog.Builder(this).setTitle(name)
                     .setItems(arrayOf(getString(R.string.assist_choose_action), getString(R.string.assist_delete))) { _, option ->
                         if (option == 0) chooseAssistAction { prefs.setGestureAction(name, it) }
-                        else GestureShortcuts.remove(this, name)
+                        else {
+                            GestureShortcuts.remove(this, name, prefs)
+                        }
                     }.create())
             }.create())
     }

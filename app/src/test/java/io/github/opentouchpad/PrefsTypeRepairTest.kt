@@ -4,10 +4,20 @@ import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrefsTypeRepairTest {
+    @Test
+    fun assistPreferenceKeysHaveStrictExpectedTypes() {
+        assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind("assist_dwell"))
+        assertEquals(PrefValueKind.INT, expectedPrefValueKind("assistKey_2"))
+        assertEquals(PrefValueKind.STRING, expectedPrefValueKind("assistKeyAction_2"))
+        assertEquals(PrefValueKind.STRING, expectedPrefValueKind("assistGesture_home"))
+        assertNull(expectedPrefValueKind("assistKeyAction_4"))
+    }
+
 
     /**
      * Minimal Android-faithful SharedPreferences double that throws [ClassCastException]

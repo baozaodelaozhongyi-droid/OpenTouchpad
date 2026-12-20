@@ -55,23 +55,37 @@ class Prefs internal constructor(
         get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
 
-    fun switchKey(slot: Int): Int = sp.getInt("assistKey_$slot", 138 + slot)
-
-    fun setSwitchKey(slot: Int, code: Int) {
-        sp.edit().putInt("assistKey_$slot", code).apply()
+    fun switchKey(slot: Int): Int {
+        val safeSlot = slot.coerceIn(0, 3)
+        return sp.safeGetInt("assistKey_$safeSlot", 138 + safeSlot)
     }
 
-    fun switchAction(slot: Int): String = sp.getString("assistKeyAction_$slot", null)
-        ?: listOf("click", "focus_next", "scrolldown", "dwell_toggle")[slot]
+    fun setSwitchKey(slot: Int, code: Int) {
+        sp.edit().putInt("assistKey_${slot.coerceIn(0, 3)}", code.coerceAtLeast(0)).apply()
+    }
+
+    fun switchAction(slot: Int): String {
+        val safeSlot = slot.coerceIn(0, 3)
+        return sp.getString("assistKeyAction_$safeSlot", null)
+            ?: listOf("click", "focus_next", "scrolldown", "dwell_toggle")[safeSlot]
+    }
 
     fun setSwitchAction(slot: Int, action: String) {
-        sp.edit().putString("assistKeyAction_$slot", action).apply()
+        sp.edit().putString("assistKeyAction_${slot.coerceIn(0, 3)}", action).apply()
     }
 
     fun gestureAction(name: String): String = sp.getString("assistGesture_$name", "home") ?: "home"
 
     fun setGestureAction(name: String, action: String) {
         sp.edit().putString("assistGesture_$name", action).apply()
+    }
+
+    var gestureTwoFingerEntryEnabled: Boolean
+        get() = sp.getBoolean("assist_gesture_two_finger", false)
+        set(value) = sp.edit().putBoolean("assist_gesture_two_finger", value).apply()
+
+    fun clearGestureAction(name: String) {
+        sp.edit().remove("assistGesture_$name").apply()
     }
 
     init {
@@ -1296,7 +1310,7 @@ class Prefs internal constructor(
         pageStore.clearCaches()
 
         val editor = sp.edit()
-        for (key in ConfigBackupCodec.PORTABLE_KEYS) {
+        for (key in ConfigBackupCodec.PORTABLE_KEYS + sp.all.keys.filter(ConfigBackupCodec::isPortableKey)) {
             editor.remove(key)
         }
         // Clear legacy single-key button storage so imported layouts take precedence cleanly

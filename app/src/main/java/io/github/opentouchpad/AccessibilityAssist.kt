@@ -44,10 +44,12 @@ internal class AccessibilityAssist(
     private val rotation: () -> Int,
 ) : SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
-    private val sensors = service.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-    private val vibrator = service.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+    private val sensors = service.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val vibrator = service.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     private val filter = TremorFilter()
     private val targets = ArrayList<AccessibilityNodeInfo>()
+    private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
+    private val clickableTargets = HashSet<AccessibilityNodeInfo>()
     private var targetsDirty = true
     private var lastScan = 0L
     private var focusedBounds: Rect? = null
@@ -72,6 +74,7 @@ internal class AccessibilityAssist(
     private var sensorRegistered = false
     private var recognizer: SpeechRecognizer? = null
     private var voiceWanted = false
+    private var voiceUnavailableNotified = false
     private val consumedKeys = HashSet<Int>()
     private var disposed = false
     private var featureKeys = emptySet<String>()
@@ -96,7 +99,7 @@ internal class AccessibilityAssist(
             receiverRegistered = true
         }
         if (receiverRegistered && !enabled("voice") && !enabled("gyro") && !enabled("adaptive")) {
-            service.unregisterReceiver(unlockReceiver)
+            runCatching { service.unregisterReceiver(unlockReceiver) }
             receiverRegistered = false
         }
         if (!enabled("relay")) {
@@ -123,6 +126,8 @@ internal class AccessibilityAssist(
     private fun clearTargets() {
         targets.forEach { it.recycle() }
         targets.clear()
+        targetRects.clear()
+        clickableTargets.clear()
         focusedBounds = null
     }
 
@@ -152,11 +157,13 @@ internal class AccessibilityAssist(
             if (visited <= 600 && node.isVisibleToUser && node.isEnabled &&
                 (node.isClickable || (enabled("talkback") && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())))) {
                 targets.add(node)
+                targetRects[node] = Rect().also { node.getBoundsInScreen(it) }
+                if (node.isClickable) clickableTargets.add(node)
             } else node.recycle()
         }
     }
 
-    private fun nodeBounds(node: AccessibilityNodeInfo): Rect = Rect().also { node.getBoundsInScreen(it) }
+    private fun nodeBounds(node: AccessibilityNodeInfo): Rect = targetRects.getValue(node)
 
     fun adjust(dx: Float, dy: Float, dragging: Boolean): Pair<Float, Float> {
         var delta = if (enabled("smoothing")) filter.filter(dx, dy, density) else dx to dy
@@ -166,11 +173,19 @@ internal class AccessibilityAssist(
             val nextX = x + delta.first
             val nextY = y + delta.second
             val radius = 28f * density
-            val bounds = targets.asSequence().filter { it.isClickable }.map(::nodeBounds)
-                .filter { !it.isEmpty && it.width() <= 240 * density && it.height() <= 160 * density }
-                .minByOrNull { distanceToRect(nextX, nextY, it) }
-            if (bounds != null && distanceToRect(nextX, nextY, bounds) < radius) {
-                val proximity = (1f - distanceToRect(nextX, nextY, bounds) / radius).coerceIn(0f, 1f)
+            var bounds: Rect? = null
+            var nearestDistance = radius
+            for (node in clickableTargets) {
+                val rect = nodeBounds(node)
+                if (rect.isEmpty || rect.width() > 240 * density || rect.height() > 160 * density) continue
+                val distance = distanceToRect(nextX, nextY, rect)
+                if (distance < nearestDistance) {
+                    bounds = rect
+                    nearestDistance = distance
+                }
+            }
+            if (bounds != null) {
+                val proximity = (1f - nearestDistance / radius).coerceIn(0f, 1f)
                 val gain = 1f - 0.6f * proximity * proximity
                 delta = delta.first * gain to delta.second * gain
                 if (hypot(dx, dy) < 8f * density && !bounds.contains(x.toInt(), y.toInt())) {
@@ -190,8 +205,16 @@ internal class AccessibilityAssist(
         val (x, y) = position()
         if (enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")) {
             scanTargets()
-            val node = targets.filter { nodeBounds(it).contains(x.toInt(), y.toInt()) }
-                .minByOrNull { val r = nodeBounds(it); r.width().toLong() * r.height() }
+            var node: AccessibilityNodeInfo? = null
+            var smallestArea = Long.MAX_VALUE
+            for (candidate in targets) {
+                val rect = nodeBounds(candidate)
+                val area = rect.width().toLong() * rect.height()
+                if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
+                    node = candidate
+                    smallestArea = area
+                }
+            }
             val bounds = node?.let(::nodeBounds)
             if (bounds != targetBounds) {
                 targetBounds = bounds
@@ -199,7 +222,8 @@ internal class AccessibilityAssist(
             }
             val now = SystemClock.uptimeMillis()
             if (enabled("talkback") && node != null && bounds != focusedBounds && now - lastFocusTime > 300) {
-                if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
+                val focusedNode = node
+                if (runCatching { focusedNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
                     focusedBounds = bounds
                     lastFocusTime = now
                 }
@@ -294,15 +318,15 @@ internal class AccessibilityAssist(
     private fun syncSensors() {
         val wanted = active() && unlocked() && (enabled("gyro") || enabled("adaptive"))
         if (!wanted) {
-            sensors.unregisterListener(this)
+            sensors?.unregisterListener(this)
             sensorRegistered = false
             gravityBase = null
             return
         }
         if (!sensorRegistered) {
-            val sensor = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
-                ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            sensorRegistered = sensor != null && sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+            val sensor = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            sensorRegistered = sensor != null && sensors?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME) == true
         }
     }
 
@@ -345,7 +369,7 @@ internal class AccessibilityAssist(
     fun suspend() {
         touchUp()
         stopVoice()
-        sensors.unregisterListener(this)
+        sensors?.unregisterListener(this)
         sensorRegistered = false
         gravityBase = null
         clearTargets()
@@ -363,12 +387,12 @@ internal class AccessibilityAssist(
     }
 
     private fun vibrate(timings: LongArray, amplitudes: IntArray) {
-        if (prefs.haptics && vibrator.hasVibrator()) {
-            runCatching { vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1)) }
+        if (prefs.haptics && vibrator?.hasVibrator() == true) {
+            runCatching { vibrator?.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1)) }
         }
     }
 
-    private fun unlocked(): Boolean = !(service.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+    private fun unlocked(): Boolean = (service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked != true
 
     fun key(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_UP && consumedKeys.remove(event.keyCode)) return true
@@ -394,7 +418,7 @@ internal class AccessibilityAssist(
         when (id) {
             "focus_next" -> {
                 scanTargets()
-                val candidates = targets.filter { it.isClickable }.sortedWith(compareBy({ nodeBounds(it).top }, { nodeBounds(it).left }))
+                val candidates = clickableTargets.sortedWith(compareBy({ nodeBounds(it).top }, { nodeBounds(it).left }))
                 if (candidates.isEmpty()) return
                 val (x, y) = position()
                 val current = candidates.indexOfFirst { nodeBounds(it).contains(x.toInt(), y.toInt()) }
@@ -420,9 +444,13 @@ internal class AccessibilityAssist(
 
     private fun startVoice() {
         if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(service)) {
-            message(R.string.assist_voice_unavailable)
+            if (!voiceUnavailableNotified) {
+                voiceUnavailableNotified = true
+                message(R.string.assist_voice_unavailable)
+            }
             return
         }
+        voiceUnavailableNotified = false
         if (service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         recognizer = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(service) }.getOrNull() ?: return
         voiceWanted = true

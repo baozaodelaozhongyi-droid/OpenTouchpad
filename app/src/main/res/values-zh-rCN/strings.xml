@@ -564,4 +564,7 @@
     <string name="assist_recovery_text">服务连接已中断，点击检查无障碍设置。</string>
     <string name="assist_talkback">读屏焦点协同</string>
     <string name="assist_talkback_hint">为光标下的元素请求无障碍焦点，供读屏服务朗读。效果取决于目标应用和读屏服务。</string>
+    <string name="assist_two_finger_entry">双指进入快捷轨迹</string>
+    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许双指进入绘制模式，并替代常规双指操作。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
+    <string name="assist_permissions_hint">离线语音启用时申请麦克风权限，触觉反馈使用振动。系统无障碍授权页也会显示物理按键过滤能力。仅开启外接按键且屏幕解锁时处理外接按键。</string>
 </resources>

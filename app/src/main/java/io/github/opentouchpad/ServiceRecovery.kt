@@ -43,7 +43,7 @@ internal object ServiceRecovery {
 
 class ServiceRecoveryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_USER_PRESENT || intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             ServiceRecovery.remindIfDisconnected(context)
         }
     }
