@@ -7,6 +7,7 @@ import androidx.test.filters.SdkSuppress
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.TouchpadService
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,7 +19,7 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
     private data class Sample(val count: Int, val x: Float, val y: Float)
     private val samples = CopyOnWriteArrayList<Sample>()
     override fun recordTarget(event: MotionEvent) {
-        samples += Sample(event.pointerCount, event.x, event.y)
+        samples += Sample(event.pointerCount, event.rawX, event.rawY)
     }
 
     private fun awaitHold(service: TouchpadService) {
@@ -75,10 +76,23 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
     @Test fun verticalSwipeCanPauseAndResumeOnTheSameContact() = trial { service ->
         val contact = verticalSwipe(service)
         SystemClock.sleep(6_500)
-        assertTrue(snapshotOnMain(service).gestureBusy)
+        val paused = snapshotOnMain(service)
+        assertTrue(paused.gestureBusy && paused.padFingerDown)
+        val atRest = samples.last().y
+        assertEquals(paused.cursorY, atRest, 1f)
+        val before = samples.size
         contact.send(MotionEvent.ACTION_MOVE, 0f, 80f)
-        assertTrue("No reversal after rest", waitUntil { samples.last().y > samples.first().y + 10f })
+        // Precision gain decreases after a long pause. The first correction
+        // must reverse at the resting point and reach the new cursor pixel.
+        val resumed = snapshotOnMain(service)
+        assertTrue(resumed.cursorY > atRest + 10f)
+        val followed = waitUntil {
+            samples.size > before && abs(samples.last().y - resumed.cursorY) <= 1f
+        }
+        status("single vertical start=${samples.first().y} rest=$atRest cursor=${resumed.cursorY} target=${samples.last().y}")
+        assertTrue("Target missed the cursor after rest: $samples", followed)
         assertTrue(snapshotOnMain(service).padFingerDown)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN), actions.filter { it != MotionEvent.ACTION_MOVE })
         contact.send(MotionEvent.ACTION_UP, 0f, 80f)
         assertReleased(service)
         status("single vertical=true restMs=6500 resumed=true")
