@@ -186,6 +186,9 @@ class AssistanceRuntimeTest {
             )
             try {
                 for (key in listOf("gyro", "adaptive", "voice", "advanced_haptics")) prefs.setFeatureEnabled(key, true)
+                prefs.setFeatureEnabled("recovery", false)
+                ServiceRecovery.remindIfDisconnected(context)
+                prefs.setFeatureEnabled("recovery", true)
                 controller.refresh()
                 repeat(3) { controller.touchDown(); controller.touchUp() }
                 controller.onMotion()
@@ -193,7 +196,6 @@ class AssistanceRuntimeTest {
                 ServiceRecovery.connected(context)
                 ServiceRecoveryReceiver().onReceive(context, null)
                 ServiceRecoveryReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
-                ServiceRecovery.remindIfDisconnected(context)
             } finally {
                 controller.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)

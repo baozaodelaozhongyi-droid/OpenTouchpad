@@ -106,6 +106,110 @@ class MainActivitySmokeTest {
         waitForIdle()
     }
 
+    private fun findText(root: View, text: String): TextView? {
+        if (root is TextView && root.text.toString() == text) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findText(root.getChildAt(index), text)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun clickTextRow(scenario: ActivityScenario<MainActivity>, text: String) {
+        scenario.onActivity { activity ->
+            var view: View? = findText(activity.window.decorView, text)
+            while (view != null && !view.isClickable) view = view.parent as? View
+            assertNotNull("Expected a clickable row for '$text'", view)
+            view?.performClick()
+        }
+        waitForIdle()
+    }
+
+    private fun findEditText(root: View): android.widget.EditText? {
+        if (root is android.widget.EditText) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findEditText(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun selectDialogItem(scenario: ActivityScenario<MainActivity>, index: Int) {
+        scenario.onActivity { activity ->
+            val dialog = requireNotNull(activity.activeDialogForTest)
+            val list = dialog.listView
+            val item = list.getChildAt(index)
+            assertNotNull("Expected dialog item $index to be visible", item)
+            list.performItemClick(item, index, list.adapter.getItemId(index))
+        }
+        waitForIdle()
+    }
+
+    @Test
+    fun accessibilityAssistanceSettingsDialogsAreTrackedAndConfigurable() {
+        val prefs = Prefs(targetContext)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            clickTag(scenario, "card_header_accessibility_assist")
+            clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
+            assertTrue(prefs.featureEnabled("snap"))
+            clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
+            assertFalse(prefs.featureEnabled("snap"))
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
+            assertTrue(prefs.gestureTwoFingerEntryEnabled)
+            clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
+            assertFalse(prefs.gestureTwoFingerEntryEnabled)
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_switch_config))
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText("0")
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_switch_config))
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText("200")
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+            selectDialogItem(scenario, 0)
+            assertEquals("click", prefs.switchAction(0))
+            assertEquals(200, prefs.switchKey(0))
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_record))
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_record))
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText("smoke-gesture")
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                assertTrue(dialog.isShowing)
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
+            }
+            waitForIdle()
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+            scenario.onActivity { activity -> assertNull(activity.activeDialogForTest) }
+        }
+    }
+
     @Test
     fun precisionPreferencesClampRefreshRoundTripAndResetAcrossInstances() {
         val writer = Prefs(targetContext)
