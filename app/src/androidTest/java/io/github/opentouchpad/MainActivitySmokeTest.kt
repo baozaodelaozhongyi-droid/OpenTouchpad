@@ -157,6 +157,38 @@ class MainActivitySmokeTest {
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 
+            for (key in listOf("smoothing", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+                val label = when (key) {
+                    "smoothing" -> R.string.assist_smoothing
+                    "dwell" -> R.string.assist_dwell
+                    "relay" -> R.string.assist_relay
+                    "gyro" -> R.string.assist_gyro
+                    "adaptive" -> R.string.assist_adaptive
+                    "advanced_haptics" -> R.string.assist_haptics
+                    "gestures" -> R.string.assist_gestures
+                    else -> R.string.assist_talkback
+                }
+                clickTextRow(scenario, targetContext.getString(label))
+                assertTrue(prefs.featureEnabled(key))
+                clickTextRow(scenario, targetContext.getString(label))
+                assertFalse(prefs.featureEnabled(key))
+            }
+
+            scenario.onActivity { activity ->
+                val seek = activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist")
+                    ?.let { root ->
+                        fun find(v: View): android.widget.SeekBar? {
+                            if (v is android.widget.SeekBar && v.contentDescription == activity.getString(R.string.assist_dwell_delay)) return v
+                            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+                            return null
+                        }
+                        find(root)
+                    }
+                requireNotNull(seek).progress = 700
+            }
+            waitForIdle()
+            assertEquals(1200, prefs.dwellDelayMs)
+
             clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
             assertTrue(prefs.gestureTwoFingerEntryEnabled)
             clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))

@@ -83,7 +83,7 @@ class AssistanceRuntimeTest {
         }
     }
 
-    private class AssistService(context: Context, private val missingHardware: Boolean) : AccessibilityService() {
+    private class AssistService(context: Context, private val missingHardware: Boolean, private val ownRoot: Boolean = false) : AccessibilityService() {
         init { attachBaseContext(context) }
         override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
         override fun onInterrupt() = Unit
@@ -93,7 +93,7 @@ class AssistanceRuntimeTest {
 
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo = AccessibilityNodeInfo.obtain().apply {
-            packageName = "test.target"
+            packageName = if (ownRoot) "io.github.opentouchpad" else "test.target"
             isVisibleToUser = true
             isEnabled = true
             isClickable = true
@@ -224,6 +224,30 @@ class AssistanceRuntimeTest {
                 ServiceRecovery.connected(context)
                 ServiceRecoveryReceiver().onReceive(context, null)
                 ServiceRecoveryReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+            } finally {
+                controller.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun ownWindowTargetsAreIgnoredAndIdleEdgePathIsSafe() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        instrumentation.runOnMainSync {
+            prefs.setFeatureEnabled("snap", true)
+            val controller = AccessibilityAssist(
+                AssistService(context, false, ownRoot = true), prefs, { true }, { 0f to 0f },
+                { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+            )
+            try {
+                controller.refresh()
+                assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
+                controller.edge(0f, 0f, false)
+                controller.touchUp()
             } finally {
                 controller.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
