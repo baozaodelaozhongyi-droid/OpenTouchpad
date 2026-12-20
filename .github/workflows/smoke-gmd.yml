@@ -371,19 +371,35 @@ jobs:
           "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
           sudo chmod 666 /dev/kvm
       - name: Exercise the emulator touchscreen and accessibility injector independently
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          emulator-boot-timeout: 240
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -grpc 8554
-          disable-animations: false
-          script: |
-            adb install -t app/build/outputs/apk/debug/app-debug.apk
-            adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            bash -o pipefail -c '"$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py 2>&1 | tee two-finger-probe.txt'
+        shell: bash
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          image='system-images;android-36;google_apis;x86_64'
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install emulator platform-tools "$image" >/dev/null
+          echo no | avdmanager create avd -n probe -k "$image" -d pixel_6
+          export ANDROID_SERIAL=emulator-5554
+          adb start-server
+          emulator_log="$RUNNER_TEMP/emulator.log"
+          "$ANDROID_HOME/emulator/emulator" -port 5554 -avd probe -no-snapshot -no-window \
+            -gpu swiftshader_indirect -noaudio -no-boot-anim -grpc 8554 >"$emulator_log" 2>&1 &
+          emulator_pid=$!
+          # Some emulator versions acknowledge "emu kill" but never exit after gRPC use.
+          stop_probe() {
+            timeout 5s adb emu kill || true
+            for i in {1..10}; do
+              kill -0 "$emulator_pid" 2>/dev/null || return 0
+              sleep 1
+            done
+            kill -KILL "$emulator_pid" 2>/dev/null || true
+          }
+          trap stop_probe EXIT
+          timeout 240s bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 2; done' \
+            || { tail -100 "$emulator_log"; exit 1; }
+          adb shell wm dismiss-keyguard
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py 2>&1 | tee two-finger-probe.txt
       - name: Publish gesture observations
         if: always()
         run: |

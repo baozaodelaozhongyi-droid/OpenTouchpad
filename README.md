@@ -38,6 +38,16 @@ In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wa
 ./gradlew --no-daemon test assembleRelease   # JDK 17+ & Android SDK 35 (Gradle 8.9 via wrapper)
 ```
 
+## Verifying two-finger input / 验证双指输入
+
+The [GMD workflow](.github/workflows/smoke-gmd.yml) checks interrupted previews, rotation during suspension, window replacement and delivery after release. Its API 36 experiment uses a separate virtual touchscreen to drive the pad while the service sends six successive pairs of strokes to a test view. The view records pointer IDs and relative positions. Control gestures before and after the trial must both finish cleanly.
+
+Open the `two-finger-api36` artifact to inspect the result. A green job means the experiment ran with valid controls. Only `observed-on-emulator` indicates simultaneous input. It requires a live source contact, six completed segments, one uninterrupted pair and at least three ordered position matches. This test never changes the release backend.
+
+[GMD 工作流](.github/workflows/smoke-gmd.yml)覆盖预览中断、熄屏期间旋转、窗口重建和松手执行。API 36 实验用模拟器虚拟触屏持续拖动触控板，服务按实时旋转预览连续派发六段双指轨迹。接收视图记录触点编号与相对位置，实验前后的对照手势都必须完整结束。
+
+下载 `two-finger-api36` 产物可查看原始记录。任务通过表示实验及对照有效。只有 `observed-on-emulator` 表示观察到了并发输入，要求源触摸仍在、六段均完成、两个触点连续且至少三个不同角度的相对位置按序匹配。实验不改变正式版的松手执行策略。
+
 ## License / 许可证
 
 GPL-3.0 (`LICENSE`). Headings use a subset of Noto Serif SC Medium (`licenses/NotoSerifSC-OFL.txt`); icons are from [Lucide](https://lucide.dev) v0.460.0 (`licenses/Lucide-ISC.txt`).

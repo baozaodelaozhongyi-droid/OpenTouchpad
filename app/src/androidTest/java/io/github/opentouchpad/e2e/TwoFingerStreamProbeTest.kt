@@ -16,6 +16,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TouchpadService
+import io.github.opentouchpad.TwoFingerFrame
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -32,7 +33,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 36)
 class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
-    private data class Sample(val action: Int, val ids: List<Int>, val span: Float)
+    private data class Sample(val action: Int, val ids: List<Int>, val dx: Float, val dy: Float) {
+        fun matches(frame: TwoFingerFrame): Boolean {
+            val a = frame.first.last()
+            val b = frame.second.last()
+            return ids.size == 2 && kotlin.math.hypot(dx - (b.x - a.x), dy - (b.y - a.y)) <= 4f
+        }
+    }
     private val samples = CopyOnWriteArrayList<Sample>()
 
     private fun status(message: String) {
@@ -58,17 +65,17 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         return result
     }
 
-    private fun angle(service: TouchpadService): Float? {
-        var value: Float? = null
+    private fun preview(service: TouchpadService): TwoFingerFrame? {
+        var value: TwoFingerFrame? = null
         instrumentation.runOnMainSync {
             if (service.snapshotOverlayStateForTest().padFingerDown) {
-                value = service.twoFingerGuideForTest?.frame?.degrees
+                value = service.twoFingerGuideForTest?.frame
             }
         }
         return value
     }
 
-    private fun exercise(service: TouchpadService, phase: String, concurrent: Boolean): Boolean {
+    private fun control(service: TouchpadService, phase: String): Boolean {
         samples.clear()
         val state = snapshotOnMain(service)
         val center = state.screenW * 0.5f
@@ -82,35 +89,102 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         }
         val signs = listOf(-1, 1)
         val first = signs.map { StrokeDescription(segment(it, true), 0, 175, true) }
-        val initial = angle(service)
         val firstResult = dispatch(service, first)
-        val middle = angle(service)
         val secondResult = if (firstResult == "completed") {
             dispatch(service, first.mapIndexed { i, stroke ->
                 stroke.continueStroke(segment(signs[i], false), 0, 175, false)
             })
         } else "skipped"
-        val last = angle(service)
-        // Delivery to the Activity and the service callbacks are separate queues.
-        waitUntil(timeoutMs = 650, stepMs = 20) {
+        val trace = delivered()
+        val moves = trace.filter { it.action == MotionEvent.ACTION_MOVE }
+        val followedPath = moves.any { kotlin.math.abs(it.dx) > 3f * halfSpan } &&
+            moves.lastOrNull()?.let { kotlin.math.abs(it.dx) < 2.5f * halfSpan } == true
+        val continuous = continuous(trace)
+        status("$phase callbacks=$firstResult/$secondResult continuous=$continuous path=$followedPath")
+        return firstResult == "completed" && secondResult == "completed" && continuous && followedPath
+    }
+
+    private fun delivered(): List<Sample> {
+        // Do not wait for the entire UI queue to idle while a virtual finger is moving.
+        waitUntil(timeoutMs = 1000, stepMs = 20) {
             val action = samples.lastOrNull()?.action
             action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
         }
-        instrumentation.waitForIdleSync()
-        val trace = samples.toList()
+        return samples.toList()
+    }
+
+    private fun continuous(trace: List<Sample>): Boolean {
         val transitions = trace.map { it.action }.filter { it != MotionEvent.ACTION_MOVE }
         val moves = trace.filter { it.action == MotionEvent.ACTION_MOVE }
         val ids = trace.firstOrNull { it.action == MotionEvent.ACTION_POINTER_DOWN }?.ids
-        val uninterrupted = transitions == listOf(
+        status("target actions=$transitions moves=${moves.size} ids=$ids")
+        return transitions == listOf(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP,
-        ) && ids?.distinct()?.size == 2 && moves.all { it.ids == ids }
-        val followedPath = moves.any { it.span > 3f * halfSpan } &&
-            (moves.lastOrNull()?.span ?: Float.MAX_VALUE) < 2.5f * halfSpan
-        val sourceMoved = initial != null && middle != null && last != null && initial != middle && middle != last
-        status("$phase callbacks=$firstResult/$secondResult actions=$transitions moves=${moves.size} " +
-            "ids=$ids continuous=$uninterrupted path=$followedPath sourceAngles=$initial/$middle/$last")
-        return firstResult == "completed" && secondResult == "completed" && uninterrupted && followedPath &&
-            (!concurrent || sourceMoved)
+        ) && ids?.distinct()?.size == 2 && moves.isNotEmpty() && moves.all { it.ids == ids }
+    }
+
+    /** Each pair continues from the exact endpoint acknowledged by the previous callback. */
+    private fun followRotation(service: TouchpadService): Boolean {
+        samples.clear()
+        var from = requireNotNull(preview(service))
+        val targets = mutableListOf<TwoFingerFrame>()
+        val callbacks = mutableListOf<String>()
+        val elapsed = mutableListOf<Long>()
+        var open: List<StrokeDescription>? = null
+        fun segment(to: TwoFingerFrame, more: Boolean, duration: Long): List<StrokeDescription> {
+            val starts = listOf(from.first.last(), from.second.last())
+            val ends = listOf(to.first.last(), to.second.last())
+            return starts.mapIndexed { i, start ->
+                val path = Path().apply {
+                    moveTo(start.x, start.y)
+                    if (start != ends[i]) lineTo(ends[i].x, ends[i].y)
+                }
+                open?.get(i)?.continueStroke(path, 0, duration, more) ?: StrokeDescription(path, 0, duration, more)
+            }
+        }
+        try {
+            for (index in 1..6) {
+                // Android can acknowledge a stationary continued stroke immediately.
+                // Wait for a fresh preview before consuming another segment.
+                if (!waitUntil(700, 15) {
+                        val degrees = preview(service)?.degrees
+                        degrees == null || kotlin.math.abs(degrees - requireNotNull(from.degrees)) >= 6f
+                    }
+                ) break
+                val next = preview(service) ?: break
+                val more = index < 6
+                val pair = segment(next, more, 64)
+                val start = SystemClock.uptimeMillis()
+                val result = dispatch(service, pair)
+                elapsed += SystemClock.uptimeMillis() - start
+                callbacks += result
+                if (result != "completed") break
+                open = if (more) pair else null
+                from = next
+                targets += next
+            }
+        } finally {
+            if (open != null) status("cleanup=" + dispatch(service, segment(from, false, 1)))
+        }
+        val sourceStillDown = preview(service) != null
+        val trace = delivered()
+        val continuous = continuous(trace)
+        // Match relative positions so activity insets cannot masquerade as tracking error.
+        // Require different target angles in the same order on the receiving surface.
+        var matched = 0
+        var previous: Float? = null
+        var cursor = 0
+        for (target in targets) {
+            val degrees = requireNotNull(target.degrees)
+            if (previous != null && kotlin.math.abs(degrees - previous) < 6f) continue
+            val hit = (cursor until trace.size).firstOrNull { trace[it].matches(target) } ?: continue
+            cursor = hit + 1
+            matched++
+            previous = degrees
+        }
+        status("live callbacks=$callbacks callbackMs=$elapsed sourceDown=$sourceStillDown " +
+            "angles=${targets.map { it.degrees }} matched=$matched continuous=$continuous")
+        return sourceStillDown && targets.size == 6 && matched >= 3 && continuous
     }
 
     @Test
@@ -122,15 +196,16 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
                 activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
                     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                         val ids = (0 until event.pointerCount).map { event.getPointerId(it) }
-                        val span = if (ids.size == 2) kotlin.math.abs(event.getX(1) - event.getX(0)) else 0f
-                        samples.add(Sample(event.actionMasked, ids, span))
+                        val dx = if (ids.size == 2) event.getX(1) - event.getX(0) else 0f
+                        val dy = if (ids.size == 2) event.getY(1) - event.getY(0) else 0f
+                        samples.add(Sample(event.actionMasked, ids, dx, dy))
                         return true
                     }
                 }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             }
             assertTrue(waitForPadReady(service))
             instrumentation.waitForIdleSync()
-            assertTrue("No valid two-contact control", exercise(service, "control", false))
+            assertTrue("No valid two-contact control", control(service, "control"))
 
             var command = ""
             instrumentation.runOnMainSync {
@@ -145,9 +220,9 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             val coexist = try {
                 status(command)
                 assertTrue("No live input from the emulator touchscreen", waitUntil(8000, 30) {
-                    (angle(service) ?: 0f) != 0f
+                    (preview(service)?.degrees ?: 0f) != 0f
                 })
-                exercise(service, "concurrent", true)
+                followRotation(service)
             } finally {
                 // Disarm before the host lifts its finger to prevent a normal on-release gesture.
                 instrumentation.runOnMainSync { service.onInterrupt() }
@@ -155,7 +230,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             }
             SystemClock.sleep(300)
             assertNull(snapshotOnMain(service).activeMode)
-            assertTrue("Injector did not recover", exercise(service, "recovery", false))
+            assertTrue("Injector did not recover", control(service, "recovery"))
             status("result=" + if (coexist) "observed-on-emulator" else "coexistence-not-demonstrated")
         }
     }
