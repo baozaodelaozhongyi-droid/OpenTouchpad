@@ -63,7 +63,9 @@ Open the `two-finger-api36` artifact to inspect the result. A green job means th
 
 `currentOnly` 只统计各事件最新坐标的匹配数，`withHistory` 也计入同一事件批量送达的历史坐标。两者都要求双指相对向量误差不超过 4 像素，匹配角度之间至少相差 6°。`deliveryMs` 从派发计到接收视图收到事件，包含等待批量投递的时间。
 
-The same artifact includes `LiveTrialE2ETest`, which exercises rotation before lift and switching off during zoom through the trial service. 同一产物中的 `LiveTrialE2ETest` 通过实验版服务验证了松手前的双指旋转输入及缩放中关闭开关的清理行为。
+The same artifact includes `LiveTrialE2ETest`, which checks rotation before lift, resuming after fine motion and a 6.5-second pause, and switching off during zoom. 同一产物中的 `LiveTrialE2ETest` 通过实验版服务验证了松手前旋转、微动并静止 6.5 秒后反向拖动，以及缩放中关闭开关的清理行为。
+
+[Implementation and test record / 实时双指手势实现与验证记录](LIVE_TWO_FINGER.md)（中文）包含停滑复现、修复方案、CI 对照结果和真机回归步骤。
 
 ## License / 许可证
 
