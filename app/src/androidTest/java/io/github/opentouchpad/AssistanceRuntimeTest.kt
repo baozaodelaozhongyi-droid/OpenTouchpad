@@ -90,6 +90,8 @@ class AssistanceRuntimeTest {
                 assertEquals(150f, pos.first, 0.1f)
                 controller.execute("back")
                 controller.execute("unknown")
+                controller.execute("camera")
+                controller.execute("wechat")
                 assertEquals(listOf(PadAction.BACK), actions)
                 controller.execute("dwell_toggle")
                 assertFalse(prefs.featureEnabled("dwell"))
@@ -105,6 +107,11 @@ class AssistanceRuntimeTest {
                 controller.touchUp()
                 controller.onSensorChanged(event)
                 controller.onAccuracyChanged(null, 0)
+                val postureStart = AccessibilityAssist::class.java.getDeclaredField("postureStart").apply { isAccessible = true }
+                postureStart.setLong(controller, SystemClock.uptimeMillis() - 2000L)
+                AccessibilityAssist::class.java.getDeclaredField("postureCandidate").apply { isAccessible = true }.setInt(controller, 0)
+                controller.onSensorChanged(event)
+                assertTrue(pos.first.isFinite() && pos.second.isFinite())
                 controller.invalidateTargets()
                 controller.onMotion()
                 controller.key(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8))
@@ -117,6 +124,7 @@ class AssistanceRuntimeTest {
                 active = true
                 controller.refresh()
                 for (key in listOf("snap", "smoothing", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
+                controller.refresh()
                 controller.refresh()
                 controller.dispose()
                 controller.refresh()
