@@ -15,6 +15,15 @@
         tools:ignore="ProtectedPermissions" />
     <!-- 全局强制屏幕方向控制悬浮层权限（仅在用户主动使用屏幕方向锁定时按需申请） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"
@@ -42,6 +51,11 @@
         <receiver
             android:name=".TouchpadActionReceiver"
             android:exported="false" />
+        <receiver android:name=".ServiceRecoveryReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".KeepAliveBootReceiver"

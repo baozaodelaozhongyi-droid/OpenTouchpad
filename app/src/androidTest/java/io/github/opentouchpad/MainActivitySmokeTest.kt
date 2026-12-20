@@ -2,7 +2,9 @@ package io.github.opentouchpad
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Insets
 import android.net.Uri
+import android.os.Build
 import android.widget.ImageView
 import java.io.File
 import android.content.ComponentCallbacks2
@@ -10,6 +12,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.view.WindowManager
 import android.view.MotionEvent
+import android.view.WindowInsets
 import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.eventRawX
 import io.github.opentouchpad.service.eventRawY
@@ -26,6 +29,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opentouchpad.settings.SettingsUiKit
+import io.github.opentouchpad.settings.SafeAreaInsets
+import io.github.opentouchpad.settings.buttonModeLabel
+import io.github.opentouchpad.settings.buttonModePillRes
+import io.github.opentouchpad.settings.extractSafeAreaInsets
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +50,60 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class MainActivitySmokeTest {
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun safeAreaPreservesSystemBarInsetsOnEverySupportedEmulator() {
+        val expected = SafeAreaInsets(4, 29, 12, 21)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 29, 0, 0))
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(4, 0, 12, 21))
+                .setVisible(WindowInsets.Type.systemBars(), true)
+                .build()
+            assertEquals(expected, extractSafeAreaInsets(insets))
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val insets = WindowInsets.Builder()
+                .setSystemWindowInsets(Insets.of(4, 29, 12, 21))
+                .build()
+            assertEquals(expected, extractSafeAreaInsets(insets))
+        } else {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val rootInsets = requireNotNull(activity.window.decorView.rootWindowInsets)
+                    val insets = rootInsets.consumeDisplayCutout().replaceSystemWindowInsets(4, 29, 12, 21)
+                    assertEquals(expected, extractSafeAreaInsets(insets))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fixedButtonModesResolveTheirOwnLabelsAndPills() {
+        val modes = listOf(
+            Triple(4, R.string.btn_mode_4, R.string.btn_mode_pill_4),
+            Triple(8, R.string.btn_mode_8, R.string.btn_mode_pill_8),
+            Triple(12, R.string.btn_mode_12, R.string.btn_mode_pill_12),
+            Triple(16, R.string.btn_mode_16, R.string.btn_mode_pill_16),
+            Triple(18, R.string.btn_mode_18, R.string.btn_mode_pill_18),
+        )
+        for ((count, labelRes, pillRes) in modes) {
+            assertEquals(targetContext.getString(labelRes), buttonModeLabel(targetContext, count))
+            assertEquals(pillRes, buttonModePillRes(count))
+        }
+    }
+
+    @Test
+    fun dynamicSettingsThemePreservesExplicitAccentColors() {
+        val rgb = 0x002266AA
+        val argb = 0xCC448822.toInt()
+        val defaultTheme = resolveSettingsTheme(targetContext, isDark = false, isDynamic = true)
+
+        assertEquals(0xFF2266AA.toInt(), resolveSettingsTheme(targetContext, false, true, rgb).accentColor)
+        assertEquals(argb, resolveSettingsTheme(targetContext, true, true, argb).accentColor)
+        assertEquals(0xFF, defaultTheme.accentColor ushr 24)
+    }
 
     private val instrumentation
         get() = InstrumentationRegistry.getInstrumentation()
@@ -104,6 +165,170 @@ class MainActivitySmokeTest {
             v.performClick()
         }
         waitForIdle()
+    }
+
+    private fun findText(root: View, text: String): TextView? {
+        if (root is TextView && root.text.toString() == text) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findText(root.getChildAt(index), text)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun clickTextRow(scenario: ActivityScenario<MainActivity>, text: String) {
+        scenario.onActivity { activity ->
+            var view: View? = findText(activity.window.decorView, text)
+            while (view != null && !view.isClickable) view = view.parent as? View
+            assertNotNull("Expected a clickable row for '$text'", view)
+            view?.performClick()
+        }
+        waitForIdle()
+    }
+
+    private fun findEditText(root: View): android.widget.EditText? {
+        if (root is android.widget.EditText) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findEditText(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun selectDialogItem(scenario: ActivityScenario<MainActivity>, index: Int) {
+        scenario.onActivity { activity ->
+            val dialog = requireNotNull(activity.activeDialogForTest)
+            val list = dialog.listView
+            val item = list.getChildAt(index)
+            assertNotNull("Expected dialog item $index to be visible", item)
+            list.performItemClick(item, index, list.adapter.getItemId(index))
+        }
+        waitForIdle()
+    }
+
+    @Test
+    fun accessibilityAssistanceSettingsDialogsAreTrackedAndConfigurable() {
+        val prefs = Prefs(targetContext)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            clickTag(scenario, "card_header_accessibility_assist")
+            clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
+            assertTrue(prefs.featureEnabled("snap"))
+            clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
+            assertFalse(prefs.featureEnabled("snap"))
+
+            for (key in listOf("smoothing", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+                val label = when (key) {
+                    "smoothing" -> R.string.assist_smoothing
+                    "dwell" -> R.string.assist_dwell
+                    "relay" -> R.string.assist_relay
+                    "gyro" -> R.string.assist_gyro
+                    "adaptive" -> R.string.assist_adaptive
+                    "advanced_haptics" -> R.string.assist_haptics
+                    "gestures" -> R.string.assist_gestures
+                    else -> R.string.assist_talkback
+                }
+                clickTextRow(scenario, targetContext.getString(label))
+                assertTrue(prefs.featureEnabled(key))
+                clickTextRow(scenario, targetContext.getString(label))
+                assertFalse(prefs.featureEnabled(key))
+            }
+
+            scenario.onActivity { activity ->
+                val seek = activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist")
+                    ?.let { root ->
+                        fun find(v: View): android.widget.SeekBar? {
+                            if (v is android.widget.SeekBar && v.contentDescription == activity.getString(R.string.assist_dwell_delay)) return v
+                            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+                            return null
+                        }
+                        find(root)
+                    }
+                requireNotNull(seek).progress = 700
+            }
+            waitForIdle()
+            assertEquals(1200, prefs.dwellDelayMs)
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
+            assertTrue(prefs.gestureTwoFingerEntryEnabled)
+            clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
+            assertFalse(prefs.gestureTwoFingerEntryEnabled)
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_switch_config))
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText("0")
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_switch_config))
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText("200")
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+            selectDialogItem(scenario, 0)
+            assertEquals("click", prefs.switchAction(0))
+            assertEquals(200, prefs.switchKey(0))
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_record))
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+
+            val gestureName = "smoke-gesture"
+            clickTextRow(scenario, targetContext.getString(R.string.assist_record))
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText(gestureName)
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                assertTrue(dialog.isShowing)
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
+            }
+            waitForIdle()
+
+            clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+            scenario.onActivity { activity -> assertNull(activity.activeDialogForTest) }
+
+            val storedGestureName = "menu-gesture-${SystemClock.uptimeMillis()}"
+            val storedGesture = android.gesture.Gesture().apply {
+                addStroke(android.gesture.GestureStroke(arrayListOf(
+                    android.gesture.GesturePoint(0f, 0f, 0L),
+                    android.gesture.GesturePoint(100f, 0f, 30L),
+                    android.gesture.GesturePoint(100f, 100f, 60L),
+                )))
+            }
+            try {
+                assertTrue(GestureShortcuts.save(targetContext, storedGestureName, storedGesture))
+                val gestureIndex = GestureShortcuts.names(targetContext).indexOf(storedGestureName)
+                assertTrue(gestureIndex >= 0)
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                selectDialogItem(scenario, gestureIndex)
+                selectDialogItem(scenario, 0)
+                selectDialogItem(scenario, 0)
+                assertEquals("click", prefs.gestureAction(storedGestureName))
+
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                selectDialogItem(scenario, gestureIndex)
+                selectDialogItem(scenario, 1)
+                assertFalse(GestureShortcuts.names(targetContext).contains(storedGestureName))
+                assertEquals("home", prefs.gestureAction(storedGestureName))
+            } finally {
+                GestureShortcuts.remove(targetContext, storedGestureName, prefs)
+            }
+        }
     }
 
     @Test

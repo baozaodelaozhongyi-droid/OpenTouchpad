@@ -71,6 +71,7 @@ enum class PadAction(
     MOVE_BALL("moveball", "⊙"),
 
     SETTINGS("settings", "⚙"),
+    GESTURE_SHORTCUT("gesture_shortcut", "⌁"),
     MINIMIZE("minimize", "✕"),
     QUICK_TOOLS("quicktools", "✦"),
     NONE("none", "·"),

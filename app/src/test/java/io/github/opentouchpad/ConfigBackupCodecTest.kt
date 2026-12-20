@@ -8,6 +8,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConfigBackupCodecTest {
+    @Test
+    fun accessibilityAssistanceSettingsArePortableAndTypeSanitized() {
+        val settings = mapOf(
+            "assist_dwell" to true,
+            "assist_gyro" to false,
+            "assistDwellDelay" to 2400,
+            "assistKey_2" to 201,
+            "assistKeyAction_2" to "focus_next",
+            "assistGesture_home" to "home",
+        )
+
+        val decoded = ConfigBackupCodec.decode(ConfigBackupCodec.encode(settings, "test")) as ConfigImportResult.Success
+
+        assertEquals(settings, decoded.settings)
+        assertFalse("assistDwellDelay" in ConfigBackupCodec.sanitizeEntries(mapOf("assistDwellDelay" to true)))
+        assertFalse("assistKey_2" in ConfigBackupCodec.sanitizeEntries(mapOf("assistKey_2" to "bad")))
+    }
+
 
     @Test
     fun slowGainRoundTripsNewAndLegacyValuesInSchemaOne() {
