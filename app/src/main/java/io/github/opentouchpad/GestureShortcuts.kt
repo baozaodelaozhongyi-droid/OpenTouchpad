@@ -66,18 +66,23 @@ internal object GestureShortcuts {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val gesture = recorded ?: return@setOnClickListener
                 if (gesture.length < 60 * context.resources.displayMetrics.density) return@setOnClickListener
-                val store = library(context)
-                store.load()
-                store.removeEntry(name)
-                store.addGesture(name, gesture)
-                if (store.save()) {
-                    refresh(context)
+                if (save(context, name, gesture)) {
                     dialog.dismiss()
                     onSaved()
                 }
             }
         }
         showTrackedDialog(dialog)
+    }
+
+    internal fun save(context: Context, name: String, gesture: Gesture): Boolean {
+        val store = library(context)
+        store.load()
+        store.removeEntry(name)
+        store.addGesture(name, gesture)
+        if (!store.save()) return false
+        refresh(context)
+        return true
     }
 
     fun match(points: List<Pair<Float, Float>>): String? {

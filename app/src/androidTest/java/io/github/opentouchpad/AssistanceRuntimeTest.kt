@@ -55,6 +55,34 @@ class AssistanceRuntimeTest {
         }
     }
 
+    @Test
+    fun savingGestureRefreshesMatchCacheAndRemovalClearsItsAction() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val name = "runtime-${SystemClock.uptimeMillis()}"
+        val points = listOf(0f to 0f, 100f to 0f, 100f to 100f)
+        val gesture = Gesture().apply {
+            addStroke(GestureStroke(arrayListOf(
+                GesturePoint(0f, 0f, 0L),
+                GesturePoint(100f, 0f, 30L),
+                GesturePoint(100f, 100f, 60L),
+            )))
+        }
+        try {
+            assertTrue(GestureShortcuts.save(context, name, gesture))
+            assertTrue(GestureShortcuts.names(context).contains(name))
+            assertEquals(name, GestureShortcuts.match(points))
+            prefs.setGestureAction(name, "click")
+
+            GestureShortcuts.remove(context, name, prefs)
+
+            assertFalse(GestureShortcuts.names(context).contains(name))
+            assertEquals("home", prefs.gestureAction(name))
+        } finally {
+            GestureShortcuts.remove(context, name, prefs)
+        }
+    }
+
     private class AssistService(context: Context, private val missingHardware: Boolean) : AccessibilityService() {
         init { attachBaseContext(context) }
         override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

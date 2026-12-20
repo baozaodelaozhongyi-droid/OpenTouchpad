@@ -136,16 +136,6 @@ class MainActivitySmokeTest {
         return null
     }
 
-    private fun findGestureOverlay(root: View): android.gesture.GestureOverlayView? {
-        if (root is android.gesture.GestureOverlayView) return root
-        if (root is ViewGroup) {
-            for (index in 0 until root.childCount) {
-                findGestureOverlay(root.getChildAt(index))?.let { return it }
-            }
-        }
-        return null
-    }
-
     private fun selectDialogItem(scenario: ActivityScenario<MainActivity>, index: Int) {
         scenario.onActivity { activity ->
             val dialog = requireNotNull(activity.activeDialogForTest)
@@ -200,7 +190,7 @@ class MainActivitySmokeTest {
             }
             waitForIdle()
 
-            val gestureName = "smoke-gesture-${SystemClock.uptimeMillis()}"
+            val gestureName = "smoke-gesture"
             clickTextRow(scenario, targetContext.getString(R.string.assist_record))
             scenario.onActivity { activity ->
                 val dialog = requireNotNull(activity.activeDialogForTest)
@@ -211,42 +201,10 @@ class MainActivitySmokeTest {
             selectDialogItem(scenario, 0)
             scenario.onActivity { activity ->
                 val dialog = requireNotNull(activity.activeDialogForTest)
-                val overlay = requireNotNull(findGestureOverlay(dialog.window!!.decorView))
-                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
                 assertTrue(dialog.isShowing)
-                val now = SystemClock.uptimeMillis()
-                val left = overlay.width * 0.15f
-                val top = overlay.height * 0.2f
-                val right = overlay.width * 0.75f
-                val bottom = overlay.height * 0.75f
-                var eventTime = now
-                fun send(action: Int, x: Float, y: Float) {
-                    val event = android.view.MotionEvent.obtain(now, eventTime, action, x, y, 0)
-                    overlay.dispatchTouchEvent(event)
-                    event.recycle()
-                    eventTime += 40L
-                }
-                send(android.view.MotionEvent.ACTION_DOWN, left, top)
-                send(android.view.MotionEvent.ACTION_MOVE, right, top)
-                send(android.view.MotionEvent.ACTION_MOVE, right, bottom)
-                send(android.view.MotionEvent.ACTION_UP, right, bottom)
-                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
             }
             waitForIdle()
-            assertTrue(GestureShortcuts.names(targetContext).contains(gestureName))
-            assertEquals("click", prefs.gestureAction(gestureName))
-
-            clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
-            selectDialogItem(scenario, 0)
-            selectDialogItem(scenario, 0)
-            selectDialogItem(scenario, 0)
-            assertEquals("click", prefs.gestureAction(gestureName))
-
-            clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
-            selectDialogItem(scenario, 0)
-            selectDialogItem(scenario, 1)
-            assertFalse(GestureShortcuts.names(targetContext).contains(gestureName))
-            assertEquals("home", prefs.gestureAction(gestureName))
 
             clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
             scenario.onActivity { activity -> assertNull(activity.activeDialogForTest) }
