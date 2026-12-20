@@ -10,6 +10,7 @@ import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
 import io.github.opentouchpad.computePointerAccelerationMultiplier
 import io.github.opentouchpad.dragPrecisionMultiplier
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -1075,6 +1076,28 @@ class TouchpadGestureEngineTest {
         assertFalse(engine.isCustomSwipeArmed)
     }
 
+    /**
+     * Independent reference for fast straight segments (duration in ms to travel in px).
+     * At density 2 and sensitivity 1 these flicks pass through position smoothing.
+     * Superpose rectangular speed pulses using the continuous unit step response,
+     * then apply the default 35% precision curve without pointer acceleration.
+     */
+    private fun precisionFlickDistance(vararg segments: Pair<Int, Int>): Float {
+        fun response(ms: Int) = 1.0 - 5.0 * exp(-ms / 20.0) + 4.0 * exp(-ms / 16.0)
+        var distance = 0.0
+        for (i in segments.indices) {
+            var speed = 0.0
+            var age = 0
+            for (j in i downTo 0) {
+                val (ms, px) = segments[j]
+                speed += (500.0 * px / ms) * (response(age + ms) - response(age))
+                age += ms
+            }
+            distance += segments[i].second * (1.0 - 0.65 / hypot(1.0, speed / 60.0))
+        }
+        return distance.toFloat()
+    }
+
     @Test
     fun stage1LongPressThenDragTriggersCustomSwipeWithFlingVelocity() {
         val clock = FakeClock()
@@ -1103,6 +1126,7 @@ class TouchpadGestureEngineTest {
         engine.onTouchMove(0, 300f, 1380f, 200f, 80f, clock.nowNs)
         clock.nowMs += 16L
         engine.onTouchMove(0, 300f, 1300f, 200f, 0f, clock.nowNs)
+        val previewY = host.cursorY
 
         clock.nowMs += 8L
         engine.onTouchUp(clock.nowNs)
@@ -1112,7 +1136,8 @@ class TouchpadGestureEngineTest {
         assertEquals(500f, swipe.startX, 0.01f)
         assertEquals(1200f, swipe.startY, 0.01f)
         assertEquals(500f, swipe.endX, 0.01f)
-        assertEquals(1007.50f, swipe.endY, 0.05f)
+        assertEquals(1200f - precisionFlickDistance(20 to 50, 16 to 70, 16 to 80), swipe.endY, 0.001f)
+        assertEquals(previewY, swipe.endY, 0f)
         assertTrue("Expected strong negative Y fling velocity, got ${swipe.vy}", swipe.vy < -500f)
         assertEquals(1, host.touchRingReleaseCount)
         assertFalse(engine.isCustomSwipeArmed)
@@ -1561,7 +1586,7 @@ class TouchpadGestureEngineTest {
         clock.nowMs += 25L
         engine.onTouchUp(clock.nowNs, 340f, 1500f)
         val swipe = host.customSwipes.single()
-        assertEquals(36.57f, swipe.endX - swipe.startX, 0.05f)
+        assertEquals(precisionFlickDistance(25 to 40), swipe.endX - swipe.startX, 0.001f)
         assertTrue(swipe.vx > 0f)
 
         downInsidePad(engine, clock)
@@ -1728,10 +1753,12 @@ class TouchpadGestureEngineTest {
         downInsidePad(engine, clock)
         scheduler.advanceBy(520L)
         engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        val preview = host.cursorX
         scheduler.advanceBy(5L)
         engine.onTouchUp(clock.nowNs, 335f, 1500f)
         val flick = host.customSwipes.last()
-        assertEquals(31.08f, flick.endX - flick.startX, 0.05f)
+        assertEquals(precisionFlickDistance(20 to 30, 5 to 5), flick.endX - flick.startX, 0.001f)
+        assertTrue(flick.endX > preview)
         assertTrue(flick.vx > 500f)
     }
 
