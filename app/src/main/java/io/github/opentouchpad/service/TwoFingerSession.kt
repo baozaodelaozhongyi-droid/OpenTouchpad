@@ -49,7 +49,7 @@ internal class TwoFingerSession(
         motion.begin(x, y, show = state != TwoFingerState.DEFAULT)
     }
 
-    fun hold() = motion.preview()
+    fun hold() = motion.hold()
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
         if (state == TwoFingerState.DEFAULT && !held) return

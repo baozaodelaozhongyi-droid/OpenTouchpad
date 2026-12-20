@@ -27,6 +27,7 @@ internal class TwoFingerFrame(
     val scale: Float? = null,
     val anchored: Boolean = false,
     val pinOnly: Boolean = false,
+    val handsOnly: Boolean = false,
 )
 
 internal class TwoFingerPlan(
@@ -120,6 +121,8 @@ internal class TwoFingerMotion(
     private var prevVx = v0x
     private var prevVy = v0y
     private var zoomAngleRad = baseAngleRad
+    private var liveAxis: TrailPoint? = null
+    private var handsOnly = false
     private var coreLocked = false
     private var degrees = 0f
     private var zoomScale = 1f
@@ -134,7 +137,9 @@ internal class TwoFingerMotion(
         appendTrailPoint(trail, tip.x, tip.y, 4f * density)
     }
 
-    private fun path(snapshot: Boolean): List<TrailPoint> = when {
+    private fun path(snapshot: Boolean, tipsOnly: Boolean): List<TrailPoint> = when {
+        // No trail to paint. The live backend needs both the initial and current tips.
+        tipsOnly -> listOf(trail.first(), position)
         trail.last() != position -> trail + position
         snapshot -> trail.toList()
         else -> trail
@@ -147,6 +152,8 @@ internal class TwoFingerMotion(
         prevVx = v0x
         prevVy = v0y
         zoomAngleRad = baseAngleRad
+        liveAxis = null
+        handsOnly = false
         coreLocked = false
         degrees = 0f
         zoomScale = 1f
@@ -155,6 +162,11 @@ internal class TwoFingerMotion(
 
     fun preview() {
         backend.preview(frame())
+    }
+
+    fun hold() {
+        handsOnly = pan || anchored
+        preview()
     }
 
     private fun segmentDistanceToOrigin(x0: Float, y0: Float, x1: Float, y1: Float): Float {
@@ -173,6 +185,16 @@ internal class TwoFingerMotion(
     }
 
     private fun updateZoom(dx: Float, dy: Float) {
+        // The input engine has removed the initial slop. Choose the line once,
+        // before DOWN, so a curved drag cannot rotate an ongoing pinch.
+        if (liveZoom && liveAxis == null) {
+            val distance = hypot(dx, dy)
+            if (distance > 0f) {
+                val along = if (horizontal) dx else dy
+                val signedDistance = if (along < 0f) -distance else distance
+                liveAxis = TrailPoint(dx / signedDistance, dy / signedDistance)
+            }
+        }
         val vx = v0x + dx
         val vy = v0y + dy
         if (coreLocked) {
@@ -196,6 +218,7 @@ internal class TwoFingerMotion(
     }
 
     fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean, show: Boolean = true) {
+        handsOnly = held && (pan || anchored)
         when (mode) {
             TwoFingerState.ANCHOR -> {
                 if (!held) trail.clear()
@@ -248,6 +271,10 @@ internal class TwoFingerMotion(
         val loY = minOf(insetY + reach * abs(uy), bottom / 2f)
         val midX = origin.x.coerceIn(loX, right - loX)
         val midY = origin.y.coerceIn(loY, bottom - loY)
+        return mirrorZoom(midX, midY, ux, uy, start, end)
+    }
+
+    private fun mirrorZoom(midX: Float, midY: Float, ux: Float, uy: Float, start: Float, end: Float): TwoFingerFrame {
         fun straight(sign: Float) = listOf(
             point(midX + sign * start * ux, midY + sign * start * uy),
             point(midX + sign * end * ux, midY + sign * end * uy),
@@ -271,24 +298,35 @@ internal class TwoFingerMotion(
         return TwoFingerFrame(first, second, degrees = degrees)
     }
 
-    // A continued pinch cannot retroactively widen its starting span. Reserve
-    // room for expansion and keep the original axis and pivot fixed on reversal.
+    // Project both screen limits onto the chosen line. Reserve room for 1.5x
+    // before the first segment, since later segments cannot move the pivot.
     private fun liveZoomFrame(): TwoFingerFrame {
-        val extent = if (horizontal) right else bottom
+        val ux = liveAxis?.x ?: if (horizontal) 1f else 0f
+        val uy = liveAxis?.y ?: if (horizontal) 0f else 1f
+        // A zero component imposes no constraint on the length of the line.
+        val extent = minOf(right / abs(ux), bottom / abs(uy))
         val inset = minOf(24f * density, extent / 10f)
         val neutral = maxOf(radius, 96f * density).coerceAtMost((extent - 2f * inset) / 3f)
         val reach = neutral * 1.5f + inset
-        val axis = (if (horizontal) origin.x else origin.y).coerceIn(reach, maxOf(reach, extent - reach))
-        val center = if (horizontal) point(axis, origin.y) else point(origin.x, axis)
-        val end = minOf(neutral * zoomScale, minOf(axis, extent - axis) - inset)
-        fun path(sign: Float) = listOf(offset(center, sign * neutral), offset(center, sign * end))
-        return TwoFingerFrame(path(-1f), path(1f), scale = end / neutral)
+        val mx = minOf(abs(ux) * reach, right / 2f)
+        val my = minOf(abs(uy) * reach, bottom / 2f)
+        val cx = origin.x.coerceIn(mx, right - mx)
+        val cy = origin.y.coerceIn(my, bottom - my)
+        fun available(margin: Float, component: Float) =
+            if (component == 0f) Float.POSITIVE_INFINITY else margin / abs(component)
+        val limit = minOf(available(minOf(cx, right - cx), ux), available(minOf(cy, bottom - cy), uy))
+        // At a near-axis angle, subtracting a tiny margin from an edge can
+        // round back to that edge. Never lose the room reserved above.
+        val end = minOf(neutral * zoomScale, maxOf(reach, limit) - inset)
+        return mirrorZoom(cx, cy, ux, uy, neutral, end)
     }
 
-    internal fun frame(): TwoFingerFrame = when (mode) {
-        TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), path(snapshot = true), anchored = true)
-        TwoFingerState.DEFAULT -> path(snapshot = false).let { samples ->
-            TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) })
+    internal fun frame(tipsOnly: Boolean = handsOnly): TwoFingerFrame = when (mode) {
+        TwoFingerState.ANCHOR -> TwoFingerFrame(
+            listOf(origin), path(snapshot = true, tipsOnly = tipsOnly), anchored = true, handsOnly = tipsOnly,
+        )
+        TwoFingerState.DEFAULT -> path(snapshot = false, tipsOnly = tipsOnly).let { samples ->
+            TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) }, handsOnly = tipsOnly)
         }
         TwoFingerState.ZOOM -> if (liveZoom) liveZoomFrame() else zoomFrame()
         TwoFingerState.ROTATE -> rotationFrame()
@@ -310,7 +348,7 @@ internal class TwoFingerMotion(
                 else TwoFingerPlan(rotationFrame(), maxOf(pinchMs, (abs(degrees) * 3f).toLong()))
             }
             moved && !held -> null
-            !moved -> TwoFingerPlan(frame(), if (held) longPressMs.toLong() else TAP_STROKE_DURATION_MS)
+            !moved -> TwoFingerPlan(frame(tipsOnly = false), if (held) longPressMs.toLong() else TAP_STROKE_DURATION_MS)
             trail.size < 2 -> null
             else -> {
                 val swipe = if (pan) planCustomSwipe(
@@ -322,7 +360,7 @@ internal class TwoFingerMotion(
                     if (position != trail.last()) appendTrailPoint(trail, position.x, position.y, 0f)
                 }
                 TwoFingerPlan(
-                    frame(), swipe?.durationMs ?: dragMoveDurationMs(trailLength(trail)),
+                    frame(tipsOnly = false), swipe?.durationMs ?: dragMoveDurationMs(trailLength(trail)),
                     settleMs = swipe?.settleDurationMs ?: settleMs.toLong(),
                 )
             }

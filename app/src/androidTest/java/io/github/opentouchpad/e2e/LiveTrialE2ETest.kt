@@ -15,6 +15,7 @@ import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.TouchpadService
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +28,8 @@ import org.junit.runner.RunWith
 @SdkSuppress(minSdkVersion = 36)
 class LiveTrialE2ETest : ServiceE2ETestBase() {
     private val actions = CopyOnWriteArrayList<Int>()
+    private data class PairSample(val dx: Float, val dy: Float, val cx: Float, val cy: Float)
+    private val pinch = CopyOnWriteArrayList<PairSample>()
     private fun status(message: String) {
         instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", message) })
     }
@@ -43,6 +46,12 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
             scenario.onActivity { activity ->
                 activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
                     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        if (action == PadAction.TWO_FINGER_ZOOM && event.pointerCount == 2) {
+                            pinch += PairSample(
+                                event.getX(1) - event.x, event.getY(1) - event.y,
+                                (event.getX(1) + event.x) / 2f, (event.getY(1) + event.y) / 2f,
+                            )
+                        }
                         actions.add(event.actionMasked)
                         return true
                     }
@@ -123,6 +132,38 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
         assertTrue(waitUntil { actions.lastOrNull() == MotionEvent.ACTION_UP && !snapshotOnMain(service).gestureBusy })
         assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
         status("trial microMoves=5 restMs=6500 resumed=true singleLift=true")
+    }
+
+    @Test fun diagonalPinchReversesOnTheSameLineBeforeLift() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int, dx: Float, dy: Float) = instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
+            dispatchScreenTouch(
+                pad, loc, action, start, SystemClock.uptimeMillis(),
+                loc[0] + pad.width * 0.5f + dx, loc[1] + pad.height * 0.5f + dy,
+            )
+        }
+        send(MotionEvent.ACTION_DOWN, 0f, 0f)
+        send(MotionEvent.ACTION_MOVE, 48f, 48f)
+        assertTrue("No expansion: $pinch", waitUntil {
+            pinch.size >= 2 && pinch.last().dx > pinch.first().dx + 10f
+        })
+        val initial = pinch.first()
+        // Change the physical direction while reversing. The injected axis must not follow it.
+        send(MotionEvent.ACTION_MOVE, -60f, -10f)
+        assertTrue("No contraction: $pinch", waitUntil { pinch.last().dx < initial.dx - 10f })
+        assertTrue(snapshotOnMain(service).padFingerDown)
+        assertEquals(listOf(0, 5), actions.filter { it != MotionEvent.ACTION_MOVE })
+        send(MotionEvent.ACTION_UP, -60f, -10f)
+        assertTrue(waitUntil { actions.lastOrNull() == MotionEvent.ACTION_UP && !snapshotOnMain(service).gestureBusy })
+        assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
+        for (sample in pinch) {
+            assertTrue("Lost 45-degree line: $sample", sample.dx > 0f && abs(sample.dx - sample.dy) <= 3f)
+            assertEquals(initial.cx, sample.cx, 1.5f)
+            assertEquals(initial.cy, sample.cy, 1.5f)
+        }
+        status("trial diagonalZoom=45 centerStable=true reversal=true samples=${pinch.size}")
     }
 
     @Test fun switchingOffDuringLiveZoomEndsBothPointersAndClearsMode() = trial(PadAction.TWO_FINGER_ZOOM) { service ->

@@ -216,12 +216,36 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         anchor.begin(600f, 100f)
         anchor.move(0f, 0f, 620f, 200f, true)
         anchor.move(0f, 0f, 670f, 150f, true)
+        assertTrue(preview!!.handsOnly)
+        assertEquals(2, preview!!.second.size)
         anchor.up(held = true)
         assertEquals(TrailPoint(500f, 400f), sent.last().frame.first.single())
         assertEquals(3, sent.last().frame.second.size)
         assertEquals(96L, sent.last().settleMs)
         assertEquals(TrailPoint(670f, 150f), preview!!.second.single())
         assertTrue(preview!!.pinOnly)
+    }
+
+    @Test fun longPressHidesGuidesWithoutDiscardingDragPathsOrAffectingTheNextContact() {
+        for (mode in listOf(TwoFingerState.DEFAULT, TwoFingerState.ANCHOR)) {
+            val drag = motion(mode)
+            drag.begin(600f, 400f)
+            assertFalse(preview!!.handsOnly)
+            drag.hold()
+            assertTrue(preview!!.handsOnly)
+            drag.move(32f, 0f, 632f, 400f, true)
+            drag.move(32f, 48f, 632f, 448f, true)
+            assertTrue(preview!!.handsOnly)
+            val tips = requireNotNull(preview).second
+            assertEquals(2, tips.size)
+            drag.up(held = true)
+            val path = sent.last().frame.second
+            assertEquals(3, path.size)
+            assertEquals(tips.first(), path.first())
+            assertEquals(tips.last(), path.last())
+            drag.begin(600f, 400f)
+            assertFalse(preview!!.handsOnly)
+        }
     }
 
     @Test fun densePathsKeepLiveTipsAndCommitShortFinalSegments() {
@@ -361,6 +385,48 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
         heldZoom.move(48f, 0f, 0f, 0f, false)
         heldZoom.up(true, true)
         assertTrue(sent.isEmpty())
+    }
+
+    @Test fun livePinchUsesFirstDragLineAtEveryAngleAndKeepsItsCenterAtScreenEdges() {
+        for (axis in TwoFingerOrientation.entries) {
+            for ((x, y) in listOf(0f to 0f, 360f to 780f, 720f to 1560f, 0f to 1560f, 720f to 0f)) {
+                val zoom = TwoFingerMotion(TwoFingerState.ZOOM, x, y, 721, 1561, 2f, this, axis, 64, liveZoom = true)
+                for (angle in 0 until 360 step 5) {
+                    val radians = Math.toRadians(angle.toDouble())
+                    val ux = cos(radians).toFloat()
+                    val uy = sin(radians).toFloat()
+                    zoom.begin(x, y)
+                    zoom.move(0f, 0f, 0f, 0f, false)
+                    zoom.move(36f * ux, 36f * uy, 0f, 0f, false)
+                    val start = requireNotNull(preview)
+                    val a = start.first.first()
+                    val b = start.second.first()
+                    fun checkFrame() {
+                        val frame = requireNotNull(preview)
+                        assertNull(frame.degrees)
+                        assertTrue(requireNotNull(frame.scale) > 0f)
+                        assertEquals(a, frame.first.first())
+                        assertEquals(b, frame.second.first())
+                        for (i in 0..1) {
+                            val p = frame.first[i]
+                            val q = frame.second[i]
+                            assertEquals(a.x + b.x, p.x + q.x, 0.001f)
+                            assertEquals(a.y + b.y, p.y + q.y, 0.001f)
+                            assertEquals(0f, (q.x - p.x) * uy - (q.y - p.y) * ux, 0.001f)
+                            assertTrue((q.x - p.x) * (b.x - a.x) + (q.y - p.y) * (b.y - a.y) > 0f)
+                        }
+                        for (p in frame.first + frame.second) assertTrue(p.x in 0f..720f && p.y in 0f..1560f)
+                    }
+                    checkFrame()
+                    zoom.move(2_000f, 1_500f, 0f, 0f, false)
+                    checkFrame()
+                    assertTrue(requireNotNull(preview!!.scale) >= 1.49f)
+                    zoom.move(-65f, -31f, 0f, 0f, false)
+                    checkFrame()
+                    assertTrue(requireNotNull(preview!!.scale) < 1f)
+                }
+            }
+        }
     }
 
     @Test fun rotationKeepsMirroredRadiiAndFixedPivotForBothAxesAtEdges() {

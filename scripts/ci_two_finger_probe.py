@@ -107,7 +107,7 @@ def run_tests(controller, proto):
                         exercise_power()
                     elif message.startswith("result="):
                         result = message
-                if ("OK (3 tests)" if trial else "OK (4 tests)") in line:
+                if "OK (4 tests)" in line:
                     passed = True
         finally:
             stop.set()

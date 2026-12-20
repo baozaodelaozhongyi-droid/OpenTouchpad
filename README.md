@@ -38,9 +38,9 @@ The separate `io.github.opentouchpad.trial` package can coexist with the standar
 
 实验版包名为 `io.github.opentouchpad.trial`，与原版数据独立。试用时请只开启「OpenTouchpad 实时实验版」无障碍服务，在「触控板面板 → 双指模式」打开「实时双指（实验）」。默认 16 键面板右侧依次为旋转、缩放、平移、定锚。把光标移到面板上方，选择旋转并左右拖动。再点一次高亮键即可退出模式。
 
-Live zoom uses a fixed axis and center. Pan and Anchor start streaming after a hold and drag. If the starting points overlap the panel or the injector is busy, the gesture keeps the usual release behavior. Interrupted live gestures are never replayed. Turn off the switch to restore release-only gestures.
+For live zoom, start dragging at any angle. Both fingers move symmetrically along that line around a fixed center. Lift and drag again to change the angle. Hold and drag in Pan or Anchor to see just the hands, without trails or a connecting line. If the starting points overlap the panel or the injector is busy, the gesture keeps the usual release behavior. Interrupted live gestures are never replayed. Turn off the switch to restore release-only gestures.
 
-实时缩放采用固定轴线和中心，平移、定锚长按后拖动生效。若起点落在面板上或注入通道忙，本次按原有方式松手执行。已开始的实时手势中断后不会重放。关闭开关即可恢复松手执行。
+实时缩放可以从任意角度起手，两指沿起手方向围绕固定中心对称开合。抬手再拖可换角度。平移和定锚长按拖动时只显示手形，隐藏轨迹和两指间的虚线。若起点落在面板上或注入通道忙，本次按原有方式松手执行。已开始的实时手势中断后不会重放。关闭开关即可恢复松手执行。
 
 ## Build / 编译
 

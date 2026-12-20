@@ -176,18 +176,27 @@ class CustomViewsRenderingTest {
                 val canvas = Canvas(bitmap)
                 val left = List(101) { TrailPoint(50f, 40f + 2f * it) }
                 val right = List(101) { TrailPoint(250f, 40f + 2f * it) }
-                guide.frame = TwoFingerFrame(left, right, anchored = true)
+                guide.frame = TwoFingerFrame(left, right)
                 guide.draw(canvas)
                 assertTrue(Color.alpha(bitmap.getPixel(50, 140)) > 0)
                 assertTrue(Color.alpha(bitmap.getPixel(250, 140)) > 0)
                 assertEquals(0, bitmap.getPixel(150, 140))
 
                 bitmap.eraseColor(Color.TRANSPARENT)
-                guide.frame = TwoFingerFrame(left.takeLast(2), right.takeLast(2), anchored = true)
+                guide.frame = TwoFingerFrame(left.takeLast(2), right.takeLast(2))
                 guide.draw(canvas)
                 assertEquals(0, bitmap.getPixel(50, 140))
                 assertEquals(0, bitmap.getPixel(250, 140))
                 assertTrue(Color.alpha(bitmap.getPixel(50, 239)) > 0)
+
+                // Without a cursor the hands-only layer must be completely transparent,
+                // including the previous trail and the connector between the tips.
+                for (anchored in listOf(false, true)) {
+                    bitmap.eraseColor(Color.TRANSPARENT)
+                    guide.frame = TwoFingerFrame(left, right, anchored = anchored, handsOnly = true)
+                    guide.draw(canvas)
+                    assertFalse(hasVisiblePixel(bitmap, step = 1))
+                }
             } finally {
                 bitmap.recycle()
             }
@@ -243,6 +252,13 @@ class CustomViewsRenderingTest {
                     layoutView(overlay, size, size)
                     val first = listOf(TrailPoint(74f, 134f))
                     val second = listOf(TrailPoint(228f, 134f))
+                    overlay.frame = TwoFingerFrame(first, second, handsOnly = true)
+                    overlay.draw(canvas)
+                    val pan = pixels()
+                    cursor.drawContactHand(canvas, first.single())
+                    cursor.drawContactHand(canvas, second.single())
+                    assertTrue(pan.any { Color.alpha(it) > 128 })
+                    assertTrue("Pan must draw exactly the two hands", pan.contentEquals(pixels()))
                     for (frame in listOf(
                         TwoFingerFrame(first, second, anchored = true, pinOnly = true),
                         TwoFingerFrame(first, second, anchored = true),

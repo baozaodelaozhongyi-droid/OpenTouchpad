@@ -577,8 +577,16 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 SystemClock.sleep(85L)
                 assertNull(captured.get())
                 instrumentation.runOnMainSync {
+                    if (pinned != null && hold) {
+                        // The fixed hand and cursor suffice. No full-screen guide during a drag.
+                        checkPin(active = false)
+                        dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
+                        checkPin(active = false)
+                        return@runOnMainSync
+                    }
                     val guide = requireNotNull(service.twoFingerGuideForTest)
                     val cursor = requireNotNull(guide.source)
+                    assertEquals(hold, guide.frame.handsOnly)
                     val density = cursor.resources.displayMetrics.density
                     if (pinned != null) {
                         checkPin(active = true)

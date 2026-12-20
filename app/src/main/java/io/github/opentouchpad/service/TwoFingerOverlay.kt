@@ -53,11 +53,14 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
         private set
 
     fun show(frame: TwoFingerFrame) {
-        if (frame.pinOnly) removeGuide()
         if (frame.anchored) {
             if (pin == null) attachPin(frame.first.single())
         } else removePin()
-        if (frame.pinOnly) return
+        // The pin and the regular cursor already draw both hands during an anchor drag.
+        if (frame.pinOnly || (frame.anchored && frame.handsOnly)) {
+            removeGuide()
+            return
+        }
 
         val wm = host.windowManager ?: return
         val context = host.panel?.context ?: return
@@ -147,6 +150,10 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         get() = currentFrame
         set(value) {
             currentFrame = value
+            if (value.handsOnly || value.pinOnly) {
+                segmentFloatCount = 0
+                return
+            }
             val needed = (value.first.lastIndex + value.second.lastIndex) * 4
             if (needed > segments.size) segments = FloatArray(maxOf(needed, segments.size * 2))
             val firstEnd = packTrail(value.first, 0)
@@ -200,17 +207,19 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         val b = frame.second.last()
         val x = (a.x + b.x) / 2
         val y = (a.y + b.y) / 2
-        pen.style = Paint.Style.STROKE
-        for (pass in 0..1) {
-            pen.color = if (pass == 0) contrast else accent
-            pen.alpha = if (pass == 0) 150 else 210
-            pen.strokeWidth = (if (pass == 0) 2.5f else 1f) * d
-            pen.pathEffect = dash
-            canvas.drawLine(a.x, a.y, b.x, b.y, pen)
-            if (frame.degrees != null) canvas.drawCircle(x, y, hypot(a.x - x, a.y - y), pen)
-            pen.pathEffect = null
-            pen.strokeWidth += 0.8f * d
-            if (segmentFloatCount > 0) canvas.drawLines(segments, 0, segmentFloatCount, pen)
+        if (!frame.handsOnly) {
+            pen.style = Paint.Style.STROKE
+            for (pass in 0..1) {
+                pen.color = if (pass == 0) contrast else accent
+                pen.alpha = if (pass == 0) 150 else 210
+                pen.strokeWidth = (if (pass == 0) 2.5f else 1f) * d
+                pen.pathEffect = dash
+                canvas.drawLine(a.x, a.y, b.x, b.y, pen)
+                if (frame.degrees != null) canvas.drawCircle(x, y, hypot(a.x - x, a.y - y), pen)
+                pen.pathEffect = null
+                pen.strokeWidth += 0.8f * d
+                if (segmentFloatCount > 0) canvas.drawLines(segments, 0, segmentFloatCount, pen)
+            }
         }
         if (frame.anchored) return
         source?.drawContactHand(canvas, a)
