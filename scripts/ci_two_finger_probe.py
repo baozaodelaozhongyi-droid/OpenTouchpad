@@ -15,7 +15,7 @@ import grpc
 def run_tests(controller, proto):
     package = "io.github.opentouchpad"
     classes = ",".join(f"{package}.e2e.{name}" for name in (
-        "TwoFingerLifecycleE2ETest", "TwoFingerStreamProbeTest",
+        "TwoFingerStreamProbeTest", "TwoFingerLifecycleE2ETest",
     ))
     command = [
         "adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
@@ -34,7 +34,11 @@ def run_tests(controller, proto):
         start = time.monotonic()
         try:
             while not stop.is_set():
-                px = x + round(radius * math.sin((time.monotonic() - start) * 5))
+                elapsed = time.monotonic() - start
+                if elapsed > 12:
+                    errors.append(TimeoutError("Test did not request a lift"))
+                    break
+                px = x + round(radius * math.sin(elapsed * 5))
                 touch(px, 512)
                 samples.append(px)
                 stop.wait(0.025)
@@ -49,7 +53,8 @@ def run_tests(controller, proto):
     worker = None
     result = None
     passed = False
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+    # Never let a suspended guest block the job without publishing its partial trace.
+    with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
         try:
             for line in process.stdout:
                 print(line, end="", flush=True)
@@ -60,6 +65,13 @@ def run_tests(controller, proto):
                         worker.start()
                     elif message == "lift":
                         stop.set()
+                    elif message == "sleep":
+                        # The sleeping guest may pause its own instrumentation thread.
+                        # Wake it from outside, independently of Android's uptime clock.
+                        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_SLEEP"], check=True, timeout=10)
+                        time.sleep(2)
+                        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP"], check=True, timeout=10)
+                        subprocess.run(["adb", "shell", "wm", "dismiss-keyguard"], check=True, timeout=10)
                     elif message.startswith("result="):
                         result = message
                 if "OK (4 tests)" in line:

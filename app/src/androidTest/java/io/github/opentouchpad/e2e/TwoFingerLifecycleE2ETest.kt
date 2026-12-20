@@ -1,5 +1,6 @@
 package io.github.opentouchpad.e2e
 
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -7,6 +8,7 @@ import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
@@ -119,20 +121,16 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
     @Test
     @SdkSuppress(minSdkVersion = 36)
     fun systemSleepAndHalfTurnDiscardBothContactsWithoutChangingBounds() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use {
             assertTrue(waitForPadReady(service))
             instrumentation.runOnMainSync { begin(service, PadAction.TWO_FINGER_ROTATE) }
-            try {
-                shell("input keyevent KEYCODE_SLEEP")
-                assertTrue("Missing screen-off broadcast", waitUntil { snapshotOnMain(service).screenOff })
-                instrumentation.runOnMainSync {
-                    service.onInterrupt()
-                    assertIdle(service)
-                }
-            } finally {
-                shell("input keyevent KEYCODE_WAKEUP")
-                shell("wm dismiss-keyguard")
+            instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", "sleep") })
+            assertTrue("Missing screen-off broadcast", waitUntil { snapshotOnMain(service).screenOff })
+            instrumentation.runOnMainSync {
+                service.onInterrupt()
+                assertIdle(service)
             }
             assertTrue(waitUntil { !snapshotOnMain(service).screenOff })
             assertTrue(waitForPadReady(service))
