@@ -23,12 +23,14 @@ on:
     branches: [ main, master, 'dev/**', 'wip/**', 'ci/**' ]
     paths:
       - 'app/src/**'
+      - 'scripts/ci_two_finger_probe.py'
       - 'app/build.gradle.kts'
       - 'gradle.properties'
       - '.github/workflows/smoke-gmd.yml'
   pull_request:
     paths:
       - 'app/src/**'
+      - 'scripts/ci_two_finger_probe.py'
       - 'app/build.gradle.kts'
       - 'gradle.properties'
       - '.github/workflows/smoke-gmd.yml'
@@ -345,6 +347,53 @@ jobs:
             app/build/reports/androidTests/connected/**
             app/build/reports/jacoco/androidTestJacocoReport/**
             app/build/outputs/code_coverage/**
+          retention-days: 7
+          if-no-files-found: warn
+
+  two-finger-api36:
+    name: API 36 · Two-finger input coexistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the debug app and instrumentation
+        run: |
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          python3 -m venv "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
+          sudo chmod 666 /dev/kvm
+      - name: Exercise the emulator touchscreen and accessibility injector independently
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -grpc 8554
+          disable-animations: false
+          script: |
+            adb install -t app/build/outputs/apk/debug/app-debug.apk
+            adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            bash -o pipefail -c '"$RUNNER_TEMP/probe/bin/python" scripts/ci_two_finger_probe.py | tee two-finger-probe.txt'
+      - name: Publish gesture observations
+        if: always()
+        run: |
+          if test -f two-finger-probe.txt; then
+            grep -E 'dualProbe=|^API 36 virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-finger-api36
+          path: two-finger-probe.txt
           retention-days: 7
           if-no-files-found: warn
 

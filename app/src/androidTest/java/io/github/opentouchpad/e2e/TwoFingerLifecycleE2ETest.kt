@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
@@ -110,6 +111,51 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                 instrumentation.runOnMainSync {
                     if (service.snapshotOverlayStateForTest().screenOff) service.simulateScreenPowerForTest(false)
                 }
+                setUserRotation(initial.rotation)
+            }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 36)
+    fun systemSleepAndHalfTurnDiscardBothContactsWithoutChangingBounds() {
+        val service = enableAccessibilityService()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            assertTrue(waitForPadReady(service))
+            instrumentation.runOnMainSync { begin(service, PadAction.TWO_FINGER_ROTATE) }
+            try {
+                shell("input keyevent KEYCODE_SLEEP")
+                assertTrue("Missing screen-off broadcast", waitUntil { snapshotOnMain(service).screenOff })
+                instrumentation.runOnMainSync {
+                    service.onInterrupt()
+                    assertIdle(service)
+                }
+            } finally {
+                shell("input keyevent KEYCODE_WAKEUP")
+                shell("wm dismiss-keyguard")
+            }
+            assertTrue(waitUntil { !snapshotOnMain(service).screenOff })
+            assertTrue(waitForPadReady(service))
+            val initial = snapshotOnMain(service)
+            val opposite = (initial.rotation + 2) % 4
+            lateinit var original: Contact
+            instrumentation.runOnMainSync { original = begin(service, PadAction.TWO_FINGER_ZOOM) }
+            try {
+                setUserRotation(opposite)
+                assertTrue("Display did not make a half turn", waitUntil(timeoutMs = 8000) {
+                    var turned = false
+                    instrumentation.runOnMainSync { turned = service.panelViewForTest()?.display?.rotation == opposite }
+                    turned
+                })
+                instrumentation.runOnMainSync {
+                    original.send(MotionEvent.ACTION_UP, 90f)
+                    assertIdle(service)
+                }
+                assertTrue(waitUntil { snapshotOnMain(service).rotation == opposite })
+                val after = snapshotOnMain(service)
+                assertEquals(initial.screenW, after.screenW)
+                assertEquals(initial.screenH, after.screenH)
+            } finally {
                 setUserRotation(initial.rotation)
             }
         }

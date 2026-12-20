@@ -1,0 +1,93 @@
+"""Run only against the isolated API 36 emulator created by smoke-gmd.yml."""
+
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import grpc
+
+
+def run_tests(controller, proto):
+    package = "io.github.opentouchpad"
+    classes = ",".join(f"{package}.e2e.{name}" for name in (
+        "TwoFingerLifecycleE2ETest", "TwoFingerStreamProbeTest",
+    ))
+    command = [
+        "adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
+        "-e", "virtualTouch", "true", f"{package}.test/androidx.test.runner.AndroidJUnitRunner",
+    ]
+    stop = threading.Event()
+    errors = []
+    samples = []
+
+    def drag(x, y, radius):
+        def touch(px, pressure):
+            point = proto.Touch(x=px, y=y, identifier=0, pressure=pressure)
+            controller.sendTouch(proto.TouchEvent(touches=[point]), timeout=2)
+
+        px = x
+        start = time.monotonic()
+        try:
+            while not stop.is_set():
+                px = x + round(radius * math.sin((time.monotonic() - start) * 5))
+                touch(px, 512)
+                samples.append(px)
+                stop.wait(0.025)
+        except grpc.RpcError as exc:
+            errors.append(exc)
+        finally:
+            try:
+                touch(px, 0)
+            except grpc.RpcError as exc:
+                errors.append(exc)
+
+    worker = None
+    result = None
+    passed = False
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                if line.startswith("INSTRUMENTATION_STATUS: dualProbe="):
+                    message = line.strip().split("=", 1)[1]
+                    if message.startswith("touch "):
+                        worker = threading.Thread(target=drag, args=tuple(map(int, message.split()[1:])))
+                        worker.start()
+                    elif message == "lift":
+                        stop.set()
+                    elif message.startswith("result="):
+                        result = message
+                if "OK (4 tests)" in line:
+                    passed = True
+        finally:
+            stop.set()
+            if worker is not None:
+                worker.join()
+    if errors:
+        raise errors[0]
+    if process.returncode or not passed or not result or len(set(samples)) < 3:
+        raise RuntimeError("Missing test results or continuous virtual touchscreen input")
+    print(f"API 36 virtual touchscreen reports={len(samples)} {result}")
+
+
+if __name__ == "__main__":
+    # Use the controller definitions shipped with the running emulator.
+    lib = Path(os.environ["ANDROID_HOME"]) / "emulator" / "lib"
+    with tempfile.TemporaryDirectory() as generated:
+        subprocess.run([
+            sys.executable, "-m", "grpc_tools.protoc", f"-I{lib}",
+            f"--python_out={generated}", f"--grpc_python_out={generated}",
+            str(lib / "emulator_controller.proto"),
+        ], check=True)
+        sys.path.insert(0, generated)
+        import emulator_controller_pb2 as proto
+        from emulator_controller_pb2_grpc import EmulatorControllerStub
+
+        with grpc.insecure_channel("127.0.0.1:8554") as channel:
+            grpc.channel_ready_future(channel).result(timeout=10)
+            run_tests(EmulatorControllerStub(channel), proto)
