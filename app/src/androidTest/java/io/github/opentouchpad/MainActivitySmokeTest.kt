@@ -208,6 +208,33 @@ class MainActivitySmokeTest {
 
             clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
             scenario.onActivity { activity -> assertNull(activity.activeDialogForTest) }
+
+            val storedGestureName = "menu-gesture-${SystemClock.uptimeMillis()}"
+            val storedGesture = android.gesture.Gesture().apply {
+                addStroke(android.gesture.GestureStroke(arrayListOf(
+                    android.gesture.GesturePoint(0f, 0f, 0L),
+                    android.gesture.GesturePoint(100f, 0f, 30L),
+                    android.gesture.GesturePoint(100f, 100f, 60L),
+                )))
+            }
+            try {
+                assertTrue(GestureShortcuts.save(targetContext, storedGestureName, storedGesture))
+                val gestureIndex = GestureShortcuts.names(targetContext).indexOf(storedGestureName)
+                assertTrue(gestureIndex >= 0)
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                selectDialogItem(scenario, gestureIndex)
+                selectDialogItem(scenario, 0)
+                selectDialogItem(scenario, 0)
+                assertEquals("click", prefs.gestureAction(storedGestureName))
+
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                selectDialogItem(scenario, gestureIndex)
+                selectDialogItem(scenario, 1)
+                assertFalse(GestureShortcuts.names(targetContext).contains(storedGestureName))
+                assertEquals("home", prefs.gestureAction(storedGestureName))
+            } finally {
+                GestureShortcuts.remove(targetContext, storedGestureName, prefs)
+            }
         }
     }
 
