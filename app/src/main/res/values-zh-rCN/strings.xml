@@ -540,6 +540,10 @@
     <string name="set_two_long_press">双指长按识别时长</string>
     <string name="two_long_press_hint">平移或定锚时按住达到此时长，松手执行双指长按，拖动则平移双指或仅拖动第二指；缩放时按住达到此时长可滑动光标以移动缩放中心。轻点松手立即生效。</string>
     <string name="realtime_two_finger">实时双指</string>
+    <string name="live_gesture_cancelled">系统取消了实时双指手势，请抬手重试</string>
+    <string name="live_gesture_rejected">实时双指手势发送失败，请抬手重试</string>
+    <string name="live_gesture_timeout">实时双指手势等待系统响应超时，请抬手重试</string>
+    <string name="live_gesture_idle">实时双指已静止 60 秒，请抬手重试</string>
     <string name="realtime_two_legacy">系统限制：Android 8–15 上真实手指触摸会打断无障碍手势注入，暂不支持实时双指。当前采用“滑动预览、松手精准执行”。</string>
     <string name="realtime_two_pending">当前纯无障碍通道下触摸仍会打断注入，仅预留保存偏好；本版本统一采用“滑动预览、松手精准执行”。</string>
 </resources>

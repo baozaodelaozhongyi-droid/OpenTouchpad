@@ -85,6 +85,46 @@ class LiveTrialE2ETest : ServiceE2ETestBase() {
         status("result=trial-live-rotation-single-lift")
     }
 
+    @Test fun fineMotionThenRestAndReversalKeepOneContact() = trial(PadAction.TWO_FINGER_ROTATE) { service ->
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int, dx: Float) = instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
+            val x = loc[0] + pad.width * 0.5f + dx
+            val y = loc[1] + pad.height * 0.5f
+            dispatchScreenTouch(pad, loc, action, start, SystemClock.uptimeMillis(), x, y)
+        }
+        fun angle(): Float? {
+            var value: Float? = null
+            instrumentation.runOnMainSync { value = service.twoFingerGuideForTest?.frame?.degrees }
+            return value
+        }
+        send(MotionEvent.ACTION_DOWN, 0f)
+        send(MotionEvent.ACTION_MOVE, 50f)
+        assertTrue("No initial rotation", waitUntil { actions.contains(MotionEvent.ACTION_MOVE) })
+        // Wait for distinct preview frames so coalescing cannot hide the fine steps.
+        for (step in 1..5) {
+            val previous = requireNotNull(angle())
+            send(MotionEvent.ACTION_MOVE, 50f + step * 0.005f)
+            assertTrue("No preview after micro-move $step", waitUntil(2_000, 20) {
+                angle()?.let { it > previous } == true
+            })
+        }
+        SystemClock.sleep(6_500)
+        val state = snapshotOnMain(service)
+        assertTrue("Contact lost during rest: $actions", state.padFingerDown && state.gestureBusy)
+        val before = actions.size
+        send(MotionEvent.ACTION_MOVE, -40f)
+        assertTrue("No reversal after rest", waitUntil {
+            actions.drop(before).contains(MotionEvent.ACTION_MOVE)
+        })
+        assertEquals(listOf(0, 5), actions.filter { it != MotionEvent.ACTION_MOVE })
+        send(MotionEvent.ACTION_UP, -40f)
+        assertTrue(waitUntil { actions.lastOrNull() == MotionEvent.ACTION_UP && !snapshotOnMain(service).gestureBusy })
+        assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
+        status("trial microMoves=5 restMs=6500 resumed=true singleLift=true")
+    }
+
     @Test fun switchingOffDuringLiveZoomEndsBothPointersAndClearsMode() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
         instrumentation.runOnMainSync {
             val pad = requireNotNull(service.padAreaForTest())

@@ -105,7 +105,7 @@ internal class TwoFingerOverlay(private val host: GestureDispatchHost) {
             .onFailure { runCatching { host.windowManager?.removeView(v) } }
     }
 
-    private fun removeGuide() {
+    fun removeGuide() {
         host.cursor?.previewOccluded = false
         guide?.let(::detach)
         guide = null

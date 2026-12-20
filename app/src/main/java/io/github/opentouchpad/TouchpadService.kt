@@ -49,6 +49,7 @@ import io.github.opentouchpad.service.FloatingBallHost
 import io.github.opentouchpad.service.GestureClock
 import io.github.opentouchpad.service.GestureDispatchController
 import io.github.opentouchpad.service.GestureDispatchHost
+import io.github.opentouchpad.service.LiveGestureFailure
 import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
 import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.OverlayLayoutBatcher
@@ -389,6 +390,17 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onGestureBlocked() {
                 cursorView?.triggerBlockedShake()
                 hapticReject()
+            }
+            override fun onLiveGestureFailure(reason: LiveGestureFailure) {
+                if (cleanedUp) return
+                if (reason != LiveGestureFailure.IDLE_TIMEOUT) onGestureBlocked()
+                val message = when (reason) {
+                    LiveGestureFailure.CANCELLED -> R.string.live_gesture_cancelled
+                    LiveGestureFailure.REJECTED -> R.string.live_gesture_rejected
+                    LiveGestureFailure.CALLBACK_TIMEOUT -> R.string.live_gesture_timeout
+                    LiveGestureFailure.IDLE_TIMEOUT -> R.string.live_gesture_idle
+                }
+                toast(getString(message))
             }
             override fun hapticLatch() = this@TouchpadService.hapticLatch()
             override fun hapticRelease() = this@TouchpadService.hapticRelease()

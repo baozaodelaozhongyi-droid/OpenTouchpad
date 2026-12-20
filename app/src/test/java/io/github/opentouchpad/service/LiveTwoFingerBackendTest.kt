@@ -1,5 +1,6 @@
 package io.github.opentouchpad.service
 
+import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
 import io.github.opentouchpad.TwoFingerPlan
@@ -13,12 +14,13 @@ internal class LiveTwoFingerBackendTest {
         var allowed = true
         var accepted = true
         var timeout: Runnable? = null
+        var delay = 0L
         var stops = 0
-        var failures = 0
+        val failures = mutableListOf<LiveGestureFailure>()
         var released = 0
         var frame: TwoFingerFrame? = null
         val parts = mutableListOf<Part>()
-        val live = LiveTwoFingerBackend(this, this, this, { allowed }, {}, { failures++ })
+        val live = LiveTwoFingerBackend(this, this, this, { allowed }, {}, { failures += it })
         val session = TwoFingerSession(1080, 2400, 2f, live, mode, 540f, 600f)
         fun begin() = session.begin(540f, 600f, HotPrefsCache())
         fun move(dx: Float, held: Boolean = false) = session.move(dx, 0f, 540f + dx, 600f, held)
@@ -27,7 +29,11 @@ internal class LiveTwoFingerBackendTest {
         override fun clear() { frame = null }
         override fun release(plan: TwoFingerPlan) { released++ }
         override fun post(r: Runnable) = error("Unexpected post")
-        override fun postDelayed(r: Runnable, delayMs: Long) { timeout = r }
+        override fun postDelayed(r: Runnable, delayMs: Long) {
+            check(timeout == null)
+            timeout = r
+            delay = delayMs
+        }
         override fun removeCallbacks(r: Runnable) { if (timeout === r) timeout = null }
         override fun send(from: FingerPair, to: FingerPair, lift: Boolean, done: (Boolean) -> Unit): Boolean {
             parts += Part(from, to, lift, done)
@@ -58,15 +64,76 @@ internal class LiveTwoFingerBackendTest {
             assertEquals(2, parts.size)
             val last = parts.last()
             assertEquals(first.to, last.from)
-            assertEquals(FingerPair(expected.first.last(), expected.second.last()), last.to)
+            for ((point, sent) in listOf(expected.first.last() to last.to.a, expected.second.last() to last.to.b)) {
+                assertEquals(point.x, sent.x, 0.5f)
+                assertEquals(point.y, sent.y, 0.5f)
+            }
             assertTrue(last.lift)
             first.done(false)
             assertTrue(live.busy)
             last.done(true)
             assertFalse(live.busy)
             assertNull(timeout)
-            assertEquals(0, released + failures)
+            assertEquals(0, released + failures.size)
         }
+    }
+
+    @Test fun subpixelMovesKeepPrecisionWithoutSendingEmptyContinuations() = with(Rig(TwoFingerState.DEFAULT)) {
+        fun sample(dx: Float) {
+            live.preview(TwoFingerFrame(
+                listOf(TrailPoint(100.1f, 20.4f), TrailPoint(100f + dx, 20.4f)),
+                listOf(TrailPoint(200.1f, 20.4f), TrailPoint(200f + dx, 20.4f)),
+            ))
+        }
+        live.begin()
+        sample(0.49f)
+        assertTrue(parts.isEmpty())
+        sample(0.5f)
+        val first = parts.single()
+        assertEquals(TrailPoint(100f, 20f), first.from.a)
+        assertEquals(TrailPoint(101f, 20f), first.to.a)
+        sample(0.8f)
+        first.done(true)
+        sample(1.4f)
+        assertEquals(1, parts.size)
+        assertEquals(101.4f, requireNotNull(frame).first.last().x, 0.0001f)
+        sample(1.6f)
+        val second = parts.last()
+        assertEquals(2, parts.size)
+        assertEquals(first.to, second.from)
+        assertEquals(TrailPoint(202f, 20f), second.to.b)
+        sample(1.7f)
+        assertTrue(live.finish(requireNotNull(frame)))
+        second.done(true)
+        val lift = parts.last()
+        assertEquals(3, parts.size)
+        assertTrue(lift.lift)
+        assertEquals(second.to, lift.from)
+        assertEquals(lift.from, lift.to)
+        lift.done(true)
+        assertNull(timeout)
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test fun restingContactCanResumeButMissingUpStillHasABound() = with(Rig(TwoFingerState.ROTATE)) {
+        begin()
+        move(40f)
+        assertEquals(6_000L, delay)
+        parts.single().done(true)
+        assertEquals(60_000L, delay)
+        move(40f)
+        assertEquals(60_000L, delay)
+        move(-40f)
+        assertEquals(6_000L, delay)
+        assertEquals(parts.first().to, parts.last().from)
+        parts.last().done(true)
+        assertEquals(60_000L, delay)
+        requireNotNull(timeout).run()
+        assertFalse(live.busy)
+        assertNull(timeout)
+        assertEquals(listOf(LiveGestureFailure.IDLE_TIMEOUT), failures)
+        up()
+        assertEquals(0, released)
     }
 
     @Test fun shrinkAndDirectionReversalUseOneFixedZoomCenter() = with(Rig(TwoFingerState.ZOOM)) {
@@ -105,8 +172,16 @@ internal class LiveTwoFingerBackendTest {
             assertFalse(live.busy)
             assertNull(timeout)
             assertEquals(1, stops)
-            assertEquals(if (reason <= 2) 1 else 0, failures)
+            val expected = when (reason) {
+                0 -> LiveGestureFailure.REJECTED
+                1 -> LiveGestureFailure.CANCELLED
+                2 -> LiveGestureFailure.CALLBACK_TIMEOUT
+                else -> null
+            }
+            assertEquals(listOfNotNull(expected), failures)
+            val before = frame
             move(90f)
+            assertSame(before, frame)
             up()
             assertEquals(0, released)
             accepted = true

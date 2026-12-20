@@ -543,6 +543,10 @@
     <string name="set_two_long_press">Two-finger long press</string>
     <string name="two_long_press_hint">In Pan or Anchor, hold this long, then lift for a two-finger long press or drag to move both fingers (Pan) or just finger 2 (Anchor). In Zoom, hold this long to slide the cursor and reposition the zoom center. Taps are sent immediately on release.</string>
     <string name="realtime_two_finger">Real-time two-finger gestures</string>
+    <string name="live_gesture_cancelled">System cancelled the two-finger gesture. Lift and retry.</string>
+    <string name="live_gesture_rejected">Could not send the two-finger gesture. Lift and retry.</string>
+    <string name="live_gesture_timeout">Two-finger gesture timed out waiting for Android. Lift and retry.</string>
+    <string name="live_gesture_idle">Two-finger gesture idle for 60 seconds. Lift and retry.</string>
     <string name="realtime_two_legacy">Platform limit: on Android 8–15, physical touch interrupts accessibility gesture injection. Gestures preview while you drag and execute accurately on release.</string>
     <string name="realtime_two_pending">Physical touch still interrupts pure accessibility injection; this saves your preference only. This build previews while you drag and executes accurately on release.</string>
 </resources>

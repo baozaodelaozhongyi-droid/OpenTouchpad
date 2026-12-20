@@ -83,6 +83,29 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         return value
     }
 
+    /** Isolate platform rounding from app smoothing and competing physical input. */
+    private fun probeSamePixelContinuation(service: TouchpadService) {
+        val state = snapshotOnMain(service)
+        val y = (state.screenH / 4).toFloat()
+        val xs = listOf(state.screenW / 3f, 2 * state.screenW / 3f).map { it.toInt().toFloat() }
+        val first = xs.map { x ->
+            StrokeDescription(Path().apply { moveTo(x - 10f, y); lineTo(x, y) }, 0, 32, true)
+        }
+        val opened = dispatch(service, first)
+        assertTrue("Failed to start rounding control: $opened", opened == "completed")
+        val small = first.mapIndexed { i, stroke ->
+            val path = Path().apply { moveTo(xs[i], y); lineTo(xs[i] + 0.125f, y) }
+            stroke.continueStroke(path, 0, 32, true)
+        }
+        val result = dispatch(service, small)
+        // Android 16 updates the continued stroke IDs even for an empty event list.
+        val lift = dispatch(service, small.mapIndexed { i, stroke ->
+            stroke.continueStroke(Path().apply { moveTo(xs[i] + 0.125f, y) }, 0, 1, false)
+        })
+        status("samePixel dx=0.125 callbacks=$opened/$result/$lift")
+        delivered()
+    }
+
     private fun control(service: TouchpadService, phase: String): Boolean {
         samples.clear()
         val state = snapshotOnMain(service)
@@ -244,6 +267,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             }
             assertTrue(waitForPadReady(service))
             instrumentation.waitForIdleSync()
+            probeSamePixelContinuation(service)
             assertTrue("No valid two-contact control", control(service, "control"))
 
             var command = ""

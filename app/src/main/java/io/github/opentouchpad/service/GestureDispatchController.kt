@@ -68,6 +68,7 @@ internal interface GestureDispatchHost {
     fun onCursorClickPeck()
     fun onCursorDragArmedChanged(armed: Boolean, triggerPop: Boolean)
     fun onGestureBlocked()
+    fun onLiveGestureFailure(reason: LiveGestureFailure)
     fun hapticLatch()
     fun hapticRelease()
     fun dispatchAccessibilityGesture(
@@ -380,7 +381,10 @@ internal class GestureDispatchController(
                         !isPointInsidePanel(start.a.x, start.a.y) && !isPointInsidePanel(start.b.x, start.b.y)
                 },
                 onIdle = { host.flushPendingBoundsRebuild() },
-                onFailure = { host.onGestureBlocked() },
+                onFailure = { reason ->
+                    previewOverlay.removeGuide()
+                    host.onLiveGestureFailure(reason)
+                },
             )
         } else null
         twoFinger = TwoFingerSession(
