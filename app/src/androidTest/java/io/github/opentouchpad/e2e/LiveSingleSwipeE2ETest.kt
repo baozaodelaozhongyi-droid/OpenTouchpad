@@ -16,9 +16,21 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 36)
 class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
-    private data class Sample(val count: Int, val x: Float, val y: Float)
+    // Keep ordinary Android frame batching for the virtual touchscreen. For
+    // endpoint measurements, request raw delivery and retain any batched data.
+    override var unbufferedTarget = false
+    private data class Sample(val count: Int, val x: Float, val y: Float, val history: Boolean = false)
     private val samples = CopyOnWriteArrayList<Sample>()
     override fun recordTarget(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            val offsetX = event.rawX - event.x
+            val offsetY = event.rawY - event.y
+            for (i in 0 until event.historySize) {
+                samples += Sample(
+                    event.pointerCount, event.getHistoricalX(i) + offsetX, event.getHistoricalY(i) + offsetY, true,
+                )
+            }
+        }
         samples += Sample(event.pointerCount, event.rawX, event.rawY)
     }
 
@@ -74,34 +86,47 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
     }
 
     @Test fun verticalSwipeCanPauseAndResumeOnTheSameContact() = trial { service ->
+        unbufferedTarget = true
         val contact = verticalSwipe(service)
         SystemClock.sleep(6_500)
         val paused = snapshotOnMain(service)
         assertTrue(paused.gestureBusy && paused.padFingerDown)
-        val atRest = samples.last().y
-        assertEquals(paused.cursorY, atRest, 1f)
+        val atRest = samples.minBy { abs(it.y - paused.cursorY) }
+        status("single vertical start=${samples.first().y} paused=${paused.cursorY} target=${atRest.y} history=${atRest.history}")
+        assertEquals("Paused trace: $samples", paused.cursorY, atRest.y, 1f)
         val before = samples.size
         contact.send(MotionEvent.ACTION_MOVE, 0f, 80f)
         // Precision gain decreases after a long pause. The first correction
         // must reverse at the resting point and reach the new cursor pixel.
         val resumed = snapshotOnMain(service)
-        assertTrue(resumed.cursorY > atRest + 10f)
+        assertTrue(resumed.cursorY > atRest.y + 10f)
         val followed = waitUntil {
-            samples.size > before && abs(samples.last().y - resumed.cursorY) <= 1f
+            samples.drop(before).any { abs(it.y - resumed.cursorY) <= 1f }
         }
-        status("single vertical start=${samples.first().y} rest=$atRest cursor=${resumed.cursorY} target=${samples.last().y}")
+        status("single vertical resumed=${resumed.cursorY} samples=${samples.drop(before).map { it.y }}")
         assertTrue("Target missed the cursor after rest: $samples", followed)
         assertTrue(snapshotOnMain(service).padFingerDown)
         assertEquals(listOf(MotionEvent.ACTION_DOWN), actions.filter { it != MotionEvent.ACTION_MOVE })
         contact.send(MotionEvent.ACTION_UP, 0f, 80f)
         assertReleased(service)
-        status("single vertical=true restMs=6500 resumed=true")
+        assertEquals("Lift trace: $samples", resumed.cursorY, samples.last().y, 1f)
+        status("single vertical=true restMs=6500 resumed=true liftY=${samples.last().y}")
     }
 
     @Test fun optingOutDuringMotionConsumesTheOldRelease() = trial { service ->
         val contact = verticalSwipe(service)
+        // The default frame-batched receiver must see the reversal, even
+        // when its latest reported coordinate has been resampled by Android.
+        SystemClock.sleep(6_500)
+        val rest = samples.last().y
+        val before = samples.size
+        contact.send(MotionEvent.ACTION_MOVE, 0f, 80f)
+        val reversed = waitUntil { samples.drop(before).any { it.y > rest + 10f } }
+        status("single buffered rest=$rest resumed=${samples.last().y} history=${samples.count { it.history }}")
+        assertTrue("No buffered reversal: $samples", reversed)
+        assertTrue(snapshotOnMain(service).padFingerDown)
         instrumentation.runOnMainSync { Prefs(targetContext).realtimeSingleSwipe = false }
-        contact.send(MotionEvent.ACTION_UP, 0f, -100f)
+        contact.send(MotionEvent.ACTION_UP, 0f, 100f)
         assertReleased(service)
         status("single optOut=clean")
     }

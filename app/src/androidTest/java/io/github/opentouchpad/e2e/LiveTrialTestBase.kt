@@ -26,6 +26,7 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
     }
 
     protected open fun recordTarget(event: MotionEvent) {}
+    protected open val unbufferedTarget = false
 
     protected fun trial(action: PadAction? = null, exercise: (TouchpadService) -> Unit) {
         assumeTrue(BuildConfig.LIVE_TRIAL && InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
@@ -47,6 +48,9 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
             scenario.onActivity { activity ->
                 activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
                     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        if (unbufferedTarget && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                            requestUnbufferedDispatch(event)
+                        }
                         recordTarget(event)
                         actions.add(event.actionMasked)
                         return true
