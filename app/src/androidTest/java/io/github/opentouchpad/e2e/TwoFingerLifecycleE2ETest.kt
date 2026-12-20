@@ -1,7 +1,10 @@
 package io.github.opentouchpad.e2e
 
+import android.app.UiAutomation
+import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.Display
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
@@ -58,18 +61,26 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
         assertNull(service.anchorPinForTest)
     }
 
+    private fun freezeRotation(rotation: Int) {
+        val automation = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        assertTrue("Window manager rejected rotation=$rotation", automation.setRotation(rotation))
+    }
+
     private fun awaitRotation(service: TouchpadService, expected: Int, awake: Boolean) {
+        val displays = requireNotNull(targetContext.getSystemService(DisplayManager::class.java))
         var display: Int? = null
+        var panel: Int? = null
         var landscape = false
         val ready = waitUntil(timeoutMs = 10_000L) {
             var aligned = false
             instrumentation.runOnMainSync {
-                display = service.panelViewForTest()?.display?.rotation
+                display = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                panel = service.panelViewForTest()?.display?.rotation
                 landscape = service.resources.configuration.orientation ==
                     android.content.res.Configuration.ORIENTATION_LANDSCAPE
                 val state = service.snapshotOverlayStateForTest()
                 aligned = display == expected && if (awake) {
-                    !state.screenOff && state.rotation == expected && state.isLandscape == landscape &&
+                    !state.screenOff && panel == expected && state.rotation == expected && state.isLandscape == landscape &&
                         state.panelAttached && state.cursorAttached && state.cursorVisible
                 } else {
                     // Only the system display should have moved. The sleeping service keeps old bounds.
@@ -79,7 +90,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
             aligned
         }
         if (!ready) throw AssertionError(
-            "Expected rotation=$expected awake=$awake, display=$display landscape=$landscape " +
+            "Expected rotation=$expected awake=$awake, display=$display panel=$panel landscape=$landscape " +
                 "state=${snapshotOnMain(service)}",
         )
     }
@@ -87,7 +98,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
     @Test
     fun screenOffDuringPreviewDefersRotationAndSurvivesInterruptAndWake() {
         // Restoring automatic rotation in the preceding test may still be asynchronous.
-        setUserRotation(Surface.ROTATION_0)
+        freezeRotation(UiAutomation.ROTATION_FREEZE_0)
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use {
             awaitRotation(service, Surface.ROTATION_0, awake = true)
@@ -108,7 +119,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                     assertTrue(service.snapshotOverlayStateForTest().screenOff)
                     assertIdle(service)
                 }
-                setUserRotation(next)
+                freezeRotation(UiAutomation.ROTATION_FREEZE_90)
                 awaitRotation(service, next, awake = false)
                 instrumentation.runOnMainSync {
                     assertTrue(old.pad === service.padAreaForTest())
@@ -124,7 +135,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                     assertIdle(service)
                     begin(service, PadAction.TWO_FINGER_ZOOM)
                 }
-                setUserRotation(initial.rotation)
+                freezeRotation(UiAutomation.ROTATION_FREEZE_0)
                 awaitRotation(service, initial.rotation, awake = true)
                 assertTrue("Live rotation failed to retire zoom", waitUntil(timeoutMs = 8000) {
                     val state = snapshotOnMain(service)
@@ -137,7 +148,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                 instrumentation.runOnMainSync {
                     if (service.snapshotOverlayStateForTest().screenOff) service.simulateScreenPowerForTest(false)
                 }
-                setUserRotation(initial.rotation)
+                freezeRotation(UiAutomation.ROTATION_UNFREEZE)
             }
         }
     }
