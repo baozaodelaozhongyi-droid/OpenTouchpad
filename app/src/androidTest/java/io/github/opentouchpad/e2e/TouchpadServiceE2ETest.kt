@@ -529,6 +529,48 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun cancelledGestureShortcutLeavesCursorInPlaceAndRestoresNormalPadMotion() {
+        Prefs(targetContext).setFeatureEnabled("gestures", true)
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+        val before = snapshotOnMain(service)
+
+        instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val location = IntArray(2)
+            pad.getLocationOnScreen(location)
+            val x = location[0] + pad.width * 0.3f
+            val y = location[1] + pad.height * 0.5f
+            val endX = location[0] + pad.width * 0.7f
+            val time = SystemClock.uptimeMillis()
+
+            service.performAction(PadAction.GESTURE_SHORTCUT, withHaptic = false)
+            dispatchScreenTouch(pad, location, MotionEvent.ACTION_DOWN, time, time, x, y)
+            dispatchScreenTouch(pad, location, MotionEvent.ACTION_MOVE, time, time + 16L, endX, y)
+            dispatchScreenTouch(pad, location, MotionEvent.ACTION_CANCEL, time, time + 32L, endX, y)
+        }
+
+        val afterCancel = snapshotOnMain(service)
+        assertEquals(before.cursorX, afterCancel.cursorX, 0.01f)
+        assertEquals(before.cursorY, afterCancel.cursorY, 0.01f)
+
+        instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val location = IntArray(2)
+            pad.getLocationOnScreen(location)
+            val x = location[0] + pad.width * 0.3f
+            val y = location[1] + pad.height * 0.5f
+            val endX = location[0] + pad.width * 0.7f
+            val time = SystemClock.uptimeMillis()
+
+            dispatchScreenTouch(pad, location, MotionEvent.ACTION_DOWN, time, time, x, y)
+            dispatchScreenTouch(pad, location, MotionEvent.ACTION_MOVE, time, time + 16L, endX, y)
+            dispatchScreenTouch(pad, location, MotionEvent.ACTION_UP, time, time + 32L, endX, y)
+        }
+        assertTrue(snapshotOnMain(service).cursorX > before.cursorX)
+    }
+
+    @Test
     fun touchpadSwipeMovesCursorAndToggleMinimizeSwitchesToFloatingBallAndBack() {
         val service = enableAccessibilityService()
         assertTrue("Touchpad surface should be laid out with positive bounds", waitForPadReady(service))

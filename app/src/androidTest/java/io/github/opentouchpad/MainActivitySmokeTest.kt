@@ -2,7 +2,9 @@ package io.github.opentouchpad
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Insets
 import android.net.Uri
+import android.os.Build
 import android.widget.ImageView
 import java.io.File
 import android.content.ComponentCallbacks2
@@ -10,6 +12,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.view.WindowManager
 import android.view.MotionEvent
+import android.view.WindowInsets
 import io.github.opentouchpad.service.HotPrefsCache
 import io.github.opentouchpad.service.eventRawX
 import io.github.opentouchpad.service.eventRawY
@@ -26,6 +29,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opentouchpad.settings.SettingsUiKit
+import io.github.opentouchpad.settings.SafeAreaInsets
+import io.github.opentouchpad.settings.buttonModeLabel
+import io.github.opentouchpad.settings.buttonModePillRes
+import io.github.opentouchpad.settings.extractSafeAreaInsets
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +50,60 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class MainActivitySmokeTest {
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun safeAreaPreservesSystemBarInsetsOnEverySupportedEmulator() {
+        val expected = SafeAreaInsets(4, 29, 12, 21)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val insets = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, 29, 0, 0))
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(4, 0, 12, 21))
+                .setVisible(WindowInsets.Type.systemBars(), true)
+                .build()
+            assertEquals(expected, extractSafeAreaInsets(insets))
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val insets = WindowInsets.Builder()
+                .setSystemWindowInsets(Insets.of(4, 29, 12, 21))
+                .build()
+            assertEquals(expected, extractSafeAreaInsets(insets))
+        } else {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val rootInsets = requireNotNull(activity.window.decorView.rootWindowInsets)
+                    val insets = rootInsets.consumeDisplayCutout().replaceSystemWindowInsets(4, 29, 12, 21)
+                    assertEquals(expected, extractSafeAreaInsets(insets))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fixedButtonModesResolveTheirOwnLabelsAndPills() {
+        val modes = listOf(
+            Triple(4, R.string.btn_mode_4, R.string.btn_mode_pill_4),
+            Triple(8, R.string.btn_mode_8, R.string.btn_mode_pill_8),
+            Triple(12, R.string.btn_mode_12, R.string.btn_mode_pill_12),
+            Triple(16, R.string.btn_mode_16, R.string.btn_mode_pill_16),
+            Triple(18, R.string.btn_mode_18, R.string.btn_mode_pill_18),
+        )
+        for ((count, labelRes, pillRes) in modes) {
+            assertEquals(targetContext.getString(labelRes), buttonModeLabel(targetContext, count))
+            assertEquals(pillRes, buttonModePillRes(count))
+        }
+    }
+
+    @Test
+    fun dynamicSettingsThemePreservesExplicitAccentColors() {
+        val rgb = 0x002266AA
+        val argb = 0xCC448822.toInt()
+        val defaultTheme = resolveSettingsTheme(targetContext, isDark = false, isDynamic = true)
+
+        assertEquals(0xFF2266AA.toInt(), resolveSettingsTheme(targetContext, false, true, rgb).accentColor)
+        assertEquals(argb, resolveSettingsTheme(targetContext, true, true, argb).accentColor)
+        assertEquals(0xFF, defaultTheme.accentColor ushr 24)
+    }
 
     private val instrumentation
         get() = InstrumentationRegistry.getInstrumentation()
