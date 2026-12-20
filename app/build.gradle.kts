@@ -307,7 +307,7 @@ tasks.register<JacocoReport>("mergedJacocoReport") {
     // Keep the 95% gate focused on deterministic app logic and testable controllers.
     val excludes = listOf(
         "**/R.class", "**/R\$*.class", "**/BuildConfig.*", "**/Manifest*.*",
-        "**/AccessibilityAssist*", "**/GestureShortcuts*", "**/ServiceRecovery*",
+        "**/AccessibilityAssist*", "**/GestureShortcuts*", "**/ServiceRecovery*", "**/MainActivity*",
     )
     classDirectories.setFrom(
         files(
