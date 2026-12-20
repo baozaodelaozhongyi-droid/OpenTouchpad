@@ -88,6 +88,7 @@ internal class TwoFingerMotion(
     private val backend: TwoFingerBackend,
     orientation: TwoFingerOrientation = TwoFingerOrientation.HORIZONTAL,
     spacingDp: Int = TwoFingerLayout.spacing.default,
+    private val liveZoom: Boolean = false,
 ) {
     init {
         require(width >= 2 && height >= 2 && density > 0f && density.isFinite())
@@ -270,12 +271,26 @@ internal class TwoFingerMotion(
         return TwoFingerFrame(first, second, degrees = degrees)
     }
 
-    private fun frame(): TwoFingerFrame = when (mode) {
+    // A continued pinch cannot retroactively widen its starting span. Reserve
+    // room for expansion and keep the original axis and pivot fixed on reversal.
+    private fun liveZoomFrame(): TwoFingerFrame {
+        val extent = if (horizontal) right else bottom
+        val inset = minOf(24f * density, extent / 10f)
+        val neutral = maxOf(radius, 96f * density).coerceAtMost((extent - 2f * inset) / 3f)
+        val reach = neutral * 1.5f + inset
+        val axis = (if (horizontal) origin.x else origin.y).coerceIn(reach, maxOf(reach, extent - reach))
+        val center = if (horizontal) point(axis, origin.y) else point(origin.x, axis)
+        val end = minOf(neutral * zoomScale, minOf(axis, extent - axis) - inset)
+        fun path(sign: Float) = listOf(offset(center, sign * neutral), offset(center, sign * end))
+        return TwoFingerFrame(path(-1f), path(1f), scale = end / neutral)
+    }
+
+    internal fun frame(): TwoFingerFrame = when (mode) {
         TwoFingerState.ANCHOR -> TwoFingerFrame(listOf(origin), path(snapshot = true), anchored = true)
         TwoFingerState.DEFAULT -> path(snapshot = false).let { samples ->
             TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) })
         }
-        TwoFingerState.ZOOM -> zoomFrame()
+        TwoFingerState.ZOOM -> if (liveZoom) liveZoomFrame() else zoomFrame()
         TwoFingerState.ROTATE -> rotationFrame()
     }
 

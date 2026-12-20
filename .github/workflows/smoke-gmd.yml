@@ -367,6 +367,9 @@ jobs:
       - name: Build the debug app and instrumentation
         run: |
           ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/stable.apk"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/stable-tests.apk"
+          ./gradlew --no-daemon -PliveTrial=true assembleDebug assembleDebugAndroidTest
           python3 -m venv "$RUNNER_TEMP/probe"
           "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
           sudo chmod 666 /dev/kvm
@@ -411,9 +414,12 @@ jobs:
             sleep 2
           done
           adb shell wm dismiss-keyguard
+          adb install -t "$RUNNER_TEMP/stable.apk"
+          adb install -t "$RUNNER_TEMP/stable-tests.apk"
+          "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py 2>&1 | tee two-finger-probe.txt
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py 2>&1 | tee two-finger-probe.txt
+          "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py --trial 2>&1 | tee -a two-finger-probe.txt
       - name: Publish gesture observations
         if: always()
         run: |

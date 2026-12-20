@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
+import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
@@ -322,19 +323,23 @@ internal class GestureDispatchController(
             gesture: GestureDescription,
             onCompleted: () -> Unit,
             onCancelled: () -> Unit,
-        ): Boolean = host.dispatchAccessibilityGesture(
-            gesture,
-            object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onCompleted()
-                }
+        ): Boolean {
+            // An unrelated queued action takes ownership of the injector.
+            twoFinger?.stream?.cancel()
+            return host.dispatchAccessibilityGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        onCompleted()
+                    }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onCancelled()
-                }
-            },
-            handler,
-        )
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        onCancelled()
+                    }
+                },
+                handler,
+            )
+        }
     }
 
     private val engine = GestureQueueEngine(
@@ -367,9 +372,20 @@ internal class GestureDispatchController(
         if (previous == action || host.screenW < 2 || host.screenH < 2) return
         if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
         activeMode = action
+        val live = if (BuildConfig.LIVE_TRIAL && realtime) {
+            LiveTwoFingerBackend(
+                releaseBackend, HandlerGestureDispatchScheduler(handler), AndroidLiveStrokeSink(host, handler),
+                canStart = { start ->
+                    !host.isCleanedUp && !engine.isBusy && !engine.isPassThroughActive &&
+                        !isPointInsidePanel(start.a.x, start.a.y) && !isPointInsidePanel(start.b.x, start.b.y)
+                },
+                onIdle = { host.flushPendingBoundsRebuild() },
+                onFailure = { host.onGestureBlocked() },
+            )
+        } else null
         twoFinger = TwoFingerSession(
             host.screenW, host.screenH, host.density,
-            selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend),
+            selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend, live),
             state, host.cursorX, host.cursorY,
             frames = ChoreographerFrameScheduler(),
         )
@@ -395,7 +411,7 @@ internal class GestureDispatchController(
         get() = engine.hasPendingPassThrough
 
     val isBusy: Boolean
-        get() = engine.isBusy
+        get() = engine.isBusy || twoFinger?.stream?.busy == true
 
     val isPassThroughActive: Boolean
         get() = engine.isPassThroughActive

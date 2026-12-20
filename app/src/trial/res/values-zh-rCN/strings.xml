@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">实时实验版 · OpenTouchpad</string>
+    <string name="service_label">OpenTouchpad 实时实验版</string>
+    <string name="tile_label">实验触控板</string>
+    <string name="realtime_two_finger">实时双指（实验）</string>
+    <string name="realtime_two_pending">先把光标移到面板上方。旋转和缩放直接拖动，平移和定锚长按后拖动。开启后目标应用可能在松手前响应。关闭可恢复松手执行。切换开关会退出当前双指模式。</string>
+</resources>

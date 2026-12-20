@@ -21,16 +21,24 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
+val liveTrial = providers.gradleProperty("liveTrial").orNull.toBoolean()
+
 android {
     namespace = "io.github.opentouchpad"
     compileSdk = 35
+    buildFeatures { buildConfig = true }
+    if (liveTrial) {
+        sourceSets.getByName("debug").res.srcDir("src/trial/res")
+        sourceSets.getByName("release").res.srcDir("src/trial/res")
+    }
 
     defaultConfig {
-        applicationId = "io.github.opentouchpad"
+        applicationId = if (liveTrial) "io.github.opentouchpad.trial" else "io.github.opentouchpad"
+        buildConfigField("boolean", "LIVE_TRIAL", liveTrial.toString())
         minSdk = 26
         targetSdk = 35
         versionCode = 147
-        versionName = "0.6.34"
+        versionName = if (liveTrial) "0.6.34-live.1" else "0.6.34"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

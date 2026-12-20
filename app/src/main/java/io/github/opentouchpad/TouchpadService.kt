@@ -725,7 +725,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun toggleTwoFinger(action: PadAction) {
                 if (landscapeAutoHidden || !isFullPanelVisible() || powerThermal.isScreenOff) return
                 if (touchpadGesture.isFingerDown) cancelPadTouchState()
-                gestureDispatch.toggleTwoFinger(action, hotPrefs.realtimeTwoFinger)
+                gestureDispatch.toggleTwoFinger(action, if (BuildConfig.LIVE_TRIAL) prefs.realtimeTwoFinger else hotPrefs.realtimeTwoFinger)
             }
             override fun toggleDragLock() {
                 if (landscapeAutoHidden) return
@@ -785,6 +785,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
+        if (BuildConfig.LIVE_TRIAL && gestureDispatch.twoFinger != null && (key == null || key == "realtimeTwoFinger")) {
+            if (touchpadGesture.isFingerDown) cancelPadTouchState()
+            gestureDispatch.exitTwoFinger()
+        }
         if (gestureDispatch.twoFinger != null && (key == null || key.startsWith("button") || key.startsWith("customLayout"))) {
             checkTwoFingerExit(prefs.buttonPages())
         }

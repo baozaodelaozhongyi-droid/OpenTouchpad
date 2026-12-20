@@ -17,6 +17,7 @@ internal class TwoFingerSession(
     private val frames: OverlayFrameScheduler? = null,
 ) {
     val adjusting get() = state.adjusting
+    val stream = backend as? LiveTwoFingerBackend
     val anchor = if (state == TwoFingerState.ANCHOR) TrailPoint(cursorX, cursorY) else null
     private lateinit var motion: TwoFingerMotion
     val position get() = motion.position
@@ -39,9 +40,11 @@ internal class TwoFingerSession(
 
     fun begin(x: Float, y: Float, prefs: TouchpadGesturePrefs) {
         cancelPreview()
+        stream?.begin()
         motion = TwoFingerMotion(
             state, anchor?.x ?: x, anchor?.y ?: y, width, height, density, backend,
             prefs.twoFingerOrientation, prefs.twoFingerSpacingDp,
+            liveZoom = stream != null,
         )
         motion.begin(x, y, show = state != TwoFingerState.DEFAULT)
     }
@@ -62,16 +65,22 @@ internal class TwoFingerSession(
         longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
         cancelPreview()
-        motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)
+        if (stream != null && stream.finish(motion.frame())) {
+            motion.idle()
+        } else {
+            motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)
+        }
     }
 
     fun cancelContact() {
         cancelPreview()
+        stream?.cancel()
         if (::motion.isInitialized) motion.idle()
     }
 
     fun close() {
         cancelPreview()
+        stream?.cancel()
         backend.clear()
     }
 }

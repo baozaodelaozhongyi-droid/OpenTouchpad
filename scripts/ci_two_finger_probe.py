@@ -50,10 +50,11 @@ def exercise_power():
 
 
 def run_tests(controller, proto):
-    package = "io.github.opentouchpad"
-    classes = ",".join(f"{package}.e2e.{name}" for name in (
-        "TwoFingerStreamProbeTest", "TwoFingerLifecycleE2ETest",
-    ))
+    namespace = "io.github.opentouchpad"
+    trial = "--trial" in sys.argv
+    package = namespace + (".trial" if trial else "")
+    tests = ("LiveTrialE2ETest",) if trial else ("TwoFingerStreamProbeTest", "TwoFingerLifecycleE2ETest")
+    classes = ",".join(f"{namespace}.e2e.{name}" for name in tests)
     command = [
         "adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
         "-e", "virtualTouch", "true", f"{package}.test/androidx.test.runner.AndroidJUnitRunner",
@@ -106,7 +107,7 @@ def run_tests(controller, proto):
                         exercise_power()
                     elif message.startswith("result="):
                         result = message
-                if "OK (4 tests)" in line:
+                if ("OK (2 tests)" if trial else "OK (4 tests)") in line:
                     passed = True
         finally:
             stop.set()

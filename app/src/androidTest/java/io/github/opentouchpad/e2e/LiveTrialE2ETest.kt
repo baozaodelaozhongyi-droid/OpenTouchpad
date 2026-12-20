@@ -1,0 +1,109 @@
+package io.github.opentouchpad.e2e
+
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.opentouchpad.BuildConfig
+import io.github.opentouchpad.MainActivity
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.TouchpadService
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Drive the installed trial through the service, without calling dispatchGesture from the test. */
+@RunWith(AndroidJUnit4::class)
+@SdkSuppress(minSdkVersion = 36)
+class LiveTrialE2ETest : ServiceE2ETestBase() {
+    private val actions = CopyOnWriteArrayList<Int>()
+    private fun status(message: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", message) })
+    }
+
+    private fun trial(action: PadAction, exercise: (TouchpadService) -> Unit) {
+        assumeTrue(BuildConfig.LIVE_TRIAL && InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
+        assertEquals("io.github.opentouchpad.trial", targetContext.packageName)
+        val prefs = Prefs(targetContext)
+        assertFalse(prefs.realtimeTwoFinger)
+        assertEquals(4, prefs.buttons.count { it.isTwoFinger })
+        prefs.realtimeTwoFinger = true
+        val service = enableAccessibilityService()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
+                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        actions.add(event.actionMasked)
+                        return true
+                    }
+                }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            assertTrue(waitForPadReady(service))
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val state = service.snapshotOverlayStateForTest()
+                service.moveCursorForTest(state.screenW * 0.5f, state.screenH * 0.3f)
+                service.performAction(action, false)
+            }
+            exercise(service)
+        }
+    }
+
+    @Test fun physicalDragMovesTargetBeforeLiftAndReleasesOnlyOnce() = trial(PadAction.TWO_FINGER_ROTATE) { service ->
+        var request = ""
+        instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
+            request = "touch ${loc[0] + pad.width / 2} ${loc[1] + pad.height / 2} ${pad.width / 4}"
+        }
+        try {
+            status(request)
+            assertTrue("No live target movement: $actions", waitUntil(9_000, 25) {
+                actions.count { it == MotionEvent.ACTION_MOVE } >= 2
+            })
+            assertTrue(snapshotOnMain(service).padFingerDown)
+            assertFalse(actions.contains(MotionEvent.ACTION_UP))
+            status("trial rotation sourceDown=true moves=${actions.count { it == MotionEvent.ACTION_MOVE }}")
+        } finally {
+            status("lift")
+        }
+        assertTrue("No clean lift", waitUntil(12_000) {
+            val state = snapshotOnMain(service)
+            actions.lastOrNull() == MotionEvent.ACTION_UP && !state.gestureBusy && !state.padFingerDown
+        })
+        assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
+        status("result=trial-live-rotation-single-lift")
+    }
+
+    @Test fun switchingOffDuringLiveZoomEndsBothPointersAndClearsMode() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
+        instrumentation.runOnMainSync {
+            val pad = requireNotNull(service.padAreaForTest())
+            val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
+            val x = loc[0] + pad.width * 0.4f
+            val y = loc[1] + pad.height * 0.5f
+            val start = SystemClock.uptimeMillis()
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, start, start, x, y)
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, start, SystemClock.uptimeMillis(), x + 80f, y)
+        }
+        assertTrue("No live pinch", waitUntil(8_000) { actions.contains(MotionEvent.ACTION_MOVE) })
+        assertTrue(snapshotOnMain(service).padFingerDown)
+        instrumentation.runOnMainSync { Prefs(targetContext).realtimeTwoFinger = false }
+        assertTrue("No termination after opt-out", waitUntil(8_000) {
+            val state = snapshotOnMain(service)
+            state.activeMode == null && !state.gestureBusy && !state.padFingerDown &&
+                actions.lastOrNull() == MotionEvent.ACTION_UP
+        })
+        assertEquals(listOf(0, 5, 6, 1), actions.filter { it != MotionEvent.ACTION_MOVE })
+        status("trial zoom optOut=clean")
+    }
+}

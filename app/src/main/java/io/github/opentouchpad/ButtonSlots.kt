@@ -57,7 +57,11 @@ internal val DEFAULT_BUTTONS_16: List<PadAction> = listOf(
     PadAction.NOTIFICATIONS, PadAction.SCREENSHOT, PadAction.KEYBOARD, PadAction.POWER,
     // 右 (4)
     PadAction.SCROLL_UP, PadAction.SCROLL_DOWN, PadAction.VOLUME_UP, PadAction.VOLUME_DOWN,
-)
+).let { buttons ->
+    if (BuildConfig.LIVE_TRIAL) buttons.take(12) + listOf(
+        PadAction.TWO_FINGER_ROTATE, PadAction.TWO_FINGER_ZOOM, PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ANCHOR,
+    ) else buttons
+}
 
 /** 默认 18 键位：最开始的经典 6 列 × 5 行网格环形按键布局（含四角、移动键与缩放键）。 */
 internal val DEFAULT_BUTTONS_18: List<PadAction> = listOf(
