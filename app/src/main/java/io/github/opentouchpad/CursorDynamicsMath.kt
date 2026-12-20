@@ -331,9 +331,7 @@ internal class MutablePointerBallisticsState {
         if (!trackSpeed) return 1f
 
         multiplier = if (usePrecision) {
-            // Retain the gentler response used to preview fine drags.
-            windowSpeed += (rawScalarSpeedDp - windowSpeed) * computeVrrEmaAlpha(clampedDtSec, 0.020f)
-            smoothedSpeedDpPerSec += (windowSpeed - smoothedSpeedDpPerSec) * computeVrrEmaAlpha(clampedDtSec, 0.016f)
+            updatePrecisionSpeed(rawScalarSpeedDp, clampedDtSec)
             dragPrecisionMultiplier(
                 smoothedSpeedDpPerSec, accelerationEnabled, minMultiplier, maxMultiplier, thresholdDpPerSec, precisionFloor,
             )
@@ -342,6 +340,23 @@ internal class MutablePointerBallisticsState {
             computePointerAccelerationMultiplier(smoothedSpeedDpPerSec, minMultiplier, maxMultiplier, thresholdDpPerSec)
         }
         return multiplier
+    }
+
+    /**
+     * Exact cascade for a constant speed over one report. The second pole
+     * integrates the first pole's decay from its OLD value. Using the final
+     * window speed throughout the interval overweights longer reports.
+     */
+    private fun updatePrecisionSpeed(speed: Float, dtSec: Float) {
+        val windowTau = 0.020
+        val outputTau = 0.016
+        val windowDecay = kotlin.math.exp(-dtSec / windowTau)
+        val outputDecay = kotlin.math.exp(-dtSec / outputTau)
+        val transfer = windowTau / (windowTau - outputTau) * (windowDecay - outputDecay)
+        val input = speed.toDouble()
+        smoothedSpeedDpPerSec = (input + (smoothedSpeedDpPerSec - input) * outputDecay +
+            (windowSpeed - input) * transfer).toFloat()
+        windowSpeed = (input + (windowSpeed - input) * windowDecay).toFloat()
     }
 
     /**

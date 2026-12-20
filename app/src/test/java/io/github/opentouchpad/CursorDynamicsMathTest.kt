@@ -722,6 +722,33 @@ class CursorDynamicsMathTest {
     }
 
     @Test
+    fun precisionSpeedAndGainAgreeAcrossUnevenReportsAtSharedTimes() {
+        for (enabled in listOf(false, true)) {
+            val whole = MutablePointerBallisticsState()
+            val split = MutablePointerBallisticsState()
+            fun move(state: MutablePointerBallisticsState, dx: Float, ms: Int) =
+                state.onMove(dx, 0f, ms * 1_000_000L, 2f, accelerationEnabled = enabled, precision = true)
+            move(whole, 0f, 0)
+            move(split, 0f, 0)
+            var time = 0
+            for (speed in listOf(120f, 450f, -90f, 0f, -700f, 25f)) {
+                val pxPerMs = speed * 2f / 1000f
+                val gain = move(whole, pxPerMs * 16, time + 16)
+                for (ms in listOf(2, 3, 7, 4)) {
+                    time += ms
+                    move(split, pxPerMs * ms, time)
+                }
+                if (time == 16) {
+                    // Unit step response 1 - 5 exp(-t/20ms) + 4 exp(-t/16ms).
+                    assertEquals(26.984753f, whole.smoothedSpeedDpPerSec, 0.0001f)
+                }
+                assertEquals(whole.smoothedSpeedDpPerSec, split.smoothedSpeedDpPerSec, 0.0002f)
+                assertEquals(gain, split.multiplier, 0.000002f)
+            }
+        }
+    }
+
+    @Test
     fun precisionCoalescesUnsignedTravelAndDoesNotSpikeAtOldFastPacketBoundary() {
         val state = MutablePointerBallisticsState()
         fun sample(x: Float, ns: Long) =
@@ -730,7 +757,9 @@ class CursorDynamicsMathTest {
         assertEquals(0.35f, sample(1f, 800_001L), 0f)
         sample(-1f, 2_000_001L)
         assertEquals(0f, state.smoothedVxDpPerSec, 0f)
-        assertTrue(state.smoothedSpeedDpPerSec > 5f)
+        // 1 dp of unsigned travel over 2 ms gives a 500 dp/s step despite zero net motion.
+        val expected = 500.0 * (1.0 - 5.0 * kotlin.math.exp(-0.1) + 4.0 * kotlin.math.exp(-0.125))
+        assertEquals(expected.toFloat(), state.smoothedSpeedDpPerSec, 0.00001f)
         state.reset()
         sample(0f, 1L)
         // Equal speed across uneven reports, crossing the old 3..6dp trigger.
