@@ -705,6 +705,49 @@ class TouchpadGestureEngineTest {
         assertTrue(visible!!.pinOnly)
     }
 
+    @Test fun overlappingSuspensionsDropOldInputAndLeaveTheNextContactUsable() {
+        for (mode in TwoFingerState.entries) for (beforeHold in listOf(true, false)) {
+            for (first in 0..2) for (second in 0..2) {
+                val frames = PreviewFrames()
+                with(DualRig(mode, frames)) {
+                    down()
+                    if (beforeHold) {
+                        advance(100)
+                    } else {
+                        if (!mode.adjusting) advance(500)
+                        move()
+                        assertEquals(1, frames.pending.size)
+                    }
+                    val staleFrame = frames.pending.singleOrNull()
+                    fun interrupt(hook: Int) = when (hook) {
+                        0 -> engine.onScreenOff()
+                        1 -> engine.onPanelRemoved()
+                        else -> engine.onInterrupt()
+                    }
+                    interrupt(first)
+                    interrupt(second)
+                    assertEquals(1, host.dragCancelCount)
+                    assertFalse(engine.isFingerDown)
+                    assertFalse(engine.isCustomSwipeArmed)
+                    assertTrue(frames.pending.isEmpty())
+                    assertEquals(0, scheduler.pendingCount())
+                    staleFrame?.run()
+                    engine.onPointerUp(0, clock.nowNs)
+                    engine.onTouchUp(clock.nowNs, 420f, 1500f)
+                    engine.onTouchCancel()
+                    advance(2000)
+                    assertNull(visible)
+                    assertTrue(plans.isEmpty())
+                    assertTrue(host.customSwipes.isEmpty())
+                    assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+                    tap()
+                    assertEquals(1, host.tapClickCount)
+                    assertEquals(0, scheduler.pendingCount())
+                }
+            }
+        }
+    }
+
     @Test fun everyInterruptionDisarmsCurrentContactWithoutInjection() {
         for (mode in TwoFingerState.entries) for (hook in 0..5) with(DualRig(mode)) {
             down()

@@ -1038,6 +1038,45 @@ class GestureQueueEngineTest {
     }
 
     @Test
+    fun lateDualCallbacksAfterRebuildCannotAdvanceOrCancelANewGesture() {
+        val points = floatArrayOf(320f, 500f, 680f, 500f)
+        for (passThrough in listOf(false, true)) {
+            val h = newHarness()
+            h.host.insidePanelPredicate = { passThrough }
+            h.engine.dispatch(
+                "two-down", points, points, expectedMs = 100L,
+                keepPassThroughAfterComplete = true, terminationGesture = { "two-up" },
+            ) {
+                h.engine.dispatchFront("stale-move", points, points, expectedMs = 200L)
+            }
+            h.engine.dispatch("queued", points, points)
+            h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            val old = h.executor.dispatched.single()
+            h.engine.resetState(clearQueue = true)
+            h.engine.onPanelDetachedForTransition()
+            h.engine.onPanelRemoved()
+            h.engine.resetState(clearQueue = true)
+            h.engine.onPanelReattached()
+            val lift = h.executor.dispatched.last()
+            h.engine.dispatch("fresh", points, points)
+            h.scheduler.advanceBy(GestureQueueEngine.OVERLAY_PASS_THROUGH_DELAY_MS)
+            old.onCancelled()
+            old.onCompleted()
+            lift.onCompleted()
+            lift.onCancelled()
+            assertTrue(h.engine.isDispatching)
+            assertEquals(passThrough, h.engine.isPassThroughActive)
+            assertEquals(listOf("two-down", "two-up", "fresh"), h.executor.dispatched.map { it.gesture })
+            h.executor.completeLast()
+            h.scheduler.advanceBy(5000)
+            assertFalse(h.engine.isBusy)
+            assertFalse(h.engine.isPassThroughActive)
+            assertEquals(0, h.host.blockedCount)
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+    }
+
+    @Test
     fun interruptedOrTimedOutContinuationDispatchesTerminalLiftWithoutBusinessCallbacks() {
         val inside = floatArrayOf(500f, 900f)
         val outside = floatArrayOf(10f, 10f)

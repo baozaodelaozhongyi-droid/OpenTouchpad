@@ -1696,6 +1696,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val fromConfigChange = config != null
         val conf = config ?: resources.configuration
         val serviceDisplay = resolveServiceDisplay()
+        val previousRotation = screenDisplayRotation
         runCatching { serviceDisplay?.rotation }.getOrNull()?.let { screenDisplayRotation = it }
         var displayW = 0
         var displayH = 0
@@ -1736,7 +1737,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             trustWindowMetrics = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
         )
         if (resolved.width > 0 && resolved.height > 0) {
-            if (gestureDispatch.twoFinger != null && (screenW != resolved.width || screenH != resolved.height)) {
+            // A half turn changes the physical coordinate system without swapping dimensions.
+            val coordinatesChanged = previousRotation != screenDisplayRotation ||
+                screenW != resolved.width || screenH != resolved.height
+            if (gestureDispatch.twoFinger != null && coordinatesChanged) {
                 if (touchpadGesture.isFingerDown) cancelPadTouchState()
                 gestureDispatch.resetState(clearQueue = true)
             }
@@ -2065,6 +2069,14 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             isHapticFeedbackEnabled = false
             conservePower = powerThermal.isConservePower
             setOnTouchListener { v, e ->
+                // A retiring window can still receive the tail of its old input stream.
+                if (v !== padArea || powerThermal.isScreenOff || cleanedUp) return@setOnTouchListener true
+                // A 180 degree turn may not send a new orientation configuration.
+                if ((e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_POINTER_UP) &&
+                    gestureDispatch.twoFinger != null && attachedPanelWindowRotation() != screenDisplayRotation
+                ) {
+                    syncScreenBoundsIfChanged(rebuildNow = false)
+                }
                 if (e.actionMasked == MotionEvent.ACTION_UP) v.performClick()
                 touchpadInput.handleTouch(e, touchpadGesture)
                 true
@@ -3212,6 +3224,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             activeMode = gestureDispatch.activeMode,
             twoFingerState = gestureDispatch.twoFinger?.state,
             passThroughActive = gestureDispatch.isPassThroughActive,
+            padFingerDown = touchpadGesture.isFingerDown,
+            gestureBusy = gestureDispatch.isBusy,
+            screenOff = powerThermal.isScreenOff,
+            rotation = screenDisplayRotation,
         )
     }
 
@@ -3227,11 +3243,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     internal fun simulateScreenPowerForTest(screenOff: Boolean) {
         if (screenOff) {
-            onScreenTurnedOff()
+            powerThermal.onScreenTurnedOff()
         } else {
-            onScreenTurnedOn()
-            onUserPresent()
-            relayoutAttachedBallWindowOnWake()
+            powerThermal.onScreenTurnedOn()
+            powerThermal.onUserUnlocked()
         }
     }
 
@@ -3299,4 +3314,8 @@ internal data class ServiceOverlaySnapshotForTest(
     val activeMode: PadAction? = null,
     val twoFingerState: TwoFingerState? = null,
     val passThroughActive: Boolean = false,
+    val padFingerDown: Boolean = false,
+    val gestureBusy: Boolean = false,
+    val screenOff: Boolean = false,
+    val rotation: Int = 0,
 )

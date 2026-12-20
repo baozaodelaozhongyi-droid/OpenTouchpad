@@ -1,0 +1,173 @@
+package io.github.opentouchpad.e2e
+
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.MainActivity
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.Prefs
+import io.github.opentouchpad.TouchpadService
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
+    private inner class Contact(val pad: View) {
+        private val start = SystemClock.uptimeMillis()
+        private val location = IntArray(2).also { pad.getLocationOnScreen(it) }
+        private val x = location[0] + pad.width * 0.4f
+        private val y = location[1] + pad.height * 0.5f
+
+        fun send(action: Int, dx: Float = 0f) {
+            dispatchScreenTouch(pad, location, action, start, SystemClock.uptimeMillis(), x + dx, y)
+        }
+    }
+
+    private fun begin(service: TouchpadService, action: PadAction): Contact {
+        val state = service.snapshotOverlayStateForTest()
+        service.moveCursorForTest(state.screenW * 0.5f, state.screenH * 0.3f)
+        service.performAction(action, false)
+        assertEquals(action, service.snapshotOverlayStateForTest().activeMode)
+        return Contact(requireNotNull(service.padAreaForTest())).also {
+            it.send(MotionEvent.ACTION_DOWN)
+            assertTrue(service.snapshotOverlayStateForTest().padFingerDown)
+            it.send(MotionEvent.ACTION_MOVE, 90f)
+            assertTrue(service.twoFingerGuideForTest != null)
+        }
+    }
+
+    private fun assertIdle(service: TouchpadService) {
+        val state = service.snapshotOverlayStateForTest()
+        assertNull(state.activeMode)
+        assertNull(state.twoFingerState)
+        assertFalse(state.padFingerDown || state.gestureBusy || state.passThroughActive)
+        assertNull(service.twoFingerGuideForTest)
+        assertNull(service.anchorPinForTest)
+    }
+
+    @Test
+    fun screenOffDuringPreviewDefersRotationAndSurvivesInterruptAndWake() {
+        val service = enableAccessibilityService()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            assertTrue(waitForPadReady(service))
+            val initial = snapshotOnMain(service)
+            val next = (initial.rotation + 1) % 4
+            lateinit var old: Contact
+            try {
+                instrumentation.runOnMainSync {
+                    old = begin(service, PadAction.TWO_FINGER_ANCHOR)
+                    val pin = requireNotNull(service.anchorPinForTest)
+                    service.simulateScreenPowerForTest(true)
+                    assertFalse(pin.isAttachedToWindow)
+                    assertIdle(service)
+                    service.onInterrupt()
+                    old.send(MotionEvent.ACTION_UP, 120f)
+                    old.send(MotionEvent.ACTION_DOWN)
+                    assertTrue(service.snapshotOverlayStateForTest().screenOff)
+                    assertIdle(service)
+                }
+                setUserRotation(next)
+                assertTrue("Display did not rotate", waitUntil(timeoutMs = 8000) {
+                    service.resources.configuration.orientation ==
+                        if (initial.isLandscape) android.content.res.Configuration.ORIENTATION_PORTRAIT
+                        else android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                })
+                instrumentation.runOnMainSync {
+                    assertTrue(old.pad === service.padAreaForTest())
+                    assertEquals(initial.rotation, service.snapshotOverlayStateForTest().rotation)
+                    assertIdle(service)
+                    service.simulateScreenPowerForTest(false)
+                }
+                assertTrue(waitUntil(timeoutMs = 8000) {
+                    val state = snapshotOnMain(service)
+                    state.rotation == next && state.isLandscape != initial.isLandscape &&
+                        !state.screenOff && state.panelAttached && state.cursorVisible
+                })
+                assertTrue(waitForPadReady(service))
+                instrumentation.runOnMainSync {
+                    assertNotSame(old.pad, service.padAreaForTest())
+                    assertIdle(service)
+                    begin(service, PadAction.TWO_FINGER_ZOOM)
+                }
+                setUserRotation(initial.rotation)
+                assertTrue("Live rotation failed to retire zoom", waitUntil(timeoutMs = 8000) {
+                    val state = snapshotOnMain(service)
+                    state.rotation == initial.rotation && state.panelAttached && !state.padFingerDown &&
+                        state.twoFingerState == null
+                })
+                assertTrue(waitForPadReady(service))
+                instrumentation.runOnMainSync { assertIdle(service) }
+            } finally {
+                instrumentation.runOnMainSync {
+                    if (service.snapshotOverlayStateForTest().screenOff) service.simulateScreenPowerForTest(false)
+                }
+                setUserRotation(initial.rotation)
+            }
+        }
+    }
+
+    @Test
+    fun retiredWindowCannotFinishNewContactAndPreferenceAloneCannotInjectEarly() {
+        Prefs(targetContext).realtimeTwoFinger = true
+        val service = enableAccessibilityService()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // Record DOWN as it happens. A recorder publishing only on UP would miss a held injection.
+            val actions = CopyOnWriteArrayList<Int>()
+            scenario.onActivity { activity ->
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
+                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        actions += event.actionMasked
+                        return true
+                    }
+                }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            assertTrue(waitForPadReady(service))
+            lateinit var old: Contact
+            instrumentation.runOnMainSync {
+                old = begin(service, PadAction.TWO_FINGER_ZOOM)
+                service.reload()
+                assertIdle(service)
+            }
+            assertTrue(waitForPadReady(service))
+            lateinit var fresh: Contact
+            instrumentation.runOnMainSync {
+                fresh = begin(service, PadAction.TWO_FINGER_ROTATE)
+                assertNotSame(old.pad, fresh.pad)
+                old.send(MotionEvent.ACTION_MOVE, 180f)
+                old.send(MotionEvent.ACTION_UP, 180f)
+                old.send(MotionEvent.ACTION_CANCEL)
+                assertTrue(service.snapshotOverlayStateForTest().padFingerDown)
+                assertFalse(service.snapshotOverlayStateForTest().gestureBusy)
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue(waitUntil {
+                var rotated = false
+                instrumentation.runOnMainSync {
+                    rotated = (service.twoFingerGuideForTest?.frame?.degrees ?: 0f) > 0f
+                }
+                rotated
+            })
+            assertTrue("Early target input $actions", actions.isEmpty())
+            instrumentation.runOnMainSync { fresh.send(MotionEvent.ACTION_UP, 90f) }
+            assertTrue("Missing final UP", waitUntil { actions.lastOrNull() == MotionEvent.ACTION_UP })
+            assertTrue(waitUntil { !snapshotOnMain(service).gestureBusy })
+            assertEquals(
+                listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP),
+                actions.filter { it != MotionEvent.ACTION_MOVE },
+            )
+            instrumentation.runOnMainSync {
+                service.onInterrupt()
+                assertIdle(service)
+            }
+        }
+    }
+}
