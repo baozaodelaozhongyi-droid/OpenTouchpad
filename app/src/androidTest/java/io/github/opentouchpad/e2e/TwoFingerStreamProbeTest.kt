@@ -34,6 +34,8 @@ import org.junit.runner.RunWith
 @SdkSuppress(minSdkVersion = 36)
 class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
     private data class Sample(val action: Int, val ids: List<Int>, val dx: Float, val dy: Float) {
+        val receivedMs = SystemClock.uptimeMillis()
+
         fun matches(frame: TwoFingerFrame): Boolean {
             val a = frame.first.last()
             val b = frame.second.last()
@@ -120,7 +122,8 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         status("target actions=$transitions moves=${moves.size} ids=$ids")
         return transitions == listOf(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP,
-        ) && ids?.distinct()?.size == 2 && moves.isNotEmpty() && moves.all { it.ids == ids }
+        ) && ids?.distinct()?.size == 2 && moves.isNotEmpty() && moves.all { it.ids == ids } &&
+            trace.single { it.action == MotionEvent.ACTION_POINTER_UP }.ids == ids
     }
 
     /** Each pair continues from the exact endpoint acknowledged by the previous callback. */
@@ -128,6 +131,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         samples.clear()
         var from = requireNotNull(preview(service))
         val targets = mutableListOf<TwoFingerFrame>()
+        val sentMs = mutableListOf<Long>()
         val callbacks = mutableListOf<String>()
         val elapsed = mutableListOf<Long>()
         var open: List<StrokeDescription>? = null
@@ -146,12 +150,14 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             for (index in 1..6) {
                 // Android can acknowledge a stationary continued stroke immediately.
                 // Wait for a fresh preview before consuming another segment.
-                if (!waitUntil(700, 15) {
-                        val degrees = preview(service)?.degrees
-                        degrees == null || kotlin.math.abs(degrees - requireNotNull(from.degrees)) >= 6f
-                    }
-                ) break
-                val next = preview(service) ?: break
+                var fresh: TwoFingerFrame? = null
+                val updated = waitUntil(700, 15) {
+                    fresh = preview(service)
+                    val degrees = fresh?.degrees
+                    degrees == null || kotlin.math.abs(degrees - requireNotNull(from.degrees)) >= 6f
+                }
+                if (!updated) break
+                val next = fresh ?: break
                 val more = index < 6
                 val pair = segment(next, more, 64)
                 val start = SystemClock.uptimeMillis()
@@ -161,6 +167,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
                 if (result != "completed") break
                 open = if (more) pair else null
                 from = next
+                sentMs += start
                 targets += next
             }
         } finally {
@@ -171,20 +178,23 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
         val continuous = continuous(trace)
         // Match relative positions so activity insets cannot masquerade as tracking error.
         // Require different target angles in the same order on the receiving surface.
-        var matched = 0
-        var previous: Float? = null
+        val matchedAngles = mutableListOf<Float>()
+        val deliveryMs = mutableListOf<Long>()
         var cursor = 0
-        for (target in targets) {
+        for ((index, target) in targets.withIndex()) {
             val degrees = requireNotNull(target.degrees)
-            if (previous != null && kotlin.math.abs(degrees - previous) < 6f) continue
-            val hit = (cursor until trace.size).firstOrNull { trace[it].matches(target) } ?: continue
+            if (matchedAngles.any { kotlin.math.abs(degrees - it) < 6f }) continue
+            val hit = (cursor until trace.size).firstOrNull {
+                trace[it].receivedMs >= sentMs[index] && trace[it].matches(target)
+            } ?: continue
             cursor = hit + 1
-            matched++
-            previous = degrees
+            matchedAngles += degrees
+            deliveryMs += trace[hit].receivedMs - sentMs[index]
         }
         status("live callbacks=$callbacks callbackMs=$elapsed sourceDown=$sourceStillDown " +
-            "angles=${targets.map { it.degrees }} matched=$matched continuous=$continuous")
-        return sourceStillDown && targets.size == 6 && matched >= 3 && continuous
+            "angles=${targets.map { it.degrees }} matched=${matchedAngles.size} continuous=$continuous " +
+            "matchedAngles=$matchedAngles deliveryMs=$deliveryMs")
+        return sourceStillDown && targets.size == 6 && matchedAngles.size >= 3 && continuous
     }
 
     @Test
