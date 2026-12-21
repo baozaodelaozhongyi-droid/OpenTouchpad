@@ -42,6 +42,7 @@ internal class AccessibilityAssist(
     private val action: (PadAction) -> Unit,
     private val placePanel: (Int) -> Unit,
     private val rotation: () -> Int,
+    private val busy: () -> Boolean = { false },
 ) : SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
     private val sensors = service.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -414,7 +415,7 @@ internal class AccessibilityAssist(
     }
 
     fun execute(id: String) {
-        if (!active() || !unlocked()) return
+        if (blocked || busy() || !active() || !unlocked()) return
         when (id) {
             "focus_next" -> {
                 scanTargets()

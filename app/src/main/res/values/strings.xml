@@ -603,6 +603,6 @@
     <string name="assist_talkback">Screen reader focus assistance</string>
     <string name="assist_talkback_hint">Request accessibility focus on the element under the cursor so a screen reader can announce it. Depends on the target app and screen reader.</string>
     <string name="assist_two_finger_entry">Two-finger shortcut entry</string>
-    <string name="assist_two_finger_entry_hint">Enables shortcut drawing with two fingers, replacing normal two-finger interactions while gesture shortcuts are enabled. Off by default. You can also use the Draw shortcut button.</string>
+    <string name="assist_two_finger_entry_hint">Enables shortcut drawing by placing two fingers on the pad when no two-finger or drag-lock mode is active. Off by default. You can also use the Draw shortcut button.</string>
     <string name="assist_permissions_hint">Offline voice requests microphone access when enabled. Haptics use vibration. Android also shows a physical-key filtering capability in accessibility authorization. External keys are handled only when switch input is enabled and the screen is unlocked.</string>
 </resources>

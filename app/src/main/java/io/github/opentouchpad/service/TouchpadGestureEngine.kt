@@ -368,20 +368,20 @@ internal class TouchpadGestureEngine(
         syncEdgeHapticPosition(cx, cy)
         val dual = drag.twoFinger
         activeLongPressMs = (if (dual == null) prefs.longPressMs else prefs.twoFingerLongPressMs).toLong()
-        feedback.onCursorTouchDown(eventTimeNs, activeLongPressMs)
+        // Dwell owns ordinary holds. Explicit two-finger modes have their own timers.
+        val scheduleLongPress = !drag.dragging &&
+            (dual != null || !host.dwellClickEnabled) &&
+            dual?.state != TwoFingerState.ROTATE &&
+            shouldScheduleLongPress(dragging = false)
+        feedback.onCursorTouchDown(eventTimeNs, if (scheduleLongPress) activeLongPressMs else 0L)
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // 拖拽锁定期间触控板只移动光标，不点击、不长按，同时暂停无操作超时避免在滑动中途过期
         dual?.begin(cx, cy, prefs)
         if (drag.dragging) {
             drag.pauseDragTimeout()
-        } else {
-            // Dwell owns ordinary holds. Explicit two-finger modes have their own timers.
-            if ((dual != null || !host.dwellClickEnabled) && dual?.state != TwoFingerState.ROTATE &&
-                shouldScheduleLongPress(dragging = false)
-            ) {
-                scheduler.postDelayed(longPressRunnable, activeLongPressMs)
-            }
+        } else if (scheduleLongPress) {
+            scheduler.postDelayed(longPressRunnable, activeLongPressMs)
         }
     }
 
@@ -775,8 +775,12 @@ internal class TouchpadGestureEngine(
         // UP may carry the final segment. A stationary release must not refresh velocity.
         if (padFingerDown) applyMotion(rawX, rawY, eventTimeNs, release = true)
         // Roll back before release feedback or the synchronous tap dispatcher
-        // can observe the tentative cursor position.
-        discardTentativeMotion()
+        // can observe the tentative cursor position, except when dwell owns single-finger clicks.
+        if (drag.twoFinger != null || !host.dwellClickEnabled) {
+            discardTentativeMotion()
+        } else {
+            motionStarted = false
+        }
         val eventTimeMs = eventTimeNs / 1_000_000L
         val wasDown = padFingerDown
         val wasCustomSwipeArmed = customSwipeArmed

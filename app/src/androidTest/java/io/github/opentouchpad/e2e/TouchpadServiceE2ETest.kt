@@ -857,7 +857,11 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
         assertEquals(before.cursorX, afterCancel.cursorX, 0.01f)
         assertEquals(before.cursorY, afterCancel.cursorY, 0.01f)
 
+        // Switching into and out of a two-finger mode must clear any armed shortcut drawing state.
         instrumentation.runOnMainSync {
+            service.performAction(PadAction.GESTURE_SHORTCUT, withHaptic = false)
+            service.performAction(PadAction.TWO_FINGER_PAN, withHaptic = false)
+            service.performAction(PadAction.TWO_FINGER_PAN, withHaptic = false)
             val pad = requireNotNull(service.padAreaForTest())
             val location = IntArray(2)
             pad.getLocationOnScreen(location)

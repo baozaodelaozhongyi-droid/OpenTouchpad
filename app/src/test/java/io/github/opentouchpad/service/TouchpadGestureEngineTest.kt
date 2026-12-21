@@ -636,8 +636,15 @@ class TouchpadGestureEngineTest {
     @Test fun dwellSuppressesSingleTapAndHoldButNotExplicitTwoFingerHolds() {
         with(SingleRig()) {
             host.dwellClickEnabled = true
+            host.cursorStartDeadzoneDp = 0
             down()
+            assertEquals(0L, host.chargeMs)
+            val start = cursor()
+            move(dy = -10f)
+            val aimed = cursor()
+            assertTrue(aimed.y < start.y)
             up()
+            assertEquals(aimed, cursor())
             hold()
             up()
             assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
@@ -646,6 +653,7 @@ class TouchpadGestureEngineTest {
         for (mode in TwoFingerState.entries) with(DualRig(mode)) {
             host.dwellClickEnabled = true
             down()
+            assertEquals(if (mode == TwoFingerState.ROTATE) 0L else host.twoFingerLongPressMs.toLong(), host.chargeMs)
             advance(host.twoFingerLongPressMs - 1L)
             assertFalse(engine.isLongPressFired)
             advance(1L)

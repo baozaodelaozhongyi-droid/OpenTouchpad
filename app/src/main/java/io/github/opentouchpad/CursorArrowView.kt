@@ -353,8 +353,8 @@ class CursorArrowView(context: Context) : View(context) {
         padMoved = false
         longPressArmed = false
         padDownTimeNs = eventTimeNs
-        longPressDurationMs = longPressMs.coerceAtLeast(1L)
-        chargeDelayMs = if (twoFingerState != null) {
+        longPressDurationMs = longPressMs.coerceAtLeast(0L)
+        chargeDelayMs = if (twoFingerState != null && longPressDurationMs > 0L) {
             minOf(CURSOR_LONG_PRESS_CHARGE_DELAY_MS, longPressDurationMs / 2)
         } else CURSOR_LONG_PRESS_CHARGE_DELAY_MS
         targetBankDeg = 0f

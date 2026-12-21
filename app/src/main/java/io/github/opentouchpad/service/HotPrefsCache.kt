@@ -543,6 +543,7 @@ internal object PrefRefreshMask {
     const val THEME_CACHE = 1 shl 6
     const val A11Y_EVENTS = 1 shl 7
     const val TORCH_CALLBACK = 1 shl 8
+    const val ASSIST_REFRESH = 1 shl 9
 }
 
 internal fun classifyPrefRefreshMask(key: String?): Int {
@@ -562,9 +563,13 @@ internal fun classifyPrefRefreshMask(key: String?): Int {
         key == "minimizeOnKeyboard" ||
         key == "minimizedByKeyboard" ||
         key == "minimized" ||
-        key == "autoHideLandscape"
+        key == "autoHideLandscape" ||
+        key.startsWith("assist")
     ) {
         mask = mask or PrefRefreshMask.A11Y_EVENTS
+    }
+    if (key == null || key.startsWith("assist") || key == "minimized") {
+        mask = mask or PrefRefreshMask.ASSIST_REFRESH
     }
     if (key == null ||
         key == "buttonCount" ||
@@ -600,6 +605,7 @@ internal class PrefRefreshCoalescer(
     private val onInvalidateThemeCache: () -> Unit,
     private val onSyncA11yEvents: () -> Unit,
     private val onSyncTorchCallback: () -> Unit,
+    private val onRefreshAssist: () -> Unit = {},
 ) {
     private var pendingMask: Int = 0
     private var flushScheduled: Boolean = false
@@ -644,6 +650,7 @@ internal class PrefRefreshCoalescer(
         if ((mask and PrefRefreshMask.THEME_CACHE) != 0) onInvalidateThemeCache()
         if ((mask and PrefRefreshMask.A11Y_EVENTS) != 0) onSyncA11yEvents()
         if ((mask and PrefRefreshMask.TORCH_CALLBACK) != 0) onSyncTorchCallback()
+        if ((mask and PrefRefreshMask.ASSIST_REFRESH) != 0) onRefreshAssist()
     }
 
     fun clearPending() {

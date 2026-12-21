@@ -124,6 +124,16 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private var shortcutDrawing = false
     private var shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
     private val shortcutPoints = ArrayList<Pair<Float, Float>>()
+    private val isShortcutStrokeActive: Boolean
+        get() = shortcutDrawing && shortcutPointerId != TouchpadGestureEngine.INVALID_POINTER_ID
+
+    private fun syncAssistBlocked() {
+        assist?.setBlocked(
+            gestureDispatch.activeMode != null ||
+                touchpadGesture.isCustomSwipeArmed ||
+                touchpadGesture.hasLiveSwipe,
+        )
+    }
 
     private fun moveAssistedCursor(dx: Float, dy: Float) {
         if (dx == 0f && dy == 0f) return
@@ -404,7 +414,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
             override fun onEnterPassThrough() = handleEnterPassThrough()
             override fun onDragStateChanged() {
-                assist?.setBlocked(gestureDispatch.activeMode != null)
+                if (gestureDispatch.activeMode != null) resetShortcutDrawing()
+                syncAssistBlocked()
                 val dual = gestureDispatch.twoFinger
                 val changed = (cursorView?.twoFingerState != null) != (dual != null)
                 cursorView?.twoFingerState = dual?.state
@@ -654,7 +665,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
 
             override fun onPadHold() {
-                if (touchpadGesture.hasLiveSwipe) assist?.setBlocked(true)
+                syncAssistBlocked()
             }
 
             override fun onPadFingerUp() {
@@ -862,6 +873,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         onInvalidateThemeCache = { invalidateCachedServiceTheme() },
         onSyncA11yEvents = { syncAccessibilityEventSubscription() },
         onSyncTorchCallback = { syncTorchCallbackSubscription() },
+        onRefreshAssist = { if (!cleanedUp) assist?.refresh() },
     )
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -877,10 +889,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             checkTwoFingerExit(prefs.buttonPages())
         }
         prefRefreshCoalescer.onKeyChanged(key)
-        if (key == null || key.startsWith("assist") || key == "minimized") {
-            prefRefreshHandler.post { assist?.refresh() }
-        }
-        if (key?.startsWith("assist") == true) syncAccessibilityEventSubscription()
     }
 
     private val debouncedKeyboardMinimizeRunnable = Runnable {
@@ -956,7 +964,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     )
 
     private fun shouldDeferRebuildNow(): Boolean = shouldDeferPanelRebuild(
-        padFingerDown = touchpadGesture.isFingerDown,
+        padFingerDown = touchpadGesture.isFingerDown || isShortcutStrokeActive,
         movingPanel = panelDragDeform.isMovingOrGliding,
         resizingPanel = panelDragDeform.isResizingPanel,
         isDraggingBall = floatingBall.isDragging,
@@ -1199,13 +1207,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             service = this,
             prefs = prefs,
             active = { !cleanedUp && !powerThermal.isScreenOff && !prefs.minimized &&
-                isFullPanelVisible() && !gestureDispatch.isPassThroughActive },
+                !landscapeAutoHidden && isFullPanelVisible() && !gestureDispatch.isPassThroughActive },
             position = { cursorX to cursorY },
             move = ::moveAssistedCursor,
             click = ::clickAtCursor,
             action = { performAction(it) },
             placePanel = ::placeAdaptivePanel,
             rotation = { @Suppress("DEPRECATION") wm.defaultDisplay.rotation },
+            busy = { gestureDispatch.isBusy || touchpadGesture.hasLiveSwipe ||
+                touchpadGesture.isCustomSwipeArmed || gestureDispatch.twoFinger != null },
         ).also { it.refresh() }
         KeepAliveService.onAccessibilityConnected(this)
         TouchpadTileService.requestTileUpdate(this)
@@ -1347,6 +1357,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         // 息屏时清空挂起/未完结的手势派发，防止系统息屏吞掉 GestureResultCallback 导致亮屏后永久死锁或卡在不可触摸态
         gestureDispatch.resetState(clearQueue = true)
         touchpadGesture.onScreenOff()
+        syncAssistBlocked()
         // 始终清理退场过渡窗并恢复当前入场面板的静息透明度，避免息屏中断过渡动画导致透明可触摸窗残留
         panelTransition.cancelTransitions(immediate = false)
         panel?.let { current ->
@@ -1445,7 +1456,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     override fun onInterrupt() {
-        assist?.suspend()
         resetShortcutDrawing()
         windowRecovery.cancelAll()
         val hadPendingPanelLayout = layoutBatcher.hasPendingPanel()
@@ -1466,6 +1476,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         prefRefreshCoalescer.flushNow()
         gestureDispatch.resetState(clearQueue = true)
         gestureDispatch.cancelDrag()
+        assist?.suspend()
+        syncAssistBlocked()
         touchRingOverlay.clear()
         if (!powerThermal.isScreenOff) {
             if (isFullPanelVisible() && cursorCommitTracker.isDesynced) {
@@ -1570,12 +1582,16 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val wasHidden = landscapeAutoHidden
         landscapeAutoHidden = isAutoHiddenInLandscape(landscape)
         if (landscapeAutoHidden) {
+            assist?.suspend()
+            resetShortcutDrawing()
             windowRecovery.cancelAll()
             if (gestureDispatch.twoFinger != null) gestureDispatch.resetState(clearQueue = true)
             touchpadGesture.onLandscapeAutoHide()
+            syncAssistBlocked()
             touchRingOverlay.remove()
             hideCursor()
         } else if (wasHidden && isFullPanelVisible() && !prefs.minimized) {
+            prefRefreshHandler.post { assist?.refresh() }
             // 快速转回竖屏时旧面板可能还在等待 UP/CANCEL，不能等下次尺寸变化才恢复光标。
             if (cursorView != null && cursorParams != null) {
                 cursorView?.visibility = View.VISIBLE
@@ -2120,6 +2136,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         actionViews.forEach { retireActionButtonViewState(it) }
         if (gestureDispatch.twoFinger != null) gestureDispatch.resetState(clearQueue = true)
         touchpadGesture.onPanelRemoved()
+        syncAssistBlocked()
         // Keep the logical lock across rebuilds. Its guide can be recreated
         // from the saved trail on the next movement.
         touchRingOverlay.removeGuide()
@@ -3079,7 +3096,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun canDrawShortcut() = assist?.enabled("gestures") == true &&
-        gestureDispatch.activeMode == null && !touchpadGesture.hasLiveSwipe && !gestureDispatch.isPassThroughActive
+        !landscapeAutoHidden &&
+        gestureDispatch.activeMode == null &&
+        !touchpadGesture.hasLiveSwipe &&
+        !touchpadGesture.isCustomSwipeArmed &&
+        !gestureDispatch.isPassThroughActive
 
     private fun handleShortcutTouch(event: MotionEvent): Boolean {
         if (!canDrawShortcut()) {
@@ -3166,6 +3187,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun isUserTouchingOverlay(): Boolean =
         touchpadGesture.isFingerDown ||
+            isShortcutStrokeActive ||
             activePresses.size > 0 ||
             floatingBall.isTouchDown ||
             panelDragDeform.isMovingPanel ||
@@ -3173,6 +3195,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun handleEnterPassThrough() {
         // 切入穿透态瞬间主动取消当前活跃的按钮/触控板/悬浮球长按计时，防止被穿透吞掉抬手事件后延迟误弹 ActionPicker 或误触发长按
+        resetShortcutDrawing()
         activePresses.cancelAll()
         touchpadGesture.onPassThroughEntered()
         floatingBall.onEnterPassThrough()
