@@ -202,7 +202,10 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
 
     @Test
     fun retiredWindowCannotFinishNewContactAndPreferenceAloneCannotInjectEarly() {
-        Prefs(targetContext).realtimeTwoFinger = true
+        Prefs(targetContext).apply {
+            realtimeTwoFinger = true
+            setFeatureEnabled("gestures", true)
+        }
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             // Record DOWN as it happens. A recorder publishing only on UP would miss a held injection.
@@ -226,6 +229,7 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
             lateinit var fresh: Contact
             instrumentation.runOnMainSync {
                 fresh = begin(service, PadAction.TWO_FINGER_ROTATE)
+                service.performAction(PadAction.GESTURE_SHORTCUT, false)
                 assertNotSame(old.pad, fresh.pad)
                 old.send(MotionEvent.ACTION_MOVE, 180f)
                 old.send(MotionEvent.ACTION_UP, 180f)

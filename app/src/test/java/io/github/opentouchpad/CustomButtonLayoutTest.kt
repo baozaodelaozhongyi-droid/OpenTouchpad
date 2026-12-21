@@ -9,6 +9,18 @@ import org.junit.Test
 
 class CustomButtonLayoutTest {
 
+    @Test
+    fun changingBottomLeftOwnershipPreservesSlotDescriptions() {
+        val original = CustomLayoutConfig(topCount = 1, bottomCount = 0, leftCount = 2, rightCount = 1)
+        val updated = original.withCorner(CustomCorner.BOTTOM_LEFT, CornerOwner.VERTICAL)
+
+        assertEquals(CornerOwner.VERTICAL, updated.cornerOf(CustomCorner.BOTTOM_LEFT))
+        assertEquals(original.cornerOf(CustomCorner.TOP_LEFT), updated.cornerOf(CustomCorner.TOP_LEFT))
+        assertEquals(Triple(CustomEdge.LEFT, 1, 2), customSlotEdgeInfo(updated, updated.slotOf(CustomEdge.LEFT, 1)))
+        assertNull(customSlotEdgeInfo(updated, -1))
+        assertNull(customSlotEdgeInfo(updated, updated.totalSlots))
+    }
+
     // ── 加权弹性线段分配 / 挤占 / 步进边界 ──
 
     @Test

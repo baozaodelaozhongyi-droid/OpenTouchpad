@@ -6,6 +6,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PanelPhysicsMathTest {
+
+    @Test
+    fun springImplementationsLimitExtremeDragWithoutChangingItsDirection() {
+        val initial = PanelSpringState(x = 3f, y = -4f)
+        val mutable = MutablePanelSpringState(x = initial.x, y = initial.y)
+        val next = stepPanelDragSpring(initial, 3f, -4f, 0f, 0.016f, isDragging = true)
+        stepPanelDragSpringInPlace(mutable, 3f, -4f, 0f, 0.016f, isDragging = true)
+
+        assertEquals(0.81f, next.x, 0.0001f)
+        assertEquals(-1.08f, next.y, 0.0001f)
+        assertEquals(next.x, mutable.x, 0.0001f)
+        assertEquals(next.y, mutable.y, 0.0001f)
+        assertTrue(mutable.isAtRestForTarget(next.x, next.y, targetGrab = 0f))
+    }
+
+    @Test
+    fun emptyPanelDimensionsClearThePreviousDragTransform() {
+        val matrix = FloatArray(9) { 2f }
+
+        assertFalse(computePanelDragMatrix(matrix, 120f, 0f, 0.5f, 0.5f, 1f))
+        assertEquals(listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), matrix.toList())
+    }
     @Test
     fun panelDragTargetRespectsDeadzonePreservesDirectionAndSaturates() {
         val density = 3f

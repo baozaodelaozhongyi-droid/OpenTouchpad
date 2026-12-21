@@ -60,7 +60,7 @@ internal fun executeTouchpadTileClick(
  * Quick Settings tile for toggling the touchpad panel or reconnecting the accessibility service
  * in one tap directly from the notification shade.
  */
-class TouchpadTileService : TileService() {
+open class TouchpadTileService : TileService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 

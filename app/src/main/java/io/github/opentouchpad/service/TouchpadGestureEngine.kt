@@ -98,6 +98,8 @@ internal interface TouchpadGestureHost {
     fun onCancelPanelGlide()
     fun onSyncScreenBounds()
     fun onCursorMoved(nextX: Float, nextY: Float)
+    val dwellClickEnabled: Boolean get() = false
+    fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? = null
     fun onEdgeHapticTick()
     fun onHapticLatch()
 
@@ -374,7 +376,10 @@ internal class TouchpadGestureEngine(
         if (drag.dragging) {
             drag.pauseDragTimeout()
         } else {
-            if (dual?.state != TwoFingerState.ROTATE && shouldScheduleLongPress(dragging = false)) {
+            // Dwell owns ordinary holds. Explicit two-finger modes have their own timers.
+            if ((dual != null || !host.dwellClickEnabled) && dual?.state != TwoFingerState.ROTATE &&
+                shouldScheduleLongPress(dragging = false)
+            ) {
                 scheduler.postDelayed(longPressRunnable, activeLongPressMs)
             }
         }
@@ -527,8 +532,6 @@ internal class TouchpadGestureEngine(
 
     private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float, release: Boolean) {
         val effectiveGain = prefs.sensitivity * gain
-        val stepX = dx * effectiveGain
-        val stepY = dy * effectiveGain
         val dual = drag.twoFinger
         if (customSwipeArmed && dual?.state == TwoFingerState.DEFAULT) {
             if (moved) {
@@ -541,6 +544,14 @@ internal class TouchpadGestureEngine(
             }
             return
         }
+        val rawStepX = dx * effectiveGain
+        val rawStepY = dy * effectiveGain
+        // Snap and extra smoothing would change the path of an injected contact.
+        val adjusted = if (dual == null && liveSwipe == null) {
+            host.adjustCursorStep(rawStepX, rawStepY, drag.dragging || customSwipeArmed)
+        } else null
+        val stepX = adjusted?.first ?: rawStepX
+        val stepY = adjusted?.second ?: rawStepY
         val rawNextX = host.cursorX + stepX
         val rawNextY = host.cursorY + stepY
         val nextX = clampGestureCoord(rawNextX, host.screenW)
@@ -858,7 +869,7 @@ internal class TouchpadGestureEngine(
                 vy,
             )
             PadTouchOutcome.LONG_PRESS -> host.onLongPressAtCursor()
-            PadTouchOutcome.CLICK -> host.onTapClick()
+            PadTouchOutcome.CLICK -> if (!host.dwellClickEnabled) host.onTapClick()
             PadTouchOutcome.MOVE_ONLY -> Unit
         }
         if ((outcome == PadTouchOutcome.MOVE_ONLY || wasCustomSwipeArmed) &&

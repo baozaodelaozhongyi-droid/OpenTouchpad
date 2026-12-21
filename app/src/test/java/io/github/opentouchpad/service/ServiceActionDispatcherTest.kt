@@ -59,6 +59,7 @@ class ServiceActionDispatcherTest {
         override fun rotateClockwise() { events += "rotateCw" }
         override fun applyRotationLockMode(mode: ScreenRotationLockMode) { events += "rot:$mode" }
         override fun toggleMinimize() { events += "minimize" }
+        override fun armGestureShortcut() { events += "gestureShortcut" }
         override fun haptic() { hapticCount++ }
         override fun showToast(message: String) { toasts += message }
     }
@@ -290,6 +291,17 @@ class ServiceActionDispatcherTest {
         host.excludeFromRecents = true
         dispatcher.performAction(PadAction.SETTINGS, withHaptic = false)
         assertEquals(listOf(String::class.java to true), platform.settingsOpens)
+    }
+
+    @Test
+    fun gestureShortcutArmsRecordingAndProvidesHapticFeedback() {
+        val host = FakeActionHost()
+        val dispatcher = ServiceActionDispatcher(host, FakeActionPlatform())
+
+        dispatcher.performAction(PadAction.GESTURE_SHORTCUT)
+
+        assertEquals(listOf("gestureShortcut"), host.events)
+        assertEquals(1, host.hapticCount)
     }
 
     @Test

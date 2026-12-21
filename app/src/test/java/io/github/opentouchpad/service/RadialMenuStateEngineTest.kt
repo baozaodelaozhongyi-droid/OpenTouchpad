@@ -447,6 +447,19 @@ class RadialMenuStateEngineTest {
     }
 
     @Test
+    fun hubDragReleasedOutsideItemsCancelsWithoutExecutingAnAction() {
+        val h = Harness()
+        h.engine.toggle(dragSession = false)
+        h.engine.onHubDragDown()
+
+        h.engine.onHubDragRelease(wasDragged = true)
+
+        assertEquals(1, h.host.hapticCancelCount)
+        assertTrue(h.engine.isDismissing)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
     fun destroyCancelsAllTimersInvalidatesGenerationsAndCleansState() {
         val h = Harness()
         h.engine.toggle(dragSession = false, kind = RadialMenuKind.QUICK_TOOLS)

@@ -59,6 +59,7 @@ internal val PadAction.labelRes: Int
         PadAction.SETTINGS -> R.string.act_settings
         PadAction.MINIMIZE -> R.string.act_minimize
         PadAction.QUICK_TOOLS -> R.string.act_quick_tools
+        PadAction.GESTURE_SHORTCUT -> R.string.assist_draw_mode
         PadAction.NONE -> R.string.act_none
     }
 
@@ -118,6 +119,7 @@ internal val PadAction.iconRes: Int
         PadAction.SETTINGS -> R.drawable.ic_lu_settings
         PadAction.MINIMIZE -> R.drawable.ic_lu_chevrons_down_up
         PadAction.QUICK_TOOLS -> R.drawable.ic_lu_layout_grid
+        PadAction.GESTURE_SHORTCUT -> R.drawable.ic_lu_gesture
         PadAction.NONE -> R.drawable.ic_lu_plus
     }
 

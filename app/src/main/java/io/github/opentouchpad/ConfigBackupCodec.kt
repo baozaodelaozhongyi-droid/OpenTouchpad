@@ -123,6 +123,7 @@ object ConfigBackupCodec {
         "ballLongSwipeHoldMsDownLeft",
         "ballLongSwipeHoldMsDownRight",
     )
+    private val ASSIST_STRING_KEYS: Set<String> = (0..3).mapTo(LinkedHashSet()) { "assistKeyAction_$it" }
 
     private val BALL_LONG_SWIPE_DISTANCE_KEYS: Set<String> = setOf(
         "ballLongSwipeDistanceDp",
@@ -137,6 +138,9 @@ object ConfigBackupCodec {
     )
 
     private val BOOLEAN_KEYS: Set<String> = setOf(
+        "assist_snap", "assist_smoothing", "assist_dwell", "assist_relay", "assist_gyro",
+        "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
+        "assist_gestures", "assist_talkback", "assist_recovery", "assist_gesture_two_finger",
         "dynamicColor",
         "pointerAccelEnabled",
         CursorTuning.DRAG_ONLY_KEY,
@@ -183,6 +187,8 @@ object ConfigBackupCodec {
     )
 
     private val BOUNDED_INT_KEYS: Map<String, IntRange> = buildMap {
+        put("assistDwellDelay", 500..4000)
+        for (slot in 0..3) put("assistKey_$slot", 0..Int.MAX_VALUE)
         put("settingsBgScrimPercent", SETTINGS_BG_SCRIM_MIN_PERCENT..SETTINGS_BG_SCRIM_MAX_PERCENT)
         put("touchpadBgFocusXPercent", 0..100)
         put("touchpadBgFocusYPercent", 0..100)
@@ -248,6 +254,7 @@ object ConfigBackupCodec {
         addAll(twoFingerSliders.keys)
         add(TwoFingerOrientation.KEY)
         addAll(BALL_ACTION_KEYS)
+        addAll(ASSIST_STRING_KEYS)
         addAll(BALL_RADIAL_SLOT_KEYS)
         addAll(CUSTOM_LAYOUT_KEYS)
         addAll(PRESET_BUTTON_KEYS.keys)
@@ -326,7 +333,7 @@ object ConfigBackupCodec {
                 legacyButtonsRaw = v
                 continue
             }
-            if (key !in PORTABLE_KEYS) {
+            if (!isPortableKey(key)) {
                 ignoredCount++
                 continue
             }
@@ -451,7 +458,7 @@ object ConfigBackupCodec {
     internal fun sanitizeEntries(raw: Map<String, Any?>): Map<String, Any> {
         val out = LinkedHashMap<String, Any>()
         for ((key, value) in raw) {
-            if (key !in PORTABLE_KEYS) continue
+            if (!isPortableKey(key)) continue
             val clean = sanitizeValue(key, value)
             if (clean != null) {
                 out[key] = clean
@@ -471,6 +478,9 @@ object ConfigBackupCodec {
         }
         return out
     }
+
+    internal fun isPortableKey(key: String): Boolean = key in PORTABLE_KEYS ||
+        (key.startsWith("assistGesture_") && key.removePrefix("assistGesture_").length in 1..40)
 
     private fun resolveLegacyButtonsTargetCount(
         sanitized: Map<String, Any>,
@@ -502,6 +512,9 @@ object ConfigBackupCodec {
 
     private fun sanitizeValueWithMetadata(key: String, raw: Any?): SanitizedValue? {
         if (raw == null) return null
+        if (key in ASSIST_STRING_KEYS || key.startsWith("assistGesture_")) {
+            return (raw as? String)?.takeIf { it.isNotBlank() }?.let { SanitizedValue(it) }
+        }
         if (key in BOOLEAN_KEYS) {
             return (raw as? Boolean)?.let { SanitizedValue(it) }
         }

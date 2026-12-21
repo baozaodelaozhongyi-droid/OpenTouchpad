@@ -15,6 +15,11 @@ internal interface TouchpadInputHost {
     val panelLocationOnScreen: IntArray
     val cursor: CursorArrowView?
     fun prepareTouchDown(): Boolean
+    fun onPadFingerDown() {}
+    fun onPadHold() {}
+    fun onPadFingerUp() {}
+    val trackDragEdge: Boolean get() = false
+    fun onDragEdge(x: Float, y: Float) {}
 }
 
 /** Adapts Android pointer events and visual feedback. Views can change during a panel rebuild. */
@@ -80,6 +85,10 @@ internal class TouchpadInputController(
                 if (!unbuffered && touchpadGesture.hasLiveSwipe) {
                     host.padArea?.requestUnbufferedDispatch(e)
                     unbuffered = true
+                }
+                if (host.trackDragEdge) {
+                    updatePadNormCoords(e.getX(ptrIdx), e.getY(ptrIdx), eventRawX(e, ptrIdx), eventRawY(e, ptrIdx))
+                    host.onDragEdge(padNormOut[0], padNormOut[1])
                 }
                 touchpadGesture.onTouchMove(
                     pointerId = activeId,
@@ -169,15 +178,18 @@ internal class TouchpadInputController(
     }
 
     override fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long) {
+        host.onPadFingerDown()
         host.cursor?.onPadTouchDown(eventTimeNs, longPressMs)
     }
     override fun onCursorMovedPastSlop() {
         host.cursor?.onPadMovedPastSlop()
     }
     override fun onCursorLongPressLatched() {
+        host.onPadHold()
         host.cursor?.onLongPressLatched()
     }
     override fun onCursorTouchUp() {
+        host.onPadFingerUp()
         host.cursor?.onPadTouchUp()
     }
 

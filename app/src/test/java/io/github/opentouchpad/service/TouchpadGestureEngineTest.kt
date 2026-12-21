@@ -88,6 +88,9 @@ class TouchpadGestureEngineTest {
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
         override var singleSwipe: LiveStrokeStream<TrailPoint>? = null
+        override var dwellClickEnabled = false
+        var adjustedStep: Pair<Float, Float>? = null
+        override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean) = adjustedStep
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
             twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
@@ -627,6 +630,56 @@ class TouchpadGestureEngineTest {
         fun move(dx: Float = 60f, dy: Float = -60f) {
             advance(16)
             engine.onTouchMove(0, 300f + dx, 1500f + dy, 200f + dx, 200f + dy, clock.nowNs)
+        }
+    }
+
+    @Test fun dwellSuppressesSingleTapAndHoldButNotExplicitTwoFingerHolds() {
+        with(SingleRig()) {
+            host.dwellClickEnabled = true
+            down()
+            up()
+            hold()
+            up()
+            assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+            assertTrue(segments.isEmpty())
+        }
+        for (mode in TwoFingerState.entries) with(DualRig(mode)) {
+            host.dwellClickEnabled = true
+            down()
+            advance(host.twoFingerLongPressMs - 1L)
+            assertFalse(engine.isLongPressFired)
+            advance(1L)
+            assertEquals(mode != TwoFingerState.ROTATE, engine.isLongPressFired)
+            engine.onTouchCancel()
+        }
+    }
+
+    @Test fun cursorAssistanceResumesAfterLiveDragAndCannotBendAnAnchorGesture() {
+        with(SingleRig()) {
+            host.adjustedStep = 0f to 0f
+            hold()
+            val start = cursor()
+            segments.single().done(true)
+            move(-65f)
+            val end = cursor()
+            assertTrue(end.y < start.y)
+            segments.last().done(true)
+            up()
+            segments.last().done(true)
+            down()
+            move(65f)
+            assertEquals(end, cursor())
+            up()
+        }
+        with(DualRig(TwoFingerState.ANCHOR)) {
+            host.adjustedStep = 0f to 0f
+            down()
+            advance(host.twoFingerLongPressMs.toLong())
+            val start = host.cursorX
+            move()
+            assertTrue(host.cursorX > start)
+            up()
+            assertTrue(plans.single().frame.anchored)
         }
     }
 

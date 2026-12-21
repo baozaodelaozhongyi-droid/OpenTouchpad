@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="assist_voice_actions" translatable="false">
+        <item>back</item>
+        <item>home</item>
+        <item>click</item>
+        <item>scrolldown</item>
+        <item>scrollup</item>
+        <item>recents</item>
+        <item>wechat</item>
+        <item>camera</item>
+    </string-array>
+    <string-array name="assist_voice_phrases" translatable="false">
+        <item>Back|Go back|返回|后退</item>
+        <item>Home|Go home|主页|桌面|回到桌面</item>
+        <item>Click|Tap|点击|单击</item>
+        <item>Scroll down|向下滚动|下滑</item>
+        <item>Scroll up|向上滚动|上滑</item>
+        <item>Recents|最近任务|多任务</item>
+        <item>Open WeChat|打开微信</item>
+        <item>Open camera|打开相机</item>
+    </string-array>
+</resources>
