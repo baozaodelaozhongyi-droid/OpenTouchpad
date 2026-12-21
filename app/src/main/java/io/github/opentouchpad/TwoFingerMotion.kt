@@ -38,6 +38,7 @@ internal class TwoFingerPlan(
 )
 
 internal interface TwoFingerBackend {
+    val needsReleasePath: Boolean get() = true
     fun preview(frame: TwoFingerFrame)
     fun release(plan: TwoFingerPlan)
     fun clear()
@@ -134,6 +135,9 @@ internal class TwoFingerMotion(
     // Keep a live endpoint independent of the density-spaced path knots.
     private fun sample(tip: TrailPoint) {
         position = tip
+        // Once live injection owns a held pan or anchor, the preview uses
+        // only its first and latest points. Avoid compacting a never-replayed trail.
+        if (handsOnly && !backend.needsReleasePath) return
         appendTrailPoint(trail, tip.x, tip.y, 4f * density)
     }
 

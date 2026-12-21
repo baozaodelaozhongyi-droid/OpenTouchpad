@@ -344,6 +344,8 @@ class TouchpadGestureEngineTest {
         val failures = mutableListOf<LiveGestureFailure>()
         var allowed = true
         var stops = 0
+        var pipeline = false
+        override fun canContinueEarly(lift: Boolean) = pipeline
         val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
         val engine = host.engine(scheduler, clock)
         init {
@@ -505,6 +507,32 @@ class TouchpadGestureEngineTest {
         assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
         assertTrue(host.customSwipes.isEmpty())
         assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun liveReversalAndLiftDoNotWaitForOverlayFeedbackOrAQueuedCallback() = with(SingleRig()) {
+        pipeline = true
+        hold()
+        segments.single().done(true)
+        move(-55f)
+        val forward = segments.last()
+        move(60f)
+        val reverse = segments[2]
+        assertEquals(forward.to, reverse.from)
+        assertEquals(cursor(), reverse.to)
+        move(90f)
+        assertEquals(3, segments.size)
+        up()
+        val lift = segments[3]
+        assertTrue(lift.lift)
+        assertEquals(reverse.to, lift.from)
+        assertEquals(cursor(), lift.to)
+        lift.done(true)
+        forward.done(false)
+        reverse.done(true)
+        assertFalse(stream.busy)
+        assertTrue(failures.isEmpty())
+        assertEquals(0, scheduler.pendingCount())
+        assertEquals(4, segments.size)
     }
 
     @Test fun optingOutKeepsTapCursorMotionStationaryHoldAndDragLock() = with(SingleRig(enabled = false)) {

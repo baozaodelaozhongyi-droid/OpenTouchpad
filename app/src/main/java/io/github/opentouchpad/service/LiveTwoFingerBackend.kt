@@ -26,6 +26,7 @@ internal class LiveTwoFingerBackend(
     )
     val busy get() = stream.busy
     val eligible get() = stream.eligible
+    override val needsReleasePath get() = !stream.claimed
 
     fun begin() = stream.begin()
     fun cancel() = stream.cancel()

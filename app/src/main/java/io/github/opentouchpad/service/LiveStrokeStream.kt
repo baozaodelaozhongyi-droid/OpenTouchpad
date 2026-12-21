@@ -3,12 +3,17 @@ package io.github.opentouchpad.service
 import io.github.opentouchpad.TrailPoint
 import kotlin.math.roundToInt
 
-// Leave about half of a frame for the Android callback and the next input.
-// Avoid both a long queue on slow displays and a sub-4 ms dispatch loop.
-internal fun liveMotionDurationMs(refreshHz: Float): Long {
-    if (!refreshHz.isFinite() || refreshHz <= 0f) return 8L
-    return (500f / refreshHz).roundToInt().coerceIn(4, 8).toLong()
+// A quarter frame per segment. The debug probe compares with the previous
+// half-frame policy on the same display and contact.
+internal fun liveMotionDurationMs(refreshHz: Float, legacy: Boolean = false): Long {
+    val hz = if (refreshHz.isFinite() && refreshHz > 0f) refreshHz else 60f
+    return if (legacy) (500f / hz).roundToInt().coerceIn(4, 8).toLong()
+    else (250f / hz).roundToInt().coerceIn(2, 4).toLong()
 }
+
+// Never queue an extra MOVE inside the longest normal segment. An UP is
+// already final, so there is no benefit in holding it for a fresher sample.
+internal fun canChainLiveStroke(elapsedMs: Long, lift: Boolean) = lift || elapsedMs >= 4L
 
 // GestureDescription rounds path samples to pixels. A continuation with no
 // pixel change and no lift produces zero events and Android cancels it.
@@ -18,12 +23,14 @@ internal fun TrailPoint.pixel() = pixelPoint(x, y)
 internal enum class LiveGestureFailure { CANCELLED, REJECTED, CALLBACK_TIMEOUT, IDLE_TIMEOUT }
 
 internal interface LiveStrokeSink<T : Any> {
+    /** Can this sink chain from an accepted stroke before its completion callback? */
+    fun canContinueEarly(lift: Boolean): Boolean = false
     /** Acknowledgement is asynchronous on the same thread as the caller. */
     fun send(from: T, to: T, lift: Boolean, done: (Boolean) -> Unit): Boolean
     fun stop()
 }
 
-/** Serialize continued strokes. Coalesce positions while waiting, but never lose the final lift. */
+/** Allow at most two outstanding moves and one final lift. Coalesce any unsent positions. */
 internal class LiveStrokeStream<T : Any>(
     private val scheduler: GestureDispatchScheduler,
     private val sink: LiveStrokeSink<T>,
@@ -31,10 +38,12 @@ internal class LiveStrokeStream<T : Any>(
     private val onIdle: () -> Unit,
     private val onFailure: (LiveGestureFailure) -> Unit,
 ) {
+    // The endpoint of the last submitted stroke, including an unacknowledged one.
     private var endpoint: T? = null
     private var latest: T? = null
-    private var generation = 0L
-    private var awaiting = false
+    private var sequence = 0L
+    private var retired = 0L
+    val pending get() = sequence - retired
     private var lifting = false
     var eligible = false
         private set
@@ -42,7 +51,7 @@ internal class LiveStrokeStream<T : Any>(
         private set
     val busy get() = endpoint != null
     private val timeout = Runnable {
-        stop(if (awaiting) LiveGestureFailure.CALLBACK_TIMEOUT else LiveGestureFailure.IDLE_TIMEOUT)
+        stop(if (pending > 0) LiveGestureFailure.CALLBACK_TIMEOUT else LiveGestureFailure.IDLE_TIMEOUT)
     }
 
     fun begin(pressAt: T? = null) {
@@ -86,7 +95,7 @@ internal class LiveStrokeStream<T : Any>(
     fun finish(next: T): Boolean {
         eligible = false
         if (!claimed) return false
-        if (busy) {
+        if (busy && !lifting) {
             latest = next
             lifting = true
             pump()
@@ -94,35 +103,44 @@ internal class LiveStrokeStream<T : Any>(
         return true
     }
 
+    private fun armTimeout(delayMs: Long) {
+        scheduler.removeCallbacks(timeout)
+        scheduler.postDelayed(timeout, delayMs)
+    }
+
     private fun pump(initialDown: Boolean = false) {
-        if (awaiting) return
         val from = endpoint ?: return
         val to = latest
-        latest = null
-        scheduler.removeCallbacks(timeout)
         if (to == null || (!initialDown && !lifting && from == to)) {
+            latest = null
             // Acknowledged contacts can rest while the user holds still. Bound
             // a lost physical UP separately from a missing dispatch callback.
-            scheduler.postDelayed(timeout, 60_000L)
+            if (pending == 0L) armTimeout(60_000L)
             return
         }
+        if (!lifting && pending >= 2) return
+        if (pending > 0 && !sink.canContinueEarly(lifting)) return
+        latest = null
         val terminal = lifting
-        val token = ++generation
-        awaiting = true
-        scheduler.postDelayed(timeout, 6_000L)
+        endpoint = to
+        // Submitting a second segment must not extend the oldest callback deadline.
+        if (pending == 0L) armTimeout(6_000L)
+        val token = ++sequence
         val accepted = runCatching {
             sink.send(from, to, terminal) { completed ->
-                if (generation != token || !awaiting) return@send
-                awaiting = false
+                // A successful continuation confirms the chain through its own
+                // endpoint. Retire earlier callbacks even if delivered out of order.
+                if (token <= retired) return@send
+                retired = token
                 if (!completed || terminal) {
                     stop(if (completed) null else LiveGestureFailure.CANCELLED)
                 } else {
-                    endpoint = to
+                    if (pending > 0) armTimeout(6_000L)
                     pump()
                 }
             }
         }.getOrDefault(false)
-        if (!accepted && generation == token && awaiting) stop(LiveGestureFailure.REJECTED)
+        if (!accepted) stop(LiveGestureFailure.REJECTED)
     }
 
     fun cancel() = stop()
@@ -130,12 +148,11 @@ internal class LiveStrokeStream<T : Any>(
     private fun stop(failure: LiveGestureFailure? = null) {
         eligible = false
         if (!busy) return
-        generation++
         scheduler.removeCallbacks(timeout)
         endpoint = null
         latest = null
         lifting = false
-        awaiting = false
+        retired = sequence
         runCatching { sink.stop() }
         onIdle()
         if (failure != null) onFailure(failure)

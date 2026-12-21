@@ -24,11 +24,14 @@ internal class LiveTwoFingerBackendTest {
         LiveStrokeSink<FingerPair>, GestureDispatchScheduler, TwoFingerBackend {
         var allowed = true
         var accepted = true
+        var pipeline = false
+        override fun canContinueEarly(lift: Boolean) = pipeline
         var timeout: Runnable? = null
         var delay = 0L
         var stops = 0
         val failures = mutableListOf<LiveGestureFailure>()
         var released = 0
+        var releasePlan: TwoFingerPlan? = null
         var frame: TwoFingerFrame? = null
         val parts = mutableListOf<Part>()
         val live = LiveTwoFingerBackend(this, this, this, { allowed }, {}, { failures += it })
@@ -38,7 +41,10 @@ internal class LiveTwoFingerBackendTest {
         fun up(moved: Boolean = true) = session.finish(moved, !mode.adjusting && moved, 0f, 0f, 500, 0, 240L)
         override fun preview(frame: TwoFingerFrame) { this.frame = frame }
         override fun clear() { frame = null }
-        override fun release(plan: TwoFingerPlan) { released++ }
+        override fun release(plan: TwoFingerPlan) {
+            releasePlan = plan
+            released++
+        }
         override fun post(r: Runnable) = error("Unexpected post")
         override fun postDelayed(r: Runnable, delayMs: Long) {
             check(timeout == null)
@@ -103,6 +109,127 @@ internal class LiveTwoFingerBackendTest {
             up()
             assertTrue(parts.isEmpty())
             assertEquals(1, released)
+        }
+    }
+
+    @Test fun delayedCallbacksKeepTwoMovesAndTheNewestReversalThenLiftImmediately() {
+        for (mode in TwoFingerState.entries) with(Rig(mode, Frames())) {
+            pipeline = true
+            begin()
+            val held = !mode.adjusting
+            if (held) {
+                move(15f) // Separate the moving finger from the fixed anchor.
+                session.hold()
+            }
+            move(30f, held)
+            move(55f, held)
+            assertFalse(live.needsReleasePath)
+            val (first, second) = parts
+            assertEquals(first.to, second.from)
+            move(60f, held)
+            move(70f, held)
+            move(-40f, held)
+            assertEquals(2, parts.size)
+            first.done(true)
+            val reversed = parts[2]
+            assertEquals(second.to, reversed.from)
+            assertTrue(reversed.to.b.x < second.to.b.x || reversed.to.b.y < second.to.b.y)
+            first.done(false)
+            move(-70f, held)
+            session.move(-90f, 0f, 450f, 600f, held, release = true)
+            up()
+            val lift = parts[3]
+            assertEquals(reversed.to, lift.from)
+            assertNotEquals(lift.from, lift.to)
+            assertTrue(lift.lift)
+            second.done(true)
+            reversed.done(true)
+            assertTrue(live.busy)
+            assertEquals(6_000L, delay)
+            lift.done(true)
+            assertEquals(4, parts.size)
+            assertFalse(live.busy)
+            assertNull(timeout)
+            assertTrue(failures.isEmpty())
+            assertEquals(0, released)
+        }
+    }
+
+    @Test fun declinedPanRetainsEveryCornerForRelease() = with(Rig(TwoFingerState.DEFAULT, Frames())) {
+        allowed = false
+        begin()
+        session.hold()
+        move(80f, held = true)
+        assertTrue(live.needsReleasePath)
+        session.move(80f, 90f, 0f, 0f, held = true)
+        session.move(-40f, 90f, 0f, 0f, held = true)
+        up()
+        val path = requireNotNull(releasePlan).frame.second
+        assertEquals(listOf(600f, 600f, 690f, 690f), path.map { it.y })
+        assertTrue(parts.isEmpty())
+    }
+
+    @Test fun ackOfNewerStrokeRetiresOlderCallbacksWithoutRollingBackTheTip() = with(Rig(TwoFingerState.ROTATE)) {
+        pipeline = true
+        begin()
+        move(25f)
+        move(60f)
+        move(80f)
+        move(60f) // Return to the submitted pixel while backlogged.
+        val (one, two) = parts
+        two.done(true)
+        assertEquals(2, parts.size)
+        assertEquals(60_000L, delay)
+        move(-45f)
+        one.done(false)
+        two.done(false)
+        assertEquals(two.to, parts[2].from)
+        up()
+        assertEquals(4, parts.size)
+        val lift = parts.last()
+        assertTrue(lift.lift)
+        assertEquals(lift.from, lift.to)
+        lift.done(true)
+        assertFalse(live.busy)
+        begin()
+        move(90f)
+        parts[2].done(false)
+        assertTrue(live.busy)
+        assertTrue(failures.isEmpty())
+        session.close()
+    }
+
+    @Test fun eitherPendingSegmentCanFailWithoutReplayingOrAffectingTheNextContact() {
+        for (failure in 0..3) with(Rig(TwoFingerState.ROTATE)) {
+            pipeline = true
+            begin()
+            move(30f)
+            accepted = failure != 0
+            move(50f)
+            when (failure) {
+                1 -> parts.first().done(false)
+                2 -> parts.last().done(false)
+                3 -> requireNotNull(timeout).run()
+            }
+            up()
+            assertEquals(0, released)
+            assertFalse(live.busy)
+            assertNull(timeout)
+            assertEquals(1, stops)
+            val expected = when (failure) {
+                0 -> LiveGestureFailure.REJECTED
+                3 -> LiveGestureFailure.CALLBACK_TIMEOUT
+                else -> LiveGestureFailure.CANCELLED
+            }
+            assertEquals(expected, failures.single())
+            accepted = true
+            begin()
+            move(80f)
+            parts[0].done(true)
+            parts[1].done(false)
+            assertTrue(live.busy)
+            assertEquals(3, parts.size)
+            session.cancelContact()
         }
     }
 

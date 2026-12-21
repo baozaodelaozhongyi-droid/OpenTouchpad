@@ -56,7 +56,9 @@ flowchart TD
    - `TouchpadInputController` → `TouchpadGestureEngine` / `TwoFingerSession` compute pointer kinematics and preview paths while the user drags.
    - `GestureDispatchController` + `GestureQueueEngine` serialize `AccessibilityService.dispatchGesture()` calls, temporarily toggling `FLAG_NOT_TOUCHABLE` via `OverlayTouchability` with rollback guards so injected taps/swipes pass cleanly to underlying apps.
 2. **Opt-in live gesture pipeline (Android 16+)**:
-   - `LiveStrokeStream` + `AndroidLiveStrokeSink` + `LiveTwoFingerBackend` emit refresh-rate-adaptive 4–8 ms continuous stroke segments (`willContinue = true`) directly while the finger moves, prioritizing dispatch ahead of preview redraws.
+   - `LiveStrokeStream` + `AndroidLiveStrokeSink` + `LiveTwoFingerBackend` dispatch movement before preview rendering. A movement segment lasts about a quarter of a display frame (2–4 ms). Stationary presses and lifts use 1 ms.
+   - Each continuation starts at the last submitted pixel of each pointer. If the callback is late, a second move may follow after 4 ms. Further input replaces the unsent position. A single final lift can follow both pending moves immediately. Acknowledgements retire the chain through their own sequence number, so late callbacks cannot rewind the contact.
+   - Live results use the service main thread directly. The API 36 debug probe compares this path to the previous serialized half-frame policy, both in isolation and during closely spaced moves.
    - Falls back cleanly to standard release execution if the starting coordinates overlap the panel or the injector is busy; interrupted live gestures are never replayed.
 
 ---

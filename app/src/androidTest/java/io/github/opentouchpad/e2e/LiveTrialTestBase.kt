@@ -94,6 +94,10 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
             private set
 
         fun send(action: Int, dx: Float, dy: Float = 0f) = instrumentation.runOnMainSync {
+            sendOnMain(action, dx, dy)
+        }
+
+        fun sendOnMain(action: Int, dx: Float, dy: Float = 0f) {
             val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
             dispatchedNs = SystemClock.elapsedRealtimeNanos()
             dispatchScreenTouch(pad, loc, action, start, SystemClock.uptimeMillis(), x + dx, y + dy)

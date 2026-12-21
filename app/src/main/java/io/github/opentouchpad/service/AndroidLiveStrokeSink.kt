@@ -5,28 +5,39 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
 import android.os.Handler
+import android.os.SystemClock
 import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.TrailPoint
 
-/** Only used by an opted-in trial session. Keep each continuation attached to its own stroke. */
+/** Keep each virtual pointer attached to its own most recently accepted stroke. */
 internal class AndroidLiveStrokeSink<T : Any>(
     private val host: GestureDispatchHost,
-    private val handler: Handler,
+    private val legacyHandler: Handler,
     private val count: Int,
     private val point: (T, Int) -> TrailPoint,
 ) : LiveStrokeSink<T> {
     private var open: List<StrokeDescription>? = null
     private var last: T? = null
-    private var motionMs = 8L
+    private var refreshHz = 60f
+    private var motionMs = 4L
+    private var sentAtMs = 0L
+    private val legacy get() = BuildConfig.DEBUG && host.legacyLiveTimingForTest
+
+    override fun canContinueEarly(lift: Boolean): Boolean =
+        !legacy && canChainLiveStroke(SystemClock.uptimeMillis() - sentAtMs, lift)
 
     override fun send(from: T, to: T, lift: Boolean, done: (Boolean) -> Unit): Boolean {
         val previous = open
         // Read once per contact. Touch reports can arrive much faster than
         // display updates, and querying Display on each MOVE adds overhead.
-        if (previous == null) motionMs = liveMotionDurationMs(host.panel?.display?.refreshRate ?: 60f)
+        if (previous == null) {
+            refreshHz = host.panel?.display?.refreshRate ?: 60f
+            motionMs = liveMotionDurationMs(refreshHz)
+        }
+        val baseline = legacy
         val duration = when {
             from == to -> 1L
-            BuildConfig.DEBUG && host.legacyLiveTimingForTest -> 32L
+            baseline -> liveMotionDurationMs(refreshHz, legacy = true)
             else -> motionMs
         }
         val builder = GestureDescription.Builder()
@@ -42,13 +53,16 @@ internal class AndroidLiveStrokeSink<T : Any>(
             builder.addStroke(stroke)
             stroke
         }
+        // A null handler delivers results on the service main thread without
+        // posting a second message behind pending overlay work.
+        sentAtMs = SystemClock.uptimeMillis()
         val accepted = host.dispatchAccessibilityGesture(builder.build(), object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) = done(true)
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (open === strokes) open = null
                 done(false)
             }
-        }, handler)
+        }, if (baseline) legacyHandler else null)
         if (accepted) {
             open = if (lift) null else strokes
             last = if (lift) null else to

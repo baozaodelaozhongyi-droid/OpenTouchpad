@@ -77,41 +77,81 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
         status("result=trial-live-single-swipe-single-lift")
     }
 
-    // Isolate the stroke duration on one device, one contact, and the same
-    // receiver. ABBA balances direction and drift. Exclude two warm-up moves.
+    // Compare against the previous half-frame, serial dispatch on the same
+    // contact. ABBA balances direction and drift. Exclude two warm-up moves.
     @Test fun compareSegmentDeliveryTimesOnReversals() = trial { service ->
         unbufferedTarget = true
         val contact = press(service)
         awaitHold(service)
-        val old = mutableListOf<Long>()
-        val current = mutableListOf<Long>()
         var hz = 0f
         instrumentation.runOnMainSync { hz = requireNotNull(service.padAreaForTest()?.display).refreshRate }
+        fun awaitCallbacks() {
+            assertTrue("Live dispatch did not settle", waitUntil(5_000, 5) {
+                var idle = false
+                instrumentation.runOnMainSync { idle = service.pendingLiveSwipeForTest == 0L }
+                idle
+            })
+        }
         try {
-            repeat(26) { index ->
-                val legacy = index % 4 in 1..2
-                instrumentation.runOnMainSync { service.legacyLiveTimingForTest = legacy }
-                val start = samples.size
-                contact.send(MotionEvent.ACTION_MOVE, if (index % 2 == 0) 50f else -50f)
-                val expected = snapshotOnMain(service).cursorX
-                var hit: Sample? = null
-                val matched = waitUntil(5_000, 5) {
-                    hit = samples.drop(start).firstOrNull { abs(it.x - expected) <= 1f }
-                    hit != null
+            for (paired in listOf(false, true)) {
+                val old = mutableListOf<Long>()
+                val current = mutableListOf<Long>()
+                var overlapped = 0
+                repeat(42) { index ->
+                    awaitCallbacks()
+                    val legacy = index % 4 in 1..2
+                    val sign = if (index % 2 == 0) 1f else -1f
+                    instrumentation.runOnMainSync { service.legacyLiveTimingForTest = legacy }
+                    if (paired) {
+                        // Put a fresh sample behind a moving stroke. Let the
+                        // service handle callbacks freely during this interval.
+                        contact.send(MotionEvent.ACTION_MOVE, sign * 20f)
+                        SystemClock.sleep(5)
+                    }
+                    var start = 0
+                    var expected = 0f
+                    instrumentation.runOnMainSync {
+                        start = samples.size
+                        contact.sendOnMain(MotionEvent.ACTION_MOVE, sign * 50f)
+                        expected = service.snapshotOverlayStateForTest().cursorX
+                        if (index >= 2 && !legacy && service.pendingLiveSwipeForTest == 2L) overlapped++
+                    }
+                    var hit: Sample? = null
+                    val matched = waitUntil(5_000, 5) {
+                        hit = samples.drop(start).firstOrNull { abs(it.x - expected) <= 1f }
+                        hit != null
+                    }
+                    assertTrue("No endpoint for sample $index at $expected: ${samples.drop(start)}", matched)
+                    val us = (requireNotNull(hit).receivedNs - contact.dispatchedNs) / 1_000L
+                    if (index >= 2) (if (legacy) old else current).add(us)
                 }
-                assertTrue("No endpoint for sample $index at $expected: ${samples.drop(start)}", matched)
-                val us = (requireNotNull(hit).receivedNs - contact.dispatchedNs) / 1_000L
-                if (index >= 2) (if (legacy) old else current).add(us)
+                assertEquals(20, old.size)
+                assertEquals(old.size, current.size)
+                // Scheduling noise on a shared emulator is not a pass/fail condition.
+                val before = liveMotionDurationMs(hz, legacy = true)
+                status("latency inputToEndpointUs hz=$hz paired=$paired overlapped=$overlapped " +
+                    "serial$before=$old live${liveMotionDurationMs(hz)}=$current")
             }
+            awaitCallbacks()
         } finally {
             instrumentation.runOnMainSync { service.legacyLiveTimingForTest = false }
-            contact.send(MotionEvent.ACTION_UP, -50f)
         }
+        // Deliberately hold callbacks for one short burst, outside the timed
+        // comparisons. Both moves and the single UP must already be submitted.
+        var pending = 0L
+        var finalX = 0f
+        instrumentation.runOnMainSync {
+            contact.sendOnMain(MotionEvent.ACTION_MOVE, 25f)
+            SystemClock.sleep(4)
+            contact.sendOnMain(MotionEvent.ACTION_MOVE, -20f)
+            contact.sendOnMain(MotionEvent.ACTION_UP, -45f)
+            pending = service.pendingLiveSwipeForTest
+            finalX = service.snapshotOverlayStateForTest().cursorX
+        }
+        assertEquals(3L, pending)
         assertReleased(service)
-        assertEquals(12, old.size)
-        assertEquals(old.size, current.size)
-        // Scheduling noise on a shared emulator is not a pass/fail condition.
-        status("latency inputToEndpointUs hz=$hz legacy32=$old live${liveMotionDurationMs(hz)}=$current")
+        assertEquals(finalX, samples.last().x, 1f)
+        status("single pendingBeforeCallback=$pending reversalAndLift=true liftX=${samples.last().x}")
     }
 
     private fun verticalSwipe(service: TouchpadService): Contact {

@@ -76,7 +76,7 @@ internal interface GestureDispatchHost {
     fun dispatchAccessibilityGesture(
         gesture: GestureDescription,
         callback: AccessibilityService.GestureResultCallback,
-        handler: Handler,
+        handler: Handler?,
     ): Boolean
 }
 

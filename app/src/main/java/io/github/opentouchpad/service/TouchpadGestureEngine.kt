@@ -397,10 +397,11 @@ internal class TouchpadGestureEngine(
         if (!padFingerDown || padActivePointerId == INVALID_POINTER_ID) return
         if (pointerId != padActivePointerId || !rawX.isFinite() || !rawY.isFinite()) return
 
+        // Submit live input before setting up this report's pad tilt animation.
+        applyMotion(rawX, rawY, eventTimeNs)
         if (prefs.pressFeedback) {
             feedback.onPadPressMove(rawX, rawY, localX, localY)
         }
-        applyMotion(rawX, rawY, eventTimeNs)
     }
 
     private fun beyondFlingSlop(): Boolean =
@@ -556,6 +557,10 @@ internal class TouchpadGestureEngine(
         val rawNextY = host.cursorY + stepY
         val nextX = clampGestureCoord(rawNextX, host.screenW)
         val nextY = clampGestureCoord(rawNextY, host.screenH)
+        val live = liveSwipe
+        if (live?.eligible == true && moved && customSwipeArmed && !release && dual == null && !drag.dragging) {
+            live.move(pixelPoint(nextX, nextY))
+        }
         host.onCursorMoved(nextX, nextY)
         if (moved && dual != null && !dual.adjusting) dual.move(0f, 0f, nextX, nextY, customSwipeArmed, release)
         if (!moved) return // Tentative motion must not trigger edge feedback.
@@ -581,11 +586,7 @@ internal class TouchpadGestureEngine(
         if (customSwipeArmed) {
             customSwipeEndX = nextX
             customSwipeEndY = nextY
-            val live = liveSwipe
             if (live == null) swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
-            if (live?.eligible == true && !release && dual == null && !drag.dragging) {
-                live.move(pixelPoint(nextX, nextY))
-            }
             if (dual == null && live == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
             }

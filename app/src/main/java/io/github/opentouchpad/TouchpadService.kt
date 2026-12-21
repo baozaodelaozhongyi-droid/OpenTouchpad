@@ -455,7 +455,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun dispatchAccessibilityGesture(
                 gesture: GestureDescription,
                 callback: GestureResultCallback,
-                handler: Handler,
+                handler: Handler?,
             ): Boolean = dispatchGesture(gesture, callback, handler)
         },
     )
@@ -3432,6 +3432,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal var legacyLiveTimingForTest = false
+    internal val pendingLiveSwipeForTest get() = gestureDispatch.singleSwipe?.pending ?: 0L
     internal fun padAreaForTest(): View? = padArea
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
