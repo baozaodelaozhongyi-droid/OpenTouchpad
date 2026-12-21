@@ -559,8 +559,6 @@
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
     <string name="assist_snap_hint">Slow down near small clickable controls with a gentle magnetic pull. Depends on the screen exposing accessibility nodes.</string>
-    <string name="assist_smoothing">Tremor smoothing</string>
-    <string name="assist_smoothing_hint">Low-pass filtering for small cursor movements.</string>
     <string name="assist_dwell">Dwell click</string>
     <string name="assist_dwell_hint">Keep a finger on the pad to click after resting. Small movements within the target keep the timer running. Move away to rearm. Replaces tap and long-press recognition while enabled.</string>
     <string name="assist_dwell_delay">Dwell delay</string>

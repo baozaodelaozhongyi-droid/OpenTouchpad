@@ -546,7 +546,7 @@ internal class TouchpadGestureEngine(
         }
         val rawStepX = dx * effectiveGain
         val rawStepY = dy * effectiveGain
-        // Snap and extra smoothing would change the path of an injected contact.
+        // Target snap would change the path of an injected contact.
         val adjusted = if (dual == null && liveSwipe == null) {
             host.adjustCursorStep(rawStepX, rawStepY, drag.dragging || customSwipeArmed)
         } else null

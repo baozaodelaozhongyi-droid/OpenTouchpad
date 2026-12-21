@@ -33,7 +33,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
     // Appearance, cursor, touchpad, behavior, keep-alive, and button toggles
     putAll(
         PrefValueKind.BOOLEAN,
-        "assist_snap", "assist_smoothing", "assist_dwell", "assist_relay", "assist_gyro",
+        "assist_snap", "assist_dwell", "assist_relay", "assist_gyro",
         "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
         "assist_gestures", "assist_talkback", "assist_recovery",
         "assist_gesture_two_finger",

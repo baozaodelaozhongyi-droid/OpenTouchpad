@@ -720,7 +720,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
             override val dwellClickEnabled: Boolean get() = assist?.enabled("dwell") == true
             override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? =
-                assist?.takeIf { it.enabled("snap") || it.enabled("smoothing") }?.adjust(dx, dy, direct)
+                assist?.takeIf { it.enabled("snap") }?.adjust(dx, dy, direct)
             override fun onTapClick() = tapOrDouble()
             override fun onLongPressAtCursor() =
                 gestureDispatch.longPressAt(cursorX, cursorY, showFeedbackRing = false)

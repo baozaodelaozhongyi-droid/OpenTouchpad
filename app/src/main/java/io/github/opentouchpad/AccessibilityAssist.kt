@@ -47,7 +47,6 @@ internal class AccessibilityAssist(
     private val handler = Handler(Looper.getMainLooper())
     private val sensors = service.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val vibrator = service.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-    private val filter = TremorFilter()
     private val targets = ArrayList<AccessibilityNodeInfo>()
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
     private val clickableTargets = HashSet<AccessibilityNodeInfo>()
@@ -91,7 +90,7 @@ internal class AccessibilityAssist(
 
     fun refresh() {
         if (disposed) return
-        featureKeys = listOf("snap", "smoothing", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
+        featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
@@ -108,7 +107,6 @@ internal class AccessibilityAssist(
             edgeY = 0f
         }
         handler.removeCallbacks(dwellTick)
-        filter.reset()
         resetDwell()
         invalidateTargets()
         if (!enabled("snap") && !enabled("talkback") && !enabled("advanced_haptics") && !enabled("dwell")) clearTargets()
@@ -167,35 +165,33 @@ internal class AccessibilityAssist(
     private fun nodeBounds(node: AccessibilityNodeInfo): Rect = targetRects.getValue(node)
 
     fun adjust(dx: Float, dy: Float, dragging: Boolean): Pair<Float, Float> {
-        var delta = if (enabled("smoothing")) filter.filter(dx, dy, density) else dx to dy
-        if (enabled("snap") && !dragging) {
-            scanTargets()
-            val (x, y) = position()
-            val nextX = x + delta.first
-            val nextY = y + delta.second
-            val radius = 28f * density
-            var bounds: Rect? = null
-            var nearestDistance = radius
-            for (node in clickableTargets) {
-                val rect = nodeBounds(node)
-                if (rect.isEmpty || rect.width() > 240 * density || rect.height() > 160 * density) continue
-                val distance = distanceToRect(nextX, nextY, rect)
-                if (distance < nearestDistance) {
-                    bounds = rect
-                    nearestDistance = distance
-                }
-            }
-            if (bounds != null) {
-                val proximity = (1f - nearestDistance / radius).coerceIn(0f, 1f)
-                val gain = 1f - 0.6f * proximity * proximity
-                delta = delta.first * gain to delta.second * gain
-                if (hypot(dx, dy) < 8f * density && !bounds.contains(x.toInt(), y.toInt())) {
-                    delta = delta.first + (bounds.exactCenterX() - x) * 0.035f to
-                        delta.second + (bounds.exactCenterY() - y) * 0.035f
-                }
+        if (!enabled("snap") || dragging) return dx to dy
+        scanTargets()
+        val (x, y) = position()
+        val nextX = x + dx
+        val nextY = y + dy
+        val radius = 28f * density
+        var bounds: Rect? = null
+        var nearestDistance = radius
+        for (node in clickableTargets) {
+            val rect = nodeBounds(node)
+            if (rect.isEmpty || rect.width() > 240 * density || rect.height() > 160 * density) continue
+            val distance = distanceToRect(nextX, nextY, rect)
+            if (distance < nearestDistance) {
+                bounds = rect
+                nearestDistance = distance
             }
         }
-        return delta
+        if (bounds == null) return dx to dy
+        val proximity = (1f - nearestDistance / radius).coerceIn(0f, 1f)
+        val gain = 1f - 0.6f * proximity * proximity
+        var deltaX = dx * gain
+        var deltaY = dy * gain
+        if (hypot(dx, dy) < 8f * density && !bounds.contains(x.toInt(), y.toInt())) {
+            deltaX += (bounds.exactCenterX() - x) * 0.035f
+            deltaY += (bounds.exactCenterY() - y) * 0.035f
+        }
+        return deltaX to deltaY
     }
 
     private fun distanceToRect(x: Float, y: Float, r: Rect): Float =
@@ -244,7 +240,6 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(dwellTick)
         fingerDown = true
         syncSensors()
-        filter.reset()
         gravityBase = null
         resetDwell()
         if (enabled("voice") && !voiceWanted && recognizer == null) startVoice()

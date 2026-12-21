@@ -220,9 +220,8 @@ class MainActivitySmokeTest {
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 
-            for (key in listOf("smoothing", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+            for (key in listOf("dwell", "relay", "gyro", "adaptive", "advanced_haptics", "gestures", "talkback")) {
                 val label = when (key) {
-                    "smoothing" -> R.string.assist_smoothing
                     "dwell" -> R.string.assist_dwell
                     "relay" -> R.string.assist_relay
                     "gyro" -> R.string.assist_gyro

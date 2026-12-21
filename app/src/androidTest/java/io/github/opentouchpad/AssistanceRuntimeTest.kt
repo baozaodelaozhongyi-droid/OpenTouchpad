@@ -117,7 +117,7 @@ class AssistanceRuntimeTest {
         val actions = mutableListOf<PadAction>()
         try {
             instrumentation.runOnMainSync {
-                for (key in listOf("snap", "smoothing", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, true)
+                for (key in listOf("snap", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, true)
                 prefs.haptics = true
                 prefs.dwellDelayMs = 500
                 assist = AccessibilityAssist(
@@ -130,7 +130,7 @@ class AssistanceRuntimeTest {
                 controller.refresh()
                 assertTrue(controller.enabled("snap"))
                 assertTrue(controller.adjust(1f, 1f, false).first < 1f)
-                controller.adjust(30f, -20f, true)
+                assertEquals(30f to -20f, controller.adjust(30f, -20f, true))
                 controller.onMotion()
                 controller.touchDown()
             }
@@ -199,8 +199,9 @@ class AssistanceRuntimeTest {
                 controller.suspend()
                 active = true
                 controller.refresh()
-                for (key in listOf("snap", "smoothing", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
+                for (key in listOf("snap", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
                 controller.refresh()
+                assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
                 controller.refresh()
                 controller.dispose()
                 controller.refresh()

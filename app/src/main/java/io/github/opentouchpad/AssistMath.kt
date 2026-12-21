@@ -2,24 +2,6 @@ package io.github.opentouchpad
 
 import kotlin.math.hypot
 
-/** Small movements are smoothed more strongly while deliberate movements stay responsive. */
-internal class TremorFilter {
-    private var x = 0f
-    private var y = 0f
-
-    fun reset() {
-        x = 0f
-        y = 0f
-    }
-
-    fun filter(dx: Float, dy: Float, density: Float): Pair<Float, Float> {
-        val alpha = (hypot(dx, dy) / (8f * density)).coerceIn(0.25f, 1f)
-        x += alpha * (dx - x)
-        y += alpha * (dy - y)
-        return x to y
-    }
-}
-
 /** Translation/scale independent, ordered path comparison for recorded shortcuts. */
 internal object GesturePaths {
     fun normalize(points: List<Pair<Float, Float>>, count: Int = 32): List<Pair<Float, Float>> {

@@ -715,7 +715,6 @@ class MainActivity : Activity() {
                 val rows = mutableListOf<View>()
                 val features = listOf(
                     Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
-                    Triple("smoothing", R.string.assist_smoothing, R.string.assist_smoothing_hint),
                     Triple("dwell", R.string.assist_dwell, R.string.assist_dwell_hint),
                     Triple("relay", R.string.assist_relay, R.string.assist_relay_hint),
                     Triple("gyro", R.string.assist_gyro, R.string.assist_gyro_hint),

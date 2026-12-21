@@ -14,7 +14,7 @@ class AssistanceSettingsTest {
     fun defaultsMappingsBoundsAndPortableReplacement() {
         val storage = StrictFakeSharedPreferences()
         val prefs = Prefs(storage)
-        for (key in listOf("snap", "smoothing", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback", "recovery")) {
+        for (key in listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback", "recovery")) {
             assertFalse(prefs.featureEnabled(key))
             prefs.setFeatureEnabled(key, true)
             assertTrue(prefs.featureEnabled(key))
@@ -63,5 +63,20 @@ class AssistanceSettingsTest {
         assertNull(VoiceCommands.action("!", actions, phrases))
         assertNull(VoiceCommands.action("unknown", actions, phrases))
         assertNull(VoiceCommands.action("click", emptyArray(), phrases))
+    }
+
+    @Test
+    fun retiredAssistSmoothingKeyIsCleanedUpAndExcludedFromBackups() {
+        val storage = StrictFakeSharedPreferences(mapOf("assist_smoothing" to true, "assist_snap" to true))
+        val prefs = Prefs(storage)
+        assertFalse(storage.contains("assist_smoothing"))
+        assertFalse(prefs.featureEnabled("smoothing"))
+        assertTrue(prefs.featureEnabled("snap"))
+        assertFalse("assist_smoothing" in ConfigBackupCodec.PORTABLE_KEYS)
+        assertNull(expectedPrefValueKind("assist_smoothing"))
+        assertEquals(
+            mapOf("assist_snap" to true),
+            ConfigBackupCodec.sanitizeEntries(mapOf("assist_smoothing" to true, "assist_snap" to true)),
+        )
     }
 }

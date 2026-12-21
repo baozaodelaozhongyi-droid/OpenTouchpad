@@ -18,11 +18,4 @@ class AssistMathTest {
         assertEquals(32, GesturePaths.normalize(points).size)
         assertTrue(GesturePaths.normalize(points).all { it.first.isFinite() && it.second.isFinite() })
     }
-
-    @Test fun smallTremorsAreDampedAndLargeMovementPassesThrough() {
-        val filter = TremorFilter()
-        assertTrue(filter.filter(1f, 0f, 1f).first < 1f)
-        filter.reset()
-        assertEquals(30f, filter.filter(30f, 0f, 1f).first, 0.001f)
-    }
 }

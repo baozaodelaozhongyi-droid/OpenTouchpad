@@ -93,6 +93,8 @@ class Prefs internal constructor(
         // live.5 stored the child switch even when its parent was off.
         // The original master switch alone controls live single-finger input.
         if (sp.contains("realtimeSinglePress")) sp.edit().remove("realtimeSinglePress").apply()
+        // Cursor smoothing is handled solely by MutablePointerFilter under Cursor settings.
+        if (sp.contains("assist_smoothing")) sp.edit().remove("assist_smoothing").apply()
         migrateCompactLayout()
         migrateUniformGrid()
         migrateWarmColors()

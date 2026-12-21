@@ -138,7 +138,7 @@ object ConfigBackupCodec {
     )
 
     private val BOOLEAN_KEYS: Set<String> = setOf(
-        "assist_snap", "assist_smoothing", "assist_dwell", "assist_relay", "assist_gyro",
+        "assist_snap", "assist_dwell", "assist_relay", "assist_gyro",
         "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
         "assist_gestures", "assist_talkback", "assist_recovery", "assist_gesture_two_finger",
         "dynamicColor",
