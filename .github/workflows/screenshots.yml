@@ -121,6 +121,7 @@ jobs:
               -e class io.github.opentouchpad.e2e.ScreenshotCaptureTest#captureAllScreenshots \
               io.github.opentouchpad.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/inst-${loc}.log"
             grep -q "OK (1 test)" "$RUNNER_TEMP/inst-${loc}.log"
+            adb logcat -d -s ScreenshotCapture:I | tail -n 60 || true
             mkdir -p "$OUT_DIR/$loc"
             adb pull "/sdcard/Android/data/io.github.opentouchpad/files/screenshots/${loc}/." "$OUT_DIR/$loc/"
           done

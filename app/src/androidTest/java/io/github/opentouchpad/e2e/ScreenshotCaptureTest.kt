@@ -84,55 +84,90 @@ class ScreenshotCaptureTest {
             mkdirs()
         }
 
-        // 1. Touchpad overlay + precision cursor over Home screen
+        // 1. Touchpad overlay + precision cursor over Home screen (positioned cleanly above dock)
         configureShowcasePrefs(minimized = false, hideBall = false)
         val service = enableAccessibilityService()
         goHome()
         assertTrue("Touchpad panel should become ready", waitForPadReady(service))
+        repositionPanelForShowcase(service)
         instrumentation.runOnMainSync {
             val s = service.snapshotOverlayStateForTest()
-            service.moveCursorForTest(s.screenW * 0.46f, s.screenH * 0.28f)
+            service.moveCursorForTest(s.screenW * 0.46f, s.screenH * 0.27f)
         }
-        SystemClock.sleep(700L)
+        SystemClock.sleep(800L)
         saveScreenshot(File(dir, "01_touchpad_overlay.png"))
 
         // 2. Single-finger two-finger zoom preview over Home screen
-        val pad = requireNotNull(fetchOnMain { service.padAreaForTest() })
-        val loc = IntArray(2)
         instrumentation.runOnMainSync {
             val s = service.snapshotOverlayStateForTest()
-            service.moveCursorForTest(s.screenW * 0.50f, s.screenH * 0.30f)
+            service.moveCursorForTest(s.screenW * 0.50f, s.screenH * 0.28f)
             service.performAction(PadAction.TWO_FINGER_ZOOM, false)
+        }
+        SystemClock.sleep(200L)
+        val pad = requireNotNull(fetchOnMain { service.padAreaForTest() })
+        val loc = IntArray(2)
+        val downTime = SystemClock.uptimeMillis()
+        var startX = 0f
+        var startY = 0f
+        instrumentation.runOnMainSync {
             pad.getLocationOnScreen(loc)
-            val cx = loc[0] + pad.width * 0.40f
-            val cy = loc[1] + pad.height * 0.52f
-            val down = SystemClock.uptimeMillis()
-            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
-            for (step in 1..6) {
-                val frac = step / 6f
+            startX = loc[0] + pad.width * 0.38f
+            startY = loc[1] + pad.height * 0.56f
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY)
+        }
+        for (step in 1..8) {
+            SystemClock.sleep(20L)
+            val frac = step / 8f
+            val now = SystemClock.uptimeMillis()
+            instrumentation.runOnMainSync {
                 dispatchScreenTouch(
                     pad,
                     loc,
                     MotionEvent.ACTION_MOVE,
-                    down,
-                    down + step * 16L,
-                    cx + 125f * frac,
-                    cy - 55f * frac,
+                    downTime,
+                    now,
+                    startX + 165f * frac,
+                    startY - 70f * frac,
                 )
             }
         }
-        SystemClock.sleep(400L)
+        assertTrue(
+            "TwoFingerGuideView should attach and compute zoom scale",
+            waitUntil(timeoutMs = 3_000L, stepMs = 50L) {
+                fetchOnMain {
+                    val g = service.twoFingerGuideForTest
+                    g != null && g.isAttachedToWindow && g.width > 0 && g.height > 0 &&
+                        (g.frame.scale ?: 1f) > 1.15f
+                }
+            },
+        )
+        instrumentation.runOnMainSync {
+            val g = service.twoFingerGuideForTest
+            android.util.Log.i(
+                "ScreenshotCapture",
+                "twoFingerGuide size=${g?.width}x${g?.height} alpha=${g?.alpha} vis=${g?.visibility} " +
+                    "scale=${g?.frame?.scale} a=${g?.frame?.first?.lastOrNull()} b=${g?.frame?.second?.lastOrNull()} " +
+                    "occluded=${g?.source?.previewOccluded} indexHand=${g?.source?.twoFingerHandSizePx}",
+            )
+            g?.invalidate()
+        }
+        SystemClock.sleep(300L)
+        val winDump = shell("dumpsys window windows")
+            .lineSequence()
+            .filter { it.contains("opentouchpad", ignoreCase = true) || it.contains("TwoFinger") || it.contains("mHasSurface") || it.contains("isOnScreen") }
+            .take(40)
+            .joinToString("\n")
+        android.util.Log.i("ScreenshotCapture", "windowDump:\n$winDump")
         saveScreenshot(File(dir, "02_two_finger_zoom.png"))
         instrumentation.runOnMainSync {
-            val cx = loc[0] + pad.width * 0.40f
-            val cy = loc[1] + pad.height * 0.52f
             val now = SystemClock.uptimeMillis()
-            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_CANCEL, now - 100L, now, cx + 125f, cy - 55f)
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_CANCEL, downTime, now, startX + 165f, startY - 70f)
             service.performAction(PadAction.TWO_FINGER_ZOOM, false)
         }
         SystemClock.sleep(350L)
 
-        // 3. Floating ball + Radial Quick Tools menu over Home screen
+        // 3. Floating ball + Radial Quick Tools menu over Home screen (ball positioned in open center-right sky)
+        repositionBallForShowcase(service)
         instrumentation.runOnMainSync {
             service.toggleMinimize()
         }
@@ -225,6 +260,7 @@ class ScreenshotCaptureTest {
         val service = enableAccessibilityService()
         goHome()
         assertTrue("Touchpad panel should become ready", waitForPadReady(service))
+        repositionPanelForShowcase(service)
 
         val snap = fetchOnMain { service.snapshotOverlayStateForTest() }
         val w = snap.screenW.toFloat()
@@ -264,44 +300,48 @@ class ScreenshotCaptureTest {
         snapFrame(repeat = 3)
 
         // Scene 2: Two-finger symmetric zoom preview via single-finger pad drag
+        instrumentation.runOnMainSync {
+            service.moveCursorForTest(w * 0.50f, h * 0.28f)
+            service.performAction(PadAction.TWO_FINGER_ZOOM, false)
+        }
+        SystemClock.sleep(200L)
         val pad = requireNotNull(fetchOnMain { service.padAreaForTest() })
         val loc = IntArray(2)
-        instrumentation.runOnMainSync {
-            service.moveCursorForTest(w * 0.50f, h * 0.30f)
-            service.performAction(PadAction.TWO_FINGER_ZOOM, false)
-            pad.getLocationOnScreen(loc)
-        }
+        instrumentation.runOnMainSync { pad.getLocationOnScreen(loc) }
         val downX = loc[0] + pad.width * 0.35f
-        val downY = loc[1] + pad.height * 0.55f
+        val downY = loc[1] + pad.height * 0.56f
         val downTime = SystemClock.uptimeMillis()
+        // Move past slop immediately before taking frames so twoFingerLongPressMs never fires
         instrumentation.runOnMainSync {
             dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, downTime, downTime, downX, downY)
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, downTime, downTime + 20L, downX + 45f, downY - 20f)
         }
-        SystemClock.sleep(60L)
+        SystemClock.sleep(80L)
         snapFrame(repeat = 2)
 
-        val zoomSteps = 10
+        val zoomSteps = 8
         for (i in 1..zoomSteps) {
             val t = i / zoomSteps.toFloat()
             val eased = t * t * (3f - 2f * t)
-            val mx = downX + 140f * eased
-            val my = downY - 60f * eased
+            val mx = downX + 45f + 135f * eased
+            val my = downY - 20f - 55f * eased
             instrumentation.runOnMainSync {
                 dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(), mx, my)
             }
-            SystemClock.sleep(45L)
+            SystemClock.sleep(60L)
             snapFrame()
         }
-        snapFrame(repeat = 5)
+        snapFrame(repeat = 6)
 
         instrumentation.runOnMainSync {
-            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_CANCEL, downTime, SystemClock.uptimeMillis(), downX + 140f, downY - 60f)
+            dispatchScreenTouch(pad, loc, MotionEvent.ACTION_CANCEL, downTime, SystemClock.uptimeMillis(), downX + 180f, downY - 75f)
             service.performAction(PadAction.TWO_FINGER_ZOOM, false)
         }
         SystemClock.sleep(250L)
         snapFrame(repeat = 2)
 
         // Scene 3: Collapse to floating ball and open Radial Quick Tools
+        repositionBallForShowcase(service)
         instrumentation.runOnMainSync { service.toggleMinimize() }
         assertTrue(
             "Floating ball should attach",
@@ -343,6 +383,9 @@ class ScreenshotCaptureTest {
             autoHideLandscape = false
             themeMode = ThemeMode.LIGHT
             dynamicColor = false
+            setPanelSize(widthDp = 240, widthPercent = 60, extraHeightDp = 44)
+            twoFingerHandSizeDp = 44
+            twoFingerSpacingDp = 84
             ballRadialInteractionMode = BallRadialInteractionMode.HYBRID
             ballRadialSlotCount = 6
             ballRadialShowLabels = true
@@ -353,6 +396,42 @@ class ScreenshotCaptureTest {
             setBallRadialSlotAction(4, PadAction.ROTATION_CONTROL)
             setBallRadialSlotAction(5, PadAction.LOCK_SCREEN)
         }
+    }
+
+    private fun repositionPanelForShowcase(service: TouchpadService) {
+        val snap = fetchOnMain { service.snapshotOverlayStateForTest() }
+        val panel = fetchOnMain { service.panelViewForTest() } ?: return
+        val pw = panel.width.coerceAtLeast(1)
+        val ph = panel.height.coerceAtLeast(1)
+        val targetX = ((snap.screenW - pw) * 0.5f).toInt().coerceAtLeast(0)
+        val targetY = (snap.screenH * 0.49f).toInt().coerceAtMost((snap.screenH - ph).coerceAtLeast(0))
+        Prefs(targetContext).setPadPosition(
+            landscape = false,
+            x = targetX,
+            y = targetY,
+            screenW = snap.screenW,
+            screenH = snap.screenH,
+            panelW = pw,
+            panelH = ph,
+        )
+        instrumentation.runOnMainSync { service.reload() }
+        assertTrue("Repositioned panel should be ready", waitForPadReady(service))
+    }
+
+    private fun repositionBallForShowcase(service: TouchpadService) {
+        val snap = fetchOnMain { service.snapshotOverlayStateForTest() }
+        val density = targetContext.resources.displayMetrics.density
+        val ballSize = (Prefs(targetContext).floatingBallSizeDp * density).toInt().coerceAtLeast(1)
+        val targetX = (snap.screenW * 0.60f).toInt().coerceAtMost((snap.screenW - ballSize).coerceAtLeast(0))
+        val targetY = (snap.screenH * 0.38f).toInt().coerceAtMost((snap.screenH - ballSize).coerceAtLeast(0))
+        Prefs(targetContext).setBallPosition(
+            landscape = false,
+            x = targetX,
+            y = targetY,
+            screenW = snap.screenW,
+            screenH = snap.screenH,
+            ballSize = ballSize,
+        )
     }
 
     private fun goHome() {
@@ -440,7 +519,7 @@ class ScreenshotCaptureTest {
             val headerLoc = IntArray(2)
             scroller.getLocationInWindow(scrollerLoc)
             header.getLocationInWindow(headerLoc)
-            val targetY = (scroller.scrollY + (headerLoc[1] - scrollerLoc[1]) - (16 * activity.resources.displayMetrics.density).toInt())
+            val targetY = (scroller.scrollY + (headerLoc[1] - scrollerLoc[1]) - (72 * activity.resources.displayMetrics.density).toInt())
                 .coerceAtLeast(0)
             scroller.scrollTo(0, targetY)
         }
