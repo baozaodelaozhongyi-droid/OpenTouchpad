@@ -367,9 +367,6 @@ jobs:
       - name: Build the debug app and instrumentation
         run: |
           ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/stable.apk"
-          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/stable-tests.apk"
-          ./gradlew --no-daemon -PliveTrial=true assembleDebug assembleDebugAndroidTest
           python3 -m venv "$RUNNER_TEMP/probe"
           "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
           sudo chmod 666 /dev/kvm
@@ -414,8 +411,8 @@ jobs:
             sleep 2
           done
           adb shell wm dismiss-keyguard
-          adb install -t "$RUNNER_TEMP/stable.apk"
-          adb install -t "$RUNNER_TEMP/stable-tests.apk"
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           # Collect all traces even when one suite fails. Each suite is
           # a fresh instrumentation process with its own virtual touch source.
           probe_status=0
@@ -423,8 +420,6 @@ jobs:
             "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py "$@" 2>&1 | tee -a two-finger-probe.txt || probe_status=1
           }
           run_gesture_probe
-          adb install -t app/build/outputs/apk/debug/app-debug.apk
-          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           run_gesture_probe --trial
           run_gesture_probe --single
           run_gesture_probe --press

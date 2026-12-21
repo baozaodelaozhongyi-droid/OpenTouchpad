@@ -33,11 +33,14 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
         pressTarget: ((View) -> Unit)? = null,
         exercise: (TouchpadService) -> Unit,
     ) {
-        assumeTrue(BuildConfig.LIVE_TRIAL && InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
-        assertEquals("io.github.opentouchpad.trial", targetContext.packageName)
+        assumeTrue(InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
+        assertEquals(
+            if (BuildConfig.LIVE_TRIAL) "io.github.opentouchpad.trial" else "io.github.opentouchpad",
+            targetContext.packageName,
+        )
         val prefs = Prefs(targetContext)
         assertFalse(prefs.realtimeTwoFinger)
-        assertEquals(4, prefs.buttons.count { it.isTwoFinger })
+        if (BuildConfig.LIVE_TRIAL) assertEquals(4, prefs.buttons.count { it.isTwoFinger })
         assertFalse(prefs.realtimeSingleSwipe)
         if (action == null) {
             // Both suites use the same single switch and the default hold intervals.

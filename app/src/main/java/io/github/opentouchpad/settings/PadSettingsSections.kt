@@ -9,7 +9,6 @@ import io.github.opentouchpad.BUTTON_CUSTOMIZE_HOLD_MIN_MS
 import io.github.opentouchpad.BUTTON_OPACITY_MAX_PERCENT
 import io.github.opentouchpad.BUTTON_OPACITY_MIN_PERCENT
 import io.github.opentouchpad.BUTTON_SPACING_MAX_DP
-import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.CONTROL_MAX_SIZE_DP
 import io.github.opentouchpad.CustomBackgroundManager
 import io.github.opentouchpad.CursorTuning
@@ -339,7 +338,7 @@ internal fun buildPadCard(
                 onChange = { prefs.longPressMs = it },
             ),
         )
-        if (BuildConfig.LIVE_TRIAL && android.os.Build.VERSION.SDK_INT >= io.github.opentouchpad.LIVE_GESTURE_MIN_API) {
+        if (android.os.Build.VERSION.SDK_INT >= io.github.opentouchpad.LIVE_GESTURE_MIN_API) {
             padRows.add(
                 switchRow(
                     scope = scope,

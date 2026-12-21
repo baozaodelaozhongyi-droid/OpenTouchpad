@@ -810,7 +810,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun toggleTwoFinger(action: PadAction) {
                 if (landscapeAutoHidden || !isFullPanelVisible() || powerThermal.isScreenOff) return
                 if (touchpadGesture.isFingerDown) cancelPadTouchState()
-                gestureDispatch.toggleTwoFinger(action, if (BuildConfig.LIVE_TRIAL) prefs.realtimeTwoFinger else hotPrefs.realtimeTwoFinger)
+                gestureDispatch.toggleTwoFinger(action, prefs.realtimeTwoFinger)
             }
             override fun toggleDragLock() {
                 if (landscapeAutoHidden) return
@@ -881,7 +881,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (touchpadGesture.hasLiveSwipe && (key == null || key == "realtimeSingleSwipe")) {
             cancelPadTouchState()
         }
-        if (BuildConfig.LIVE_TRIAL && gestureDispatch.twoFinger != null && (key == null || key == "realtimeTwoFinger")) {
+        if (gestureDispatch.twoFinger != null && (key == null || key == "realtimeTwoFinger")) {
             if (touchpadGesture.isFingerDown) cancelPadTouchState()
             gestureDispatch.exitTwoFinger()
         }

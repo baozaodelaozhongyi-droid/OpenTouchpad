@@ -54,7 +54,7 @@ def run_tests(controller, proto):
     press = "--press" in sys.argv
     single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
-    package = namespace + (".trial" if trial else "")
+    package = namespace + (".trial" if "--trial-pkg" in sys.argv else "")
     if press:
         tests = ("LiveSinglePressE2ETest",)
     elif single:

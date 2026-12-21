@@ -2,6 +2,7 @@ package io.github.opentouchpad.e2e
 
 import android.app.UiAutomation
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
@@ -13,6 +14,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.opentouchpad.LIVE_GESTURE_MIN_API
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
@@ -203,7 +205,9 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
     @Test
     fun retiredWindowCannotFinishNewContactAndPreferenceAloneCannotInjectEarly() {
         Prefs(targetContext).apply {
-            realtimeTwoFinger = true
+            // Below Android 16 the preference must still execute on release; on Android 16+
+            // opt-in live input stays off by default.
+            realtimeTwoFinger = Build.VERSION.SDK_INT < LIVE_GESTURE_MIN_API
             setFeatureEnabled("gestures", true)
         }
         val service = enableAccessibilityService()

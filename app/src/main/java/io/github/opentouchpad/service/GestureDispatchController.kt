@@ -8,7 +8,6 @@ import android.os.Handler
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
-import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
@@ -356,7 +355,7 @@ internal class GestureDispatchController(
 
     val previewOverlay = TwoFingerOverlay(host)
 
-    private val singleStream: LiveStrokeStream<TrailPoint>? = if (BuildConfig.LIVE_TRIAL && Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
+    private val singleStream: LiveStrokeStream<TrailPoint>? = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
         LiveStrokeStream(
             HandlerGestureDispatchScheduler(handler),
             AndroidLiveStrokeSink<TrailPoint>(host, handler, 1) { point, _ -> point },
@@ -395,7 +394,7 @@ internal class GestureDispatchController(
         if (previous == action || host.screenW < 2 || host.screenH < 2) return
         if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
         activeMode = action
-        val live = if (BuildConfig.LIVE_TRIAL && realtime) {
+        val live = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API && realtime) {
             LiveTwoFingerBackend(
                 releaseBackend, HandlerGestureDispatchScheduler(handler),
                 AndroidLiveStrokeSink<FingerPair>(host, handler, 2) { pair, i -> if (i == 0) pair.a else pair.b },
