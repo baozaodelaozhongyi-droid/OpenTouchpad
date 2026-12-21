@@ -182,26 +182,20 @@ class ScreenshotCaptureTest {
             saveScreenshot(File(dir, "04_settings_light.png"))
 
             // 6. Visual Custom Button Layout Editor
-            scenario.onActivity { activity ->
-                activity.window.decorView.findViewWithTag<View>("card_header_buttons")?.performClick()
-            }
-            waitForViewVisible(scenario, "card_content_buttons")
+            ensureCardExpanded(scenario, "buttons")
             scenario.onActivity { activity ->
                 activity.window.decorView.findViewWithTag<View>("btn_layout_custom")?.performClick()
             }
             waitForViewVisible(scenario, "custom_layout_editor")
-            SystemClock.sleep(400L)
+            SystemClock.sleep(450L)
             scrollCardToTop(scenario, "card_header_buttons")
             SystemClock.sleep(500L)
             saveScreenshot(File(dir, "06_custom_button_editor.png"))
 
             // 7. Opt-in Accessibility Assistance section
-            scenario.onActivity { activity ->
-                activity.window.decorView.findViewWithTag<View>("card_header_buttons")?.performClick()
-                activity.window.decorView.findViewWithTag<View>("card_header_accessibility_assist")?.performClick()
-            }
-            waitForViewVisible(scenario, "card_content_accessibility_assist")
-            SystemClock.sleep(400L)
+            ensureCardCollapsed(scenario, "buttons")
+            ensureCardExpanded(scenario, "accessibility_assist")
+            SystemClock.sleep(450L)
             scrollCardToTop(scenario, "card_header_accessibility_assist")
             SystemClock.sleep(500L)
             saveScreenshot(File(dir, "07_accessibility_assist.png"))
@@ -382,6 +376,44 @@ class ScreenshotCaptureTest {
                 ok
             },
         )
+    }
+
+    private fun ensureCardExpanded(scenario: ActivityScenario<MainActivity>, cardId: String) {
+        var alreadyOpen = false
+        scenario.onActivity { activity ->
+            val content = activity.window.decorView.findViewWithTag<View>("card_content_$cardId")
+            alreadyOpen = content != null && content.visibility == View.VISIBLE && content.height > 0
+        }
+        if (!alreadyOpen) {
+            scenario.onActivity { activity ->
+                activity.window.decorView.findViewWithTag<View>("card_header_$cardId")?.performClick()
+            }
+            waitForViewVisible(scenario, "card_content_$cardId")
+            SystemClock.sleep(350L)
+        }
+    }
+
+    private fun ensureCardCollapsed(scenario: ActivityScenario<MainActivity>, cardId: String) {
+        var isOpen = false
+        scenario.onActivity { activity ->
+            val content = activity.window.decorView.findViewWithTag<View>("card_content_$cardId")
+            isOpen = content != null && content.visibility == View.VISIBLE && content.height > 0
+        }
+        if (isOpen) {
+            scenario.onActivity { activity ->
+                activity.window.decorView.findViewWithTag<View>("card_header_$cardId")?.performClick()
+            }
+            waitUntil(timeoutMs = 3_000L) {
+                instrumentation.waitForIdleSync()
+                var gone = false
+                scenario.onActivity { activity ->
+                    val content = activity.window.decorView.findViewWithTag<View>("card_content_$cardId")
+                    gone = content == null || content.visibility != View.VISIBLE
+                }
+                gone
+            }
+            SystemClock.sleep(250L)
+        }
     }
 
     private fun waitForViewVisible(scenario: ActivityScenario<MainActivity>, tag: String) {
