@@ -355,7 +355,7 @@ internal class GestureDispatchController(
         HandlerGestureDispatchScheduler(Handler.createAsync(handler.looper))
     } else null
 
-    private val singleStream = liveScheduler?.let { scheduler ->
+    private val singleStream: LiveStrokeStream<TrailPoint>? = liveScheduler?.let { scheduler ->
         LiveStrokeStream(
             scheduler,
             AndroidLiveStrokeSink<TrailPoint>(host, 1) { point, _ -> point },
