@@ -38,5 +38,5 @@ The following properties are continuously verified in CI via [`RepoPolicyTest.kt
 - **No network or tracking permissions** (`INTERNET`, network state, location, `AD_ID` are forbidden)
 - **Zero third-party runtime dependencies** in release builds (pure Android SDK)
 - **Component hardening**: internal receivers/services (`TouchpadActionReceiver`, `KeepAliveService`, `ServiceRecoveryReceiver`) remain `exported="false"`; `TouchpadService` requires `BIND_ACCESSIBILITY_SERVICE`; `TouchpadTileService` requires `BIND_QUICK_SETTINGS_TILE`
-- **APK integrity**: official releases are signed with a single fixed release key and accompanied by `.sha256` checksums — see [docs/VERIFICATION.md](docs/VERIFICATION.md)
-- **Wrapper integrity**: `gradle/wrapper/gradle-wrapper.properties` pins the Gradle 8.9 distribution via `distributionSha256Sum`
+- **APK integrity & build provenance**: official releases are signed with a single fixed release key, accompanied by `.sha256` checksums and GitHub SLSA build provenance attestations (`actions/attest-build-provenance`) — see [docs/VERIFICATION.md](docs/VERIFICATION.md)
+- **CI & wrapper integrity**: all workflows enforce least-privilege `permissions: contents: read` by default, `gradle/wrapper/gradle-wrapper.properties` pins Gradle 8.9 via `distributionSha256Sum`, and CI validates `gradle-wrapper.jar` with `gradle/actions/wrapper-validation`

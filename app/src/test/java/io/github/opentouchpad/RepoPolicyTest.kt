@@ -804,6 +804,43 @@ class RepoPolicyTest {
         assertTrue("release.yml must run koverVerify", releaseYml.contains("koverVerify"))
         assertTrue("release.yml must run lintDebug", releaseYml.contains("lintDebug"))
         assertTrue("release.yml must generate .sha256 release checksum", releaseYml.contains(".sha256") && releaseYml.contains("sha256sum"))
+        assertTrue("release.yml must run actions/attest-build-provenance", releaseYml.contains("actions/attest-build-provenance"))
+        assertTrue(
+            "release.yml must grant id-token: write and attestations: write for SLSA provenance",
+            releaseYml.contains("id-token: write") && releaseYml.contains("attestations: write"),
+        )
+        assertTrue("build.yml must validate gradle wrapper", buildYml.contains("gradle/actions/wrapper-validation"))
+        assertTrue("release.yml must validate gradle wrapper", releaseYml.contains("gradle/actions/wrapper-validation"))
+    }
+
+    @Test
+    fun supplyChainAndWorkflowSecurityPoliciesHold() {
+        val root = repoRoot()
+
+        val wrapperProps = File(root, "gradle/wrapper/gradle-wrapper.properties").readText()
+        assertTrue(
+            "gradle-wrapper.properties must pin a 64-hex distributionSha256Sum",
+            Regex("""^distributionSha256Sum=[0-9a-f]{64}$""", RegexOption.MULTILINE).containsMatchIn(wrapperProps),
+        )
+
+        for (doc in listOf("PRIVACY.md", "SECURITY.md")) {
+            val file = File(root, doc)
+            assertTrue("Expected root $doc to exist and be non-empty", file.isFile && file.readText().isNotBlank())
+        }
+
+        val workflowsDir = File(root, ".github/workflows")
+        val workflowFiles = workflowsDir.listFiles { f -> f.isFile && (f.extension == "yml" || f.extension == "yaml") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        assertTrue("Expected workflow files in .github/workflows", workflowFiles.size >= 3)
+        val topLevelReadPerms = Regex("""^permissions:\s*\r?\n\s+contents:\s*read\b""", RegexOption.MULTILINE)
+        for (wf in workflowFiles) {
+            val text = wf.readText()
+            assertTrue(
+                "${wf.name} must declare least-privilege top-level `permissions: contents: read`",
+                topLevelReadPerms.containsMatchIn(text),
+            )
+        }
     }
 
     @Test

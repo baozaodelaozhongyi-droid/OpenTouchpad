@@ -39,27 +39,30 @@ concurrency:
   group: smoke-gmd-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
+permissions:
+  contents: read
+
 jobs:
   unit-coverage:
     name: Unit JaCoCo Exec
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Run JVM unit tests with JaCoCo coverage
         run: ./gradlew --no-daemon testDebugUnitTest -PenableUnitTestCoverage=true
 
       - name: Upload JVM unit test JaCoCo exec
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-jacoco-exec
           path: |
@@ -84,14 +87,14 @@ jobs:
             runner_arg: -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Enable KVM for Android Emulator
         run: |
@@ -130,7 +133,7 @@ jobs:
 
       - name: Upload GMD test & coverage report (${{ matrix.id }})
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gmd-report-${{ matrix.id }}
           path: |
@@ -158,14 +161,14 @@ jobs:
             runner_arg: -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Enable KVM for Android Emulator
         run: |
@@ -204,7 +207,7 @@ jobs:
 
       - name: Upload GMD test & coverage report (${{ matrix.id }})
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gmd-report-${{ matrix.id }}
           path: |
@@ -221,14 +224,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Enable KVM for Android Emulator
         run: |
@@ -267,7 +270,7 @@ jobs:
 
       - name: Upload GMD test & coverage report (tablet-api35-e2e)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gmd-report-tablet-api35-e2e
           path: |
@@ -295,14 +298,14 @@ jobs:
             runner_arg: -Pandroid.testInstrumentationRunnerArguments.package=io.github.opentouchpad.e2e
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Enable KVM for Android Emulator
         run: |
@@ -340,7 +343,7 @@ jobs:
 
       - name: Upload API 28 test & coverage report (${{ matrix.id }})
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gmd-report-${{ matrix.id }}
           path: |
@@ -355,13 +358,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: actions/setup-python@v5
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Build the debug app and instrumentation
@@ -430,7 +433,7 @@ jobs:
           if test -f two-finger-probe.txt; then
             grep -E 'dualProbe=|^API 36 virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: two-finger-api36
@@ -445,17 +448,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Download unit & emulator JaCoCo execution files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/jacoco-artifacts
 
@@ -528,7 +531,7 @@ jobs:
 
       - name: Upload merged JaCoCo report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: merged-jacoco-report
           path: app/build/reports/jacoco/mergedJacocoReport/**

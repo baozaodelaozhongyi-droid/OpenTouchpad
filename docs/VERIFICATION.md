@@ -35,7 +35,16 @@ Starting with releases built by the updated [`release.yml`](../.github/workflows
 sha256sum -c OpenTouchpad-vX.Y.Z.apk.sha256
 ```
 
-### B. Verify APK Signing Certificate / 核对 APK 签名证书指纹
+### B. Verify SLSA Build Provenance Attestation / 校验 SLSA 构建溯源证明
+Starting with releases built by the updated [`release.yml`](../.github/workflows/release.yml), GitHub Actions generates a cryptographically signed **SLSA build provenance attestation** (`actions/attest-build-provenance`) binding the exact APK digest to this repository and release workflow:
+
+```bash
+gh attestation verify OpenTouchpad-vX.Y.Z.apk -R baozaodelaozhongyi-droid/OpenTouchpad
+```
+
+A successful verification confirms the APK was built unmodified on GitHub-hosted CI directly from the tagged commit in this repository.
+
+### C. Verify APK Signing Certificate / 核对 APK 签名证书指纹
 
 **Option 1 — Android SDK `apksigner` (recommended):**
 ```bash
@@ -69,7 +78,7 @@ Install [AppVerifier](https://github.com/soupslurpr/AppVerifier), select OpenTou
 OpenTouchpad is designed for transparent, auditable builds:
 - **Zero runtime dependencies**: Pure Android SDK Kotlin codebase (verified by `RepoPolicyTest.appBuildGradleHasZeroRuntimeDependencies`).
 - **No Play signing dependency block**: [`app/build.gradle.kts`](../app/build.gradle.kts) sets `dependenciesInfo { includeInApk = false; includeInBundle = false }` (verified by `RepoPolicyTest.platformHygieneEnforcesBackupRulesPredictiveBackAndReproducibleBuilds`).
-- **Pinned Gradle Wrapper**: [`gradle/wrapper/gradle-wrapper.properties`](../gradle/wrapper/gradle-wrapper.properties) pins Gradle `8.9` with `distributionSha256Sum`.
+- **Pinned Gradle Wrapper**: [`gradle/wrapper/gradle-wrapper.properties`](../gradle/wrapper/gradle-wrapper.properties) pins Gradle `8.9` with `distributionSha256Sum`, and CI runs `gradle/actions/wrapper-validation` to verify `gradle-wrapper.jar` against official Gradle checksums.
 
 ### Toolchain Used by Official CI Releases
 - **OS**: Linux (`ubuntu-latest`)

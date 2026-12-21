@@ -119,7 +119,7 @@ OpenTouchpad **绝不申请** `INTERNET`、网络状态、定位或广告 ID 权
 - **GitHub Actions 流水线**：
   - [`build.yml`](.github/workflows/build.yml)：JVM 单元测试（含架构与安全契约测试）、Kover 覆盖率门禁（行 ≥ 92% / 分支 ≥ 76%）、Android Lint、Release APK 构建及 API 35 模拟器 R8 实装冒烟测试。
   - [`smoke-gmd.yml`](.github/workflows/smoke-gmd.yml)：覆盖 API 28 / API 31 / API 35（手机 + Pixel Tablet 平板）的仪器化测试、合并 JaCoCo 行覆盖率门禁（≥ 95%），以及 **API 36 虚拟触屏并发探针**（产物 `two-finger-api36`）。
-  - [`release.yml`](.github/workflows/release.yml)：校验标签与 `versionName` / 更新日志一致性、执行测试与门禁、使用固定密钥签名、生成 `.sha256` 并发布到 GitHub Releases。
+  - [`release.yml`](.github/workflows/release.yml)：校验 Gradle Wrapper 完整性与标签/`versionName`/更新日志一致性、执行测试与门禁、使用固定密钥签名、生成 `.sha256` 与 SLSA 构建溯源证明（`gh attestation verify`）并发布到 GitHub Releases。
 
 ---
 

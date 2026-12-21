@@ -119,7 +119,7 @@ Requirements: **JDK 17+** and **Android SDK 35** (Gradle 8.9 via `./gradlew`, ch
 - **Automated CI**:
   - [`build.yml`](.github/workflows/build.yml): JVM unit tests (including policy & DAG invariants), Kover coverage gates (92% line / 76% branch), Android Lint, Release APK build, and R8 release smoke test on an Android 15 (API 35) emulator.
   - [`smoke-gmd.yml`](.github/workflows/smoke-gmd.yml): Multi-API instrumentation suite across API 28, API 31, API 35 (Phone & Pixel Tablet), merged JaCoCo coverage gate (`>= 95%` lines), and an **API 36 virtual-touchscreen probe** (`two-finger-api36` artifact) verifying simultaneous physical touch and live accessibility gesture injection.
-  - [`release.yml`](.github/workflows/release.yml): Verifies semver tag / `versionName` / changelog parity, runs tests + Kover + Lint, signs the APK with the fixed release keystore, generates `.sha256`, and publishes to GitHub Releases.
+  - [`release.yml`](.github/workflows/release.yml): Validates the Gradle wrapper, verifies semver tag / `versionName` / changelog parity, runs tests + Kover + Lint, signs the APK with the fixed release keystore, generates `.sha256` + SLSA build provenance attestations (`gh attestation verify`), and publishes to GitHub Releases.
 
 ---
 
