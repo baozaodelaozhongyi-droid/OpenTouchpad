@@ -88,6 +88,7 @@ class TouchpadGestureEngineTest {
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
         override var singleSwipe: LiveStrokeStream<TrailPoint>? = null
+        override var realtimeSinglePress = false
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
             twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
@@ -333,7 +334,7 @@ class TouchpadGestureEngineTest {
         val from: TrailPoint, val to: TrailPoint, val lift: Boolean, val done: (Boolean) -> Unit,
     )
 
-    private inner class SingleRig : LiveStrokeSink<TrailPoint> {
+    private inner class SingleRig(press: Boolean = false) : LiveStrokeSink<TrailPoint> {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
@@ -343,7 +344,10 @@ class TouchpadGestureEngineTest {
         var stops = 0
         val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
         val engine = host.engine(scheduler, clock)
-        init { host.singleSwipe = stream }
+        init {
+            host.singleSwipe = stream
+            host.realtimeSinglePress = press
+        }
         override fun send(from: TrailPoint, to: TrailPoint, lift: Boolean, done: (Boolean) -> Unit): Boolean {
             segments += Segment(from, to, lift, done)
             return true
@@ -360,6 +364,105 @@ class TouchpadGestureEngineTest {
         }
         fun up() = engine.onTouchUp(clock.nowNs)
         fun cursor() = TrailPoint(host.cursorX, host.cursorY).pixel()
+    }
+
+    @Test fun livePressBeginsOnlyOnLatchAndStaysDownThroughTheSecondHold() = with(SingleRig(press = true)) {
+        down()
+        scheduler.advanceBy(499)
+        assertTrue(segments.isEmpty())
+        scheduler.advanceBy(1)
+        val press = segments.single()
+        assertEquals(cursor(), press.from)
+        assertEquals(press.from, press.to)
+        assertFalse(press.lift)
+        press.done(true)
+        move(1f)
+        scheduler.advanceBy(6_500)
+        assertTrue(stream.busy)
+        assertTrue(host.dragStartCalls.isEmpty())
+        assertEquals(1, segments.size)
+        move(-65f)
+        val drag = segments.last()
+        assertEquals(press.to, drag.from)
+        assertTrue(drag.to.y < press.to.y)
+        assertFalse(drag.lift)
+        drag.done(true)
+        up()
+        assertEquals(3, segments.size)
+        assertTrue(segments.last().lift)
+        assertEquals(drag.to, segments.last().to)
+        segments.last().done(true)
+        assertFalse(stream.busy)
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount + host.previewCount)
+        assertTrue(host.customSwipes.isEmpty())
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun releaseWhilePressIsPendingEndsTheSameStrokeExactlyOnce() {
+        for (moving in listOf(false, true)) with(SingleRig(press = true)) {
+            hold()
+            if (moving) move(60f)
+            up()
+            val press = segments.single()
+            press.done(true)
+            press.done(false)
+            assertEquals(2, segments.size)
+            val release = segments.last()
+            assertEquals(press.to, release.from)
+            assertEquals(cursor(), release.to)
+            assertTrue(release.lift)
+            release.done(true)
+            assertFalse(stream.busy)
+            assertEquals(0, host.longPressAtCursorCount + host.tapClickCount)
+            assertTrue(host.customSwipes.isEmpty())
+        }
+    }
+
+    @Test fun livePressLeavesOrdinaryTouchAndUnavailableOriginsAlone() = with(SingleRig(press = true)) {
+        down()
+        up()
+        down()
+        move(-60f)
+        scheduler.advanceBy(1_500)
+        up()
+        assertEquals(1, host.tapClickCount)
+        allowed = false
+        hold()
+        up()
+        assertEquals(1, host.longPressAtCursorCount)
+        hold()
+        scheduler.advanceBy(400)
+        assertTrue(host.dragging)
+        assertTrue(segments.isEmpty())
+        assertTrue(host.customSwipes.isEmpty())
+    }
+
+    @Test fun stationaryPressFailureOrInterruptCannotRearmLockOrReplayTheHold() {
+        for (mode in listOf("cancel", "timeout", "interrupt", "screenOff", "rebuild", "pointerCancel")) {
+            with(SingleRig(press = true)) {
+                hold()
+                val first = segments.single()
+                when (mode) {
+                    "cancel" -> first.done(false)
+                    "timeout" -> scheduler.advanceBy(6_000)
+                    "interrupt" -> engine.onInterrupt()
+                    "screenOff" -> engine.onScreenOff()
+                    "rebuild" -> engine.onPanelRemoved()
+                    "pointerCancel" -> engine.onTouchCancel()
+                }
+                scheduler.advanceBy(1_000)
+                up()
+                assertFalse(stream.busy)
+                assertTrue(host.dragStartCalls.isEmpty())
+                assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+                assertTrue(host.customSwipes.isEmpty())
+                hold()
+                first.done(true)
+                assertTrue(stream.busy)
+                assertEquals(2, segments.size)
+                engine.onTouchCancel()
+            }
+        }
     }
 
     @Test fun liveSwipeFollowsCursorAndCoalescesToTheActualUpPosition() = with(SingleRig()) {

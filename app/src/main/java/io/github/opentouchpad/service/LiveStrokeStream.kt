@@ -36,23 +36,33 @@ internal class LiveStrokeStream<T : Any>(
         stop(if (awaiting) LiveGestureFailure.CALLBACK_TIMEOUT else LiveGestureFailure.IDLE_TIMEOUT)
     }
 
-    fun begin() {
+    fun begin(pressAt: T? = null) {
         cancel()
         claimed = false
         eligible = true
+        if (pressAt != null && claim(pressAt)) {
+            // A stationary first stroke generates DOWN. Only continuations
+            // at the same pixel without an UP would be empty.
+            latest = pressAt
+            pump(initialDown = true)
+        }
+    }
+
+    private fun claim(start: T): Boolean {
+        if (!canStart(start)) {
+            eligible = false
+            return false
+        }
+        claimed = true
+        endpoint = start
+        return true
     }
 
     inline fun move(next: T, origin: () -> T) {
         if (!eligible) return
         if (!claimed) {
             val start = origin()
-            if (start == next) return
-            if (!canStart(start)) {
-                eligible = false
-                return
-            }
-            claimed = true
-            endpoint = start
+            if (start == next || !claim(start)) return
         }
         latest = next
         pump()
@@ -70,13 +80,13 @@ internal class LiveStrokeStream<T : Any>(
         return true
     }
 
-    private fun pump() {
+    private fun pump(initialDown: Boolean = false) {
         if (awaiting) return
         val from = endpoint ?: return
         val to = latest
         latest = null
         scheduler.removeCallbacks(timeout)
-        if (to == null || (!lifting && from == to)) {
+        if (to == null || (!initialDown && !lifting && from == to)) {
             // Acknowledged contacts can rest while the user holds still. Bound
             // a lost physical UP separately from a missing dispatch callback.
             scheduler.postDelayed(timeout, 60_000L)

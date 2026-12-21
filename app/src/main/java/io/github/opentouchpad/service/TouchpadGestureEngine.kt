@@ -70,6 +70,7 @@ internal interface TouchpadFeedback {
 
 internal interface TouchpadDrag {
     val singleSwipe: LiveStrokeStream<TrailPoint>? get() = null
+    val realtimeSinglePress: Boolean get() = false
     val twoFinger: TwoFingerSession? get() = null
     fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {}
     val dragging: Boolean
@@ -237,10 +238,12 @@ internal class TouchpadGestureEngine(
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
             dual?.hold()
-            // A stationary hold is still eligible for long press or stage two.
-            // Do not put a finger down in the target app until actual movement.
             if (dual == null && !drag.dragging) {
-                liveSwipe = drag.singleSwipe?.also { it.begin() }
+                liveSwipe = drag.singleSwipe
+                liveSwipe?.begin(if (drag.realtimeSinglePress) TrailPoint(cx, cy).pixel() else null)
+                // An unsafe origin falls back to the original hold and lock.
+                // An attempted DOWN owns this contact even if Android rejects it.
+                if (liveSwipe?.eligible == false && liveSwipe?.claimed == false) liveSwipe = null
             }
             val start = dual?.position
             swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
@@ -249,7 +252,9 @@ internal class TouchpadGestureEngine(
             }
             feedback.onCursorLongPressLatched()
             host.onHapticLatch()
-            if (dual == null && shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)) {
+            if (dual == null && liveSwipe?.claimed != true &&
+                shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)
+            ) {
                 scheduler.removeCallbacks(dragLockStage2Runnable)
                 scheduler.postDelayed(dragLockStage2Runnable, prefs.padDragLockExtraHoldMs.toLong())
             }

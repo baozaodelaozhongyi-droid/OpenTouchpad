@@ -48,6 +48,7 @@ internal interface GestureDispatchHost {
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
     val realtimeSingleSwipe: Boolean
+    val realtimeSinglePress: Boolean
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
@@ -328,6 +329,7 @@ internal class GestureDispatchController(
             onCancelled: () -> Unit,
         ): Boolean {
             // An unrelated queued action takes ownership of the injector.
+            singleStream?.cancel()
             twoFinger?.stream?.cancel()
             return host.dispatchAccessibilityGesture(
                 gesture,
@@ -354,7 +356,7 @@ internal class GestureDispatchController(
 
     val previewOverlay = TwoFingerOverlay(host)
 
-    private val singleStream = if (BuildConfig.LIVE_TRIAL && Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
+    private val singleStream: LiveStrokeStream<TrailPoint>? = if (BuildConfig.LIVE_TRIAL && Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
         LiveStrokeStream(
             HandlerGestureDispatchScheduler(handler),
             AndroidLiveStrokeSink<TrailPoint>(host, handler, 1) { point, _ -> point },
@@ -369,6 +371,8 @@ internal class GestureDispatchController(
 
     override val singleSwipe: LiveStrokeStream<TrailPoint>?
         get() = singleStream?.takeIf { host.realtimeSingleSwipe }
+
+    override val realtimeSinglePress get() = host.realtimeSinglePress
 
     val singleSwipeBusy get() = singleStream?.busy == true
 

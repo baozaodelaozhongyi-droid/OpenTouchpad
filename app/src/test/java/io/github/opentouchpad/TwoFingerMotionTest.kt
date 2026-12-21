@@ -57,7 +57,7 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
     }
 
     @Test fun liveSwitchesRoundTripIndependently() {
-        for (key in listOf("realtimeTwoFinger", "realtimeSingleSwipe")) {
+        for (key in listOf("realtimeTwoFinger", "realtimeSingleSwipe", "realtimeSinglePress")) {
             assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(key))
             for (enabled in listOf(true, false)) {
                 val json = ConfigBackupCodec.encode(mapOf(key to enabled), appVersion = "test")

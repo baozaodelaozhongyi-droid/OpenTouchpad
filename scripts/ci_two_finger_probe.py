@@ -51,10 +51,13 @@ def exercise_power():
 
 def run_tests(controller, proto):
     namespace = "io.github.opentouchpad"
-    single = "--single" in sys.argv
+    press = "--press" in sys.argv
+    single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
     package = namespace + (".trial" if trial else "")
-    if single:
+    if press:
+        tests = ("LiveSinglePressE2ETest",)
+    elif single:
         tests = ("LiveSingleSwipeE2ETest",)
     elif trial:
         tests = ("LiveTrialE2ETest",)
@@ -86,8 +89,8 @@ def run_tests(controller, proto):
                 if now - start > (22 if single else 12):
                     errors.append(TimeoutError("Test did not request a lift"))
                     break
-                # For an ordinary swipe, keep the source stationary until the
-                # service on the guest has recognized the first long press.
+                # The guest requests motion after the pad latches (swipe)
+                # or the target View itself fires onLongClick (press and drag).
                 if move.is_set():
                     if moving_since is None:
                         moving_since = now
@@ -132,6 +135,8 @@ def run_tests(controller, proto):
                 worker.join()
     if errors:
         raise errors[0]
+    if press and result != "result=trial-live-press-drag-single-lift":
+        raise RuntimeError("Missing long-click and drag confirmation from the target")
     if process.returncode or not passed or not result or len(set(samples)) < 3:
         raise RuntimeError("Missing test results or continuous virtual touchscreen input")
     print(f"API 36 virtual touchscreen reports={len(samples)} {result}")

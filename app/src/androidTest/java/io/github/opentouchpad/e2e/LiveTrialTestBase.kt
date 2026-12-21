@@ -28,34 +28,49 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
     protected open fun recordTarget(event: MotionEvent) {}
     protected open val unbufferedTarget = false
 
-    protected fun trial(action: PadAction? = null, exercise: (TouchpadService) -> Unit) {
+    protected fun trial(
+        action: PadAction? = null,
+        pressTarget: ((View) -> Unit)? = null,
+        exercise: (TouchpadService) -> Unit,
+    ) {
         assumeTrue(BuildConfig.LIVE_TRIAL && InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
         assertEquals("io.github.opentouchpad.trial", targetContext.packageName)
         val prefs = Prefs(targetContext)
         assertFalse(prefs.realtimeTwoFinger)
         assertEquals(4, prefs.buttons.count { it.isTwoFinger })
         assertFalse(prefs.realtimeSingleSwipe)
+        assertFalse(prefs.realtimeSinglePress)
         if (action == null) {
             prefs.realtimeSingleSwipe = true
-            prefs.longPressMs = 300
-            // Host and guest clocks differ. Test the second hold separately in the engine.
-            prefs.padDragLockGestureEnabled = false
+            if (pressTarget != null) {
+                prefs.realtimeSinglePress = true
+                // Exercise the actual default hold intervals with stage two enabled.
+                assertTrue(prefs.padDragLockGestureEnabled)
+            } else {
+                prefs.longPressMs = 300
+                // Host and guest clocks differ. Test the second hold separately in the engine.
+                prefs.padDragLockGestureEnabled = false
+            }
         } else {
             prefs.realtimeTwoFinger = true
         }
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                activity.findViewById<ViewGroup>(android.R.id.content).addView(object : View(activity) {
+                val target = object : View(activity) {
                     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                         if (unbufferedTarget && event.actionMasked == MotionEvent.ACTION_DOWN) {
                             requestUnbufferedDispatch(event)
                         }
                         recordTarget(event)
                         actions.add(event.actionMasked)
-                        return true
+                        return if (pressTarget != null) super.dispatchTouchEvent(event) else true
                     }
-                }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+                pressTarget?.invoke(target)
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(
+                    target, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                )
             }
             assertTrue(waitForPadReady(service))
             instrumentation.waitForIdleSync()

@@ -1189,6 +1189,10 @@ class Prefs internal constructor(
         get() = sp.safeGetBoolean("realtimeSingleSwipe", false)
         set(v) = sp.edit().putBoolean("realtimeSingleSwipe", v).apply()
 
+    var realtimeSinglePress: Boolean
+        get() = sp.safeGetBoolean("realtimeSinglePress", false)
+        set(v) = sp.edit().putBoolean("realtimeSinglePress", v).apply()
+
     /** 「光标处长按」（LONG_PRESS）在屏幕上保持按压的时长（300–3000 ms）。 */
     var cursorHoldMs: Int
         get() = sp.safeGetInt("cursorHoldMs", CURSOR_HOLD_DEFAULT_MS).coerceIn(CURSOR_HOLD_MIN_MS, CURSOR_HOLD_MAX_MS)

@@ -34,6 +34,10 @@ In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wa
 
 ## Android 16+ trial / Android 16 及以上实验版
 
+In `0.6.34-live.5`, turn on **Live one-finger swipe (trial)** under **Touch & Feedback** to reveal **Live press and drag (trial)**. With both on, place the cursor outside the panel and hold the pad until the first vibration. The target app receives a press at that point. Move immediately to swipe, or keep holding until the app recognizes a long press, then drag. Lift to drop. Lifting too soon in place may tap. A live press bypasses the second hold for Drag Lock. Turn off **Live press and drag** to restore the previous behavior.
+
+`0.6.34-live.5` 新增「实时按下并拖动（实验）」。在「触控板面板 → 触控与反馈」开启「单指实时长按滑动（实验）」后即可看到，默认关闭。两个开关都打开后，把光标移到面板外，按住触控板。第一次振动时，目标应用收到按下。立即移动可滑动，继续原地按住到应用响应长按，再拖动，松手即落位。目标应用识别长按前原地松手可能触发点击。实时按下期间不会进入二阶锁定，关闭新开关即可恢复原有操作。
+
 In `0.6.34-live.4`, enable **Live one-finger swipe (trial)** under **Touch & Feedback**. It defaults to off and works independently of the two-finger switch. Exit any active mode, move the cursor onto a scrollable list above the panel, and hold the pad. Start moving at the first vibration. Reverse direction before lifting to check that the list follows. Lifting without moving still sends a long press. Holding still until the second vibration enters Drag Lock if enabled.
 
 `0.6.34-live.4` 新增「触控板面板 → 触控与反馈 → 单指实时长按滑动（实验）」，默认关闭，与双指开关独立。退出其他模式，把光标移到面板上方的列表中，按住触控板，第一次振动后就上下拖动。试着在松手前反向，列表应随手指改变方向。第一次振动后原地松手仍执行长按，继续原地按住到第二次振动仍可进入已开启的拖拽锁定。

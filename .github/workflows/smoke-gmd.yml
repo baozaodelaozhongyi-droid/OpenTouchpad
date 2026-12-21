@@ -416,7 +416,7 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -t "$RUNNER_TEMP/stable.apk"
           adb install -t "$RUNNER_TEMP/stable-tests.apk"
-          # Collect all three traces even when one suite fails. Each suite is
+          # Collect all traces even when one suite fails. Each suite is
           # a fresh instrumentation process with its own virtual touch source.
           probe_status=0
           run_gesture_probe() {
@@ -427,6 +427,7 @@ jobs:
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           run_gesture_probe --trial
           run_gesture_probe --single
+          run_gesture_probe --press
           exit "$probe_status"
       - name: Publish gesture observations
         if: always()

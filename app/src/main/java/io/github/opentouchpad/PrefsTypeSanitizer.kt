@@ -64,6 +64,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
         "longPressButtonToCustomize",
         "realtimeTwoFinger",
         "realtimeSingleSwipe",
+        "realtimeSinglePress",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",

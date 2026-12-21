@@ -166,6 +166,7 @@ object ConfigBackupCodec {
         "panelPositionLocked",
         "realtimeTwoFinger",
         "realtimeSingleSwipe",
+        "realtimeSinglePress",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",
