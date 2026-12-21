@@ -88,7 +88,6 @@ class TouchpadGestureEngineTest {
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
         override var singleSwipe: LiveStrokeStream<TrailPoint>? = null
-        override var realtimeSinglePress = false
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
             twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
@@ -334,7 +333,7 @@ class TouchpadGestureEngineTest {
         val from: TrailPoint, val to: TrailPoint, val lift: Boolean, val done: (Boolean) -> Unit,
     )
 
-    private inner class SingleRig(press: Boolean = false) : LiveStrokeSink<TrailPoint> {
+    private inner class SingleRig(enabled: Boolean = true) : LiveStrokeSink<TrailPoint> {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost()
@@ -345,8 +344,7 @@ class TouchpadGestureEngineTest {
         val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
         val engine = host.engine(scheduler, clock)
         init {
-            host.singleSwipe = stream
-            host.realtimeSinglePress = press
+            if (enabled) host.singleSwipe = stream
         }
         override fun send(from: TrailPoint, to: TrailPoint, lift: Boolean, done: (Boolean) -> Unit): Boolean {
             segments += Segment(from, to, lift, done)
@@ -366,7 +364,7 @@ class TouchpadGestureEngineTest {
         fun cursor() = TrailPoint(host.cursorX, host.cursorY).pixel()
     }
 
-    @Test fun livePressBeginsOnlyOnLatchAndStaysDownThroughTheSecondHold() = with(SingleRig(press = true)) {
+    @Test fun livePressBeginsOnlyOnLatchAndStaysDownThroughTheSecondHold() = with(SingleRig()) {
         down()
         scheduler.advanceBy(499)
         assertTrue(segments.isEmpty())
@@ -399,7 +397,7 @@ class TouchpadGestureEngineTest {
     }
 
     @Test fun releaseWhilePressIsPendingEndsTheSameStrokeExactlyOnce() {
-        for (moving in listOf(false, true)) with(SingleRig(press = true)) {
+        for (moving in listOf(false, true)) with(SingleRig()) {
             hold()
             if (moving) move(60f)
             up()
@@ -418,7 +416,7 @@ class TouchpadGestureEngineTest {
         }
     }
 
-    @Test fun livePressLeavesOrdinaryTouchAndUnavailableOriginsAlone() = with(SingleRig(press = true)) {
+    @Test fun livePressLeavesOrdinaryTouchAndUnavailableOriginsAlone() = with(SingleRig()) {
         down()
         up()
         down()
@@ -439,7 +437,7 @@ class TouchpadGestureEngineTest {
 
     @Test fun stationaryPressFailureOrInterruptCannotRearmLockOrReplayTheHold() {
         for (mode in listOf("cancel", "timeout", "interrupt", "screenOff", "rebuild", "pointerCancel")) {
-            with(SingleRig(press = true)) {
+            with(SingleRig()) {
                 hold()
                 val first = segments.single()
                 when (mode) {
@@ -469,10 +467,11 @@ class TouchpadGestureEngineTest {
         val origin = cursor()
         hold()
         assertTrue(engine.hasLiveSwipe)
+        segments.single().done(true)
         move(1f)
-        assertTrue(segments.isEmpty())
+        assertEquals(1, segments.size)
         move(-45f)
-        val first = segments.single()
+        val first = segments[1]
         assertEquals(origin, first.from)
         assertEquals(cursor(), first.to)
         assertFalse(first.lift)
@@ -489,10 +488,10 @@ class TouchpadGestureEngineTest {
         move(70f)
         scheduler.advanceBy(16)
         engine.onTouchUp(clock.nowNs, 300f, 1620f)
-        assertEquals(2, segments.size)
+        assertEquals(3, segments.size)
         second.done(true)
         val last = segments.last()
-        assertEquals(3, segments.size)
+        assertEquals(4, segments.size)
         assertTrue(last.lift)
         assertEquals(second.to, last.from)
         assertEquals(cursor(), last.to)
@@ -505,7 +504,7 @@ class TouchpadGestureEngineTest {
         assertEquals(0, scheduler.pendingCount())
     }
 
-    @Test fun optingInKeepsTapCursorMotionStationaryHoldAndDragLock() = with(SingleRig()) {
+    @Test fun optingOutKeepsTapCursorMotionStationaryHoldAndDragLock() = with(SingleRig(enabled = false)) {
         down()
         up()
         down()
@@ -527,9 +526,9 @@ class TouchpadGestureEngineTest {
 
     @Test fun unavailableStartAndUpOnlyFlickKeepReleaseBehavior() {
         for (upOnly in listOf(false, true)) with(SingleRig()) {
+            allowed = false
             hold()
             if (!upOnly) {
-                allowed = false
                 move(-60f)
                 allowed = true
                 move(-80f)
@@ -541,6 +540,21 @@ class TouchpadGestureEngineTest {
         }
     }
 
+    @Test fun upOnlyFlickFinishesTheExistingLivePress() = with(SingleRig()) {
+        hold()
+        val press = segments.single()
+        press.done(true)
+        scheduler.advanceBy(16)
+        engine.onTouchUp(clock.nowNs, 300f, 1380f)
+        val release = segments.last()
+        assertEquals(2, segments.size)
+        assertEquals(press.to, release.from)
+        assertTrue(release.to.y < press.to.y)
+        assertTrue(release.lift)
+        release.done(true)
+        assertTrue(host.customSwipes.isEmpty())
+    }
+
     @Test fun interruptedLiveContactCannotReplayOrEndNextDrag() {
         val interruptions = listOf<TouchpadGestureEngine.() -> Unit>(
             { onTouchCancel() }, { onScreenOff() }, { onInterrupt() }, { onPanelRemoved() },
@@ -548,8 +562,9 @@ class TouchpadGestureEngineTest {
         )
         for (interrupt in interruptions) with(SingleRig()) {
             hold()
+            segments.single().done(true)
             move(-50f)
-            val old = segments.single()
+            val old = segments[1]
             engine.interrupt()
             up()
             assertFalse(stream.busy)
@@ -557,6 +572,7 @@ class TouchpadGestureEngineTest {
             assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
             assertTrue(host.customSwipes.isEmpty())
             hold()
+            segments.last().done(true)
             move(60f)
             old.done(false)
             assertTrue(stream.busy)
@@ -571,12 +587,13 @@ class TouchpadGestureEngineTest {
 
     @Test fun liveFailureDoesNotSendASecondSwipeOnRelease() = with(SingleRig()) {
         hold()
+        segments.single().done(true)
         move(-50f)
-        segments.single().done(false)
+        segments.last().done(false)
         move(-90f)
         up()
         assertEquals(listOf(LiveGestureFailure.CANCELLED), failures)
-        assertEquals(1, segments.size)
+        assertEquals(2, segments.size)
         assertTrue(host.customSwipes.isEmpty())
         assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
     }

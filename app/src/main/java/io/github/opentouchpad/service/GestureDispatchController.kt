@@ -48,7 +48,6 @@ internal interface GestureDispatchHost {
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
     val realtimeSingleSwipe: Boolean
-    val realtimeSinglePress: Boolean
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
@@ -371,8 +370,6 @@ internal class GestureDispatchController(
 
     override val singleSwipe: LiveStrokeStream<TrailPoint>?
         get() = singleStream?.takeIf { host.realtimeSingleSwipe }
-
-    override val realtimeSinglePress get() = host.realtimeSinglePress
 
     val singleSwipeBusy get() = singleStream?.busy == true
 

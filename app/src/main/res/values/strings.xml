@@ -543,10 +543,8 @@
     <string name="set_two_long_press">Two-finger long press</string>
     <string name="two_long_press_hint">In Pan or Anchor, hold this long, then lift for a two-finger long press or drag to move both fingers (Pan) or just finger 2 (Anchor). In Zoom, hold this long to slide the cursor and reposition the zoom center. Taps are sent immediately on release.</string>
     <string name="realtime_two_finger">Real-time two-finger gestures</string>
-    <string name="realtime_single_swipe">Live one-finger swipe (trial)</string>
-    <string name="realtime_single_swipe_hint">Place the cursor outside the panel. Hold until the first vibration, then drag to swipe in real time. By default, lifting in place sends a long press and holding still can activate Drag Lock.</string>
-    <string name="realtime_single_press">Live press and drag (trial)</string>
-    <string name="realtime_single_press_hint">The first vibration presses at the cursor. Move immediately to swipe, or hold until the app responds to the long press, then drag. Lift to release. A live press bypasses Drag Lock. Lifting too soon without moving may tap.</string>
+    <string name="realtime_single_swipe">Live one-finger swipe and drag (trial)</string>
+    <string name="realtime_single_swipe_hint">Place the cursor outside the panel and hold the pad. The first vibration presses at the cursor. Move immediately to swipe, or wait for the app to recognize a long press, then drag. Lift to release. A live press bypasses Drag Lock. Lifting too soon in place may tap.</string>
     <string name="live_swipe_cancelled">System cancelled the swipe. Lift and retry.</string>
     <string name="live_swipe_rejected">Could not send the swipe. Lift and retry.</string>
     <string name="live_swipe_timeout">Swipe timed out waiting for Android. Lift and retry.</string>

@@ -70,7 +70,6 @@ internal interface TouchpadFeedback {
 
 internal interface TouchpadDrag {
     val singleSwipe: LiveStrokeStream<TrailPoint>? get() = null
-    val realtimeSinglePress: Boolean get() = false
     val twoFinger: TwoFingerSession? get() = null
     fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {}
     val dragging: Boolean
@@ -239,11 +238,9 @@ internal class TouchpadGestureEngine(
             rebaseMotion(now * 1_000_000L)
             dual?.hold()
             if (dual == null && !drag.dragging) {
-                liveSwipe = drag.singleSwipe
-                liveSwipe?.begin(if (drag.realtimeSinglePress) TrailPoint(cx, cy).pixel() else null)
                 // An unsafe origin falls back to the original hold and lock.
                 // An attempted DOWN owns this contact even if Android rejects it.
-                if (liveSwipe?.eligible == false && liveSwipe?.claimed == false) liveSwipe = null
+                liveSwipe = drag.singleSwipe?.also { it.begin(TrailPoint(cx, cy).pixel()) }?.takeIf { it.claimed }
             }
             val start = dual?.position
             swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
@@ -252,7 +249,7 @@ internal class TouchpadGestureEngine(
             }
             feedback.onCursorLongPressLatched()
             host.onHapticLatch()
-            if (dual == null && liveSwipe?.claimed != true &&
+            if (dual == null && liveSwipe == null &&
                 shouldSchedulePadDragLockStage2(prefs.padDragLockGestureEnabled, drag.dragging)
             ) {
                 scheduler.removeCallbacks(dragLockStage2Runnable)
@@ -575,9 +572,9 @@ internal class TouchpadGestureEngine(
             swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
             val live = liveSwipe
             if (live?.eligible == true && !release && dual == null && !drag.dragging) {
-                live.move(TrailPoint(nextX, nextY).pixel()) { TrailPoint(customSwipeStartX, customSwipeStartY).pixel() }
+                live.move(TrailPoint(nextX, nextY).pixel())
             }
-            if (dual == null && live?.claimed != true && prefs.touchRingEnabled) {
+            if (dual == null && live == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
             }
         }

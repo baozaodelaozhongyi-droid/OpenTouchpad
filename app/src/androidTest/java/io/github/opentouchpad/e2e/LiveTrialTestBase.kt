@@ -39,18 +39,10 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
         assertFalse(prefs.realtimeTwoFinger)
         assertEquals(4, prefs.buttons.count { it.isTwoFinger })
         assertFalse(prefs.realtimeSingleSwipe)
-        assertFalse(prefs.realtimeSinglePress)
         if (action == null) {
+            // Both suites use the same single switch and the default hold intervals.
             prefs.realtimeSingleSwipe = true
-            if (pressTarget != null) {
-                prefs.realtimeSinglePress = true
-                // Exercise the actual default hold intervals with stage two enabled.
-                assertTrue(prefs.padDragLockGestureEnabled)
-            } else {
-                prefs.longPressMs = 300
-                // Host and guest clocks differ. Test the second hold separately in the engine.
-                prefs.padDragLockGestureEnabled = false
-            }
+            assertTrue(prefs.padDragLockGestureEnabled)
         } else {
             prefs.realtimeTwoFinger = true
         }

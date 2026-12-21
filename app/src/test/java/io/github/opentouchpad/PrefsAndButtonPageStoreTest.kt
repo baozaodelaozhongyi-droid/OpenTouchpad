@@ -24,6 +24,44 @@ class PrefsAndButtonPageStoreTest {
     }
 
     @Test
+    fun singleFingerUpgradeKeepsOnlyTheMasterSwitch() {
+        val master = "realtimeSingleSwipe"
+        val retired = "realtimeSinglePress"
+        for (enabled in listOf(false, true)) {
+            for (child in listOf(null, false, true)) {
+                val legacy = mutableMapOf<String, Any>(master to enabled, "realtimeTwoFinger" to !enabled)
+                if (child != null) legacy[retired] = child
+                val sp = StrictFakeSharedPreferences(legacy)
+                val prefs = Prefs(sp)
+                assertEquals(enabled, prefs.realtimeSingleSwipe)
+                assertEquals(!enabled, prefs.realtimeTwoFinger)
+                assertFalse(sp.contains(retired))
+                assertFalse(prefs.exportPortableSnapshot().containsKey(retired))
+                prefs.realtimeSingleSwipe = !enabled
+                assertEquals(!enabled, Prefs(sp).realtimeSingleSwipe)
+                assertTrue(prefs.applyPortableSnapshot(legacy))
+                assertEquals(enabled, prefs.realtimeSingleSwipe)
+                assertFalse(sp.contains(retired))
+            }
+        }
+        assertFalse(Prefs(StrictFakeSharedPreferences(mapOf(retired to true))).realtimeSingleSwipe)
+    }
+
+    @Test
+    fun liveFiveBackupImportsBothSwitchesAsOneRegardlessOfOrder() {
+        for (enabled in listOf(true, false)) {
+            val child = """"realtimeSinglePress":${!enabled}"""
+            val master = """"realtimeSingleSwipe":$enabled"""
+            for (entries in listOf("$child,$master", "$master,$child")) {
+                val json = """{"format":"opentouchpad-config","schemaVersion":1,"settings":{$entries}}"""
+                val result = ConfigBackupCodec.decode(json) as ConfigImportResult.Success
+                assertEquals(mapOf("realtimeSingleSwipe" to enabled), result.settings)
+                assertEquals(ConfigImportConfirmation.NONE, result.confirmationKind)
+            }
+        }
+    }
+
+    @Test
     fun historicalMigrationsTransformLegacyValuesOnceAndStayIdempotent() {
         val sp = StrictFakeSharedPreferences(
             mapOf(

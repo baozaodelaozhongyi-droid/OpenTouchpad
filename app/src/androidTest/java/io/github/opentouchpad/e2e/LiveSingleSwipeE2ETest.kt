@@ -35,14 +35,12 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
     }
 
     private fun awaitHold(service: TouchpadService) {
-        assertTrue("Single swipe never armed", waitUntil(8_000, 20) {
-            var ready = false
-            instrumentation.runOnMainSync { ready = service.singleSwipeArmedForTest }
-            ready
+        assertTrue("No target press before motion", waitUntil(8_000, 20) {
+            actions.firstOrNull() == MotionEvent.ACTION_DOWN
         })
         val state = snapshotOnMain(service)
-        assertTrue(state.padFingerDown && state.activeMode == null && !state.gestureBusy)
-        assertTrue("Stationary hold injected early: $actions", actions.isEmpty())
+        assertTrue(state.padFingerDown && state.activeMode == null && state.gestureBusy)
+        assertEquals(listOf(MotionEvent.ACTION_DOWN), actions.filter { it != MotionEvent.ACTION_MOVE })
     }
 
     private fun assertReleased(service: TouchpadService) {

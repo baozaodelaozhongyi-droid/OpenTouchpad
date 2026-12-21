@@ -47,6 +47,9 @@ class Prefs internal constructor(
 
     init {
         repairCorruptPreferences()
+        // live.5 stored the child switch even when its parent was off.
+        // The original master switch alone controls live single-finger input.
+        if (sp.contains("realtimeSinglePress")) sp.edit().remove("realtimeSinglePress").apply()
         migrateCompactLayout()
         migrateUniformGrid()
         migrateWarmColors()
@@ -1188,10 +1191,6 @@ class Prefs internal constructor(
     var realtimeSingleSwipe: Boolean
         get() = sp.safeGetBoolean("realtimeSingleSwipe", false)
         set(v) = sp.edit().putBoolean("realtimeSingleSwipe", v).apply()
-
-    var realtimeSinglePress: Boolean
-        get() = sp.safeGetBoolean("realtimeSinglePress", false)
-        set(v) = sp.edit().putBoolean("realtimeSinglePress", v).apply()
 
     /** 「光标处长按」（LONG_PRESS）在屏幕上保持按压的时长（300–3000 ms）。 */
     var cursorHoldMs: Int

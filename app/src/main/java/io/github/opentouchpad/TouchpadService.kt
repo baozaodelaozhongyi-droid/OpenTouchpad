@@ -352,7 +352,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val isFullPanelVisible: Boolean get() = this@TouchpadService.isFullPanelVisible()
             override val isTouchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
             override val realtimeSingleSwipe: Boolean get() = prefs.realtimeSingleSwipe
-            override val realtimeSinglePress: Boolean get() = prefs.realtimeSinglePress
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs
             override val pinchTiming: PinchTiming get() = PinchTiming(prefs.pinchDurationMs, prefs.pinchGapMs)
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
@@ -804,7 +803,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (!this::prefs.isInitialized) return@OnSharedPreferenceChangeListener
-        if (touchpadGesture.hasLiveSwipe && (key == null || key == "realtimeSingleSwipe" || key == "realtimeSinglePress")) {
+        if (touchpadGesture.hasLiveSwipe && (key == null || key == "realtimeSingleSwipe")) {
             cancelPadTouchState()
         }
         if (BuildConfig.LIVE_TRIAL && gestureDispatch.twoFinger != null && (key == null || key == "realtimeTwoFinger")) {
@@ -3260,7 +3259,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal fun padAreaForTest(): View? = padArea
-    internal val singleSwipeArmedForTest get() = touchpadGesture.hasLiveSwipe
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
     internal fun radialOverlayViewForTest(): View? = radialMenu.overlayViewForTest

@@ -166,7 +166,6 @@ object ConfigBackupCodec {
         "panelPositionLocked",
         "realtimeTwoFinger",
         "realtimeSingleSwipe",
-        "realtimeSinglePress",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",
@@ -320,6 +319,8 @@ object ConfigBackupCodec {
         for ((k, v) in rawSettings) {
             val key = k as? String ?: continue
             rawEntryCount++
+            // The live.5 child switch is redundant when the master is present.
+            if (key == "realtimeSinglePress" && v is Boolean && rawSettings["realtimeSingleSwipe"] is Boolean) continue
             if (key == LEGACY_BUTTONS_KEY) {
                 hasLegacyButtons = true
                 legacyButtonsRaw = v

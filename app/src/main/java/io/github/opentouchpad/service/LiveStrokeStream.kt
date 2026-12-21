@@ -64,6 +64,11 @@ internal class LiveStrokeStream<T : Any>(
             val start = origin()
             if (start == next || !claim(start)) return
         }
+        move(next)
+    }
+
+    fun move(next: T) {
+        if (!eligible || !claimed) return
         latest = next
         pump()
     }

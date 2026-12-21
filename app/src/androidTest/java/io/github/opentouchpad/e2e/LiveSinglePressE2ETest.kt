@@ -117,7 +117,7 @@ class LiveSinglePressE2ETest : LiveTrialTestBase() {
     @Test fun switchingOffWhileStationaryReleasesAndConsumesOldInput() = trial(pressTarget = ::bindTarget) { service ->
         val contact = press(service)
         awaitLongClick(service)
-        instrumentation.runOnMainSync { Prefs(targetContext).realtimeSinglePress = false }
+        instrumentation.runOnMainSync { Prefs(targetContext).realtimeSingleSwipe = false }
         contact.send(MotionEvent.ACTION_MOVE, 80f)
         contact.send(MotionEvent.ACTION_UP, 80f)
         assertOneRelease(service)

@@ -340,26 +340,15 @@ internal fun buildPadCard(
             ),
         )
         if (BuildConfig.LIVE_TRIAL && android.os.Build.VERSION.SDK_INT >= io.github.opentouchpad.LIVE_GESTURE_MIN_API) {
-            val pressRow = switchRow(
-                scope = scope,
-                title = scope.getString(R.string.realtime_single_press),
-                checked = prefs.realtimeSinglePress,
-                hint = scope.getString(R.string.realtime_single_press_hint),
-                onChange = { prefs.realtimeSinglePress = it },
-            ).apply { visibility = if (prefs.realtimeSingleSwipe) View.VISIBLE else View.GONE }
             padRows.add(
                 switchRow(
                     scope = scope,
                     title = scope.getString(R.string.realtime_single_swipe),
                     checked = prefs.realtimeSingleSwipe,
                     hint = scope.getString(R.string.realtime_single_swipe_hint),
-                    onChange = { enabled ->
-                        prefs.realtimeSingleSwipe = enabled
-                        setCardRowVisibility(pressRow, enabled)
-                    },
+                    onChange = { prefs.realtimeSingleSwipe = it },
                 ),
             )
-            padRows.add(pressRow)
         }
         var padDragLockExtraHoldRow: View? = null
         padRows.add(
