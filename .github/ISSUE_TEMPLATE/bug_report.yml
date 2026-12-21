@@ -1,0 +1,72 @@
+name: Bug Report / 问题反馈
+description: Report a crash, gesture glitch, overlay bug, or unexpected behavior. / 报告崩溃、手势异常、悬浮窗问题或不符合预期的行为。
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please fill in the details below so we can reproduce and fix it quickly.
+        感谢反馈！请尽量填写完整设备与系统信息以便复现定位。
+
+  - type: input
+    id: app_version
+    attributes:
+      label: OpenTouchpad Version / 应用版本
+      description: Release tag or CI build SHA (e.g., v0.6.34)
+      placeholder: v0.6.34
+    validations:
+      required: true
+
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version & Device / 系统版本与机型
+      description: Android version (API level), phone/tablet model, and OEM ROM (e.g., Pixel 8 / Android 16, Xiaomi 14 / HyperOS 2.0)
+      placeholder: "e.g. Xiaomi 14 · Android 15 (HyperOS 2)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area / 涉及模块
+      options:
+        - Touchpad & Cursor / 触控板与光标
+        - Two-Finger & Android 16 Live Gestures / 双指与 Android 16 实时手势
+        - Floating Ball & Radial Menu / 悬浮球与环形工具栏
+        - Control Buttons & Multi-Page Layout / 功能按键与多页布局
+        - Accessibility Assistance / 无障碍增强
+        - Background Keep-Alive & Quick Tile / 后台保活与磁贴
+        - Settings, Theme & Config Backup / 设置、外观与配置备份
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Open ...
+        2. Enable / tap ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Behavior / 预期表现 vs 实际表现
+      placeholder: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional Context (Optional) / 补充信息（可选）
+      description: Exported JSON config (if relevant), screen recording, or logcat snippet. Do not attach private personal data.
+      placeholder: Paste logs or notes here...
+    validations:
+      required: false

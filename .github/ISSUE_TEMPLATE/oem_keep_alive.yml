@@ -1,0 +1,44 @@
+name: OEM Compatibility & Keep-Alive Report / 机型兼容与保活反馈
+description: Report OEM-specific background killing, restricted settings, screen rotation, or accessibility disconnection issues. / 反馈特定品牌 ROM 的杀后台、受限设置、横竖屏或无障碍断连问题。
+title: "[OEM]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check [docs/KEEP_ALIVE.md](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/blob/main/docs/KEEP_ALIVE.md) first to verify your ROM's auto-start, battery whitelist, and task-lock settings.
+
+  - type: input
+    id: device_rom
+    attributes:
+      label: Device, Android Version & ROM / 机型、Android 版本与系统版本
+      placeholder: "e.g. OnePlus 12 · Android 15 · ColorOS 15.0"
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: OpenTouchpad Version / 应用版本
+      placeholder: v0.6.34
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: keep_alive_state
+    attributes:
+      label: Enabled Keep-Alive Measures / 已开启的保活项
+      options:
+        - label: Battery optimization whitelisted / 已加入电池优化白名单
+        - label: Ongoing notification keep-alive enabled / 已开启常驻通知栏保活
+        - label: WRITE_SECURE_SETTINGS granted via ADB/Root / 已授予 WRITE_SECURE_SETTINGS
+        - label: Force keep accessibility running enabled / 已开启强制保持无障碍运行
+        - label: Locked in Recent Tasks & Auto-start enabled / 已在多任务加锁并开启自启动
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Observed Behavior / 现象描述
+      description: When does the service disconnect or misbehave (e.g., after screen off, overnight, app switch, reboot, foldable unfold)?
+    validations:
+      required: true

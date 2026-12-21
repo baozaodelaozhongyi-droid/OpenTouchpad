@@ -1,0 +1,34 @@
+name: Feature or Accessibility Request / 功能与无障碍建议
+description: Propose a new capability, gesture option, or accessibility improvement. / 建议新功能、交互优化或无障碍场景改进。
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Note: OpenTouchpad is strictly offline (no `INTERNET` permission) and zero-dependency (pure Android SDK).
+        提示：OpenTouchpad 坚持彻底离线（无网络权限）与零第三方运行时依赖原则。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case & Motivation / 使用场景与痛点
+      description: Describe the real-world scenario (e.g., one-handed operation, limited mobility, tablet use) that motivates this request.
+      placeholder: "When using my phone one-handed / with limited mobility, I struggle to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: How should this work from a user's perspective?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (Optional) / 已尝试的替代方案（可选）
+    validations:
+      required: false

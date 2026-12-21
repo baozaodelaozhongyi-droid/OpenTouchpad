@@ -1,0 +1,80 @@
+# OpenTouchpad Architecture / 架构说明
+
+OpenTouchpad is a pure Android SDK Kotlin application (`minSdk = 26`, `compileSdk = 35`, zero third-party runtime dependencies) built around a strict layered Directed Acyclic Graph (DAG) that separates pure gesture/state logic from Android WindowManager and AccessibilityService APIs.
+
+---
+
+## 1. Layered Dependency Structure
+
+```mermaid
+flowchart TD
+    subgraph Pure["Layer 1: Pure JVM State Engines & Math (Zero android.* imports)"]
+        Math["*Math.kt · CursorDynamicsMath · PanelPhysicsMath · PinchMath · RadialMenuMath"]
+        Models["PadAction · ButtonSlots · ButtonPages · TwoFingerMotion · ConfigBackupCodec · PrefsTypeSanitizer"]
+        Engines["TouchpadGestureEngine · FloatingBallGestureEngine · RadialMenuStateEngine<br/>GestureQueueEngine · OverlayWindowRecoveryEngine · ActionButtonInteractionEngine<br/>DisplayStateSyncEngine · TwoFingerSession"]
+    end
+
+    subgraph Controllers["Layer 2: Android Service & Settings Modules (Strict DAG)"]
+        SvcCtrl["io.github.opentouchpad.service.*<br/>TouchpadInputController · GestureDispatchController · LiveStrokeStream<br/>FloatingBallController · RadialMenuController · PinholeRegionController<br/>OverlayLayoutBatcher · PanelDragDeformController · PowerThermalController"]
+        Assist["AccessibilityAssist · AccessibilityKeepAlive · CustomBackgroundManager"]
+        SetCtrl["io.github.opentouchpad.settings.*<br/>PadSettingsSections · FloatingBallSettingsSection · SystemSettingsSections<br/>ButtonSlotEditor · RadialSlotEditor · KeepAliveSettingsController"]
+    end
+
+    subgraph Hosts["Layer 3: Android Framework Entry Points"]
+        TS["TouchpadService (AccessibilityService)"]
+        KAS["KeepAliveService (Foreground Service)"]
+        Tile["TouchpadTileService (Quick Settings Tile)"]
+        MA["MainActivity (Settings UI)"]
+    end
+
+    Hosts --> Controllers
+    Controllers --> Pure
+```
+
+### Enforced Architectural Boundaries ([`RepoPolicyTest.kt`](../app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt))
+- **Zero runtime dependencies**: Only `testImplementation` and `androidTestImplementation` are allowed in [`app/build.gradle.kts`](../app/build.gradle.kts).
+- **Pure engines**: Listed state machines and action/config codecs must have zero `android.*` or `R.*` references so they execute rapidly on the JVM without emulators.
+- **No upward concrete references**:
+  - `io.github.opentouchpad.service.*` modules communicate with `TouchpadService` strictly through host interfaces/callbacks and never reference `TouchpadService`.
+  - `io.github.opentouchpad.settings.*` modules never reference concrete `MainActivity` or `TouchpadService`.
+
+---
+
+## 2. Overlay Window & Rendering Architecture
+
+- **Hardware-accelerated accessibility overlays**: All visible overlay windows (touchpad panel, screen cursor, floating ball, ball hint pill, touch ring, radial menu, two-finger preview) use `TYPE_ACCESSIBILITY_OVERLAY` with `FLAG_HARDWARE_ACCELERATED`.
+- **Zero-GPU rotation guard**: Forced screen orientation lock mounts a 0×0 invisible `TYPE_APPLICATION_OVERLAY` window *without* `FLAG_HARDWARE_ACCELERATED` to avoid allocating a GPU surface.
+- **Cursor pinhole (`PinholeRegionController`)**: On Android 13+, updates `View.setTouchableRegion` / touchable regions to open a small pinhole under the cursor when needed, with pre-throttled geometry caching.
+- **Window recovery (`OverlayWindowRecoveryEngine`)**: Handles `WindowManager.updateViewLayout` failures with bounded retries, flag rollback, and safe panel reconstruction.
+- **Display & power lifecycle (`DisplayStateSyncEngine`, `PowerThermalController`)**: Coordinates screen-off / screen-on / user-present / rotation transitions, preventing stale landscape bounds or premature panel rebuilds while the display is off.
+
+---
+
+## 3. Gesture Injection & Android 16+ Live Pipeline
+
+1. **Standard release-mode pipeline (Android 8–15 & fallback)**:
+   - `TouchpadInputController` → `TouchpadGestureEngine` / `TwoFingerSession` compute pointer kinematics and preview paths while the user drags.
+   - `GestureDispatchController` + `GestureQueueEngine` serialize `AccessibilityService.dispatchGesture()` calls, temporarily toggling `FLAG_NOT_TOUCHABLE` via `OverlayTouchability` with rollback guards so injected taps/swipes pass cleanly to underlying apps.
+2. **Opt-in live gesture pipeline (Android 16+)**:
+   - `LiveStrokeStream` + `AndroidLiveStrokeSink` + `LiveTwoFingerBackend` emit refresh-rate-adaptive 4–8 ms continuous stroke segments (`willContinue = true`) directly while the finger moves, prioritizing dispatch ahead of preview redraws.
+   - Falls back cleanly to standard release execution if the starting coordinates overlap the panel or the injector is busy; interrupted live gestures are never replayed.
+
+---
+
+## 4. Accessibility Assistance & Keep-Alive
+
+- **`AccessibilityAssist`**: Main-thread-confined coordinator for optional assistive modules (target snap & deceleration, hover auto-click, edge relay dragging, tilt fine adjustment, adaptive panel positioning, Android 12+ on-device offline voice commands, external HID/switch key filtering, single-stroke recorded gesture shortcuts, advanced haptics, screen-reader focus requests, and interruption notifications).
+- **`AccessibilityKeepAlive` & `KeepAliveService`**: Combines a `specialUse` foreground service (`stopWithTask="false"`), boot/package-replace receivers (`KeepAliveBootReceiver`, `ServiceRecoveryReceiver`), and an event-driven `WRITE_SECURE_SETTINGS` watchdog protected by `SelfHealCircuitBreaker` (zero polling, zero wake locks).
+
+---
+
+## 5. Verification & Quality Gates
+
+| Layer | Mechanism | Enforcement |
+| --- | --- | --- |
+| Policy & DAG invariants | `RepoPolicyTest.kt` (47 JVM unit test files total) | Every `testDebugUnitTest` run |
+| Pure unit coverage | Kover (`app/build.gradle.kts`) | Line `>= 92%`, Branch `>= 76%` |
+| Static checks | Android Lint (`lintDebug`) | `abortOnError = true` |
+| Release R8 smoke | `scripts/ci_release_apk_smoke.sh` on API 35 | Every `build.yml` run |
+| Multi-API UI/Render/E2E | `smoke-gmd.yml` (19 instrumentation test files across API 28, 31, 35 Phone & Tablet) | Merged JaCoCo Line `>= 95%` |
+| Android 16 coexistence | `scripts/ci_two_finger_probe.py` on API 36 emulator via gRPC virtual touch | `two-finger-api36` job in `smoke-gmd.yml` |

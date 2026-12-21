@@ -1,0 +1,76 @@
+# Privacy Policy / 隐私政策
+
+**Effective date / 生效日期:** 2026-12-21  
+**Application / 应用名称:** OpenTouchpad (`io.github.opentouchpad`)
+
+---
+
+## English
+
+### 1. Zero Network Access & Zero Data Collection
+OpenTouchpad is a **strictly offline** Android accessibility application:
+- It does **not** declare `android.permission.INTERNET`, network state, Wi-Fi state, location, or advertising ID permissions.
+- It contains **zero** third-party runtime libraries, analytics SDKs, crash reporters, ad networks, or cloud accounts.
+- No personal data, screen content, keystrokes, audio, or usage telemetry ever leaves your device.
+- This invariant is enforced automatically on every build by [`RepoPolicyTest.manifestDeclaresNoNetworkOrTrackingPermissions`](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt) and [`RepoPolicyTest.appBuildGradleHasZeroRuntimeDependencies`](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt).
+
+### 2. Local-Only Data Storage
+All data created or selected by you remains strictly on your device:
+- **Preferences (`SharedPreferences`)**: Touchpad geometry, button layouts, cursor settings, floating-ball bindings, and recorded gesture shapes are stored locally in app-private storage (`opentouchpad.xml`). Standard Android Backup/Device Transfer rules include portable preferences (`backup_rules.xml` / `data_extraction_rules.xml`) and explicitly exclude custom wallpaper files.
+- **Custom wallpapers**: Images you pick via the system photo picker are decoded and saved locally in app-private storage. Removing them deletes the local copies.
+- **Configuration export/import**: JSON backups are written only to the location you explicitly choose through Android's Storage Access Framework (SAF).
+
+### 3. Sensitive Permissions & Capabilities
+Because OpenTouchpad is an assistive touch tool, it requests sensitive system capabilities solely for on-device functionality:
+
+- **Accessibility Service (`BIND_ACCESSIBILITY_SERVICE`, `isAccessibilityTool="true"`)**:
+  - Used to render the touchpad/cursor overlays, inject touch gestures (`dispatchGesture`), detect soft-keyboard visibility (`flagRetrieveInteractiveWindows` / `typeWindowsChanged`), optionally inspect clickable target bounds for target snapping or screen-reader focus assistance, and optionally receive physical key events when **External switch / HID input** is explicitly enabled by the user while unlocked.
+  - OpenTouchpad never logs, stores, or transmits text, passwords, or screen contents.
+- **Microphone (`RECORD_AUDIO`, optional, requested at runtime only when enabled)**:
+  - Requested **only** if you explicitly turn on **Offline voice commands**.
+  - Uses Android 12+ on-device speech recognition (`SpeechRecognizer.createOnDeviceSpeechRecognizer`) with a locally installed language model. OpenTouchpad does not record audio files or transmit audio anywhere.
+- **Display over other apps (`SYSTEM_ALERT_WINDOW`, optional, requested on demand)**:
+  - Used **only** if you invoke forced screen rotation lock, via a 0×0 invisible orientation guard window.
+- **Modify secure system settings (`WRITE_SECURE_SETTINGS`, optional, granted manually via ADB/Root)**:
+  - Used **only** when **Force Keep Accessibility Running** is enabled, to detect and re-enable OpenTouchpad's own accessibility service entry if the OS disconnects it.
+- **Sensors (`ACCELEROMETER` / gravity, optional)**:
+  - Accessed **only** when **Tilt fine adjustment** or **Adaptive panel position** is explicitly enabled, processed purely in memory.
+
+### 4. Contact
+Questions regarding privacy can be raised via [GitHub Issues](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/issues).
+
+---
+
+## 简体中文
+
+### 1. 彻底离线，零数据收集
+OpenTouchpad 是一款**完全离线运行**的安卓无障碍辅助应用：
+- **不申请** `INTERNET`、网络状态、Wi-Fi 状态、定位或广告 ID 等任何网络与追踪权限。
+- 正式版 APK **零第三方运行时依赖**，无统计分析 SDK、无崩溃上报服务、无广告、无账号体系。
+- 任何个人数据、屏幕内容、按键输入、语音音频或使用行为都不会离开你的设备。
+- 上述红线由自动化策略测试 [`RepoPolicyTest`](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt) 在每次 CI 构建中强制校验。
+
+### 2. 仅本地存储的数据
+你配置或选择的所有数据仅保存在设备本地：
+- **应用偏好设置（`SharedPreferences`）**：触控板尺寸、按键布局、光标与悬浮球参数、录制的快捷轨迹等存储在应用私有目录（`opentouchpad.xml`）。系统备份规则（`backup_rules.xml` / `data_extraction_rules.xml`）仅包含可迁移配置，并明确排除自定义壁纸图片。
+- **自定义底图**：你通过系统相册挑选的触控板或设置页壁纸仅在本地解码保存于应用私有存储，点击清除即删除本地文件。
+- **JSON 配置导出/导入**：仅在由你手动通过系统文件选择器（SAF）指定的本地路径读写。
+
+### 3. 敏感权限与系统能力用途说明
+作为无障碍触控工具，OpenTouchpad 仅在实现本地交互功能所必需的范围内使用以下系统能力：
+
+- **无障碍服务（`BIND_ACCESSIBILITY_SERVICE`，声明 `isAccessibilityTool="true"`）**：
+  - 用于显示悬浮触控板与光标、注入触摸手势（`dispatchGesture`）、感知软键盘弹出以自动最小化、在用户主动开启时获取控件边界用于「目标吸附」或「读屏焦点协同」，以及仅在用户主动开启「外接开关 / HID 输入」且屏幕解锁时响应物理按键。
+  - 应用绝不记录、存储或上传任何文本、密码或屏幕内容。
+- **麦克风（`RECORD_AUDIO`，可选，仅开启功能时动态申请）**：
+  - **仅在**你主动开启「离线语音指令」时申请。
+  - 仅调用 Android 12+ 设备端本地语音识别服务与本机语言模型，不保存录音文件，也不做任何网络传输。
+- **显示在其他应用上层（`SYSTEM_ALERT_WINDOW`，可选，按需申请）**：
+  - **仅在**你主动使用「全局强制屏幕方向锁定」时用于挂载 0×0 不可见方向约束窗口。
+- **修改安全系统设置（`WRITE_SECURE_SETTINGS`，可选，由用户通过 ADB/Root 手动授权）**：
+  - **仅在**开启「强制保持无障碍运行」时，用于检测并自动重连 OpenTouchpad 自身的无障碍服务条目。
+- **传感器（重力/加速度计，可选）**：
+  - **仅在**开启「倾斜精细微调」或「自适应面板位置」时在内存中实时读取，不落盘。
+
+### 4. 联系方式
+如有任何隐私相关疑问，请在 [GitHub Issues](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/issues) 中提出。

@@ -1,73 +1,145 @@
+<div align="center">
+
+<img src="assets/branding/ic_launcher-playstore-512.png" alt="OpenTouchpad Icon" width="108" height="108" />
+
 # OpenTouchpad
 
-**An offline Android accessibility touchpad, on-screen cursor, and customizable action buttons for one-handed or limited-mobility use.**
-**离线安卓无障碍应用：悬浮触控板 + 屏幕光标 + 可自定义动作按键，让单手或手部活动受限的用户能轻松操作整块屏幕。**
+**Offline Android accessibility touchpad, precision on-screen cursor, floating ball, and customizable action buttons for one-handed or limited-mobility use.**
 
-## Why This Exists / 为什么要做它
+[![Latest Release](https://img.shields.io/github/v/release/baozaodelaozhongyi-droid/OpenTouchpad?label=Release&color=E05A36)](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/releases/latest)
+[![Build](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/actions/workflows/build.yml/badge.svg)](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/actions/workflows/build.yml)
+[![GMD Smoke Tests](https://img.shields.io/github/actions/workflow/status/baozaodelaozhongyi-droid/OpenTouchpad/smoke-gmd.yml?label=GMD%20E2E)](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/actions/workflows/smoke-gmd.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Android API 26+](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84)](app/build.gradle.kts)
 
-Android 16's `accessibilityDataSensitive` protection rejects gestures injected via `AccessibilityService.dispatchGesture()` on sensitive screens (permission dialogs, Developer options, Google Play account pages) unless the service declares `android:isAccessibilityTool="true"`. OpenTouchpad declares `android:isAccessibilityTool="true"` in `app/src/main/res/xml/accessibility_service_config.xml` as a genuine, strictly offline, ad-free assistive tool (no `INTERNET` permission, no analytics, no accounts).
+**English** · [简体中文](README_ZH.md)
 
-Reference: [Android Developers blog](https://developer.android.com/blog/posts/enhancing-android-security-stop-malware-from-snooping-on-your-app-data)
+</div>
 
-## Install / 安装
+---
 
-1. Download the APK from [GitHub Releases](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/releases) or GitHub Actions artifacts.
-2. On Android 13+, sideloaded APKs require **Settings → Apps → OpenTouchpad → ⋮ → Allow restricted settings** before enabling accessibility.
-3. Enable **Settings → Accessibility → OpenTouchpad**.
+## Why OpenTouchpad?
 
-## One finger, two contacts / 单指模拟双指
+- **Built for one-handed and assistive reachability**: Control an entire phone or tablet screen from a compact, draggable, resizable touchpad and floating ball without stretching your thumb.
+- **Strictly offline & zero dependencies**: Pure Android SDK Kotlin codebase with **no `INTERNET` permission**, no ads, no analytics, no accounts, and no third-party runtime libraries. Every constraint is continuously enforced by [automated policy tests](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt).
+- **Android 16 `accessibilityDataSensitive` ready**: Android 16 blocks `AccessibilityService.dispatchGesture()` on sensitive screens (permission dialogs, Developer options, account pages) unless the service declares `android:isAccessibilityTool="true"`. OpenTouchpad declares `android:isAccessibilityTool="true"` in [`accessibility_service_config.xml`](app/src/main/res/xml/accessibility_service_config.xml) as a genuine offline assistive tool ([Android Developers blog](https://developer.android.com/blog/posts/enhancing-android-security-stop-malware-from-snooping-on-your-app-data)).
 
-Assign any of these four actions to separate pad buttons. Only one mode, including Drag Lock, can be active at a time. Press the highlighted button to exit or another mode to switch. Each stays selected across releases and idle time.
+---
 
-在触控板键位设置中按需添加以下独立按键。四种模式与拖拽锁定互斥。再按高亮键退出，按其他模式键可直接切换。松手或闲置后仍保持当前模式。
+## Core Features
 
-| Pad button / 触控板按键 | Gesture / 操作 |
+### On-Screen Touchpad & Precision Cursor
+- **Dynamic cursor physics**: Adjustable sensitivity, speed-adaptive Dynamic Pointer Multiplier, cursor start deadzone, low-speed smoothing, and screen-edge micro-haptics.
+- **Fine dragging & Drag Lock**: Stage-1 long-press custom swipes (with inertial flicks or release-settle damping), plus Stage-2 Drag Lock (via button or two-stage hold) with customizable grab-hand size/opacity and drop-tap protection.
+- **Cursor pinhole pass-through**: On Android 13+, opens a small touchable pinhole under the cursor when needed so taps can pass cleanly without moving the panel out of the way.
+- **Independent appearance controls**: Separate touchpad opacity (down to `0%` zero-overdraw invisible touch surface) and button opacity, custom hex colors, Material You dynamic theming (Android 12+), and local custom wallpapers with focus alignment.
+
+### Customizable Multi-Page Action Buttons
+- **Flexible layouts**: Choose from 4, 8, 12, 16, or 18-button presets, or build a **Custom Layout** with per-edge button counts, draggable capsule width dividers, corner-seam ownership, presets, and left/right mirroring.
+- **Multi-page key ring**: Add multiple button pages with optional auto-return to Page 1 after single actions (and inactivity auto-return for scrolling/volume/zoom).
+- **Rich action catalog**: Tap, Long Press, Drag Lock, continuous Pinch Zoom In/Out, directional scroll/swipe/page-turn, Back/Home/Recents/Last App, Notifications, Quick Settings, Lock Screen, Power Menu, Screenshot, Flashlight, Volume & Media controls, Screen Rotation Lock, and more.
+
+### Floating Ball & Radial Quick Tools
+- **Rich floating-ball gestures**: Single tap, double tap, two-stage long press, 4- or 8-direction Stage-1 and Stage-2 swipes (Hybrid / Distance / Hold trigger), continuous repeat on hold, magnetic/locked/free swipe rails, smart sector allocation, and anti-occlusion hint pills.
+- **Radial Quick Tools**: Configurable circular quick-tool menu around the floating ball supporting tap, drag-pie, or hybrid selection with automatic screen-edge adaptation.
+
+### Single-Finger Two-Finger Simulation & Android 16+ Live Gestures
+Assign any of the four modes to separate panel buttons (mutually exclusive with each other and Drag Lock; stays active across lifts and idle time):
+
+| Pad button | Gesture behavior |
 | --- | --- |
-| Two-finger pan / 双指平移 | Slide to move the cursor freely. Hold and drag to pan both fingers together. 滑动只移动光标，按住后拖动可平移双指。 |
-| Two-finger zoom / 双指缩放 | Slide in any direction to zoom along a straight line without rotation. Hold and slide to move the zoom center. 任意方向滑动可沿直线对称缩放，不旋转。按住后滑动可移动缩放中心。 |
-| Two-finger rotate / 双指旋转 | Drag right for clockwise or left for counterclockwise, up to 360° at fixed spacing. 向右顺时针、向左逆时针，间距固定，单次最多旋转一圈。 |
-| Two-finger anchor / 双指定锚 | Pin finger 1 immediately at the cursor. Slide to position finger 2 freely. Hold and drag to move only finger 2. 立即将第一指固定在光标处。滑动只移动第二指光标，按住后拖动可单独拖动第二指。 |
+| **Two-finger pan** | Slide to move the cursor freely. Hold and drag to pan both fingers together. |
+| **Two-finger zoom** | Slide in any 360° direction for symmetric straight-line zoom without rotation. Hold and slide to move the zoom center. |
+| **Two-finger rotate** | Drag right for clockwise or left for counterclockwise, up to 360° at fixed spacing. |
+| **Two-finger anchor** | Pin finger 1 immediately at the cursor. Slide to position finger 2 freely. Hold and drag to move only finger 2. |
 
-In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wait), or hold and lift for a two-finger long press. Zoom and Rotate need no hold. Drags preview as you move and execute on release. The real-time switch is disabled on Android 8–15 and saves the preference only on Android 16+.
+- **Android 8–15**: Drags preview live as you move and execute accurately on release (platform limitation: physical touch interrupts accessibility gesture injection). In Pan and Anchor, tap sends an immediate two-finger tap on release, or hold and lift for a two-finger long press.
+- **Android 16+ live gestures (opt-in)**:
+  - **Live one-finger swipe and drag** (*Touchpad Panel → Touch & Feedback*): Hold the pad with the cursor outside the panel until the first vibration, then move immediately to swipe or wait for long press and drag; lift to release.
+  - **Real-time two-finger gestures** (*Touchpad Panel → Two-Finger Mode*): Uses refresh-rate-adaptive 4–8 ms strokes dispatched before the next preview frame. Zoom mirrors symmetrically along any starting drag angle; Pan and Anchor hide trails during live drags. Falls back cleanly to release execution if starting over the panel or when the injector is busy.
 
-平移或定锚时，轻点松手立即发送双指轻点（额外等待 0 毫秒），长按后松手执行双指长按。缩放和旋转无需长按。拖动时预览，松手后执行。Android 8–15 禁用实时双指开关，Android 16 及以上当前仅保存偏好。
+### Opt-In Accessibility Assistance
+Located under **Accessibility assistance** (all off by default, designed for limited-mobility and alternative-input scenarios):
+- **Target snap and deceleration** near small clickable controls (via accessibility nodes)
+- **Auto-click on hover** (rest a finger on the pad to click after a configurable delay)
+- **Edge relay dragging** during Drag Lock for long drags across large screens
+- **Tilt fine adjustment** & **Adaptive panel position** (via gravity sensor / accelerometer)
+- **Offline voice commands** (Android 12+ on-device `SpeechRecognizer` with local language model; requests microphone only when enabled)
+- **External switch / HID input** (map up to four physical/HID keys, e.g. `F8`–`F11`)
+- **Recorded single-stroke gesture shortcuts**, **Advanced haptic feedback**, **Screen reader focus assistance**, and **Service interruption reminder**
 
-## Android 16+ live gestures (experimental) / Android 16 及以上实时手势（实验）
+### Background Keep-Alive, Quick Tile & Offline Backup
+- **Quick Settings Tile**: Expand/collapse the panel or inspect/reconnect the service straight from the notification shade.
+- **Background Keep-Alive**: Optional foreground notification service, battery-optimization whitelist shortcut, event-driven `WRITE_SECURE_SETTINGS` self-healing watchdog (zero polling, zero wake locks, circuit-breaker protected), and built-in OEM keep-alive tips. See [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md).
+- **Portable JSON config backup**: Export and import all portable settings locally via Android's Storage Access Framework (SAF) with validation and repair prompts.
 
-On Android 16+, live one- and two-finger motion uses 4–8 ms strokes based on the screen refresh rate, and two-finger input can reach the injector before the next preview frame. Hold threshold, sensitivity and smoothing settings are unchanged.
+---
 
-在 Android 16 及以上版本，实时单指和双指移动段根据屏幕刷新率使用 4–8 毫秒时长，双指派发无需等待预览绘制。长按阈值、灵敏度和平滑设置保持不变。
+## Installation
 
-Enable **Live one-finger swipe and drag (trial)** under **Touch & Feedback** to use live single-finger gestures. Exit other modes and place the cursor outside the panel. Hold the pad until the first vibration. Move immediately to swipe, or wait for the app to recognize a long press, then drag. Lift to release. Lifting too soon in place may tap. The switch defaults to off on a fresh install; a live press bypasses the second hold for Drag Lock. Turn the switch off to restore long press on release and the existing Drag Lock setting.
+1. Download the signed APK (`OpenTouchpad-vX.Y.Z.apk`) from [GitHub Releases](https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/releases/latest) (or follow updates automatically with [Obtainium](docs/VERIFICATION.md#obtainium-setup)).
+2. *(Recommended)* Verify the `.sha256` checksum and signing certificate fingerprint — see [docs/VERIFICATION.md](docs/VERIFICATION.md).
+3. On **Android 13+**, sideloaded APKs require: **Settings → Apps → OpenTouchpad → ⋮ (top-right) → Allow restricted settings** before Android lets you enable accessibility.
+4. Enable **Settings → Accessibility → Installed apps → OpenTouchpad**.
+5. On OEM ROMs (HyperOS / OriginOS / ColorOS / HarmonyOS / MagicOS), follow [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) to prevent background termination.
 
-在「触控板面板 → 触控与反馈」中开启「单指实时滑动与长按拖动（实验）」即可使用实时单指手势。退出其他模式，把光标移到面板外，按住触控板。首次振动时光标处按下，立即移动可以滑动，等应用响应长按后再移动可以拖动。松手即放开，过早原地松手可能触发点击。全新安装默认关闭；实时按下期间不进入二阶锁定，关闭开关后恢复原地松手执行长按和原有的二阶拖拽锁定设置。
+### Official Release Signing Certificate (SHA-256)
 
-Turn on **Live two-finger gestures (trial)** under **Touchpad → Two-finger modes** to use live two-finger gestures. For live zoom, start dragging at any angle. Both fingers move symmetrically along that line around a fixed center. Lift and drag again to change the angle. Hold and drag in Pan or Anchor to see just the hands, without trails or a connecting line. If the starting points overlap the panel or the injector is busy, the gesture keeps the usual release behavior. Interrupted live gestures are never replayed. Turn off the switch to restore release-only gestures.
-
-在「触控板面板 → 双指模式」中开启「实时双指（实验）」即可使用实时双指手势。实时缩放可以从任意角度起手，两指沿起手方向围绕固定中心对称开合，抬手再拖可换角度。平移和定锚长按拖动时只显示手形，隐藏轨迹和两指间的虚线。若起点落在面板上或注入通道忙，本次按原有方式松手执行。已开始的实时手势中断后不会重放。关闭开关即可恢复松手执行。
-
-## Build / 编译
-
-```bash
-./gradlew --no-daemon test assembleRelease   # JDK 17+ & Android SDK 35 (Gradle 8.9 via wrapper)
+```text
+46:DD:28:DC:2C:82:73:2A:E3:1A:97:E2:39:FC:EF:5C:00:DB:B0:39:3E:B2:C9:A8:37:28:7E:EC:8D:B9:BD:6E
 ```
 
-## Verifying two-finger input / 验证双指输入
+All official releases use this fixed signing key so new versions install directly over previous ones.
 
-The [GMD workflow](.github/workflows/smoke-gmd.yml) checks interrupted previews, rotation during suspension, window replacement and delivery after release. Its API 36 experiment uses a separate virtual touchscreen to drive the pad while the service sends six successive pairs of strokes to a test view. The view records pointer IDs and relative positions. Control gestures before and after the trial must both finish cleanly.
+---
 
-Open the `two-finger-api36` artifact to inspect the result. A green job means the experiment ran with valid controls. Only `observed-on-emulator` indicates simultaneous input. It requires a live source contact, six completed segments, one uninterrupted pair and at least three ordered position matches. This test never changes the release backend.
+## Permissions Overview
 
-`currentOnly` counts matches at the latest position of each event. `withHistory` also includes earlier samples batched into the same event. Both use a 4 px tolerance on the vector between contacts and require distinct angles at least 6° apart. `deliveryMs` measures dispatch to receipt by the view, including time spent waiting for the batch.
+OpenTouchpad **never** requests `INTERNET`, network state, location, or advertising ID permissions. Full details are in [PRIVACY.md](PRIVACY.md).
 
-[GMD 工作流](.github/workflows/smoke-gmd.yml)覆盖预览中断、熄屏期间旋转、窗口重建和松手执行。API 36 实验用模拟器虚拟触屏持续拖动触控板，服务按实时旋转预览连续派发六段双指轨迹。接收视图记录触点编号与相对位置，实验前后的对照手势都必须完整结束。
+| Permission / Capability | Required? | Purpose |
+| --- | --- | --- |
+| `BIND_ACCESSIBILITY_SERVICE` (`isAccessibilityTool="true"`) | Core | Draw overlays, inject touch gestures, detect soft keyboard / target nodes, and filter external keys only when switch input is enabled |
+| `VIBRATE` | Optional | Tactile feedback for clicks, long-press stages, edge hits, and assistance cues |
+| `POST_NOTIFICATIONS` / `FOREGROUND_SERVICE_SPECIAL_USE` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` / `RECEIVE_BOOT_COMPLETED` | Optional | Foreground keep-alive notification, quick controls, and reboot recovery |
+| `SYSTEM_ALERT_WINDOW` | Optional | Requested on demand only if you use forced screen rotation lock |
+| `RECORD_AUDIO` | Optional | Requested on demand only if you enable **Offline voice commands** (Android 12+ on-device recognizer only) |
+| `WRITE_SECURE_SETTINGS` | Optional (ADB/Root) | One-time user grant for event-driven accessibility self-healing watchdog |
 
-下载 `two-finger-api36` 产物可查看原始记录。任务通过表示实验及对照有效。只有 `observed-on-emulator` 表示观察到了并发输入，要求源触摸仍在、六段均完成、两个触点连续且至少三个不同角度的相对位置按序匹配。实验不改变正式版的松手执行策略。
+---
 
-`currentOnly` 只统计各事件最新坐标的匹配数，`withHistory` 也计入同一事件批量送达的历史坐标。两者都要求双指相对向量误差不超过 4 像素，匹配角度之间至少相差 6°。`deliveryMs` 从派发计到接收视图收到事件，包含等待批量投递的时间。
+## Build & Verification
 
-The same artifact includes `LiveTrialE2ETest`, which checks rotation before lift, resuming after fine motion and a 6.5-second pause, and switching off during zoom. 同一产物中的 `LiveTrialE2ETest` 通过无障碍服务验证了松手前旋转、微动并静止 6.5 秒后反向拖动，以及缩放中关闭开关的清理行为。
+Requirements: **JDK 17+** and **Android SDK 35** (Gradle 8.9 via `./gradlew`, checksum-verified in [`gradle-wrapper.properties`](gradle/wrapper/gradle-wrapper.properties)).
 
-## License / 许可证
+```bash
+./gradlew --no-daemon test koverVerify lintDebug assembleRelease
+```
 
-GPL-3.0 (`LICENSE`). Headings use a subset of Noto Serif SC Medium (`licenses/NotoSerifSC-OFL.txt`); icons are from [Lucide](https://lucide.dev) v0.460.0 (`licenses/Lucide-ISC.txt`).
+- **Automated CI**:
+  - [`build.yml`](.github/workflows/build.yml): JVM unit tests (including policy & DAG invariants), Kover coverage gates (92% line / 76% branch), Android Lint, Release APK build, and R8 release smoke test on an Android 15 (API 35) emulator.
+  - [`smoke-gmd.yml`](.github/workflows/smoke-gmd.yml): Multi-API instrumentation suite across API 28, API 31, API 35 (Phone & Pixel Tablet), merged JaCoCo coverage gate (`>= 95%` lines), and an **API 36 virtual-touchscreen probe** (`two-finger-api36` artifact) verifying simultaneous physical touch and live accessibility gesture injection.
+  - [`release.yml`](.github/workflows/release.yml): Verifies semver tag / `versionName` / changelog parity, runs tests + Kover + Lint, signs the APK with the fixed release keystore, generates `.sha256`, and publishes to GitHub Releases.
+
+---
+
+## Documentation
+
+| Document | Description |
+| --- | --- |
+| [README_ZH.md](README_ZH.md) | 简体中文完整说明 |
+| [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) | OEM keep-alive guide & ADB `WRITE_SECURE_SETTINGS` setup |
+| [docs/VERIFICATION.md](docs/VERIFICATION.md) | APK signature verification, Obtainium setup, and reproducible builds |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Codebase architecture, layered DAG, and testing strategy |
+| [PRIVACY.md](PRIVACY.md) | Offline privacy policy & data handling commitment |
+| [SECURITY.md](SECURITY.md) | Security policy & private vulnerability disclosure |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contributing guidelines & development workflow |
+| [CHANGELOG.md](CHANGELOG.md) | Release history overview & links to per-version notes |
+
+---
+
+## License & Credits
+
+- Licensed under the **GNU General Public License v3.0** ([LICENSE](LICENSE)).
+- Headings use a bundled subset of **Noto Serif SC Medium** ([`licenses/NotoSerifSC-OFL.txt`](licenses/NotoSerifSC-OFL.txt)).
+- Icons are from **[Lucide](https://lucide.dev) v0.460.0** ([`licenses/Lucide-ISC.txt`](licenses/Lucide-ISC.txt)).

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report) / 安全漏洞私密报告
+    url: https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/security/advisories/new
+    about: Report security or privilege-escalation issues privately instead of opening a public issue. / 请通过私密通道报告安全漏洞，勿在公开 Issue 披露。
+  - name: OEM Keep-Alive & Setup Guide / 后台保活与受限设置指南
+    url: https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/blob/main/docs/KEEP_ALIVE.md
+    about: Check Android 13+ restricted settings, ADB WRITE_SECURE_SETTINGS, and Xiaomi/vivo/OPPO/Huawei keep-alive steps first.
+  - name: APK Signature Verification & Obtainium / 签名校验与自动更新
+    url: https://github.com/baozaodelaozhongyi-droid/OpenTouchpad/blob/main/docs/VERIFICATION.md
+    about: Verify release SHA-256 checksums, certificate fingerprint, and reproducible builds.

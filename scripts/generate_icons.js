@@ -271,9 +271,13 @@ function generateAllIcons(style = 'tc_bg_wave') {
   // 3. Play Store 512x512 Master Icon
   const storeCanvas = createCanvas(512, 512);
   drawOpenTouchpadIcon(storeCanvas.getContext('2d'), 512, { shape: 'squircle', style });
-  const storePath = path.resolve(__dirname, '../ic_launcher-playstore-512.png');
+  const storeDir = path.resolve(__dirname, '../assets/branding');
+  if (!fs.existsSync(storeDir)) {
+    fs.mkdirSync(storeDir, { recursive: true });
+  }
+  const storePath = path.join(storeDir, 'ic_launcher-playstore-512.png');
   fs.writeFileSync(storePath, storeCanvas.toBuffer('image/png'));
-  console.log(`[OK] ic_launcher-playstore-512.png (512x512)`);
+  console.log(`[OK] assets/branding/ic_launcher-playstore-512.png (512x512)`);
 
   console.log(`\nAll application icons successfully updated with style '${style}'!`);
 }
