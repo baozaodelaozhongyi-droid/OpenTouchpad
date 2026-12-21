@@ -7,7 +7,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
@@ -34,13 +33,9 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
         exercise: (TouchpadService) -> Unit,
     ) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
-        assertEquals(
-            if (BuildConfig.LIVE_TRIAL) "io.github.opentouchpad.trial" else "io.github.opentouchpad",
-            targetContext.packageName,
-        )
+        assertEquals("io.github.opentouchpad", targetContext.packageName)
         val prefs = Prefs(targetContext)
         assertFalse(prefs.realtimeTwoFinger)
-        if (BuildConfig.LIVE_TRIAL) assertEquals(4, prefs.buttons.count { it.isTwoFinger })
         assertFalse(prefs.realtimeSingleSwipe)
         if (action == null) {
             // Both suites use the same single switch and the default hold intervals.

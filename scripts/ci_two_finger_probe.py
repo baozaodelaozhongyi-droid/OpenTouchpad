@@ -54,7 +54,6 @@ def run_tests(controller, proto):
     press = "--press" in sys.argv
     single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
-    package = namespace + (".trial" if "--trial-pkg" in sys.argv else "")
     if press:
         tests = ("LiveSinglePressE2ETest",)
     elif single:
@@ -66,7 +65,7 @@ def run_tests(controller, proto):
     classes = ",".join(f"{namespace}.e2e.{name}" for name in tests)
     command = [
         "adb", "shell", "am", "instrument", "-w", "-r", "-e", "class", classes,
-        "-e", "virtualTouch", "true", f"{package}.test/androidx.test.runner.AndroidJUnitRunner",
+        "-e", "virtualTouch", "true", f"{namespace}.test/androidx.test.runner.AndroidJUnitRunner",
     ]
     stop = threading.Event()
     move = threading.Event()
