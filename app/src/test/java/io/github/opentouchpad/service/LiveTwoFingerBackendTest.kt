@@ -1,10 +1,12 @@
 package io.github.opentouchpad.service
 
+import io.github.opentouchpad.FingerPair
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
 import io.github.opentouchpad.TwoFingerPlan
 import io.github.opentouchpad.TwoFingerState
+import io.github.opentouchpad.pixel
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -25,7 +27,8 @@ internal class LiveTwoFingerBackendTest {
         var allowed = true
         var accepted = true
         var pipeline = false
-        override fun canContinueEarly(lift: Boolean) = pipeline
+        override var maxPendingMoves = LIVE_MOVE_LIMIT
+        override fun continuationDelayMs(lift: Boolean) = if (pipeline) 0L else null
         var timeout: Runnable? = null
         var delay = 0L
         var stops = 0
@@ -112,7 +115,7 @@ internal class LiveTwoFingerBackendTest {
         }
     }
 
-    @Test fun delayedCallbacksKeepTwoMovesAndTheNewestReversalThenLiftImmediately() {
+    @Test fun delayedCallbacksKeepThreeMovesAndTheNewestReversalThenLiftImmediately() {
         for (mode in TwoFingerState.entries) with(Rig(mode, Frames())) {
             pipeline = true
             begin()
@@ -124,30 +127,32 @@ internal class LiveTwoFingerBackendTest {
             move(30f, held)
             move(55f, held)
             assertFalse(live.needsReleasePath)
-            val (first, second) = parts
-            assertEquals(first.to, second.from)
             move(60f, held)
+            val (first, second, third) = parts
+            assertEquals(first.to, second.from)
+            assertEquals(second.to, third.from)
             move(70f, held)
             move(-40f, held)
-            assertEquals(2, parts.size)
+            assertEquals(3, parts.size)
             first.done(true)
-            val reversed = parts[2]
-            assertEquals(second.to, reversed.from)
+            val reversed = parts[3]
+            assertEquals(third.to, reversed.from)
             assertTrue(reversed.to.b.x < second.to.b.x || reversed.to.b.y < second.to.b.y)
             first.done(false)
             move(-70f, held)
             session.move(-90f, 0f, 450f, 600f, held, release = true)
             up()
-            val lift = parts[3]
+            val lift = parts[4]
             assertEquals(reversed.to, lift.from)
             assertNotEquals(lift.from, lift.to)
             assertTrue(lift.lift)
-            second.done(true)
+            third.done(true)
+            second.done(false)
             reversed.done(true)
             assertTrue(live.busy)
             assertEquals(6_000L, delay)
             lift.done(true)
-            assertEquals(4, parts.size)
+            assertEquals(5, parts.size)
             assertFalse(live.busy)
             assertNull(timeout)
             assertTrue(failures.isEmpty())
@@ -170,6 +175,7 @@ internal class LiveTwoFingerBackendTest {
     }
 
     @Test fun ackOfNewerStrokeRetiresOlderCallbacksWithoutRollingBackTheTip() = with(Rig(TwoFingerState.ROTATE)) {
+        maxPendingMoves = 2
         pipeline = true
         begin()
         move(25f)
@@ -294,7 +300,7 @@ internal class LiveTwoFingerBackendTest {
         assertEquals(first.to, second.from)
         assertEquals(TrailPoint(202f, 20f), second.to.b)
         sample(1.7f)
-        assertTrue(live.finish(requireNotNull(frame)))
+        assertTrue(live.finish(requireNotNull(frame).endPixels()))
         second.done(true)
         val lift = parts.last()
         assertEquals(3, parts.size)

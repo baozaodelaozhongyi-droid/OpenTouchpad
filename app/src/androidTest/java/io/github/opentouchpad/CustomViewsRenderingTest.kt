@@ -189,6 +189,16 @@ class CustomViewsRenderingTest {
                 assertEquals(0, bitmap.getPixel(250, 140))
                 assertTrue(Color.alpha(bitmap.getPixel(50, 239)) > 0)
 
+                // Exercise label reuse, mode changes and clearing before a held pan.
+                for (angle in listOf(20f, 20.2f, -20f)) {
+                    guide.frame = TwoFingerFrame(left, right, degrees = angle)
+                    guide.draw(canvas)
+                }
+                for (scale in listOf(0.95f, 1.05f, 1.051f)) {
+                    guide.frame = TwoFingerFrame(left, right, scale = scale)
+                    guide.draw(canvas)
+                }
+
                 // Without a cursor the hands-only layer must be completely transparent,
                 // including the previous trail and the connector between the tips.
                 for (anchored in listOf(false, true)) {

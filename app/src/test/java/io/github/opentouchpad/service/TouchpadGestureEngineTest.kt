@@ -2,6 +2,7 @@ package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CursorTuning
 import io.github.opentouchpad.TrailPoint
+import io.github.opentouchpad.pixel
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
 import io.github.opentouchpad.TwoFingerState
@@ -88,6 +89,8 @@ class TouchpadGestureEngineTest {
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
         override var singleSwipe: LiveStrokeStream<TrailPoint>? = null
+        val liveInput = mutableListOf<Boolean>()
+        override fun setLiveSwipeInput(active: Boolean) { liveInput += active }
         override var dwellClickEnabled = false
         var adjustedStep: Pair<Float, Float>? = null
         override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean) = adjustedStep
@@ -345,7 +348,8 @@ class TouchpadGestureEngineTest {
         var allowed = true
         var stops = 0
         var pipeline = false
-        override fun canContinueEarly(lift: Boolean) = pipeline
+        override val maxPendingMoves = 2
+        override fun continuationDelayMs(lift: Boolean) = if (pipeline) 0L else null
         val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
         val engine = host.engine(scheduler, clock)
         init {
@@ -373,7 +377,9 @@ class TouchpadGestureEngineTest {
         down()
         scheduler.advanceBy(499)
         assertTrue(segments.isEmpty())
+        assertTrue(host.liveInput.isEmpty())
         scheduler.advanceBy(1)
+        assertEquals(listOf(true), host.liveInput)
         val press = segments.single()
         assertEquals(cursor(), press.from)
         assertEquals(press.from, press.to)
@@ -391,6 +397,7 @@ class TouchpadGestureEngineTest {
         assertFalse(drag.lift)
         drag.done(true)
         up()
+        assertEquals(listOf(true, false), host.liveInput)
         assertEquals(3, segments.size)
         assertTrue(segments.last().lift)
         assertEquals(drag.to, segments.last().to)
@@ -559,6 +566,7 @@ class TouchpadGestureEngineTest {
         for (upOnly in listOf(false, true)) with(SingleRig()) {
             allowed = false
             hold()
+            assertTrue(host.liveInput.isEmpty())
             if (!upOnly) {
                 move(-60f)
                 allowed = true
@@ -598,6 +606,7 @@ class TouchpadGestureEngineTest {
             val old = segments[1]
             engine.interrupt()
             up()
+            assertEquals(listOf(true, false), host.liveInput)
             assertFalse(stream.busy)
             assertEquals(1, stops)
             assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)

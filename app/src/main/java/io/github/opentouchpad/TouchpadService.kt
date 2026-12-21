@@ -435,6 +435,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 hapticReject()
             }
             override fun onLiveGestureFailure(reason: LiveGestureFailure, single: Boolean) {
+                if (single) touchpadInput.setLiveSwipeInput(false)
                 if (cleanedUp) return
                 if (reason != LiveGestureFailure.IDLE_TIMEOUT) onGestureBlocked()
                 val message = if (single) when (reason) {

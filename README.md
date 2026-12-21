@@ -55,7 +55,7 @@ Assign any of the four modes to separate panel buttons (mutually exclusive with 
 
 - **Android 8–15**: Drags preview live as you move and execute accurately on release (platform limitation: physical touch interrupts accessibility gesture injection). In Pan and Anchor, tap sends an immediate two-finger tap on release, or hold and lift for a two-finger long press.
 - **Android 16+ live gestures (opt-in)**:
-  - Both modes use 2–4 ms movement segments based on display refresh rate. While waiting for Android, the service can send one more segment and keep only the latest unsent position. Lifting submits the final position immediately.
+  - Both modes request 1 ms gesture segments. If Android callbacks lag, up to three segments can be in flight. The service keeps the latest unsent position and submits the final lift immediately. Actual response time also depends on Android, the target app and the display.
   - **Live one-finger swipe and drag** (*Touchpad Panel → Touch & Feedback*): Hold the pad with the cursor outside the panel until the first vibration, then move immediately to swipe or wait for long press and drag; lift to release.
   - **Real-time two-finger gestures** (*Touchpad Panel → Two-Finger Mode*): Sends movement before the next preview frame. Zoom mirrors symmetrically along any starting drag angle; Pan and Anchor hide trails during live drags. Falls back cleanly to release execution if starting over the panel or when the injector is busy.
 

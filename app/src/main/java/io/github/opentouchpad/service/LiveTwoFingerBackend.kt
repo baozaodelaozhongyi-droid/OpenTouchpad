@@ -1,12 +1,12 @@
 package io.github.opentouchpad.service
 
-import io.github.opentouchpad.TrailPoint
+import io.github.opentouchpad.FingerPair
 import io.github.opentouchpad.TwoFingerBackend
 import io.github.opentouchpad.TwoFingerFrame
+import io.github.opentouchpad.TwoFingerMotion
+import io.github.opentouchpad.pixel
 
-internal data class FingerPair(val a: TrailPoint, val b: TrailPoint)
-
-private fun TwoFingerFrame.endPixels() = FingerPair(first.last().pixel(), second.last().pixel())
+internal fun TwoFingerFrame.endPixels() = FingerPair(first.last().pixel(), second.last().pixel())
 
 /**
  * One physical contact owns a chain of two continued strokes. Only the most recent
@@ -42,12 +42,16 @@ internal class LiveTwoFingerBackend(
         fallback.preview(frame)
     }
 
-    fun track(frame: TwoFingerFrame) {
+    fun track(motion: TwoFingerMotion) {
+        stream.move(motion.livePixels()) { motion.livePixels(start = true) }
+    }
+
+    private fun track(frame: TwoFingerFrame) {
         if (!stream.eligible || frame.pinOnly) return
         stream.move(frame.endPixels()) {
             FingerPair(frame.first.first().pixel(), frame.second.first().pixel())
         }
     }
 
-    fun finish(frame: TwoFingerFrame): Boolean = stream.finish(frame.endPixels())
+    fun finish(end: FingerPair) = stream.finish(end)
 }

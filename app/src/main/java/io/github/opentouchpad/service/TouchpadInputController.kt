@@ -1,5 +1,7 @@
 package io.github.opentouchpad.service
 
+import android.os.Build
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import io.github.opentouchpad.ControlRect
@@ -28,13 +30,23 @@ internal class TouchpadInputController(
     private val host: TouchpadInputHost,
 ) : TouchpadFeedback {
     private var useLocalCoords = false
-    private var unbuffered = false
+    private var livePad: View? = null
     private val padNormOut = FloatArray(2)
+
+    // The hold timer runs outside MotionEvent dispatch. Subscribe before the
+    // first MOVE and release the exact view even if the panel was replaced.
+    override fun setLiveSwipeInput(active: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val next = if (active) host.padArea else null
+        if (livePad === next) return
+        livePad?.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE)
+        livePad = next
+        next?.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
+    }
 
     fun handleTouch(e: MotionEvent, touchpadGesture: TouchpadGestureEngine) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                unbuffered = false
                 if (!host.prepareTouchDown()) return
                 val pad = host.padArea
                 val p = host.panel
@@ -71,7 +83,6 @@ internal class TouchpadInputController(
                 )
                 if (pad != null && touchpadGesture.isFingerDown && touchpadGesture.hasLivePair) {
                     pad.requestUnbufferedDispatch(e)
-                    unbuffered = true
                 }
             }
 
@@ -80,22 +91,20 @@ internal class TouchpadInputController(
                 if (activeId == TouchpadGestureEngine.INVALID_POINTER_ID) return
                 val ptrIdx = e.findPointerIndex(activeId)
                 if (ptrIdx < 0) return
-                // Only opt into per-report delivery once the single-finger hold
-                // has actually latched. Ordinary cursor motion stays batched.
-                if (!unbuffered && touchpadGesture.hasLiveSwipe) {
-                    host.padArea?.requestUnbufferedDispatch(e)
-                    unbuffered = true
-                }
+                val x = e.getX(ptrIdx)
+                val y = e.getY(ptrIdx)
+                val rawX = eventRawX(e, ptrIdx)
+                val rawY = eventRawY(e, ptrIdx)
                 if (host.trackDragEdge) {
-                    updatePadNormCoords(e.getX(ptrIdx), e.getY(ptrIdx), eventRawX(e, ptrIdx), eventRawY(e, ptrIdx))
+                    updatePadNormCoords(x, y, rawX, rawY)
                     host.onDragEdge(padNormOut[0], padNormOut[1])
                 }
                 touchpadGesture.onTouchMove(
                     pointerId = activeId,
-                    rawX = eventRawX(e, ptrIdx),
-                    rawY = eventRawY(e, ptrIdx),
-                    localX = e.getX(ptrIdx),
-                    localY = e.getY(ptrIdx),
+                    rawX = rawX,
+                    rawY = rawY,
+                    localX = x,
+                    localY = y,
                     eventTimeNs = motionEventTimeNs(e),
                 )
             }

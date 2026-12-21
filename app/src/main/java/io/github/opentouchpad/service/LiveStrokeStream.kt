@@ -1,36 +1,36 @@
 package io.github.opentouchpad.service
 
-import io.github.opentouchpad.TrailPoint
 import kotlin.math.roundToInt
 
-// A quarter frame per segment. The debug probe compares with the previous
-// half-frame policy on the same display and contact.
+// Submit the endpoint at the earliest positive stroke duration. The previous
+// quarter-frame timing remains available for same-device debug comparisons.
 internal fun liveMotionDurationMs(refreshHz: Float, legacy: Boolean = false): Long {
+    if (!legacy) return 1L
     val hz = if (refreshHz.isFinite() && refreshHz > 0f) refreshHz else 60f
-    return if (legacy) (500f / hz).roundToInt().coerceIn(4, 8).toLong()
-    else (250f / hz).roundToInt().coerceIn(2, 4).toLong()
+    return (250f / hz).roundToInt().coerceIn(2, 4).toLong()
 }
 
-// Never queue an extra MOVE inside the longest normal segment. An UP is
-// already final, so there is no benefit in holding it for a fresher sample.
-internal fun canChainLiveStroke(elapsedMs: Long, lift: Boolean) = lift || elapsedMs >= 4L
-
-// GestureDescription rounds path samples to pixels. A continuation with no
-// pixel change and no lift produces zero events and Android cancels it.
-internal fun pixelPoint(x: Float, y: Float) = TrailPoint(Math.round(x).toFloat(), Math.round(y).toFloat())
-internal fun TrailPoint.pixel() = pixelPoint(x, y)
+// Pace additional submissions while a callback is outstanding. Three 1 ms
+// segments bound the scheduled motion even if all callbacks arrive late.
+internal const val LIVE_MOVE_LIMIT = 3
+internal fun liveContinuationDelayMs(elapsedMs: Long, lift: Boolean, legacy: Boolean = false): Long? = when {
+    lift -> 0L
+    legacy -> if (elapsedMs >= 4L) 0L else null
+    else -> (3L - elapsedMs).coerceAtLeast(0L)
+}
 
 internal enum class LiveGestureFailure { CANCELLED, REJECTED, CALLBACK_TIMEOUT, IDLE_TIMEOUT }
 
 internal interface LiveStrokeSink<T : Any> {
-    /** Can this sink chain from an accepted stroke before its completion callback? */
-    fun canContinueEarly(lift: Boolean): Boolean = false
+    val maxPendingMoves: Int get() = LIVE_MOVE_LIMIT
+    /** Null waits for the previous callback. Zero permits immediate chaining. */
+    fun continuationDelayMs(lift: Boolean): Long? = null
     /** Acknowledgement is asynchronous on the same thread as the caller. */
     fun send(from: T, to: T, lift: Boolean, done: (Boolean) -> Unit): Boolean
     fun stop()
 }
 
-/** Allow at most two outstanding moves and one final lift. Coalesce any unsent positions. */
+/** Bound outstanding moves, reserve a final lift and coalesce unsent positions. */
 internal class LiveStrokeStream<T : Any>(
     private val scheduler: GestureDispatchScheduler,
     private val sink: LiveStrokeSink<T>,
@@ -52,6 +52,18 @@ internal class LiveStrokeStream<T : Any>(
     val busy get() = endpoint != null
     private val timeout = Runnable {
         stop(if (pending > 0) LiveGestureFailure.CALLBACK_TIMEOUT else LiveGestureFailure.IDLE_TIMEOUT)
+    }
+    private var retryScheduled = false
+    private val retry = Runnable {
+        if (!retryScheduled) return@Runnable
+        retryScheduled = false
+        pump()
+    }
+
+    private fun cancelRetry() {
+        if (!retryScheduled) return
+        retryScheduled = false
+        scheduler.removeCallbacks(retry)
     }
 
     fun begin(pressAt: T? = null) {
@@ -113,17 +125,30 @@ internal class LiveStrokeStream<T : Any>(
         val to = latest
         if (to == null || (!initialDown && !lifting && from == to)) {
             latest = null
+            cancelRetry()
             // Acknowledged contacts can rest while the user holds still. Bound
             // a lost physical UP separately from a missing dispatch callback.
             if (pending == 0L) armTimeout(60_000L)
             return
         }
-        if (!lifting && pending >= 2) return
-        if (pending > 0 && !sink.canContinueEarly(lifting)) return
+        if (!lifting && pending >= sink.maxPendingMoves) return
+        if (pending > 0) {
+            val delay = sink.continuationDelayMs(lifting) ?: return
+            if (delay > 0) {
+                // The last MOVE of a burst may have no later input to wake us.
+                // New samples replace the target without pushing out its deadline.
+                if (!retryScheduled) {
+                    retryScheduled = true
+                    scheduler.postDelayed(retry, delay)
+                }
+                return
+            }
+        }
+        cancelRetry()
         latest = null
         val terminal = lifting
         endpoint = to
-        // Submitting a second segment must not extend the oldest callback deadline.
+        // Submitting another segment must not extend the oldest callback deadline.
         if (pending == 0L) armTimeout(6_000L)
         val token = ++sequence
         val accepted = runCatching {
@@ -148,6 +173,7 @@ internal class LiveStrokeStream<T : Any>(
     private fun stop(failure: LiveGestureFailure? = null) {
         eligible = false
         if (!busy) return
+        cancelRetry()
         scheduler.removeCallbacks(timeout)
         endpoint = null
         latest = null

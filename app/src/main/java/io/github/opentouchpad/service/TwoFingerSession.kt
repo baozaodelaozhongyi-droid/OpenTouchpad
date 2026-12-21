@@ -58,7 +58,7 @@ internal class TwoFingerSession(
         // UP can carry a final coordinate, but cannot start a live contact.
         if (release || frames == null) return
         if (stream?.eligible == true && (adjusting || held)) {
-            stream.track(motion.frame(tipsOnly = true))
+            stream.track(motion)
         }
         if (!previewPending) {
             previewPending = true
@@ -71,7 +71,7 @@ internal class TwoFingerSession(
         longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
         cancelPreview()
-        if (stream != null && stream.finish(motion.frame(tipsOnly = true))) {
+        if (stream != null && stream.finish(motion.livePixels())) {
             motion.idle()
         } else {
             motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)

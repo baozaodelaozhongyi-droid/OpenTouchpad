@@ -19,6 +19,13 @@ internal const val TWO_FINGER_SHRINK_EDGE_INSET_Y_DP = 56f
 internal const val TWO_FINGER_SHRINK_BOOST_SPAN = 0.15f
 private const val ROTATION_DEGREES_PER_DP = 1.5f
 
+// GestureDescription rounds path samples to pixels. A continuation with no
+// pixel change and no lift produces zero events and Android cancels it.
+internal fun pixelPoint(x: Float, y: Float) = TrailPoint(Math.round(x).toFloat(), Math.round(y).toFloat())
+internal fun TrailPoint.pixel() = pixelPoint(x, y)
+
+internal data class FingerPair(val a: TrailPoint, val b: TrailPoint)
+
 /** A frame in screen coordinates. A singleton path means stationary contact. */
 internal class TwoFingerFrame(
     val first: List<TrailPoint>,
@@ -123,6 +130,7 @@ internal class TwoFingerMotion(
     private var prevVy = v0y
     private var zoomAngleRad = baseAngleRad
     private var liveAxis: TrailPoint? = null
+    private var zoomLine: ZoomLine? = null
     private var handsOnly = false
     private var coreLocked = false
     private var degrees = 0f
@@ -157,6 +165,7 @@ internal class TwoFingerMotion(
         prevVy = v0y
         zoomAngleRad = baseAngleRad
         liveAxis = null
+        zoomLine = null
         handsOnly = false
         coreLocked = false
         degrees = 0f
@@ -197,6 +206,7 @@ internal class TwoFingerMotion(
                 val along = if (horizontal) dx else dy
                 val signedDistance = if (along < 0f) -distance else distance
                 liveAxis = TrailPoint(dx / signedDistance, dy / signedDistance)
+                zoomLine = null
             }
         }
         val vx = v0x + dx
@@ -303,9 +313,16 @@ internal class TwoFingerMotion(
         return TwoFingerFrame(first, second, degrees = degrees)
     }
 
+    private class ZoomLine(
+        val cx: Float, val cy: Float, val ux: Float, val uy: Float, val neutral: Float, val maxEnd: Float,
+    ) {
+        fun end(scale: Float) = minOf(neutral * scale, maxEnd)
+    }
+
     // Project both screen limits onto the chosen line. Reserve room for 1.5x
     // before the first segment, since later segments cannot move the pivot.
-    private fun liveZoomFrame(): TwoFingerFrame {
+    private fun liveZoomLine(): ZoomLine {
+        zoomLine?.let { return it }
         val ux = liveAxis?.x ?: if (horizontal) 1f else 0f
         val uy = liveAxis?.y ?: if (horizontal) 0f else 1f
         // A zero component imposes no constraint on the length of the line.
@@ -322,8 +339,38 @@ internal class TwoFingerMotion(
         val limit = minOf(available(minOf(cx, right - cx), ux), available(minOf(cy, bottom - cy), uy))
         // At a near-axis angle, subtracting a tiny margin from an edge can
         // round back to that edge. Never lose the room reserved above.
-        val end = minOf(neutral * zoomScale, maxOf(reach, limit) - inset)
-        return mirrorZoom(cx, cy, ux, uy, neutral, end)
+        return ZoomLine(cx, cy, ux, uy, neutral, maxOf(reach, limit) - inset).also { zoomLine = it }
+    }
+
+    private fun liveZoomFrame(): TwoFingerFrame = with(liveZoomLine()) {
+        mirrorZoom(cx, cy, ux, uy, neutral, end(zoomScale))
+    }
+
+    // High-rate input needs just the rounded pair. Build path lists only for
+    // the display callback or fallback release. Read the start only on claim.
+    fun livePixels(start: Boolean = false): FingerPair {
+        val center = if (start) trail.first() else position
+        return when (mode) {
+            TwoFingerState.ANCHOR -> FingerPair(origin.pixel(), center.pixel())
+            TwoFingerState.DEFAULT -> if (horizontal) {
+                mirroredPixels(center.x, center.y, radius, 0f)
+            } else {
+                mirroredPixels(center.x, center.y, 0f, radius)
+            }
+            TwoFingerState.ROTATE -> {
+                val angle = if (start) baseAngleRad else baseAngleRad + Math.toRadians(degrees.toDouble())
+                mirroredPixels(pivot.x, pivot.y, radius * cos(angle).toFloat(), radius * sin(angle).toFloat())
+            }
+            TwoFingerState.ZOOM -> with(liveZoomLine()) {
+                val length = if (start) neutral else end(zoomScale)
+                mirroredPixels(cx, cy, ux * length, uy * length)
+            }
+        }
+    }
+
+    private fun mirroredPixels(cx: Float, cy: Float, dx: Float, dy: Float): FingerPair {
+        fun pixel(x: Float, y: Float) = pixelPoint(x.coerceIn(0f, right), y.coerceIn(0f, bottom))
+        return FingerPair(pixel(cx - dx, cy - dy), pixel(cx + dx, cy + dy))
     }
 
     internal fun frame(tipsOnly: Boolean = handsOnly): TwoFingerFrame = when (mode) {

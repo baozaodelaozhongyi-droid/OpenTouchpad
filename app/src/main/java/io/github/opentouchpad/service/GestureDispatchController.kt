@@ -20,6 +20,7 @@ import io.github.opentouchpad.MAX_COALESCED_TAPS
 import io.github.opentouchpad.TAP_STROKE_DURATION_MS
 import io.github.opentouchpad.PinchTiming
 import io.github.opentouchpad.TrailPoint
+import io.github.opentouchpad.FingerPair
 import io.github.opentouchpad.appendTrailPoint
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCoalescedTapStartTimeMs
@@ -348,10 +349,16 @@ internal class GestureDispatchController(
 
     val previewOverlay = TwoFingerOverlay(host)
 
-    private val singleStream: LiveStrokeStream<TrailPoint>? = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
+    // Keep a short continuation deadline on the same looper as touch input,
+    // without waiting behind the next overlay traversal's sync barrier.
+    private val liveScheduler = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
+        HandlerGestureDispatchScheduler(Handler.createAsync(handler.looper))
+    } else null
+
+    private val singleStream = liveScheduler?.let { scheduler ->
         LiveStrokeStream(
-            HandlerGestureDispatchScheduler(handler),
-            AndroidLiveStrokeSink<TrailPoint>(host, handler, 1) { point, _ -> point },
+            scheduler,
+            AndroidLiveStrokeSink<TrailPoint>(host, 1) { point, _ -> point },
             canStart = { start ->
                 !host.isCleanedUp && host.isFullPanelVisible && activeMode == null &&
                     !engine.isBusy && !engine.isPassThroughActive && !isPointInsidePanel(start.x, start.y)
@@ -359,7 +366,7 @@ internal class GestureDispatchController(
             onIdle = { host.flushPendingBoundsRebuild() },
             onFailure = { host.onLiveGestureFailure(it, single = true) },
         )
-    } else null
+    }
 
     override val singleSwipe: LiveStrokeStream<TrailPoint>?
         get() = singleStream?.takeIf { host.realtimeSingleSwipe }
@@ -387,10 +394,10 @@ internal class GestureDispatchController(
         if (previous == action || host.screenW < 2 || host.screenH < 2) return
         if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
         activeMode = action
-        val live = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API && realtime) {
+        val live = if (liveScheduler != null && realtime) {
             LiveTwoFingerBackend(
-                releaseBackend, HandlerGestureDispatchScheduler(handler),
-                AndroidLiveStrokeSink<FingerPair>(host, handler, 2) { pair, i -> if (i == 0) pair.a else pair.b },
+                releaseBackend, liveScheduler,
+                AndroidLiveStrokeSink<FingerPair>(host, 2) { pair, i -> if (i == 0) pair.a else pair.b },
                 canStart = { start ->
                     !host.isCleanedUp && !singleSwipeBusy && !engine.isBusy && !engine.isPassThroughActive &&
                         !isPointInsidePanel(start.a.x, start.a.y) && !isPointInsidePanel(start.b.x, start.b.y)

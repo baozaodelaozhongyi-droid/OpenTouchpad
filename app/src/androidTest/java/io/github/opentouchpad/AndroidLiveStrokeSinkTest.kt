@@ -5,16 +5,13 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.os.Handler
-import android.os.Looper
 import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.service.AndroidLiveStrokeSink
-import io.github.opentouchpad.service.FingerPair
 import io.github.opentouchpad.service.LiveStrokeHost
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,7 +30,6 @@ class AndroidLiveStrokeSinkTest : LiveStrokeHost {
 
     override val panel: View? = null
     override var legacyLiveTimingForTest = false
-    private val main = Handler(Looper.getMainLooper())
     private val requests = mutableListOf<Request>()
     private val results = mutableListOf<Boolean>()
     private var accept = true
@@ -73,41 +69,41 @@ class AndroidLiveStrokeSinkTest : LiveStrokeHost {
     }
 
     @Test fun pendingReversalAndLiftKeepBothPointersOnTheirOwnPaths() {
-        val sink = AndroidLiveStrokeSink<FingerPair>(this, main, 2) { p, i -> if (i == 0) p.a else p.b }
+        val sink = AndroidLiveStrokeSink<FingerPair>(this, 2) { p, i -> if (i == 0) p.a else p.b }
         val a = TrailPoint(100f, 200f)
         val start = FingerPair(a, TrailPoint(200f, 400f))
         val turn = FingerPair(a, TrailPoint(350f, 600f))
         val end = FingerPair(a, TrailPoint(150f, 300f))
         assertTrue(sink.send(start, turn, false) { results += it })
         assertTrue(sink.send(turn, end, false) { results += it })
-        assertTrue(sink.canContinueEarly(lift = true))
+        assertEquals(0L, sink.continuationDelayMs(lift = true))
         assertTrue(sink.send(end, end, true) { results += it })
         sink.stop()
         assertEquals(3, requests.size)
         for ((i, request) in requests.withIndex()) {
             assertNull(request.handler)
             assertEquals(2, request.gesture.strokeCount)
-            assertStroke(request, 0, a, a, if (i == 2) 1L else 4L, i != 2)
+            assertStroke(request, 0, a, a, 1L, i != 2)
         }
-        assertStroke(requests[0], 1, start.b, turn.b, 4, true)
-        assertStroke(requests[1], 1, turn.b, end.b, 4, true)
+        assertStroke(requests[0], 1, start.b, turn.b, 1, true)
+        assertStroke(requests[1], 1, turn.b, end.b, 1, true)
         assertStroke(requests[2], 1, end.b, end.b, 1, false)
         requests.forEach { it.complete() }
         assertEquals(listOf(true, true, true), results)
     }
 
     @Test fun rejectedMoveCleansUpAtLastAcceptedPixelAndLateCancellationCannotCloseANewPress() {
-        val sink = AndroidLiveStrokeSink<TrailPoint>(this, main, 1) { p, _ -> p }
+        val sink = AndroidLiveStrokeSink<TrailPoint>(this, 1) { p, _ -> p }
         val start = TrailPoint(50f, 100f)
         val tip = TrailPoint(80f, 150f)
         legacyLiveTimingForTest = true
         assertTrue(sink.send(start, start, false) { results += it })
-        assertFalse(sink.canContinueEarly(lift = true))
+        assertEquals(2, sink.maxPendingMoves)
         assertStroke(requests[0], 0, start, start, 1, true)
         requests[0].complete()
         assertTrue(sink.send(start, tip, false) { results += it })
-        assertSame(main, requests[1].handler)
-        assertStroke(requests[1], 0, start, tip, 8, true)
+        assertNull(requests[1].handler)
+        assertStroke(requests[1], 0, start, tip, 4, true)
         accept = false
         assertFalse(sink.send(tip, start, false) { results += it })
         accept = true

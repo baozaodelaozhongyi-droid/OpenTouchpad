@@ -14,6 +14,7 @@ import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCursorEdgePushAmount
 import io.github.opentouchpad.insideTouchArea
+import io.github.opentouchpad.pixelPoint
 import io.github.opentouchpad.resolveDragLockPadUpOutcome
 import io.github.opentouchpad.resolvePadTouchOutcome
 import io.github.opentouchpad.shouldScheduleLongPress
@@ -48,6 +49,7 @@ internal interface TouchpadGesturePrefs {
 }
 
 internal interface TouchpadFeedback {
+    fun setLiveSwipeInput(active: Boolean)
     fun onCursorEdgeMotion(
         vxDpPerSec: Float,
         edgePushX: Float,
@@ -169,6 +171,11 @@ internal class TouchpadGestureEngine(
 
     private var customSwipeArmed = false
     private var liveSwipe: LiveStrokeStream<TrailPoint>? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            feedback.setLiveSwipeInput(value?.busy == true)
+        }
     val hasLiveSwipe get() = liveSwipe != null
     val hasLivePair get() = drag.twoFinger?.stream != null
 
@@ -512,6 +519,19 @@ internal class TouchpadGestureEngine(
         lastMotionNs = eventTimeNs
         lastDx = dx
         lastDy = dy
+        if (customSwipeArmed && dual?.state == TwoFingerState.DEFAULT) {
+            // Held pan uses absolute travel. Keep signed speed for UP peel
+            // rejection, but skip gain and smoothing of an unused cursor step.
+            pointerFilter.step(dx, dy, dt, density, 0)
+            dual.move(
+                (rawX - downRawX) * prefs.sensitivity, (rawY - downRawY) * prefs.sensitivity,
+                0f, 0f, held = true, release = release,
+            )
+            if (dual.stream?.needsReleasePath != false) {
+                swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
+            }
+            return
+        }
         // Measure raw travel once. Position smoothing and its pending error
         // must never feed back into precision gain or pointer acceleration.
         val gain = pointerBallistics.onMove(
@@ -534,17 +554,6 @@ internal class TouchpadGestureEngine(
     private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float, release: Boolean) {
         val effectiveGain = prefs.sensitivity * gain
         val dual = drag.twoFinger
-        if (customSwipeArmed && dual?.state == TwoFingerState.DEFAULT) {
-            if (moved) {
-                dual.move(
-                    (lastRawX - downRawX) * prefs.sensitivity,
-                    (lastRawY - downRawY) * prefs.sensitivity,
-                    0f, 0f, customSwipeArmed, release,
-                )
-                swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
-            }
-            return
-        }
         val rawStepX = dx * effectiveGain
         val rawStepY = dy * effectiveGain
         // Target snap would change the path of an injected contact.
@@ -586,7 +595,9 @@ internal class TouchpadGestureEngine(
         if (customSwipeArmed) {
             customSwipeEndX = nextX
             customSwipeEndY = nextY
-            if (live == null) swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
+            if (live == null && dual?.stream?.needsReleasePath != false) {
+                swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
+            }
             if (dual == null && live == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
             }
@@ -796,7 +807,9 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // A high sensitivity setting can turn tiny finger travel into a long
         // cursor vector. Require intent in both finger and screen coordinates.
-        val (vx, vy) = if (customSwipeArmed && liveSwipe == null && beyondFlingSlop()) {
+        val (vx, vy) = if (customSwipeArmed && liveSwipe == null &&
+            drag.twoFinger?.stream?.needsReleasePath != false && beyondFlingSlop()
+        ) {
             swipeVelocityTracker.computeVelocity(eventTimeMs, stopThresholdMs = 50L)
         } else {
             0f to 0f

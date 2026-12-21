@@ -20,6 +20,27 @@ internal class TwoFingerMotionTest : TwoFingerBackend {
     private fun TwoFingerMotion.up(moved: Boolean = true, held: Boolean = false, vx: Float = 0f) =
         finish(moved, held, vx, 0f, 700, 96, 250)
 
+    @Test fun livePixelsMatchPreviewThroughAxisChangesReversalsAndClipping() {
+        val origins = listOf(0f to 0f, 360.5f to 779.49f, 720f to 1560f)
+        val steps = listOf(0f to 0f, 0.1f to 0.5f, 92f to -24f, -150f to 0f, -80f to 26f, 2100f to -4000f)
+        for (mode in TwoFingerState.entries) for (orientation in TwoFingerOrientation.entries) {
+            for ((x, y) in origins) {
+                val motion = TwoFingerMotion(mode, x, y, 721, 1561, 2f, this, orientation, 64, liveZoom = true)
+                for (path in listOf(steps, steps.reversed())) {
+                    motion.begin(x + 50f, y - 50f, show = false)
+                    for ((dx, dy) in path) {
+                        motion.move(dx, dy, x + dx, y + dy, held = !mode.adjusting, show = false)
+                        val frame = motion.frame(tipsOnly = true)
+                        val start = FingerPair(frame.first.first().pixel(), frame.second.first().pixel())
+                        val end = FingerPair(frame.first.last().pixel(), frame.second.last().pixel())
+                        assertEquals(start, motion.livePixels(start = true))
+                        assertEquals(end, motion.livePixels())
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun modesArePadOnlyAndSuspendAutoReturnUntilDeactivated() {
         val actions = PadAction.entries.filter { it.isTwoFinger }
         assertEquals(listOf("two_pan", "two_zoom", "two_rotate", "two_anchor"), actions.map { it.id })

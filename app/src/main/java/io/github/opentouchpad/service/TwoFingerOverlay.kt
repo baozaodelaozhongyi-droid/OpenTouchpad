@@ -16,7 +16,6 @@ import io.github.opentouchpad.R
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.resolveOnAccentColor
 import io.github.opentouchpad.TwoFingerFrame
-import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -150,6 +149,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         get() = currentFrame
         set(value) {
             currentFrame = value
+            updateLabel(value)
             if (value.handsOnly || value.pinOnly) {
                 segmentFloatCount = 0
                 return
@@ -186,6 +186,41 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
     // Pack once for both paint passes, growing only when a longer path arrives.
     private var segments = FloatArray(8)
     private var segmentFloatCount = 0
+    private var label: String? = null
+    private var labelWidth = 0f
+    private var labelKind = 0
+    private var labelValue = 0
+
+    // Only format and measure when the displayed degree or hundredth changes.
+    private fun updateLabel(frame: TwoFingerFrame) {
+        val kind: Int
+        val value: Int
+        when {
+            frame.degrees != null -> {
+                kind = R.string.two_stage_rotate
+                value = frame.degrees.roundToInt()
+            }
+            frame.scale != null -> {
+                kind = R.string.two_stage_zoom
+                value = (frame.scale.toDouble() * 100).roundToInt()
+            }
+            else -> {
+                label = null
+                return
+            }
+        }
+        if (label != null && labelKind == kind && labelValue == value) return
+        labelKind = kind
+        labelValue = value
+        val suffix = if (frame.degrees != null) {
+            if (value >= 0) "+$value°" else "$value°"
+        } else {
+            "${value / 100}.${value / 10 % 10}${value % 10}×"
+        }
+        val text = context.getString(kind) + "  " + suffix
+        label = text
+        labelWidth = pen.measureText(text) / 2 + 12 * d
+    }
 
     private fun packTrail(points: List<TrailPoint>, offset: Int): Int {
         var index = offset
@@ -207,6 +242,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         val b = frame.second.last()
         val x = (a.x + b.x) / 2
         val y = (a.y + b.y) / 2
+        val radius = if (frame.degrees != null) hypot(a.x - x, a.y - y) else 0f
         if (!frame.handsOnly) {
             pen.style = Paint.Style.STROKE
             for (pass in 0..1) {
@@ -215,7 +251,7 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
                 pen.strokeWidth = (if (pass == 0) 2.5f else 1f) * d
                 pen.pathEffect = dash
                 canvas.drawLine(a.x, a.y, b.x, b.y, pen)
-                if (frame.degrees != null) canvas.drawCircle(x, y, hypot(a.x - x, a.y - y), pen)
+                if (frame.degrees != null) canvas.drawCircle(x, y, radius, pen)
                 pen.pathEffect = null
                 pen.strokeWidth += 0.8f * d
                 if (segmentFloatCount > 0) canvas.drawLines(segments, 0, segmentFloatCount, pen)
@@ -224,19 +260,12 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         if (frame.anchored) return
         source?.drawContactHand(canvas, a)
         source?.drawContactHand(canvas, b)
-        val degrees = frame.degrees
-        val label = when {
-            degrees != null -> context.getString(R.string.two_stage_rotate) +
-                String.format(Locale.ROOT, "  %+d°", degrees.roundToInt())
-            frame.scale != null -> context.getString(R.string.two_stage_zoom) +
-                String.format(Locale.ROOT, "  %.2f×", frame.scale)
-            else -> return
-        }
-        val w = pen.measureText(label) / 2 + 12 * d
+        val text = label ?: return
+        val w = labelWidth
         val cx = x.coerceIn(w, maxOf(w, width - w))
         val startA = frame.first.first()
         val extent = if (frame.degrees != null) {
-            maxOf(hypot(a.x - x, a.y - y), hypot(startA.x - x, startA.y - y))
+            maxOf(radius, hypot(startA.x - x, startA.y - y))
         } else {
             maxOf(kotlin.math.abs(a.y - y), kotlin.math.abs(startA.y - y))
         }
@@ -253,6 +282,6 @@ internal class TwoFingerGuideView(context: Context) : View(context) {
         canvas.drawRoundRect(cx - w, cy - 14 * d, cx + w, cy + 14 * d, 14 * d, 14 * d, pen)
         pen.style = Paint.Style.FILL
         pen.color = ink
-        canvas.drawText(label, cx, cy - (pen.ascent() + pen.descent()) / 2, pen)
+        canvas.drawText(text, cx, cy - (pen.ascent() + pen.descent()) / 2, pen)
     }
 }
