@@ -12,12 +12,7 @@ import io.github.opentouchpad.BubbleDrawable
 import io.github.opentouchpad.panelExtraHeightLimitDp
 import io.github.opentouchpad.DeformablePanelLayout
 import io.github.opentouchpad.MutablePanelSpringState
-import io.github.opentouchpad.PANEL_GLIDE_HIT_BOTTOM
-import io.github.opentouchpad.PANEL_GLIDE_HIT_LEFT
-import io.github.opentouchpad.PANEL_GLIDE_HIT_RIGHT
-import io.github.opentouchpad.PANEL_GLIDE_HIT_TOP
 import io.github.opentouchpad.PANEL_GLIDE_MAX_SPEED_DP_PER_SEC
-import io.github.opentouchpad.PANEL_GLIDE_STOP_SPEED_DP_PER_SEC
 import io.github.opentouchpad.PANEL_MIN_WIDTH_DP
 import io.github.opentouchpad.PanelDragVelocityTracker
 import io.github.opentouchpad.TouchpadSurfaceView
@@ -25,7 +20,6 @@ import io.github.opentouchpad.clampCoordToScreen
 import io.github.opentouchpad.computePanelDragMatrix
 import io.github.opentouchpad.computePanelDragTargetInto
 import io.github.opentouchpad.computePanelHandleAnchor
-import io.github.opentouchpad.computePanelReleaseGlideVelocityInto
 import io.github.opentouchpad.computeVrrEmaAlpha
 import io.github.opentouchpad.controlWidthRange
 import io.github.opentouchpad.pixelsToDp
@@ -227,27 +221,16 @@ internal class PanelDragDeformController(
                 val maxX = (host.screenW - panelW.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
                 val maxY = (host.screenH - panelH.coerceAtLeast(0)).coerceAtLeast(0).toFloat()
 
-                val prevVx = panelGlideState[2]
-                val prevVy = panelGlideState[3]
                 val hits = stepPanelGlideInPlace(
                     posAndVel = panelGlideState,
                     dtSec = frameDt,
                     maxX = maxX,
                     maxY = maxY,
                     density = density,
+                    impactOut = panelVelOut,
                 )
                 if (hits != 0) {
-                    val maxGlideSpeed = (PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)).coerceAtLeast(1f)
-                    val (hitAxisX, hitAxisY) = computeWallBumpAxes(hits)
-                    val impactSpeed = hypot(
-                        if (hitAxisX != 0f) prevVx else 0f,
-                        if (hitAxisY != 0f) prevVy else 0f,
-                    )
-                    panelSpringState.applyWallBumpImpulse(
-                        hitAxisX = hitAxisX,
-                        hitAxisY = hitAxisY,
-                        speedRatio = (impactSpeed / maxGlideSpeed).coerceIn(0f, 1f),
-                    )
+                    applyPanelGlideImpact(panelSpringState, panelVelOut[0], panelVelOut[1], density)
                 }
 
                 val gx = panelGlideState[0]
@@ -261,21 +244,14 @@ internal class PanelDragDeformController(
                     host.scheduleLayoutFlush()
                 }
 
-                val gvx = panelGlideState[2]
-                val gvy = panelGlideState[3]
-                val glideSpeed = hypot(gvx, gvy)
-                val stopSpeed = PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
-                if (glideSpeed < stopSpeed) {
+                moveSubPixelX = gx - nextX
+                moveSubPixelY = gy - nextY
+                if (panelGlideState[2] == 0f && panelGlideState[3] == 0f) {
                     panelGlideActive = false
-                    panelGlideState[2] = 0f
-                    panelGlideState[3] = 0f
                     if (lp != null) {
                         host.setPadPosition(host.isLandscape(), lp.x, lp.y, panelW, panelH)
                     }
                     host.flushPendingBoundsRebuild()
-                } else {
-                    moveSubPixelX = gx - nextX
-                    moveSubPixelY = gy - nextY
                 }
                 // 松手滑行期间不再拉住形变目标，让果冻拉伸与钟摆摆角在抬手首帧即刻自由回弹，与短距滑行同步轻盈收尾
             } else {
@@ -496,9 +472,7 @@ internal class PanelDragDeformController(
             moveSmoothedVy = 0f
             val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
             val startedGlide = if (isUp && animatorsEnabled) {
-                panelVelocityTracker.computeVelocityInto(panelVelOut, motionEventTimeNs(e))
-                val density = host.density
-                if (computePanelReleaseGlideVelocityInto(panelVelOut, panelVelOut[0], panelVelOut[1], density)) {
+                if (panelVelocityTracker.computeReleaseGlideInto(panelVelOut, motionEventTimeNs(e), host.density)) {
                     panelGlideState[0] = moveLastClampedX
                     panelGlideState[1] = moveLastClampedY
                     panelGlideState[2] = panelVelOut[0]
@@ -769,18 +743,11 @@ internal fun computePanelDragTorque(
     return (baseTorque + 0.28f * whipTorque).coerceIn(-1.35f, 1.35f)
 }
 
-internal fun computeWallBumpAxes(hits: Int): Pair<Float, Float> {
-    val hitAxisX = when {
-        (hits and PANEL_GLIDE_HIT_LEFT) != 0 -> -1f
-        (hits and PANEL_GLIDE_HIT_RIGHT) != 0 -> 1f
-        else -> 0f
-    }
-    val hitAxisY = when {
-        (hits and PANEL_GLIDE_HIT_TOP) != 0 -> -1f
-        (hits and PANEL_GLIDE_HIT_BOTTOM) != 0 -> 1f
-        else -> 0f
-    }
-    return hitAxisX to hitAxisY
+/** Use each wall's normal speed, even if two impacts share one frame. */
+internal fun applyPanelGlideImpact(state: MutablePanelSpringState, vx: Float, vy: Float, density: Float) {
+    val maxSpeed = PANEL_GLIDE_MAX_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
+    if (vx != 0f) state.applyWallBumpImpulse(vx, 0f, abs(vx) / maxSpeed)
+    if (vy != 0f) state.applyWallBumpImpulse(0f, vy, abs(vy) / maxSpeed)
 }
 
 internal fun computePanelWidthPercent(widthPx: Int, screenW: Int): Int =

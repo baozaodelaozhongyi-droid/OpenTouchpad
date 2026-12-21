@@ -83,6 +83,7 @@
     <string name="sec_pad">Touchpad Panel</string>
     <string name="pad_group_appearance">Size &amp; Appearance</string>
     <string name="pad_group_interaction">Touch &amp; Feedback</string>
+    <string name="pad_group_two_finger">Two-Finger Mode</string>
     <string name="pad_group_visibility">Visibility &amp; Auto-Hide</string>
     <string name="sec_ball">Floating Ball</string>
     <string name="sec_cursor">Screen Cursor</string>
@@ -116,7 +117,7 @@
     <string name="set_pad_height">Touchpad Extra Height</string>
     <string name="set_pad_width">Total Panel Width</string>
     <string name="set_touchpad_opacity">Touchpad Opacity</string>
-    <string name="set_touchpad_opacity_hint">Supports down to 0% (fully transparent) while keeping touch tracking active</string>
+    <string name="set_touchpad_opacity_hint" formatted="false">At 0% opacity the touchpad is invisible and still tracks your finger.</string>
     <string name="set_button_opacity">Button Opacity</string>
     <string name="set_ball_size">Floating Ball Diameter</string>
     <string name="set_ball_opacity">Floating Ball Opacity</string>
@@ -127,6 +128,7 @@
     <string name="set_drag_hand_size_hint">Size of the closed grabbing hand shown during long-press swipes and Drag Lock, with live preview while adjusting.</string>
     <string name="set_drag_hand_opacity">Drag Hand Opacity</string>
     <string name="set_drag_hand_opacity_hint" formatted="false">Opacity of the closed grabbing hand during drags. Lower values let you see the target underneath; 0% hides the hand.</string>
+    <string name="cursor_split_white">Half-hollow white cursor</string>
     <string name="set_cursor_color">Cursor Color</string>
     <string name="set_sensitivity">Cursor Sensitivity</string>
     <string name="switch_pointer_accel">Dynamic Pointer Multiplier</string>
@@ -142,8 +144,8 @@
     <string name="switch_pad_drag_lock_gesture_hint">Keep holding on the touchpad past Stage 1 (custom swipe) for a second haptic latch to enter Drag Lock, then move the cursor and tap the touchpad in place to drop. Works even without a Drag Lock button.</string>
     <string name="set_pad_drag_lock_extra_hold">Stage 2 Extra Hold Duration</string>
     <string name="pad_drag_lock_extra_hold_hint">Extra hold time after Stage 1 long-press before locking Drag Lock; sliding after Stage 1 still triggers Custom Swipe.</string>
-    <string name="set_drag_lock_timeout">Drag Lock Auto-Cancel Timeout</string>
-    <string name="drag_lock_timeout_hint">Automatically cancels Drag Lock if there is no touchpad activity for this duration after lifting your finger. Set to Disabled to keep locked indefinitely.</string>
+    <string name="set_drag_lock_timeout">Drag Lock timeout</string>
+    <string name="drag_lock_timeout_hint">Automatically cancel Drag Lock after inactivity. Two-finger mode stays on.</string>
     <string name="set_pinch_duration">Pinch duration</string>
     <string name="set_pinch_gap">Pause between pinches</string>
     <string name="pinch_speed_hint">About %1$.1f pinches per second while held. Duration also applies to taps. The pause only applies while held.</string>
@@ -182,7 +184,6 @@
     <string name="flashlight_unavailable">No flashlight available on this device</string>
     <string name="flashlight_busy">Flashlight is currently in use by another app</string>
     <string name="rotation_needs_overlay_permission">Allow "Display over other apps" to enable forced screen rotation</string>
-    <string name="rotation_menu_title">Screen Rotation</string>
     <string name="rotation_btn_portrait">Portrait 0°</string>
     <string name="rotation_btn_landscape">Land 90°</string>
     <string name="rotation_btn_reverse_landscape">Land 270°</string>
@@ -260,10 +261,6 @@
     <string name="ball_long_swipe_mode_hybrid_desc">Recommended: triggers Stage 2 Swipe either by pulling farther or by swiping out and pausing briefly — works seamlessly even when docked at screen edges.</string>
     <string name="ball_long_swipe_mode_distance_desc">Triggers Stage 2 Swipe by pulling past the distance threshold; automatically allows swipe-and-hold when screen-edge room is insufficient.</string>
     <string name="ball_long_swipe_mode_hold_desc">Triggers Stage 2 Swipe only when swiping out and pausing for the hold duration; fast flicks always trigger Stage 1 Swipe regardless of distance.</string>
-    <string name="set_ball_long_swipe_distance">Stage 2 Swipe Trigger Distance</string>
-    <string name="ball_long_swipe_distance_hint">Pull distance to enter Stage 2 Swipe (keeps at least +28dp beyond Stage 1 Swipe); pull back slightly to step down to Stage 1 Swipe, or return to center to cancel.</string>
-    <string name="set_ball_long_swipe_hold">Stage 2 Swipe Hold Duration</string>
-    <string name="ball_long_swipe_hold_hint">Pause duration in a swipe direction before upgrading from Stage 1 Swipe to Stage 2 Swipe.</string>
     <string name="set_ball_long_swipe_distance_up">Stage 2 Swipe Up Distance</string>
     <string name="set_ball_long_swipe_distance_down">Stage 2 Swipe Down Distance</string>
     <string name="set_ball_long_swipe_distance_left">Stage 2 Swipe Left Distance</string>
@@ -292,14 +289,14 @@
     <string name="set_ball_long_swipe_repeat_interval">Continuous Repeat Interval</string>
     <string name="ball_long_swipe_repeat_interval_hint">Time between repeated triggers while holding a Stage 2 swipe; the first repeat waits slightly longer so a single quick step is never doubled.</string>
     <string name="ball_group_radial_menu">Radial Quick Tools</string>
-    <string name="ball_radial_menu_hint">Bind "Radial Quick Tools" to any tap, swipe, or Stage 1/2 long-press gesture above to pop open a customizable radial toolbar around the floating ball.</string>
+    <string name="ball_radial_menu_hint">Assign Radial Quick Tools to a tap, a swipe, or either long-press stage to open a customizable toolbar around the floating ball.</string>
     <string name="set_ball_radial_interaction_mode">Interaction Mode</string>
     <string name="ball_radial_mode_hybrid">Hybrid</string>
     <string name="ball_radial_mode_tap_only">Tap Only</string>
     <string name="ball_radial_mode_drag_only">Drag Pie</string>
-    <string name="ball_radial_mode_hybrid_desc">Recommended: supports both tapping icons after opening and press-hold-drag-release pie selection when bound to Stage 1/2 Long Press.</string>
+    <string name="ball_radial_mode_hybrid_desc">Tap an icon after the menu opens. With either long-press stage, you can also drag to an icon and release to select it.</string>
     <string name="ball_radial_mode_tap_only_desc">Always stays open after triggering and waits for you to tap an icon (or tap the center/backdrop to close).</string>
-    <string name="ball_radial_mode_drag_only_desc">Pure pie control on Stage 1/2 Long Press: slide straight to an icon and release to trigger, or return to center to cancel. Tap/swipe triggers still open in tap mode.</string>
+    <string name="ball_radial_mode_drag_only_desc">With either long-press stage, slide to an icon and release to select it. Return to the center to cancel. Tap and swipe gestures still open the menu in tap mode.</string>
     <string name="set_ball_radial_radius">Expansion Radius</string>
     <string name="ball_radial_radius_hint">Distance from the floating ball center to the radial action ring; automatically adapts near screen edges and corners.</string>
     <string name="set_ball_radial_color">Radial Menu Color</string>
@@ -379,9 +376,14 @@
     <string name="panel_position_locked_toast">Panel position is locked (unlock in Settings to move)</string>
     <string name="switch_panel_position_lock">Lock Panel Position</string>
     <string name="switch_panel_position_lock_hint">Prevents accidental dragging out of your comfortable zone and lets you remove all "Move Touchpad" handles to free up button slots.</string>
-    <string name="btn_mode_custom">Custom Layout</string>
-    <string name="btn_mode_custom_short">Custom · %d Keys</string>
-    <string name="btn_mode_custom_desc">Custom (%d keys): Elastic per-edge capsule counts, independent corner claims, and adjustable capsule widths.</string>
+    <plurals name="btn_mode_custom_short">
+        <item quantity="one">Custom · %d Key</item>
+        <item quantity="other">Custom · %d Keys</item>
+    </plurals>
+    <plurals name="btn_mode_custom_desc">
+        <item quantity="one">Custom (%d key). Adjust button widths, the number of buttons on each edge, and which edge occupies each corner.</item>
+        <item quantity="other">Custom (%d keys). Adjust button widths, the number of buttons on each edge, and which edge occupies each corner.</item>
+    </plurals>
     <string name="btn_mode_pill_4">4 Keys</string>
     <string name="btn_mode_pill_8">8 Keys</string>
     <string name="btn_mode_pill_12">12 Keys</string>
@@ -401,8 +403,10 @@
     <string name="custom_edge_right">Right</string>
     <string name="custom_edge_need_one_toast">Keep at least 1 button on the panel</string>
     <string name="set_button_page_count">Key Pages (Page Ring)</string>
-    <string name="button_page_count_fmt">%d Page</string>
-    <string name="button_page_count_plural_fmt">%d Pages</string>
+    <plurals name="button_page_count">
+        <item quantity="one">%d Page</item>
+        <item quantity="other">%d Pages</item>
+    </plurals>
     <string name="button_page_tab_fmt">Page %d</string>
     <string name="switch_button_page_auto_return">Auto-Return to Page 1</string>
     <string name="switch_button_page_auto_return_hint">Single actions return immediately. Scrolling, swiping, zooming and volume changes return after 1.5 seconds of inactivity.</string>
@@ -413,8 +417,10 @@
     <string name="custom_btn_narrow">Narrow −</string>
     <string name="custom_btn_widen">Widen +</string>
     <string name="custom_btn_equalize">Equalize Edge</string>
-    <string name="custom_divider_drag_desc">Resize divider between capsules</string>
-    <string name="custom_corner_seam_desc">Toggle or drag corner ownership</string>
+    <string name="custom_edge_count_fmt">%d</string>
+    <string name="custom_divider_drag_desc">Resize divider between %1$s and %2$s</string>
+    <string name="custom_corner_seam_desc">%1$s corner, %2$s. Tap or drag to change ownership.</string>
+    <string name="custom_corner_open">Unassigned</string>
     <string name="custom_corner_tl">Top-Left</string>
     <string name="custom_corner_tr">Top-Right</string>
     <string name="custom_corner_bl">Bottom-Left</string>
@@ -518,6 +524,38 @@
     <string name="reset_ball_gestures_confirm_action">Reset</string>
     <string name="a11y_expanded">Expanded</string>
     <string name="a11y_collapsed">Collapsed</string>
+    <string name="act_two_pan">Two-finger pan</string>
+    <string name="act_two_zoom">Two-finger zoom</string>
+    <string name="act_two_rotate">Two-finger rotate</string>
+    <string name="act_two_anchor">Two-finger anchor</string>
+    <string name="two_stage_zoom">Zoom</string>
+    <string name="two_stage_rotate">Rotate</string>
+    <string name="two_finger_guide_hint">Assign each action to its own pad button. Only one can be active, including Drag Lock. Press another button to switch or the highlighted one to exit. Modes stay active between gestures and while idle.\n• Two-finger pan — Slide to move the cursor freely. Hold and drag to pan.\n• Two-finger zoom — Slide directly to drag finger 2 in any 360° direction while finger 1 mirrors symmetrically along a straight line (pure zoom, no rotation). Hold to slide the cursor and reposition the zoom center.\n• Two-finger rotate — Drag right for clockwise or left for counterclockwise, up to a full turn.\n• Two-finger anchor — Pin finger 1 at the cursor immediately. Slide to position finger 2 freely. Hold and drag to move only finger 2.\nIn Pan and Anchor, tap to send a two-finger tap immediately on release or hold and lift for a long press. Rotate needs no hold.</string>
+    <string name="set_two_hand_size">Two-finger hand size</string>
+    <string name="two_hand_size_hint">Sets the size of the cursor, pin and preview hands in all four modes. Touch positions stay the same.</string>
+    <string name="set_two_orientation">Finger arrangement</string>
+    <string name="two_horizontal">Horizontal</string>
+    <string name="two_vertical">Vertical</string>
+    <string name="two_orientation_horizontal_hint">Finger 1 starts on the left and finger 2 on the right. In zoom, drag finger 2 in any 360° direction for symmetric straight-line pinch (outward enlarges, inward shrinks, zero rotation).</string>
+    <string name="two_orientation_vertical_hint">Finger 1 starts above finger 2. In zoom, drag finger 2 in any 360° direction for symmetric straight-line pinch (outward enlarges, inward shrinks, zero rotation). Rotation still uses left and right.</string>
+    <string name="set_two_spacing">Finger spacing</string>
+    <string name="two_spacing_hint">Sets the distance between fingertips for Pan, Rotate and the start of zooming in (24–320 dp). Zooming out starts wider to help apps detect the pinch. Anchor uses the positions you choose.</string>
+    <string name="set_two_long_press">Two-finger long press</string>
+    <string name="two_long_press_hint">In Pan or Anchor, hold this long, then lift for a two-finger long press or drag to move both fingers (Pan) or just finger 2 (Anchor). In Zoom, hold this long to slide the cursor and reposition the zoom center. Taps are sent immediately on release.</string>
+    <string name="realtime_two_finger">Real-time two-finger gestures</string>
+    <string name="realtime_single_swipe">Live one-finger swipe and drag</string>
+    <string name="realtime_single_swipe_hint">Place the cursor outside the panel and hold the pad. The first vibration presses at the cursor. Move immediately to swipe, or wait for the app to recognize a long press, then drag. Lift to release. A live press bypasses Drag Lock. Lifting too soon in place may tap.</string>
+    <string name="live_swipe_cancelled">System cancelled the swipe. Lift and retry.</string>
+    <string name="live_swipe_rejected">Could not send the swipe. Lift and retry.</string>
+    <string name="live_swipe_timeout">Swipe timed out waiting for Android. Lift and retry.</string>
+    <string name="live_swipe_idle">Swipe idle for 60 seconds. Lift and retry.</string>
+    <string name="live_gesture_cancelled">System cancelled the two-finger gesture. Lift and retry.</string>
+    <string name="live_gesture_rejected">Could not send the two-finger gesture. Lift and retry.</string>
+    <string name="live_gesture_timeout">Two-finger gesture timed out waiting for Android. Lift and retry.</string>
+    <string name="live_gesture_idle">Two-finger gesture idle for 60 seconds. Lift and retry.</string>
+    <string name="realtime_two_legacy">Platform limit: on Android 8–15, physical touch interrupts accessibility gesture injection. Gestures preview while you drag and execute accurately on release.</string>
+    <string name="realtime_two_pending">Start above the pad. Drag to rotate or zoom. Your first movement sets the pinch direction. Lift and drag again to choose a new angle. Hold and drag to pan or anchor with only the hands visible. Turning this off restores gestures on release. Changing this switch exits the current mode.</string>
+
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
     <string name="assist_snap_hint">Slow down near small clickable controls with a gentle magnetic pull. Depends on the screen exposing accessibility nodes.</string>
@@ -565,6 +603,6 @@
     <string name="assist_talkback">Screen reader focus assistance</string>
     <string name="assist_talkback_hint">Request accessibility focus on the element under the cursor so a screen reader can announce it. Depends on the target app and screen reader.</string>
     <string name="assist_two_finger_entry">Two-finger shortcut entry</string>
-    <string name="assist_two_finger_entry_hint">Enables shortcut drawing with two fingers, replacing normal two-finger interactions while gesture shortcuts are enabled. Off by default. You can also use the Draw shortcut button.</string>
+    <string name="assist_two_finger_entry_hint">Enables shortcut drawing by placing two fingers on the pad when no two-finger or drag-lock mode is active. Off by default. You can also use the Draw shortcut button.</string>
     <string name="assist_permissions_hint">Offline voice requests microphone access when enabled. Haptics use vibration. Android also shows a physical-key filtering capability in accessibility authorization. External keys are handled only when switch input is enabled and the screen is unlocked.</string>
 </resources>

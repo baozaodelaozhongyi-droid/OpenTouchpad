@@ -558,6 +558,78 @@ class PanelPhysicsMathTest {
     }
 
     @Test
+    fun releaseRejectsAStoppedOrReversedTailWithoutChangingTheLiveFit() {
+        val out = FloatArray(2)
+        for (end in listOf(25f, 30f, 40f)) {
+            val tracker = PanelDragVelocityTracker()
+            for (i in 0..3) tracker.addSample(i * 10_000_000L, i * 10f, 15f)
+            tracker.addSample(40_000_000L, end, 15f)
+            tracker.computeVelocityInto(out, 40_000_000L)
+            assertTrue(out[0] > 600f)
+            assertEquals(end > 30f, tracker.computeReleaseGlideInto(out, 42_000_000L, 1f))
+            assertEquals(if (end > 30f) 880f else 0f, out[0], 0.001f)
+            assertEquals(0f, out[1], 0f)
+        }
+        // Just above the input deadzone the ramp still produces a sub-threshold glide.
+        assertFalse(computePanelReleaseGlideVelocityInto(out, 111f, 0f, 1f))
+        assertEquals(0f, out[0], 0f)
+    }
+
+    @Test
+    fun glideStopsAtTheSameDistanceAcrossRatesAndDensities() {
+        for (density in listOf(1f, 2.625f, 4f)) {
+            for (hz in listOf(30, 60, 90, 120, 240)) {
+                val state = floatArrayOf(0f, 0f, 600f * density, 800f * density)
+                repeat(hz / 2) {
+                    assertEquals(0, stepPanelGlideInPlace(state, 1f / hz, 1000f, 1000f, density))
+                }
+                // Integral of exponential velocity until it reaches 10 dp/s.
+                val distance = (1000f - 10f) * PANEL_GLIDE_TAU_SEC
+                assertEquals(distance * 0.6f, state[0] / density, 0.0001f)
+                assertEquals(distance * 0.8f, state[1] / density, 0.0001f)
+                assertEquals(0f, state[2], 0f)
+                assertEquals(0f, state[3], 0f)
+            }
+        }
+        val almostStopped = floatArrayOf(0f, 0f, 11f, 0f)
+        // The right edge is beyond the physical stopping point but inside a full 40 ms step.
+        assertEquals(0, stepPanelGlideInPlace(almostStopped, 0.040f, 0.1f, 1f, 1f))
+        assertEquals(0.052f, almostStopped[0], 0.000001f)
+        assertEquals(0f, almostStopped[2], 0f)
+    }
+
+    @Test
+    fun wallImpactAndTangentStopAreIndependentOfFramePartition() {
+        val impact = FloatArray(2)
+        for (steps in listOf(1, 2, 5, 10)) {
+            // At x = 0, |vx| has dropped by 13 / 0.052 = 250 px/s.
+            val state = floatArrayOf(13f, 3f, -1000f, 15f)
+            var hitCount = 0
+            repeat(steps) {
+                val hits = stepPanelGlideInPlace(state, 0.040f / steps, 100f, 100f, 1f, impactOut = impact)
+                if (hits != 0) {
+                    hitCount++
+                    assertEquals(PANEL_GLIDE_HIT_LEFT, hits)
+                    assertEquals(-750f, impact[0], 0.001f)
+                } else {
+                    assertEquals(0f, impact[0], 0f)
+                }
+                assertEquals(0f, impact[1], 0f)
+            }
+            assertEquals(1, hitCount)
+            assertEquals(0f, state[0], 0f)
+            assertEquals(3f + 5f * PANEL_GLIDE_TAU_SEC, state[1], 0.00001f)
+            assertEquals(0f, state[2], 0f)
+            assertEquals(0f, state[3], 0f)
+        }
+        // If the tangent is already below threshold on contact it stops immediately.
+        val slow = floatArrayOf(13f, 3f, -1000f, 9f)
+        assertEquals(PANEL_GLIDE_HIT_LEFT, stepPanelGlideInPlace(slow, 0.04f, 100f, 100f, 1f))
+        assertEquals(3f + 9f * 0.013f, slow[1], 0.00001f)
+        assertEquals(0f, slow[3], 0f)
+    }
+
+    @Test
     fun panelReleaseGlideRespectsDeadzoneCapsDistanceAndReportsWallHits() {
         val density = 3f
         val velOut = FloatArray(2)

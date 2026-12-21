@@ -83,6 +83,7 @@
     <string name="sec_pad">触控板面板</string>
     <string name="pad_group_appearance">尺寸与外观</string>
     <string name="pad_group_interaction">触控与反馈</string>
+    <string name="pad_group_two_finger">双指模式</string>
     <string name="pad_group_visibility">显示与自动收起</string>
     <string name="sec_ball">悬浮球设置</string>
     <string name="sec_cursor">屏幕光标</string>
@@ -116,7 +117,7 @@
     <string name="set_pad_height">触控板额外高度</string>
     <string name="set_pad_width">面板总宽度</string>
     <string name="set_touchpad_opacity">触控板不透明度</string>
-    <string name="set_touchpad_opacity_hint">支持低至 0% 全透明，触控区域仍可正常滑动操控光标</string>
+    <string name="set_touchpad_opacity_hint" formatted="false">支持低至 0% 全透明，触控区域仍可正常滑动操控光标</string>
     <string name="set_button_opacity">按键不透明度</string>
     <string name="set_ball_size">悬浮球直径尺寸</string>
     <string name="set_ball_opacity">悬浮球不透明度</string>
@@ -127,6 +128,7 @@
     <string name="set_drag_hand_size_hint">长按滑动与拖拽锁定期间显示的握紧抓手尺寸，调节时实时预览。</string>
     <string name="set_drag_hand_opacity">拖动抓手不透明度</string>
     <string name="set_drag_hand_opacity_hint" formatted="false">拖动时握紧抓手的不透明度；调低可半透明看清下方目标，设为 0% 可隐藏抓手。</string>
+    <string name="cursor_split_white">半镂空白色光标</string>
     <string name="set_cursor_color">光标颜色</string>
     <string name="set_sensitivity">光标移动灵敏度</string>
     <string name="switch_pointer_accel">动态指针倍率</string>
@@ -138,12 +140,18 @@
     <string name="set_pointer_accel_threshold">提速触发速度</string>
     <string name="set_pointer_accel_threshold_hint">普通移动时，手指滑动超过此速度才会额外提速。慢移最低倍率设为 1.00× 时，阈值内保持原有灵敏度。</string>
     <string name="set_long_press">触控板长按手势识别时长</string>
+    <string name="realtime_single_swipe">单指实时滑动与长按拖动</string>
+    <string name="realtime_single_swipe_hint">将光标移到面板外，按住触控板。首次振动时光标处按下，立即移动可滑动，等应用响应长按后再移动可拖动。松手即放开，不进入二阶锁定。过早原地松手可能触发点击。</string>
+    <string name="live_swipe_cancelled">系统取消了单指滑动，请抬手重试</string>
+    <string name="live_swipe_rejected">单指滑动发送失败，请抬手重试</string>
+    <string name="live_swipe_timeout">单指滑动等待系统响应超时，请抬手重试</string>
+    <string name="live_swipe_idle">单指滑动已静止 60 秒，请抬手重试</string>
     <string name="switch_pad_drag_lock_gesture">触控板二阶长按触发拖拽锁定</string>
     <string name="switch_pad_drag_lock_gesture_hint">在触控板触发一阶长按后原地继续按住，待第二次震动反馈即进入拖拽锁定；移动光标后在触控板原地轻点即可落位松手，无需绑定拖拽锁定按键也能使用。</string>
     <string name="set_pad_drag_lock_extra_hold">二阶长按额外按住时长</string>
     <string name="pad_drag_lock_extra_hold_hint">一阶长按触发后继续原地按住进入拖拽锁定所需的额外时长；一阶触发后直接滑动仍执行自定义滑动。</string>
-    <string name="set_drag_lock_timeout">拖拽锁定无操作自动取消</string>
-    <string name="drag_lock_timeout_hint">拖拽锁定期间抬手后若超过设定时长无任何触控板操作，将自动取消锁定以防误卡在拖拽模式；设为「已关闭」则永不超时。</string>
+    <string name="set_drag_lock_timeout">拖拽锁定超时</string>
+    <string name="drag_lock_timeout_hint">无操作达到设定时长，自动退出拖拽锁定。双指模式不受影响。</string>
     <string name="set_pinch_duration">单次缩放时长</string>
     <string name="set_pinch_gap">连续缩放间隔</string>
     <string name="pinch_speed_hint">按住时预计每秒缩放 %1$.1f 次。单次时长对点按和长按都生效，间隔仅用于长按连发。</string>
@@ -182,7 +190,6 @@
     <string name="flashlight_unavailable">当前设备未检测到可用的闪光灯</string>
     <string name="flashlight_busy">闪光灯正被其他应用占用，暂时无法切换</string>
     <string name="rotation_needs_overlay_permission">请授予「显示在其他应用上层」权限以启用全局屏幕方向控制</string>
-    <string name="rotation_menu_title">屏幕方向控制</string>
     <string name="rotation_btn_portrait">竖屏 0°</string>
     <string name="rotation_btn_landscape">左横 90°</string>
     <string name="rotation_btn_reverse_landscape">右横 270°</string>
@@ -260,10 +267,6 @@
     <string name="ball_long_swipe_mode_hybrid_desc">推荐：向该方向拉远或滑出后稍作停顿均可触发二阶滑动，悬浮球贴边停靠向屏幕边缘滑动时同样顺手。</string>
     <string name="ball_long_swipe_mode_distance_desc">拉出超过设定距离触发二阶滑动；当悬浮球贴近屏幕边缘导致该方向物理空间不足时，自动允许滑出悬停兜底触发。</string>
     <string name="ball_long_swipe_mode_hold_desc">滑出一阶阈值后保持方向停顿达设定时长才触发二阶滑动；快速挥动无论拉多远均稳定触发一阶滑动。</string>
-    <string name="set_ball_long_swipe_distance">二阶滑动触发距离</string>
-    <string name="ball_long_swipe_distance_hint">拉出进入二阶滑动的位移阈值（自动保持比一阶滑动至少远 28dp）；触发后稍往回拉可退回一阶滑动，拉回中心则取消。</string>
-    <string name="set_ball_long_swipe_hold">二阶滑动悬停时长</string>
-    <string name="ball_long_swipe_hold_hint">向某方向滑出后保持同方向停顿升级为二阶滑动所需的时长。</string>
     <string name="set_ball_long_swipe_distance_up">二阶上滑触发距离</string>
     <string name="set_ball_long_swipe_distance_down">二阶下滑触发距离</string>
     <string name="set_ball_long_swipe_distance_left">二阶左滑触发距离</string>
@@ -379,9 +382,12 @@
     <string name="panel_position_locked_toast">面板位置已锁定（可在设置中解锁后移动）</string>
     <string name="switch_panel_position_lock">锁定面板位置（可隐藏移动键）</string>
     <string name="switch_panel_position_lock_hint">开启后禁止拖动面板，防止误触滑出固定顺手区域；同时允许移除全部「移动触控板」按键，把槽位全让给高频功能。</string>
-    <string name="btn_mode_custom">自定义布局</string>
-    <string name="btn_mode_custom_short">自定义 · %d 键</string>
-    <string name="btn_mode_custom_desc">自定义（共 %d 键）：四边独立键数、跨角贯通与同边胶囊宽度均可自由调节。</string>
+    <plurals name="btn_mode_custom_short">
+        <item quantity="other">自定义 · %d 键</item>
+    </plurals>
+    <plurals name="btn_mode_custom_desc">
+        <item quantity="other">自定义（共 %d 键）：四边独立键数、跨角贯通与同边胶囊宽度均可自由调节。</item>
+    </plurals>
     <string name="btn_mode_pill_4">4 键</string>
     <string name="btn_mode_pill_8">8 键</string>
     <string name="btn_mode_pill_12">12 键</string>
@@ -401,8 +407,9 @@
     <string name="custom_edge_right">右</string>
     <string name="custom_edge_need_one_toast">面板至少需要保留 1 个功能按键</string>
     <string name="set_button_page_count">键位翻页数</string>
-    <string name="button_page_count_fmt">%d 页</string>
-    <string name="button_page_count_plural_fmt">%d 页</string>
+    <plurals name="button_page_count">
+        <item quantity="other">%d 页</item>
+    </plurals>
     <string name="button_page_tab_fmt">第 %d 页</string>
     <string name="switch_button_page_auto_return">执行后自动返回第 1 页</string>
     <string name="switch_button_page_auto_return_hint">在副页点击单次功能后立即回到第 1 页。滚动、翻屏、缩放和音量键在停止操作 1.5 秒后返回。</string>
@@ -413,8 +420,10 @@
     <string name="custom_btn_narrow">缩窄 −</string>
     <string name="custom_btn_widen">加宽 +</string>
     <string name="custom_btn_equalize">均分本边</string>
-    <string name="custom_divider_drag_desc">调节胶囊宽度手柄</string>
-    <string name="custom_corner_seam_desc">拖动或轻点切换角落归属</string>
+    <string name="custom_edge_count_fmt">%d</string>
+    <string name="custom_divider_drag_desc">调节%1$s与%2$s之间的分隔位置</string>
+    <string name="custom_corner_seam_desc">%1$s，当前归属为%2$s，轻点或拖动可切换归属</string>
+    <string name="custom_corner_open">留白</string>
     <string name="custom_corner_tl">左上角</string>
     <string name="custom_corner_tr">右上角</string>
     <string name="custom_corner_bl">左下角</string>
@@ -518,6 +527,32 @@
     <string name="reset_ball_gestures_confirm_action">重置</string>
     <string name="a11y_expanded">已展开</string>
     <string name="a11y_collapsed">已折叠</string>
+    <string name="act_two_pan">双指平移</string>
+    <string name="act_two_zoom">双指缩放</string>
+    <string name="act_two_rotate">双指旋转</string>
+    <string name="act_two_anchor">双指定锚</string>
+    <string name="two_stage_zoom">缩放</string>
+    <string name="two_stage_rotate">旋转</string>
+    <string name="two_finger_guide_hint">在按钮配置中分别添加以下按键。四种模式与拖拽锁定只能选一种，按其他模式键直接切换，再按高亮键退出。松手或闲置后仍保持当前模式。\n• 双指平移：滑动只移动光标，按住后拖动可平移双指。\n• 双指缩放：直接滑动可在 360° 任意角度拖动第二指，第一指沿同一直线对称镜像移动（纯直线缩放，不旋转画面）；按住后可滑动光标以移动缩放中心。\n• 双指旋转：向右顺时针、向左逆时针，单次最多旋转一圈。\n• 双指定锚：立即将第一指固定在光标处。滑动只移动第二指光标，按住后拖动可单独拖动第二指。\n平移和定锚模式下，轻点松手立即发送双指轻点，长按后松手执行双指长按。旋转无需长按。</string>
+    <string name="set_two_hand_size">双指手型大小</string>
+    <string name="two_hand_size_hint">统一调整四种模式下光标、锚点手和预览手的显示尺寸，不改变触摸位置。</string>
+    <string name="set_two_orientation">双指排布方向</string>
+    <string name="two_horizontal">横向排布</string>
+    <string name="two_vertical">竖向排布</string>
+    <string name="two_orientation_horizontal_hint">第一指起始在左，第二指起始在右。缩放支持 360° 任意角度拖动第二指，第一指对称镜像直线拉开或捏合（不旋转）。</string>
+    <string name="two_orientation_vertical_hint">第一指起始在上，第二指起始在下。缩放支持 360° 任意角度拖动第二指，第一指对称镜像直线拉开或捏合（不旋转）。旋转仍使用左右拖动。</string>
+    <string name="set_two_spacing">双指间距</string>
+    <string name="two_spacing_hint">设置平移和旋转时的指尖间距以及放大的起始间距（24–320 dp）。缩小时会自动扩大起始间距，便于应用识别。定锚时两指位置由你指定。</string>
+    <string name="set_two_long_press">双指长按识别时长</string>
+    <string name="two_long_press_hint">平移或定锚时按住达到此时长，松手执行双指长按，拖动则平移双指或仅拖动第二指；缩放时按住达到此时长可滑动光标以移动缩放中心。轻点松手立即生效。</string>
+    <string name="realtime_two_finger">实时双指</string>
+    <string name="live_gesture_cancelled">系统取消了实时双指手势，请抬手重试</string>
+    <string name="live_gesture_rejected">实时双指手势发送失败，请抬手重试</string>
+    <string name="live_gesture_timeout">实时双指手势等待系统响应超时，请抬手重试</string>
+    <string name="live_gesture_idle">实时双指已静止 60 秒，请抬手重试</string>
+    <string name="realtime_two_legacy">系统限制：Android 8–15 上真实手指触摸会打断无障碍手势注入，暂不支持实时双指。当前采用“滑动预览、松手精准执行”。</string>
+    <string name="realtime_two_pending">先把光标移到面板上方。旋转和缩放直接拖动。缩放时，起手方向决定两指开合的直线，抬手再拖可换角度。平移和定锚长按后拖动，只显示手形。关闭可恢复松手执行。切换开关会退出当前双指模式。</string>
+
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标吸附与减速</string>
     <string name="assist_snap_hint">接近小型可点击控件时减速并轻微吸附。需要当前页面提供无障碍节点。</string>
@@ -565,6 +600,6 @@
     <string name="assist_talkback">读屏焦点协同</string>
     <string name="assist_talkback_hint">为光标下的元素请求无障碍焦点，供读屏服务朗读。效果取决于目标应用和读屏服务。</string>
     <string name="assist_two_finger_entry">双指进入快捷轨迹</string>
-    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许双指进入绘制模式，并替代常规双指操作。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
+    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许在未开启双指模式或拖拽锁定时用双指进入绘制模式。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
     <string name="assist_permissions_hint">离线语音启用时申请麦克风权限，触觉反馈使用振动。系统无障碍授权页也会显示物理按键过滤能力。仅开启外接按键且屏幕解锁时处理外接按键。</string>
 </resources>

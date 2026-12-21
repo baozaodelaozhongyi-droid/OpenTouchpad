@@ -37,6 +37,7 @@ import android.widget.Switch
 import android.widget.TextView
 import io.github.opentouchpad.ActionPicker
 import io.github.opentouchpad.COLOR_DYNAMIC
+import io.github.opentouchpad.CURSOR_SPLIT_WHITE
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.iconRes
 import io.github.opentouchpad.labelRes
@@ -235,7 +236,7 @@ internal fun resolveSerifTypeface(context: Context): Typeface =
 
 /** 和设置页同一套暖色：暖黑（默认）、象牙白、陶土、珊瑚、沙色、橄榄绿、雾蓝。 */
 internal val CURSOR_COLORS = listOf(
-    0xFF141413.toInt(), 0xFFFAF9F5.toInt(), 0xFFC96442.toInt(), 0xFFD97757.toInt(),
+    0xFF141413.toInt(), 0xFFFAF9F5.toInt(), CURSOR_SPLIT_WHITE, 0xFFC96442.toInt(), 0xFFD97757.toInt(),
     0xFFD4A27F.toInt(), 0xFF7A9A5B.toInt(), 0xFF6A9BCC.toInt(),
 )
 
@@ -1354,8 +1355,10 @@ internal fun colorRow(
         }
         allColors.forEach { color ->
             val selected = currentColor == color
+            val isSplit = color == CURSOR_SPLIT_WHITE
             val isDyn = color == COLOR_DYNAMIC
             val fill = when (color) {
+                CURSOR_SPLIT_WHITE -> 0xFF101723.toInt()
                 COLOR_DYNAMIC -> scope.getDynamicAccent(scope.isDark)
                 0 -> if (scope.prefs.dynamicColor) {
                     scope.getDynamicAccent(scope.isDark)
@@ -1382,7 +1385,7 @@ internal fun colorRow(
                         orientation = GradientDrawable.Orientation.TL_BR
                         colors = intArrayOf(fill, fill)
                     } else {
-                        setColor(color)
+                        setColor(fill)
                     }
                     setStroke(maxOf(1, scope.dp(1) / 2), 0x33000000)
                 }
@@ -1394,7 +1397,14 @@ internal fun colorRow(
                 background = LayerDrawable(arrayOf(ring, inner)).apply {
                     setLayerInset(1, scope.dp(4), scope.dp(4), scope.dp(4), scope.dp(4))
                 }
+                if (isSplit && !selected) {
+                    background = LayerDrawable(arrayOf(background, ctx.getDrawable(R.drawable.ic_cursor_split_white))).apply {
+                        val inset = scope.dp(10)
+                        setLayerInset(1, inset, inset, inset, inset)
+                    }
+                }
                 contentDescription = when (color) {
+                    CURSOR_SPLIT_WHITE -> scope.getString(R.string.cursor_split_white)
                     0 -> scope.getString(R.string.color_default)
                     COLOR_DYNAMIC -> scope.getString(R.string.color_dynamic)
                     else -> String.format(java.util.Locale.US, "#%06X", color and 0xFFFFFF)

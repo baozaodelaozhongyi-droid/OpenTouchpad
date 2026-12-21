@@ -1,9 +1,15 @@
 package io.github.opentouchpad
 
+import java.util.Properties
 import org.junit.Assert.*
 import org.junit.Test
 
 class AssistanceSettingsTest {
+    private val zh = Properties().apply {
+        requireNotNull(AssistanceSettingsTest::class.java.getResourceAsStream("/assist-zh.properties"))
+            .bufferedReader(Charsets.UTF_8).use { load(it) }
+    }
+
     @Test
     fun defaultsMappingsBoundsAndPortableReplacement() {
         val storage = StrictFakeSharedPreferences()
@@ -32,25 +38,28 @@ class AssistanceSettingsTest {
         }
         assertEquals("back", prefs.switchAction(-1))
         assertEquals("back", prefs.switchAction(999))
-        assertEquals("home", prefs.gestureAction("画圆"))
-        prefs.setGestureAction("画圆", "click")
+        val gesture = requireNotNull(zh.getProperty("gesture"))
+        assertEquals("home", prefs.gestureAction(gesture))
+        prefs.setGestureAction(gesture, "click")
         val portable = prefs.exportPortableSnapshot()
-        assertEquals("click", portable["assistGesture_画圆"])
-        prefs.clearGestureAction("画圆")
-        assertEquals("home", prefs.gestureAction("画圆"))
+        assertEquals("click", portable["assistGesture_$gesture"])
+        prefs.clearGestureAction(gesture)
+        assertEquals("home", prefs.gestureAction(gesture))
         assertTrue(prefs.applyPortableSnapshot(portable))
-        assertEquals("click", prefs.gestureAction("画圆"))
+        assertEquals("click", prefs.gestureAction(gesture))
         assertTrue(prefs.applyPortableSnapshot(mapOf("assist_dwell" to false)))
-        assertFalse(storage.contains("assistGesture_画圆"))
+        assertFalse(storage.contains("assistGesture_$gesture"))
     }
 
     @Test
     fun voicePhrasesNormalizePunctuationCaseAndChinese() {
         val actions = arrayOf("back", "home", "click")
-        val phrases = arrayOf("go back|back", "home|回到主页", "click|点击")
+        val home = requireNotNull(zh.getProperty("home"))
+        val click = requireNotNull(zh.getProperty("click"))
+        val phrases = arrayOf("go back|back", "home|$home", "click|$click")
         assertEquals("back", VoiceCommands.action("Go, BACK!", actions, phrases))
-        assertEquals("home", VoiceCommands.action("回到主页。", actions, phrases))
-        assertEquals("click", VoiceCommands.action("点击", actions, phrases))
+        assertEquals("home", VoiceCommands.action("$home。", actions, phrases))
+        assertEquals("click", VoiceCommands.action(click, actions, phrases))
         assertNull(VoiceCommands.action("!", actions, phrases))
         assertNull(VoiceCommands.action("unknown", actions, phrases))
         assertNull(VoiceCommands.action("click", emptyArray(), phrases))

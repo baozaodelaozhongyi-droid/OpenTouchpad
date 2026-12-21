@@ -3,6 +3,7 @@ package io.github.opentouchpad
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Insets
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
 import android.widget.ImageView
@@ -21,6 +22,7 @@ import io.github.opentouchpad.service.trySetOverlayTouchable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -378,6 +380,59 @@ class MainActivitySmokeTest {
     }
 
     @Test
+    fun twoFingerTimingControlsStayVisibleAndRoundTripIndependently() {
+        val prefs = Prefs(targetContext).apply {
+            padDragLockGestureEnabled = false
+            longPressMs = 900
+            padDragLockExtraHoldMs = 650
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForIdle()
+            scenario.onActivity { activity ->
+                assertTrue(activity.requireTag<View>("two_finger_guide").isShown)
+                for (spec in twoFingerSliders.values) {
+                    val row = activity.requireTag<ViewGroup>(spec.key)
+                    assertTrue(row.isShown)
+                    val bar = (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<SeekBar>().single()
+                    assertEquals((spec.default - spec.range.first) / spec.step, bar.progress)
+                    assertEquals((spec.range.last - spec.range.first) / spec.step, bar.max)
+                    bar.progress = 1
+                }
+                assertEquals(9, prefs.twoFingerHandSizeDp)
+                assertEquals(28, prefs.twoFingerSpacingDp)
+                assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
+                activity.requireTag<View>("two_vertical").performClick()
+                assertEquals(TwoFingerOrientation.VERTICAL, prefs.twoFingerOrientation)
+                activity.requireTag<View>("two_horizontal").performClick()
+                assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
+                activity.requireTag<View>("two_vertical").performClick()
+                prefs.previewTwoFingerHandSizeDp(120)
+                assertEquals(120, Prefs(targetContext).twoFingerHandSizeDp)
+                prefs.twoFingerHandSizeDp = 80
+                assertEquals(900, prefs.longPressMs)
+                assertEquals(650, prefs.padDragLockExtraHoldMs)
+                val cache = HotPrefsCache()
+                cache.refreshForKey(prefs, "twoFingerLongPressMs")
+                assertEquals(80, cache.twoFingerHandSizeDp)
+                assertEquals(28, cache.twoFingerSpacingDp)
+                assertEquals(TwoFingerOrientation.VERTICAL, cache.twoFingerOrientation)
+                assertEquals(200, cache.twoFingerLongPressMs)
+            }
+        }
+        val snapshot = prefs.exportPortableSnapshot()
+        assertTrue(prefs.applyPortableSnapshot(mapOf("longPressMs" to 800)))
+        assertEquals(40, prefs.twoFingerHandSizeDp)
+        assertEquals(64, prefs.twoFingerSpacingDp)
+        assertEquals(TwoFingerOrientation.HORIZONTAL, prefs.twoFingerOrientation)
+        assertEquals(450, prefs.twoFingerLongPressMs)
+        assertTrue(prefs.applyPortableSnapshot(snapshot))
+        assertEquals(80, prefs.twoFingerHandSizeDp)
+        assertEquals(28, prefs.twoFingerSpacingDp)
+        assertEquals(TwoFingerOrientation.VERTICAL, prefs.twoFingerOrientation)
+        assertEquals(200, prefs.twoFingerLongPressMs)
+    }
+
+    @Test
     fun cursorPrecisionSlidersUseVisibleStepsAndRememberHiddenScope() {
         val prefs = Prefs(targetContext)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -541,6 +596,17 @@ class MainActivitySmokeTest {
                     val view = it.requireTag<ImageView>("settings_background")
                     view.visibility == View.VISIBLE && view.drawable != null
                 })
+                lateinit var original: Bitmap
+                scenario.onActivity {
+                    original = (it.requireTag<ImageView>("settings_background").drawable as BitmapDrawable).bitmap
+                }
+                scenario.recreate()
+                scenario.onActivity {
+                    val view = it.requireTag<ImageView>("settings_background")
+                    assertEquals(View.VISIBLE, view.visibility)
+                    assertFalse(original.isRecycled)
+                    assertTrue(original === (view.drawable as BitmapDrawable).bitmap)
+                }
             }
         } finally {
             manager.clearSettingsBg(targetContext)
@@ -1251,11 +1317,27 @@ class MainActivitySmokeTest {
             }
 
             // 2. Drag an edge divider handle in the visual button map
-            val dividerDesc = targetContext.getString(R.string.custom_divider_drag_desc)
+            val dividerDesc = targetContext.getString(
+                R.string.custom_divider_drag_desc,
+                targetContext.getString(R.string.slot_top_indexed, 1),
+                targetContext.getString(R.string.slot_top_indexed, 2),
+            )
+            val prefs = Prefs(targetContext)
+            val originalActions = prefs.buttonPages()
             scenario.onActivity { activity ->
                 val handle = requireNotNull(findViewByContentDesc(activity.window.decorView, dividerDesc)) {
                     "Expected edge divider drag handle"
                 }
+                val before = prefs.customLayoutForPage(0).topWeights
+                val node = handle.createAccessibilityNodeInfo()
+                assertTrue(node.isScrollable)
+                assertTrue(node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD))
+                assertTrue(node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD))
+                assertTrue(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+                val forward = prefs.customLayoutForPage(0).topWeights
+                assertTrue(forward.first() > before.first())
+                assertTrue(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null))
+                assertTrue(prefs.customLayoutForPage(0).topWeights.first() < forward.first())
                 val loc = IntArray(2)
                 handle.getLocationOnScreen(loc)
                 val sx = loc[0] + handle.width * 0.5f
@@ -1271,17 +1353,26 @@ class MainActivitySmokeTest {
                     }
                 }
                 send(MotionEvent.ACTION_DOWN, sx, sy, down)
+                assertFalse(handle.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
                 send(MotionEvent.ACTION_MOVE, sx + 28f, sy + 28f, down + 24L)
                 send(MotionEvent.ACTION_UP, sx + 28f, sy + 28f, down + 48L)
             }
             waitForIdle()
 
             // 3. Tap (cycle owner) AND drag a corner seam handle
-            val seamDesc = targetContext.getString(R.string.custom_corner_seam_desc)
+            fun seamDescription(owner: Int) = targetContext.getString(
+                R.string.custom_corner_seam_desc,
+                targetContext.getString(R.string.custom_corner_tl),
+                targetContext.getString(owner),
+            )
+            val seamDesc = seamDescription(R.string.custom_edge_top)
             scenario.onActivity { activity ->
                 val seam = requireNotNull(findViewByContentDesc(activity.window.decorView, seamDesc)) {
                     "Expected corner seam handle"
                 }
+                assertTrue(seam.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                assertEquals(CornerOwner.VERTICAL, prefs.customLayoutForPage(0).topLeft)
+                assertEquals(seamDescription(R.string.custom_edge_left), seam.contentDescription)
                 val loc = IntArray(2)
                 seam.getLocationOnScreen(loc)
                 val sx = loc[0] + seam.width * 0.5f
@@ -1298,16 +1389,24 @@ class MainActivitySmokeTest {
                 val t1 = SystemClock.uptimeMillis()
                 send(MotionEvent.ACTION_DOWN, t1, sx, sy, t1)
                 send(MotionEvent.ACTION_UP, t1, sx, sy, t1 + 20L)
+                assertEquals(CornerOwner.OPEN, prefs.customLayoutForPage(0).topLeft)
+                assertEquals(seamDescription(R.string.custom_corner_open), seam.contentDescription)
 
                 val t2 = SystemClock.uptimeMillis() + 50L
                 send(MotionEvent.ACTION_DOWN, t2, sx, sy, t2)
                 send(MotionEvent.ACTION_MOVE, t2, sx + 60f, sy + 60f, t2 + 20L)
                 send(MotionEvent.ACTION_MOVE, t2, sx - 60f, sy - 60f, t2 + 40L)
                 send(MotionEvent.ACTION_UP, t2, sx - 60f, sy - 60f, t2 + 60L)
+                assertEquals(originalActions, prefs.buttonPages())
             }
             waitForIdle()
 
             // 4. Open custom color picker dialog, reject invalid hex, then commit valid hex without '#'
+            // Appearance starts expanded. Do not mistake a still-visible collapsing card for an open one.
+            clickTag(scenario, "card_header_appearance")
+            assertTrue("Appearance should finish collapsing", waitForCondition(scenario) { activity ->
+                activity.requireTag<ViewGroup>("card_content_appearance").visibility == View.GONE
+            })
             clickTag(scenario, "card_header_appearance")
             assertTrue(
                 waitForCondition(scenario) { activity ->

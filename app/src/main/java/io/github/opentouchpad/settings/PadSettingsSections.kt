@@ -2,6 +2,7 @@ package io.github.opentouchpad.settings
 
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.opentouchpad.BUTTON_CUSTOMIZE_HOLD_MAX_MS
 import io.github.opentouchpad.BUTTON_CUSTOMIZE_HOLD_MIN_MS
@@ -10,6 +11,10 @@ import io.github.opentouchpad.BUTTON_OPACITY_MIN_PERCENT
 import io.github.opentouchpad.BUTTON_SPACING_MAX_DP
 import io.github.opentouchpad.CONTROL_MAX_SIZE_DP
 import io.github.opentouchpad.CustomBackgroundManager
+import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TwoFingerTiming
+import io.github.opentouchpad.TwoFingerLayout
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.DRAG_LOCK_HOLD_MAX_MS
 import io.github.opentouchpad.DRAG_LOCK_HOLD_STEP_MS
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_MAX_MS
@@ -75,10 +80,7 @@ internal fun buildAppearanceCard(
                 onChange = {
                     prefs.dynamicColor = it
                     host.invalidateThemeCache()
-                    scope.touchpad()?.let { svc ->
-                        svc.reload()
-                        svc.updateTouchRingAppearance()
-                    }
+                    scope.touchpad()?.updateThemeAppearance()
                     host.scheduleDelayedRecreate()
                 },
             ),
@@ -89,10 +91,7 @@ internal fun buildAppearanceCard(
                 get = { prefs.uiAccentColor },
                 set = { prefs.uiAccentColor = it; host.invalidateThemeCache() },
                 onServiceUpdate = {
-                    scope.touchpad()?.let { svc ->
-                        svc.reload()
-                        svc.updateTouchRingAppearance()
-                    }
+                    scope.touchpad()?.updateThemeAppearance()
                 },
                 allowCustomHex = true,
                 recreateOnChange = true,
@@ -339,6 +338,17 @@ internal fun buildPadCard(
                 onChange = { prefs.longPressMs = it },
             ),
         )
+        if (android.os.Build.VERSION.SDK_INT >= io.github.opentouchpad.LIVE_GESTURE_MIN_API) {
+            padRows.add(
+                switchRow(
+                    scope = scope,
+                    title = scope.getString(R.string.realtime_single_swipe),
+                    checked = prefs.realtimeSingleSwipe,
+                    hint = scope.getString(R.string.realtime_single_swipe_hint),
+                    onChange = { prefs.realtimeSingleSwipe = it },
+                ),
+            )
+        }
         var padDragLockExtraHoldRow: View? = null
         padRows.add(
             switchRow(
@@ -404,6 +414,95 @@ internal fun buildPadCard(
                     }
                 },
             ),
+        )
+        padRows.add(
+            LinearLayout(scope.context).apply {
+                tag = "two_finger_guide"
+                orientation = LinearLayout.VERTICAL
+                addView(cardSubHeaderRow(scope, scope.getString(R.string.pad_group_two_finger)))
+                addView(
+                    hintText(scope, scope.getString(R.string.two_finger_guide_hint)).apply {
+                        setPadding(scope.dp(16), scope.dp(2), scope.dp(16), scope.dp(12))
+                    },
+                )
+            },
+        )
+        fun twoFingerSlider(
+            spec: CursorTuning.Slider,
+            title: Int,
+            hint: Int,
+            value: Int,
+            unit: String = "ms",
+            preview: ((Int) -> Unit)? = null,
+            commit: (Int) -> Unit,
+        ) {
+            padRows.add(
+                slider(
+                    scope = scope,
+                    title = scope.getString(title),
+                    hint = scope.getString(hint),
+                    min = spec.range.first / spec.step,
+                    max = spec.range.last / spec.step,
+                    value = value / spec.step,
+                    format = { "${it * spec.step} $unit" },
+                    onPreview = { preview?.invoke(it * spec.step) },
+                    onChange = { commit(it * spec.step) },
+                ).apply { tag = spec.key },
+            )
+        }
+        twoFingerSlider(
+            TwoFingerLayout.handSize, R.string.set_two_hand_size, R.string.two_hand_size_hint,
+            prefs.twoFingerHandSizeDp, unit = "dp",
+            preview = {
+                prefs.previewTwoFingerHandSizeDp(it)
+                scope.touchpad()?.updateCursorAppearance()
+            },
+        ) {
+            prefs.twoFingerHandSizeDp = it
+            scope.touchpad()?.updateCursorAppearance()
+        }
+        padRows.add(
+            segmentedOptionRow(
+                scope = scope,
+                title = scope.getString(R.string.set_two_orientation),
+                options = listOf(
+                    SegmentedOption(
+                        TwoFingerOrientation.HORIZONTAL, scope.getString(R.string.two_horizontal),
+                        viewTag = "two_horizontal",
+                    ),
+                    SegmentedOption(
+                        TwoFingerOrientation.VERTICAL, scope.getString(R.string.two_vertical),
+                        viewTag = "two_vertical",
+                    ),
+                ),
+                getSelected = { prefs.twoFingerOrientation },
+                describeSelection = { selected ->
+                    scope.getString(
+                        if (selected == TwoFingerOrientation.HORIZONTAL) R.string.two_orientation_horizontal_hint
+                        else R.string.two_orientation_vertical_hint,
+                    )
+                },
+                onSelected = { prefs.twoFingerOrientation = it },
+            ),
+        )
+        twoFingerSlider(
+            TwoFingerLayout.spacing, R.string.set_two_spacing, R.string.two_spacing_hint,
+            prefs.twoFingerSpacingDp, unit = "dp",
+        ) { prefs.twoFingerSpacingDp = it }
+        twoFingerSlider(
+            TwoFingerTiming.longPress, R.string.set_two_long_press, R.string.two_long_press_hint,
+            prefs.twoFingerLongPressMs,
+        ) { prefs.twoFingerLongPressMs = it }
+        val legacy = android.os.Build.VERSION.SDK_INT < io.github.opentouchpad.LIVE_GESTURE_MIN_API
+        padRows.add(
+            switchRow(
+                scope = scope,
+                title = scope.getString(R.string.realtime_two_finger),
+                checked = !legacy && prefs.realtimeTwoFinger,
+                hint = scope.getString(if (legacy) R.string.realtime_two_legacy else R.string.realtime_two_pending),
+                bind = { it.isEnabled = !legacy },
+                onChange = { prefs.realtimeTwoFinger = it },
+            ).apply { isEnabled = !legacy },
         )
         padRows.add(cardSubHeaderRow(scope, scope.getString(R.string.pad_group_visibility)))
         padRows.add(

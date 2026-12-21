@@ -14,6 +14,9 @@ import android.view.View
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+// Reserved outside the opaque RGB range used by custom cursor colors.
+internal const val CURSOR_SPLIT_WHITE = 0x00FFFFFF
+
 /**
  * The arrow tip and the center of the closed hand share one screen hotspot.
  * Prepare both supersampled bitmaps together so latching, dropping and decorative
@@ -39,6 +42,31 @@ class CursorArrowView(context: Context) : View(context) {
     private var hotspot = 0f
     private var cachedArrow: Bitmap? = null
     private var cachedHand: Bitmap? = null
+    private var pairedHand: Bitmap? = null
+    private var indexHand: Bitmap? = null
+    private val pairedDst = RectF()
+    private val indexDst = RectF()
+    internal var configuredSidePx = 0
+        private set
+    internal var twoFingerHandSizePx = 0
+        private set
+    internal var twoFingerState: TwoFingerState? = null
+        set(value) {
+            if (value == field) return
+            if (value == null) {
+                indexHand = null
+                pairedHand = null
+            }
+            field = value
+            if (value == null) previewOccluded = false
+            prepareCursors()
+            invalidate()
+        }
+    internal var previewOccluded = false
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
     private var cachedHandSize = 0
     private var cachedWidth = 0
     private var cachedHeight = 0
@@ -56,6 +84,7 @@ class CursorArrowView(context: Context) : View(context) {
     private var handPreviewActive = false
     private var padDownTimeNs = 0L
     private var longPressDurationMs = 600L
+    private var chargeDelayMs = CURSOR_LONG_PRESS_CHARGE_DELAY_MS
     private var targetBankDeg = 0f
     private var targetSquishX = 0f
     private var targetSquishY = 0f
@@ -66,7 +95,7 @@ class CursorArrowView(context: Context) : View(context) {
     private var chargeStartScheduled = false
 
     private val isShowingHand: Boolean
-        get() = longPressArmed || dragArmed || handPreviewActive
+        get() = twoFingerState != null || longPressArmed || dragArmed || handPreviewActive
 
     private val clearHandPreviewRunnable = Runnable { clearHandPreview() }
 
@@ -113,7 +142,7 @@ class CursorArrowView(context: Context) : View(context) {
             if (field == clamped) return
             field = clamped
             arrowPaint.alpha = (clamped * 255 + 50) / 100
-            if (!isShowingHand) invalidate()
+            if (!isShowingHand || twoFingerState != null) invalidate()
         }
 
     internal var handOpacityPercent: Int = DRAG_HAND_OPACITY_DEFAULT_PERCENT
@@ -137,17 +166,24 @@ class CursorArrowView(context: Context) : View(context) {
     internal fun fitArrow(arrowSizePx: Int): Int = fitCursor(arrowSizePx, arrowSizePx)
 
     /** Size the overlay window to fit independent arrow and grabbing-hand dimensions cleanly. */
-    internal fun fitCursor(arrowSizePx: Int, handSizePx: Int = arrowSizePx): Int {
-        val spec = computeCursorWindowSpec(arrowSizePx, handSizePx, resources.displayMetrics.density)
-        val changed = configuredArrowSizePx != spec.arrowSizePx ||
+    internal fun fitCursor(arrowSizePx: Int, handSizePx: Int = arrowSizePx, dualSizePx: Int = 0): Int {
+        val spec = computeCursorWindowSpec(arrowSizePx, handSizePx, resources.displayMetrics.density, dualSizePx)
+        if (twoFingerHandSizePx != dualSizePx) {
+            pairedHand = null
+            indexHand = null
+        }
+        val changed = twoFingerHandSizePx != dualSizePx || configuredSidePx != spec.windowSizePx ||
+            configuredArrowSizePx != spec.arrowSizePx ||
             configuredHandSizePx != spec.handSizePx ||
             windowInsetPx != spec.insetPx ||
             windowHotspotPx != spec.hotspotPx
+        configuredSidePx = spec.windowSizePx
+        twoFingerHandSizePx = dualSizePx
         configuredArrowSizePx = spec.arrowSizePx
         configuredHandSizePx = spec.handSizePx
         windowInsetPx = spec.insetPx
         windowHotspotPx = spec.hotspotPx
-        if (changed && width == spec.windowSizePx && height == spec.windowSizePx) {
+        if (changed && width > 0 && height > 0) {
             prepareCursors()
             invalidate()
         }
@@ -224,7 +260,7 @@ class CursorArrowView(context: Context) : View(context) {
                 Api35FrameRate.voteNoPreference(this@CursorArrowView)
                 if (padFingerDown && !padMoved && !dragArmed && !longPressArmed && padDownTimeNs > 0L) {
                     val elapsedMs = ((frameTimeNanos - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-                    val remainingMs = resolveCursorChargeDelayRemainingMs(elapsedMs, longPressDurationMs)
+                    val remainingMs = resolveCursorChargeDelayRemainingMs(elapsedMs, longPressDurationMs, chargeDelayMs)
                     if (remainingMs > 0L) {
                         scheduleChargeStart(remainingMs)
                     }
@@ -247,9 +283,9 @@ class CursorArrowView(context: Context) : View(context) {
 
     private fun isActivelyCharging(nowNs: Long): Boolean {
         if (!padFingerDown || padMoved || dragArmed || longPressArmed) return false
-        if (padDownTimeNs <= 0L || longPressDurationMs <= CURSOR_LONG_PRESS_CHARGE_DELAY_MS) return false
+        if (padDownTimeNs <= 0L || longPressDurationMs <= chargeDelayMs) return false
         val elapsedMs = ((nowNs - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-        return elapsedMs in CURSOR_LONG_PRESS_CHARGE_DELAY_MS until (longPressDurationMs + 50L)
+        return elapsedMs in chargeDelayMs until (longPressDurationMs + 50L)
     }
 
     private fun scheduleChargeStart(delayMs: Long) {
@@ -272,7 +308,7 @@ class CursorArrowView(context: Context) : View(context) {
         if (dragArmed || longPressArmed) return CURSOR_ARMED_GRIP_SCALE
         if (padFingerDown && !padMoved && padDownTimeNs > 0L) {
             val elapsedMs = ((nowNs - padDownTimeNs).coerceAtLeast(0L)) / 1_000_000L
-            val progress = computeCursorLongPressChargeProgress(elapsedMs, longPressDurationMs)
+            val progress = computeCursorLongPressChargeProgress(elapsedMs, longPressDurationMs, chargeDelayMs)
             return computeCursorLongPressChargeScale(progress)
         }
         return 1f
@@ -312,11 +348,15 @@ class CursorArrowView(context: Context) : View(context) {
     fun onPadTouchDown(eventTimeNs: Long, longPressMs: Long) {
         clearHandPreview()
         cancelScheduledChargeStart()
+        if (twoFingerState?.adjusting == true) return
         padFingerDown = true
         padMoved = false
         longPressArmed = false
         padDownTimeNs = eventTimeNs
-        longPressDurationMs = longPressMs.coerceAtLeast(1L)
+        longPressDurationMs = longPressMs.coerceAtLeast(0L)
+        chargeDelayMs = if (twoFingerState != null && longPressDurationMs > 0L) {
+            minOf(CURSOR_LONG_PRESS_CHARGE_DELAY_MS, longPressDurationMs / 2)
+        } else CURSOR_LONG_PRESS_CHARGE_DELAY_MS
         targetBankDeg = 0f
         targetSquishX = 0f
         targetSquishY = 0f
@@ -329,7 +369,7 @@ class CursorArrowView(context: Context) : View(context) {
         if (!dynamics.isSettled(targetScale, 0f, 0f, 0f)) {
             ensureFrameLoopRunning()
         } else if (!dragArmed) {
-            val remainingMs = resolveCursorChargeDelayRemainingMs(0L, longPressDurationMs)
+            val remainingMs = resolveCursorChargeDelayRemainingMs(0L, longPressDurationMs, chargeDelayMs)
             if (remainingMs > 0L) {
                 scheduleChargeStart(remainingMs)
             }
@@ -442,11 +482,12 @@ class CursorArrowView(context: Context) : View(context) {
 
     // Cache misses belong to layout, appearance changes and reattachment, never a draw.
     private fun prepareCursors() {
-        val side = min(width, height)
+        // A resized pin can be drawn before the cursor receives its new layout.
+        val side = if (configuredSidePx > 0) configuredSidePx else min(width, height)
         if (visibility != VISIBLE || side <= 0) return
         val inset = windowInsetPx.coerceIn(0, side)
-        val w = if (configuredArrowSizePx > 0) configuredArrowSizePx.coerceAtMost(width - inset) else width - inset
-        val h = if (configuredArrowSizePx > 0) configuredArrowSizePx.coerceAtMost(height - inset) else height - inset
+        val w = if (configuredArrowSizePx > 0) configuredArrowSizePx else width - inset
+        val h = if (configuredArrowSizePx > 0) configuredArrowSizePx else height - inset
         if (w <= 0 || h <= 0) return
         val arrowSide = min(w, h)
         val hx = inset + cursorHotspotOffset(arrowSide.toFloat()).toInt()
@@ -472,11 +513,24 @@ class CursorArrowView(context: Context) : View(context) {
             } else null
             cachedHandSize = handSize
         }
+        if (twoFingerState != null && twoFingerHandSizePx > 0) {
+            val size = twoFingerHandSizePx
+            val unit = size / 40f
+            val top = hotspot - unit * 6f
+            val leftIndex = hotspot - unit * 14f
+            val leftPair = hotspot - unit * 17.5f
+            indexDst.set(leftIndex, top, leftIndex + size, top + size)
+            pairedDst.set(leftPair, top, leftPair + size, top + size)
+            // Preserve 2x up to 160 dp at xxxhdpi. Both contacts share one index bitmap.
+            val cap = CURSOR_MAX_DP * 4 * CURSOR_SUPERSAMPLE_FACTOR
+            if (indexHand == null) indexHand = createCursorBitmap(size, size, cap)?.also { drawExtendedHand(it, false) }
+            if (pairedHand == null) pairedHand = createCursorBitmap(size, size, cap)?.also { drawExtendedHand(it, true) }
+        }
         cachedColor = pointerColor
     }
 
-    private fun createCursorBitmap(w: Int, h: Int): Bitmap? {
-        val targetScale = cursorSupersampleScale(w, h)
+    private fun createCursorBitmap(w: Int, h: Int, cap: Int = CURSOR_MAX_BITMAP_DIM_PX): Bitmap? {
+        val targetScale = cursorSupersampleScale(w, h, maxBitmapDimPx = cap)
         val bw = (w * targetScale).roundToInt().coerceAtLeast(w)
         val bh = (h * targetScale).roundToInt().coerceAtLeast(h)
         val bmp = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull()
@@ -503,7 +557,93 @@ class CursorArrowView(context: Context) : View(context) {
         pointer.lineTo(o + 5.2f * u, o + 21f * u)
         pointer.close()
 
-        drawSilhouette(c, size, ring * 2f, CornerPathEffect(u * 2.6f))
+        val corner = CornerPathEffect(u * 2.6f)
+        if (pointerColor != CURSOR_SPLIT_WHITE) {
+            drawSilhouette(c, size, ring * 2f, corner)
+            return
+        }
+
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.35f * u
+            strokeJoin = Paint.Join.ROUND
+            pathEffect = corner
+            color = Color.WHITE
+            setShadowLayer(size * 0.06f, 0f, size * 0.03f, 0x80141413.toInt())
+        }
+        c.drawPath(pointer, rim)
+        // Clip along the tip-to-notch diagonal in the supersampled bitmap.
+        val lowerHalf = Path().apply {
+            moveTo(o, o)
+            lineTo(o + 21.2f * u, o + 24.8f * u)
+            lineTo(0f, o + 24.8f * u)
+            lineTo(0f, o)
+            close()
+        }
+        c.clipPath(lowerHalf)
+        fill.pathEffect = corner
+        fill.color = Color.WHITE
+        c.drawPath(pointer, fill)
+    }
+
+    /** Tip centers are (14, 6) and (21, 6) on this 40-unit grid. */
+    private fun drawExtendedHand(bmp: Bitmap, pair: Boolean) {
+        val canvas = Canvas(bmp)
+        val unit = bmp.width / 40f
+        canvas.scale(unit, unit)
+        pointer.reset()
+        pointer.moveTo(11f, 21f)
+        pointer.lineTo(11f, 9f)
+        pointer.cubicTo(11f, 5f, 17f, 5f, 17f, 9f)
+        if (pair) {
+            pointer.lineTo(17f, 16f)
+            pointer.quadTo(17.5f, 17f, 18f, 16f)
+            pointer.lineTo(18f, 9f)
+            pointer.cubicTo(18f, 5f, 24f, 5f, 24f, 9f)
+        } else {
+            pointer.lineTo(17f, 16.5f)
+            pointer.cubicTo(18.2f, 13f, 23f, 13.5f, 24f, 17f)
+        }
+        pointer.lineTo(24f, 18f)
+        pointer.cubicTo(25f, 15.5f, 29f, 16f, 29.5f, 19.4f)
+        pointer.cubicTo(31.5f, 18f, 34.5f, 19.7f, 34f, 23f)
+        pointer.cubicTo(33.7f, 28.5f, 30.8f, 30f, 30.2f, 33f)
+        pointer.quadTo(30f, 34.7f, 28.5f, 34.7f)
+        pointer.lineTo(16.8f, 34.7f)
+        pointer.cubicTo(15f, 34.7f, 15.4f, 33f, 13.5f, 31.3f)
+        pointer.lineTo(5.8f, 23.6f)
+        pointer.cubicTo(3.1f, 20.6f, 6.8f, 17.4f, 9.6f, 20f)
+        pointer.lineTo(11f, 21f)
+        pointer.close()
+        drawSilhouette(canvas, 40f, 3.1f)
+
+        pointer.reset()
+        pointer.moveTo(11f, 21f)
+        pointer.quadTo(12.3f, 22.6f, 13.2f, 23.1f)
+        pointer.moveTo(if (pair) 17.5f else 17f, 9f)
+        pointer.lineTo(if (pair) 17.5f else 17f, 19f)
+        if (!pair) pointer.cubicTo(17f, 23.2f, 23.5f, 23.2f, 24f, 20f)
+        pointer.moveTo(24f, 17.5f)
+        pointer.lineTo(24f, 20.7f)
+        pointer.cubicTo(24f, 24f, 29.2f, 24.4f, 29.5f, 21f)
+        pointer.lineTo(29.5f, 19.2f)
+        pointer.moveTo(29.3f, 22f)
+        pointer.quadTo(30.6f, 25.4f, 33.7f, 23f)
+        crease.color = outline.color
+        crease.strokeWidth = 1.45f
+        canvas.drawPath(pointer, crease)
+    }
+
+    /** Share the exact raster and contact pixel with the active index finger. */
+    internal fun drawPinnedHand(canvas: Canvas) {
+        canvas.drawBitmap(indexHand ?: return, null, indexDst, arrowPaint)
+    }
+
+    internal fun drawContactHand(canvas: Canvas, point: TrailPoint) {
+        canvas.save()
+        canvas.translate(point.x.roundToInt() - hotspot, point.y.roundToInt() - hotspot)
+        drawPinnedHand(canvas)
+        canvas.restore()
     }
 
     private fun drawHand(bmp: Bitmap) {
@@ -560,11 +700,12 @@ class CursorArrowView(context: Context) : View(context) {
     private fun drawSilhouette(canvas: Canvas, size: Float, stroke: Float, corner: CornerPathEffect? = null) {
         outline.pathEffect = corner
         outline.strokeWidth = stroke
-        outline.color = if (Color.luminance(pointerColor) > 0.5f) 0xF2141413.toInt() else 0xFFFAF9F5.toInt()
+        val bodyColor = if (pointerColor == CURSOR_SPLIT_WHITE) Color.WHITE else pointerColor
+        outline.color = if (Color.luminance(bodyColor) > 0.5f) 0xF2141413.toInt() else 0xFFFAF9F5.toInt()
         outline.setShadowLayer(size * 0.06f, 0f, size * 0.03f, 0x59141413)
         canvas.drawPath(pointer, outline)
         fill.pathEffect = corner
-        fill.color = pointerColor
+        fill.color = bodyColor
         canvas.drawPath(pointer, fill)
     }
 
@@ -576,6 +717,8 @@ class CursorArrowView(context: Context) : View(context) {
     fun releaseCachedBitmap() {
         cachedArrow = null
         cachedHand = null
+        pairedHand = null
+        indexHand = null
         cachedWidth = 0
         cachedHeight = 0
         cachedHandSize = 0
@@ -601,11 +744,23 @@ class CursorArrowView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
+        if (previewOccluded) return
         val showHand = isShowingHand
-        val paint = if (showHand) handPaint else arrowPaint
+        // Hiding the single-finger drag grip must not hide both injected contacts.
+        val paint = if (showHand && twoFingerState == null) handPaint else arrowPaint
         if (paint.alpha <= 0) return
-        val bmp = (if (showHand) cachedHand else cachedArrow) ?: return
-        val dst = if (showHand) handDst else arrowDst
+        val bmp = when {
+            twoFingerState == TwoFingerState.ANCHOR -> indexHand
+            twoFingerState != null -> pairedHand
+            showHand -> cachedHand
+            else -> cachedArrow
+        } ?: return
+        val dst = when {
+            twoFingerState == TwoFingerState.ANCHOR -> indexDst
+            twoFingerState != null -> pairedDst
+            showHand -> handDst
+            else -> arrowDst
+        }
         if (!dynamicsEnabled || dynamics.isIdentity) {
             canvas.drawBitmap(bmp, null, dst, paint)
         } else {

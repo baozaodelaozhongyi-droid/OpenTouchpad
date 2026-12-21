@@ -110,6 +110,11 @@ class ServiceOptimizationControllersTest {
             "longPressMs",
             "padDragLockGestureEnabled",
             "padDragLockExtraHoldMs",
+            "twoFingerHandSizeDp",
+            "twoFingerOrientation",
+            "twoFingerSpacingDp",
+            "twoFingerLongPressMs",
+            "realtimeTwoFinger",
             "dragLockTimeoutMs",
             "haptics",
             "edgeHaptics",
@@ -170,6 +175,7 @@ class ServiceOptimizationControllersTest {
         assertTrue(cache.ballSwipeCancelOnReturn)
         assertTrue(cache.ballSwipeCancelOnOtherDirection)
         assertEquals(PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS, cache.padDragLockExtraHoldMs)
+        assertEquals(450, cache.twoFingerLongPressMs)
         assertEquals(DRAG_LOCK_TIMEOUT_DEFAULT_MS, cache.dragLockTimeoutMs)
 
         assertEquals(BALL_CARDINAL_DIR_MASK, cache.ballActiveDirectionMask)
@@ -546,6 +552,7 @@ class ServiceOptimizationControllersTest {
         var theme = 0
         var a11y = 0
         var torch = 0
+        var assist = 0
 
         val coalescer = PrefRefreshCoalescer(
             scheduler = scheduler,
@@ -558,6 +565,7 @@ class ServiceOptimizationControllersTest {
             onInvalidateThemeCache = { theme++ },
             onSyncA11yEvents = { a11y++ },
             onSyncTorchCallback = { torch++ },
+            onRefreshAssist = { assist++ },
         )
 
         // Ignored keys schedule nothing
@@ -577,6 +585,7 @@ class ServiceOptimizationControllersTest {
             "ballRadialRadiusDp", "ballRadialSlot0", "ballRadialSlot1",
             "themeMode", "dynamicColor", "uiAccentColor",
             "minimizeOnKeyboard", "minimized", "autoHideLandscape",
+            "assist_dwell", "assist_switch", "assist_snap", "assistDwellDelay",
             "buttonCount", "buttons_16", "customLayout",
         ).forEach { coalescer.onKeyChanged(it) }
 
@@ -594,6 +603,7 @@ class ServiceOptimizationControllersTest {
         assertEquals(1, theme)
         assertEquals(1, a11y)
         assertEquals(1, torch)
+        assertEquals(1, assist)
 
         // Floating ball size alone refreshes only floatingBallSize
         coalescer.onKeyChanged("floatingBallSize")
@@ -614,6 +624,15 @@ class ServiceOptimizationControllersTest {
         assertEquals(2, theme)
         assertEquals(2, a11y)
         assertEquals(2, torch)
+        assertEquals(2, assist)
+
+        // Assist-only burst coalesces into one a11y + assist refresh
+        coalescer.onKeyChanged("assist_voice")
+        coalescer.onKeyChanged("assist_gyro")
+        assertEquals(1, scheduler.pendingCount())
+        scheduler.advanceBy(0L)
+        assertEquals(3, a11y)
+        assertEquals(3, assist)
 
         // clearPending cancels queued work before Looper runs
         coalescer.onKeyChanged("sensitivity")

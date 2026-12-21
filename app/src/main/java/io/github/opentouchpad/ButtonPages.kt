@@ -50,7 +50,7 @@ internal fun isContinuousPageAction(action: PadAction): Boolean = when (action) 
  *
  * - 单页 / 已在第 1 页：不处理；
  * - 切页键、面板把手不打断切页；
- * - 激活中的拖拽锁定（含刚刚启动它）不打断切页，保证用户还能在本页再按一次结束；
+ * - 拖拽锁定或任一双指模式激活时不回首页，保留高亮键以便再次按下退出；
  * - 关闭「自动回首页」时，若本页没有任何翻页键（会被困住）仍强制回首页。
  */
 internal fun resolvePageAutoReturn(
@@ -60,13 +60,14 @@ internal fun resolvePageAutoReturn(
     autoReturnEnabled: Boolean,
     pageHasNextKey: Boolean,
     dragLockActive: Boolean,
+    twoFingerActive: Boolean = false,
 ): PageReturnPolicy {
     if (coerceButtonPageCount(pageCount) <= 1 || activePage <= 0) return PageReturnPolicy.NONE
     if (!autoReturnEnabled && pageHasNextKey) return PageReturnPolicy.NONE
     return when {
         action == PadAction.NEXT_PAGE || PadAction.isGrip(action) || action == PadAction.NONE ->
             PageReturnPolicy.NONE
-        dragLockActive -> PageReturnPolicy.NONE
+        dragLockActive || twoFingerActive -> PageReturnPolicy.NONE
         isContinuousPageAction(action) -> PageReturnPolicy.DEBOUNCED
         else -> PageReturnPolicy.IMMEDIATE
     }
@@ -82,22 +83,24 @@ internal fun reachableButtonPages(pages: List<List<PadAction>>): List<Int> {
     return out
 }
 
+internal fun canExitPadMode(pages: List<List<PadAction>>, startPage: Int, mode: PadAction): Boolean {
+    if (!mode.isPadMode || startPage !in pages.indices) return false
+    var page = startPage
+    do {
+        if (mode in pages[page]) return true
+        if (PadAction.NEXT_PAGE !in pages[page]) return false
+        page = (page + 1) % pages.size
+    } while (page != startPage)
+    return false
+}
+
 /** During a drag only explicit NEXT_PAGE links can lead to a drop button. */
 internal fun canFinishDragLock(
     pages: List<List<PadAction>>,
     padDragLockGestureEnabled: Boolean,
     startPage: Int = 0,
 ): Boolean {
-    if (padDragLockGestureEnabled) return true
-    if (startPage !in pages.indices) return false
-    var page = startPage
-    do {
-        val actions = pages[page]
-        if (PadAction.DRAG_LOCK in actions) return true
-        if (PadAction.NEXT_PAGE !in actions) return false
-        page = (page + 1) % pages.size
-    } while (page != startPage)
-    return false
+    return padDragLockGestureEnabled || canExitPadMode(pages, startPage, PadAction.DRAG_LOCK)
 }
 
 /**
@@ -136,7 +139,7 @@ internal fun replacePageSlot(
 private fun nextKeySlot(list: List<PadAction>): Int {
     val lastNone = list.indexOfLast { it == PadAction.NONE }
     if (lastNone >= 0) return lastNone
-    val lastPlain = list.indexOfLast { !PadAction.isGrip(it) && it != PadAction.DRAG_LOCK }
+    val lastPlain = list.indexOfLast { !PadAction.isGrip(it) && !it.isPadMode }
     if (lastPlain >= 0) return lastPlain
     return list.lastIndex
 }

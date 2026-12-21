@@ -15,6 +15,10 @@ import io.github.opentouchpad.BallLongSwipeMode
 import io.github.opentouchpad.BallRadialInteractionMode
 import io.github.opentouchpad.BallSwipeTrackMode
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TwoFingerTiming
+import io.github.opentouchpad.twoFingerSliders
+import io.github.opentouchpad.TwoFingerLayout
+import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.DRAG_LOCK_TIMEOUT_DEFAULT_MS
 import io.github.opentouchpad.FLOATING_BALL_MAX_DP
 import io.github.opentouchpad.FLOATING_BALL_MIN_DP
@@ -59,6 +63,8 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "longPressMs" ||
         key == "padDragLockGestureEnabled" ||
         key == "padDragLockExtraHoldMs" ||
+        key in twoFingerSliders || key == TwoFingerOrientation.KEY ||
+        key == "realtimeTwoFinger" ||
         key == "dragLockTimeoutMs" ||
         key == "haptics" ||
         key == "edgeHaptics" -> HotPrefKeyGroup.PAD_FEEDBACK
@@ -116,6 +122,16 @@ internal class HotPrefsCache(
     override var padDragLockGestureEnabled: Boolean = true
         private set
     override var padDragLockExtraHoldMs: Int = PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS
+        private set
+    var twoFingerHandSizeDp = TwoFingerLayout.handSize.default
+        private set
+    override var twoFingerOrientation = TwoFingerOrientation.HORIZONTAL
+        private set
+    override var twoFingerSpacingDp = TwoFingerLayout.spacing.default
+        private set
+    override var twoFingerLongPressMs: Int = TwoFingerTiming.longPress.default
+        private set
+    var realtimeTwoFinger: Boolean = false
         private set
     var dragLockTimeoutMs: Int = DRAG_LOCK_TIMEOUT_DEFAULT_MS
         private set
@@ -290,6 +306,10 @@ internal class HotPrefsCache(
         }
     }
 
+    fun refreshTwoFingerSize(prefs: Prefs) {
+        twoFingerHandSizeDp = prefs.twoFingerHandSizeDp
+    }
+
     fun refreshPadFeedback(prefs: Prefs) {
         pressFeedback = prefs.pressFeedback
         touchRingEnabled = prefs.touchRingEnabled
@@ -297,6 +317,11 @@ internal class HotPrefsCache(
         longPressMs = prefs.longPressMs
         padDragLockGestureEnabled = prefs.padDragLockGestureEnabled
         padDragLockExtraHoldMs = prefs.padDragLockExtraHoldMs
+        refreshTwoFingerSize(prefs)
+        twoFingerOrientation = prefs.twoFingerOrientation
+        twoFingerSpacingDp = prefs.twoFingerSpacingDp
+        twoFingerLongPressMs = prefs.twoFingerLongPressMs
+        realtimeTwoFinger = prefs.realtimeTwoFinger
         dragLockTimeoutMs = prefs.dragLockTimeoutMs
         haptics = prefs.haptics
         edgeHaptics = prefs.edgeHaptics
@@ -518,6 +543,7 @@ internal object PrefRefreshMask {
     const val THEME_CACHE = 1 shl 6
     const val A11Y_EVENTS = 1 shl 7
     const val TORCH_CALLBACK = 1 shl 8
+    const val ASSIST_REFRESH = 1 shl 9
 }
 
 internal fun classifyPrefRefreshMask(key: String?): Int {
@@ -537,9 +563,13 @@ internal fun classifyPrefRefreshMask(key: String?): Int {
         key == "minimizeOnKeyboard" ||
         key == "minimizedByKeyboard" ||
         key == "minimized" ||
-        key == "autoHideLandscape"
+        key == "autoHideLandscape" ||
+        key.startsWith("assist")
     ) {
         mask = mask or PrefRefreshMask.A11Y_EVENTS
+    }
+    if (key == null || key.startsWith("assist") || key == "minimized") {
+        mask = mask or PrefRefreshMask.ASSIST_REFRESH
     }
     if (key == null ||
         key == "buttonCount" ||
@@ -575,6 +605,7 @@ internal class PrefRefreshCoalescer(
     private val onInvalidateThemeCache: () -> Unit,
     private val onSyncA11yEvents: () -> Unit,
     private val onSyncTorchCallback: () -> Unit,
+    private val onRefreshAssist: () -> Unit = {},
 ) {
     private var pendingMask: Int = 0
     private var flushScheduled: Boolean = false
@@ -619,6 +650,7 @@ internal class PrefRefreshCoalescer(
         if ((mask and PrefRefreshMask.THEME_CACHE) != 0) onInvalidateThemeCache()
         if ((mask and PrefRefreshMask.A11Y_EVENTS) != 0) onSyncA11yEvents()
         if ((mask and PrefRefreshMask.TORCH_CALLBACK) != 0) onSyncTorchCallback()
+        if ((mask and PrefRefreshMask.ASSIST_REFRESH) != 0) onRefreshAssist()
     }
 
     fun clearPending() {

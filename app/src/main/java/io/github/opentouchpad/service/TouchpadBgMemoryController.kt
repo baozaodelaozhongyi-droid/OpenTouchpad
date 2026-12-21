@@ -48,7 +48,8 @@ internal class TouchpadBgMemoryState<B : Any>(
     var reachedCeiling: Boolean = false
         private set
 
-    private var requestGen: Long = 0L
+    // Only the main thread advances the generation. The decoder reads it before opening the file.
+    @Volatile private var requestGen: Long = 0L
     private var inFlightGen: Long = 0L
     private var inFlightTargetW: Int = 0
     private var inFlightTargetH: Int = 0
@@ -99,28 +100,32 @@ internal class TouchpadBgMemoryState<B : Any>(
         inFlightTargetH = safeH
         pendingApplyAction = onApplied
         bgExecutor(
-            Runnable {
+            Runnable decode@{
+                if (gen != requestGen) return@decode
                 val decoded = runCatching {
                     decodeBackground(safeW, safeH, TouchpadBgMemoryController.MAX_LONG_EDGE_PX)
                 }.getOrNull()
                 scheduler.post(
-                    Runnable {
-                        if (inFlightGen == gen) {
-                            inFlightGen = 0L
-                            inFlightTargetW = 0
-                            inFlightTargetH = 0
-                        }
-                        if (destroyed || gen != requestGen || !hasTouchpadBg || !canApplyDecoded()) {
+                    Runnable applyResult@{
+                        // The request can still be superseded while decoding or awaiting the main thread.
+                        if (gen != requestGen) {
                             decoded?.bitmap?.let(recycleBitmap)
-                            return@Runnable
+                            return@applyResult
+                        }
+                        inFlightGen = 0L
+                        inFlightTargetW = 0
+                        inFlightTargetH = 0
+                        val cb = pendingApplyAction
+                        pendingApplyAction = null
+                        if (!hasTouchpadBg || !canApplyDecoded()) {
+                            decoded?.bitmap?.let(recycleBitmap)
+                            return@applyResult
                         }
                         // 旧图若仍被 attached 的 TouchpadSurfaceView / RenderThread 持有，不可同步 recycle，交给 NativeAllocationRegistry 回收
                         bitmap = decoded?.bitmap
                         decodedTargetW = if (decoded != null) safeW else 0
                         decodedTargetH = if (decoded != null) safeH else 0
                         reachedCeiling = decoded?.reachedCeiling ?: true
-                        val cb = pendingApplyAction
-                        pendingApplyAction = null
                         cb?.invoke(bitmap)
                     },
                 )
@@ -151,7 +156,7 @@ internal class TouchpadBgMemoryState<B : Any>(
 
     fun releaseIfSafe(canRelease: Boolean) {
         scheduler.removeCallbacks(releaseTouchpadBgRunnable)
-        scheduler.removeCallbacks(bgUpsampleRunnable)
+        cancelPendingUpsample()
         if (!canRelease) return
         invalidatePendingDecodes()
         onClearViewBitmap()
@@ -188,6 +193,7 @@ internal class TouchpadBgMemoryState<B : Any>(
 
     fun cancelPendingUpsample() {
         scheduler.removeCallbacks(bgUpsampleRunnable)
+        pendingUpsampleAction = null
     }
 
     fun maybeUpsample(
@@ -218,7 +224,7 @@ internal class TouchpadBgMemoryState<B : Any>(
         onApplyToView: (B?) -> Unit,
     ) {
         scheduler.removeCallbacks(releaseTouchpadBgRunnable)
-        scheduler.removeCallbacks(bgUpsampleRunnable)
+        cancelPendingUpsample()
         invalidatePendingDecodes()
         refreshPresence()
         if (!isFullPanelVisible) {
@@ -248,7 +254,7 @@ internal class TouchpadBgMemoryState<B : Any>(
     }
 
     fun onScreenOff(isFullPanelVisible: Boolean, hasRunningOutgoing: Boolean) {
-        scheduler.removeCallbacks(bgUpsampleRunnable)
+        cancelPendingUpsample()
         // 仅在面板未展开（最小化/隐藏）时回收触控板底图；展开态底图按实际尺寸已极小，避免亮屏未重建导致丢图
         if (!isFullPanelVisible) {
             releaseIfSafe(canRelease = !hasRunningOutgoing)
@@ -267,8 +273,7 @@ internal class TouchpadBgMemoryState<B : Any>(
         destroyed = true
         invalidatePendingDecodes()
         scheduler.removeCallbacks(releaseTouchpadBgRunnable)
-        scheduler.removeCallbacks(bgUpsampleRunnable)
-        pendingUpsampleAction = null
+        cancelPendingUpsample()
         bitmap?.let(recycleBitmap)
         bitmap = null
         decodedTargetW = 0
@@ -405,8 +410,8 @@ internal class TouchpadBgMemoryController(
         state.onTrimMemory(isFullPanelVisible, hasRunningOutgoing)
 
     fun destroy() {
+        // State cancels its timers. Leave posted decode completions in place to recycle their bitmaps.
         state.destroy()
-        bgMainHandler.removeCallbacksAndMessages(null)
         decodeExecutor?.shutdown()
         decodeExecutor = null
     }

@@ -8,6 +8,13 @@ import android.os.Handler
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
+import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.TwoFingerBackend
+import io.github.opentouchpad.TwoFingerFrame
+import io.github.opentouchpad.CursorArrowView
+import io.github.opentouchpad.TwoFingerPlan
+import io.github.opentouchpad.LIVE_GESTURE_MIN_API
+import io.github.opentouchpad.selectTwoFingerBackend
 import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
 import io.github.opentouchpad.MAX_COALESCED_TAPS
 import io.github.opentouchpad.TAP_STROKE_DURATION_MS
@@ -39,11 +46,16 @@ internal interface GestureDispatchHost {
     val isBallSnappingBack: Boolean
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
+    val realtimeSingleSwipe: Boolean
+    val legacyLiveTimingForTest: Boolean
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
     val dragEndSettleMs: Int
     val dragLockTimeoutMs: Int
+    val cursor: CursorArrowView?
+    val darkTheme: Boolean
+    val accent: Int
 
     fun dpToPx(dp: Int): Int
     fun isUserTouchingOverlay(): Boolean
@@ -58,6 +70,7 @@ internal interface GestureDispatchHost {
     fun onCursorClickPeck()
     fun onCursorDragArmedChanged(armed: Boolean, triggerPop: Boolean)
     fun onGestureBlocked()
+    fun onLiveGestureFailure(reason: LiveGestureFailure, single: Boolean)
     fun hapticLatch()
     fun hapticRelease()
     fun dispatchAccessibilityGesture(
@@ -223,7 +236,10 @@ internal class GestureDispatchController(
     // 拖拽锁定：第一次按记下起点，之后正常移动光标，第二次按一次性注入「按住→拖到终点→松开」。
     // 不在两次按键之间保持注入的手指按下：真实手指一碰屏幕，系统就会取消正在注入的手势，
     // 结果只剩一次点击（旧版本的问题）。
-    override var dragging: Boolean = false
+    var activeMode: PadAction? = null
+        private set
+    override val dragging get() = activeMode == PadAction.DRAG_LOCK
+    override var twoFinger: TwoFingerSession? = null
         private set
 
     private val dragTrail = mutableListOf<TrailPoint>()
@@ -310,19 +326,24 @@ internal class GestureDispatchController(
             gesture: GestureDescription,
             onCompleted: () -> Unit,
             onCancelled: () -> Unit,
-        ): Boolean = host.dispatchAccessibilityGesture(
-            gesture,
-            object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onCompleted()
-                }
+        ): Boolean {
+            // An unrelated queued action takes ownership of the injector.
+            singleStream?.cancel()
+            twoFinger?.stream?.cancel()
+            return host.dispatchAccessibilityGesture(
+                gesture,
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        onCompleted()
+                    }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onCancelled()
-                }
-            },
-            handler,
-        )
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        onCancelled()
+                    }
+                },
+                handler,
+            )
+        }
     }
 
     private val engine = GestureQueueEngine(
@@ -332,6 +353,83 @@ internal class GestureDispatchController(
         clock = GestureClock { SystemClock.uptimeMillis() },
     )
 
+    val previewOverlay = TwoFingerOverlay(host)
+
+    private val singleStream: LiveStrokeStream<TrailPoint>? = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
+        LiveStrokeStream(
+            HandlerGestureDispatchScheduler(handler),
+            AndroidLiveStrokeSink<TrailPoint>(host, handler, 1) { point, _ -> point },
+            canStart = { start ->
+                !host.isCleanedUp && host.isFullPanelVisible && activeMode == null &&
+                    !engine.isBusy && !engine.isPassThroughActive && !isPointInsidePanel(start.x, start.y)
+            },
+            onIdle = { host.flushPendingBoundsRebuild() },
+            onFailure = { host.onLiveGestureFailure(it, single = true) },
+        )
+    } else null
+
+    override val singleSwipe: LiveStrokeStream<TrailPoint>?
+        get() = singleStream?.takeIf { host.realtimeSingleSwipe }
+
+    val singleSwipeBusy get() = singleStream?.busy == true
+
+    fun refreshTwoFingerAppearance() {
+        twoFinger?.let { previewOverlay.refreshAppearance(it.anchor) }
+    }
+
+    private val releaseBackend = object : TwoFingerBackend {
+        override fun preview(frame: TwoFingerFrame) = previewOverlay.show(frame)
+        override fun clear() = previewOverlay.clear()
+        override fun release(plan: TwoFingerPlan) {
+            if (plan.durationMs == TAP_STROKE_DURATION_MS) host.onCursorClickPeck()
+            engine.dispatchTwoFinger(plan)
+            host.hapticRelease()
+        }
+    }
+
+    fun toggleTwoFinger(action: PadAction, realtime: Boolean) {
+        val state = requireNotNull(action.twoFingerState)
+        val previous = activeMode
+        if (previous != null) cancelDrag()
+        if (previous == action || host.screenW < 2 || host.screenH < 2) return
+        if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
+        activeMode = action
+        val live = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API && realtime) {
+            LiveTwoFingerBackend(
+                releaseBackend, HandlerGestureDispatchScheduler(handler),
+                AndroidLiveStrokeSink<FingerPair>(host, handler, 2) { pair, i -> if (i == 0) pair.a else pair.b },
+                canStart = { start ->
+                    !host.isCleanedUp && !singleSwipeBusy && !engine.isBusy && !engine.isPassThroughActive &&
+                        !isPointInsidePanel(start.a.x, start.a.y) && !isPointInsidePanel(start.b.x, start.b.y)
+                },
+                onIdle = { host.flushPendingBoundsRebuild() },
+                onFailure = { reason ->
+                    previewOverlay.removeGuide()
+                    host.onLiveGestureFailure(reason, single = false)
+                },
+            )
+        } else null
+        twoFinger = TwoFingerSession(
+            host.screenW, host.screenH, host.density,
+            selectTwoFingerBackend(Build.VERSION.SDK_INT, realtime, releaseBackend, live),
+            state, host.cursorX, host.cursorY,
+            frames = ChoreographerFrameScheduler(),
+        )
+        // Fit the cursor and attach the static anchor at the new hand size.
+        host.onDragStateChanged()
+        if (twoFinger?.anchor != null) host.flushPinholeRegionNow(force = true)
+    }
+
+    fun exitTwoFinger() {
+        if (twoFinger != null) cancelDrag()
+    }
+
+    override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
+        twoFinger?.finish(
+            moved, held, vx, vy, host.cursorHoldMs, host.dragEndSettleMs, host.pinchTiming.duration,
+        )
+    }
+
     val isDispatching: Boolean
         get() = engine.isDispatching
 
@@ -339,7 +437,7 @@ internal class GestureDispatchController(
         get() = engine.hasPendingPassThrough
 
     val isBusy: Boolean
-        get() = engine.isBusy
+        get() = engine.isBusy || singleSwipeBusy || twoFinger?.stream?.busy == true
 
     val isPassThroughActive: Boolean
         get() = engine.isPassThroughActive
@@ -349,6 +447,8 @@ internal class GestureDispatchController(
 
     fun resetState(clearQueue: Boolean) {
         touchableFlagController.cancelRetry()
+        singleStream?.cancel()
+        if (clearQueue) exitTwoFinger()
         if (clearQueue && !dragging) {
             dragLockTimeout.pause()
         }
@@ -358,11 +458,15 @@ internal class GestureDispatchController(
     fun setOverlayTouchable(touchable: Boolean) = engine.setOverlayTouchable(touchable)
 
     fun onPanelDetachedForTransition() {
+        singleStream?.cancel()
+        if (twoFinger != null) resetState(clearQueue = true)
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelDetachedForTransition()
     }
 
     fun onPanelRemoved() {
+        singleStream?.cancel()
+        if (twoFinger != null) resetState(clearQueue = true)
         touchableFlagController.onPanelLifecycleReset()
         engine.onPanelRemoved()
     }
@@ -373,10 +477,12 @@ internal class GestureDispatchController(
     }
 
     val hasPinholePoints: Boolean
-        get() = (dragging && dragTrail.isNotEmpty()) || engine.activeGestureStartPoints != null || engine.queueSize > 0
+        get() = twoFinger?.anchor != null || (dragging && dragTrail.isNotEmpty()) ||
+            engine.activeGestureStartPoints != null || engine.queueSize > 0
 
     fun collectPinholePointsInto(pinhole: PinholeRegionController, startIndex: Int): Int {
         var count = startIndex
+        twoFinger?.anchor?.let { count = pinhole.appendPoint(count, it.x, it.y) }
         if (dragging && dragTrail.isNotEmpty()) {
             count = pinhole.appendPoint(count, dragTrail[0].x, dragTrail[0].y)
         }
@@ -616,7 +722,8 @@ internal class GestureDispatchController(
     override fun refreshDragTimeout() = dragLockTimeout.refresh()
 
     override fun startDrag(armTimeout: Boolean) {
-        dragging = true
+        exitTwoFinger()
+        activeMode = PadAction.DRAG_LOCK
         dragTrail.clear()
         dragTrail += TrailPoint(host.cursorX, host.cursorY)
         host.flushPinholeRegionNow(force = true)
@@ -636,7 +743,9 @@ internal class GestureDispatchController(
     /** 结束拖拽状态（不注入任何手势），圆环在当前位置收缩。 */
     override fun cancelDrag() {
         dragLockTimeout.pause()
-        dragging = false
+        twoFinger?.close()
+        twoFinger = null
+        activeMode = null
         dragTrail.clear()
         host.onCursorDragArmedChanged(armed = false, triggerPop = false)
         host.scheduleTouchableRegionUpdate()

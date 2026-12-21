@@ -93,7 +93,7 @@ class AssistanceRuntimeTest {
 
         @Suppress("DEPRECATION")
         override fun getRootInActiveWindow(): AccessibilityNodeInfo = AccessibilityNodeInfo.obtain().apply {
-            packageName = if (ownRoot) "io.github.opentouchpad" else "test.target"
+            packageName = if (ownRoot) this@AssistService.packageName else "test.target"
             isVisibleToUser = true
             isEnabled = true
             isClickable = true
@@ -109,6 +109,7 @@ class AssistanceRuntimeTest {
         val saved = prefs.exportPortableSnapshot()
         var assist: AccessibilityAssist? = null
         var active = true
+        var gestureBusy = false
         var pos = 150f to 150f
         var clicks = 0
         var moves = 0
@@ -123,6 +124,7 @@ class AssistanceRuntimeTest {
                     AssistService(context, false), prefs, { active }, { pos },
                     { dx, dy -> pos = pos.first + dx to pos.second + dy; moves++ },
                     { clicks++ }, { actions.add(it) }, { assertTrue(it in 0..2) }, { sensorRotation },
+                    busy = { gestureBusy },
                 )
                 val controller = requireNotNull(assist)
                 controller.refresh()
@@ -150,6 +152,16 @@ class AssistanceRuntimeTest {
                 assertTrue(moves > 0)
                 controller.edge(0f, 0f, false)
                 controller.touchUp()
+                controller.setBlocked(true)
+                controller.execute("click")
+                controller.execute("focus_next")
+                assertTrue(actions.isEmpty())
+                controller.setBlocked(false)
+                gestureBusy = true
+                controller.execute("click")
+                controller.execute("focus_next")
+                assertTrue(actions.isEmpty())
+                gestureBusy = false
                 controller.execute("focus_next")
                 assertEquals(150f, pos.first, 0.1f)
                 controller.execute("back")

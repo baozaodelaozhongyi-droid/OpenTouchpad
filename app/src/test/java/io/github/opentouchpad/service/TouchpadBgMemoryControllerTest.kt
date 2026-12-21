@@ -327,6 +327,57 @@ class TouchpadBgMemoryControllerTest {
     }
 
     @Test
+    fun supersededQueuedRequestsSkipDecodeAndOnlyTheLatestCallbackRuns() {
+        val h = Harness(asyncBg = true)
+        h.state.refreshPresence()
+        repeat(30) { i ->
+            h.state.loadForRect(300 + i, 200 + i) { error("Superseded callback") }
+        }
+        var applied: FakeBitmap? = null
+        h.state.loadForRect(310, 210) { applied = it } // reuse the larger request
+        while (h.pendingBgTasks.isNotEmpty()) h.drainNextBgTask()
+        assertEquals(listOf(Triple(329, 229, TouchpadBgMemoryController.MAX_LONG_EDGE_PX)), h.decodeRequests)
+        assertSame(h.createdBitmaps.single(), applied)
+        assertSame(applied, h.state.bitmap)
+    }
+
+    @Test
+    fun clearReleaseAndDestroySkipQueuedDecodesBeforeOpeningTheFile() {
+        for (action in 0..2) {
+            val h = Harness(asyncBg = true)
+            h.state.refreshPresence()
+            h.state.loadForRect(500, 400) { error("Obsolete request applied") }
+            when (action) {
+                0 -> {
+                    h.fileExists = false
+                    h.state.refreshPresence()
+                }
+                1 -> h.state.releaseIfSafe(true)
+                else -> h.state.destroy()
+            }
+            h.drainNextBgTask()
+            assertTrue(h.decodeRequests.isEmpty())
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+    }
+
+    @Test
+    fun hiddenPanelRejectsCompletedBitmapAndCanLoadAgainOnReopen() {
+        val h = Harness(asyncBg = true)
+        h.state.refreshPresence()
+        h.state.loadForRect(500, 400) { error("Hidden panel updated") }
+        h.canApply = false
+        h.drainNextBgTask()
+        assertTrue(h.createdBitmaps.single().recycled)
+        assertNull(h.state.bitmap)
+        h.canApply = true
+        h.state.ensureLoadedForRect(500, 400)
+        h.drainNextBgTask()
+        assertSame(h.createdBitmaps.last(), h.state.bitmap)
+        assertFalse(h.state.bitmap!!.recycled)
+    }
+
+    @Test
     fun asyncBackgroundDecodeDiscardsAndRecyclesStaleResultsAfterClearSupersedeOrDestroy() {
         val h = Harness(asyncBg = true)
         h.state.refreshPresence()
@@ -342,7 +393,8 @@ class TouchpadBgMemoryControllerTest {
         assertEquals(1, h.pendingBgTasks.size)
         assertEquals(0, h.decodeRequests.size)
 
-        // 2. Clear background (file deleted + reload) BEFORE bg decode finishes
+        // 2. Decode completes, then the file is cleared before the posted result is applied.
+        h.pendingBgTasks.removeFirst().run()
         h.fileExists = false
         h.state.reload(
             isFullPanelVisible = true,
@@ -356,8 +408,7 @@ class TouchpadBgMemoryControllerTest {
         assertEquals(1, appliedCount)
         assertNull(lastApplied)
 
-        // Stale bg decode now finishes -> must be discarded and recycled, never resurrecting cleared bg!
-        h.drainNextBgTask()
+        h.scheduler.advanceBy(0L)
         assertNull("Stale decoded bitmap must not overwrite cleared state", h.state.bitmap)
         assertEquals(1, appliedCount)
         assertEquals(1, h.createdBitmaps.size)
@@ -370,14 +421,15 @@ class TouchpadBgMemoryControllerTest {
             appliedCount++
             lastApplied = bmp
         }
+        h.pendingBgTasks.removeFirst().run()
         h.state.loadForRect(700, 500) { bmp ->
             appliedCount++
             lastApplied = bmp
         }
-        assertEquals(2, h.pendingBgTasks.size)
+        assertEquals(1, h.pendingBgTasks.size)
 
         // Older 300x200 finishes first -> stale -> recycled & ignored
-        h.drainNextBgTask()
+        h.scheduler.advanceBy(0L)
         assertNull(h.state.bitmap)
         assertTrue(h.createdBitmaps[1].recycled)
 
@@ -387,10 +439,11 @@ class TouchpadBgMemoryControllerTest {
         assertSame(h.createdBitmaps[2], lastApplied)
         assertFalse(h.createdBitmaps[2].recycled)
 
-        // 4. Destroy while a decode is in flight discards & recycles the late result
+        // 4. Destroy after decoding still lets the completion recycle the late result.
         h.state.loadForRect(900, 650) { appliedCount += 100 }
+        h.pendingBgTasks.removeFirst().run()
         h.state.destroy()
-        h.drainNextBgTask()
+        h.scheduler.advanceBy(0L)
         assertNull(h.state.bitmap)
         assertTrue(h.createdBitmaps[3].recycled)
         assertEquals(2, appliedCount)

@@ -156,6 +156,7 @@ internal interface ServiceActionHost {
     fun dpToPx(dp: Int): Int
     fun tapAtCursor()
     fun longPressAtCursor()
+    fun toggleTwoFinger(action: PadAction)
     fun toggleDragLock()
     fun pinchAtCursor(zoomIn: Boolean)
     fun swipeBy(dx: Float, dy: Float, durationMs: Long)
@@ -204,6 +205,8 @@ internal class ServiceActionDispatcher internal constructor(
             PadAction.GESTURE_SHORTCUT -> host.armGestureShortcut()
             PadAction.CLICK -> host.tapAtCursor()
             PadAction.LONG_PRESS -> host.longPressAtCursor()
+            PadAction.TWO_FINGER_PAN, PadAction.TWO_FINGER_ZOOM,
+            PadAction.TWO_FINGER_ROTATE, PadAction.TWO_FINGER_ANCHOR -> host.toggleTwoFinger(action)
             PadAction.DRAG_LOCK -> host.toggleDragLock()
             PadAction.ZOOM_IN, PadAction.ZOOM_OUT -> host.pinchAtCursor(action == PadAction.ZOOM_IN)
 

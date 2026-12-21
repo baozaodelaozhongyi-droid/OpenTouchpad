@@ -26,7 +26,6 @@ import io.github.opentouchpad.SettingsTheme
 import io.github.opentouchpad.SwipeDirection
 import io.github.opentouchpad.computeBallHintPillPosition
 import io.github.opentouchpad.swipeDirectionGlyph
-import kotlin.math.roundToInt
 
 internal enum class BallSwipeHintPlan {
     SHOW_SHORT,
@@ -47,7 +46,6 @@ internal interface BallHintPillHost {
     val windowManager: WindowManager?
     val screenW: Int
     val screenH: Int
-    val density: Float
 
     fun isDarkTheme(): Boolean
     fun resolveCachedServiceTheme(dark: Boolean): SettingsTheme
@@ -137,7 +135,6 @@ internal class BallHintPillController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = bg
-            elevation = host.dpToPx(6).toFloat()
             setPadding(host.dpToPx(12), host.dpToPx(7), host.dpToPx(14), host.dpToPx(7))
             visibility = View.GONE
             addView(
@@ -289,13 +286,10 @@ internal class BallHintPillController(
 
         val dark = host.isDarkTheme()
         val theme = host.resolveCachedServiceTheme(dark)
-        val strokePx = maxOf(1, host.dpToPx(1))
         val surfaceTranslucent = (0xF0 shl 24) or (theme.surfaceColor and 0x00FFFFFF)
         val cancelledSurface = (0xDC shl 24) or (theme.surfaceColor and 0x00FFFFFF)
 
         val fillColor: Int
-        val strokeColor: Int
-        val strokeW: Int
         val glyphColor: Int
         val iconTintColor: Int
         val labelColor: Int
@@ -303,32 +297,24 @@ internal class BallHintPillController(
             STAGE_LONG -> {
                 val onAccent = if (Color.luminance(theme.accentColor) > 0.55f) 0xFF141413.toInt() else Color.WHITE
                 fillColor = theme.accentColor
-                strokeColor = 0
-                strokeW = 0
                 glyphColor = onAccent
                 iconTintColor = onAccent
                 labelColor = onAccent
             }
             STAGE_HEAVY -> {
                 fillColor = surfaceTranslucent
-                strokeColor = theme.accentColor
-                strokeW = maxOf(2, (1.5f * host.density).roundToInt())
                 glyphColor = theme.accentColor
                 iconTintColor = theme.accentColor
                 labelColor = theme.textColor
             }
             STAGE_CANCELLED -> {
                 fillColor = cancelledSurface
-                strokeColor = theme.borderColor
-                strokeW = strokePx
                 glyphColor = theme.secondaryTextColor
                 iconTintColor = theme.secondaryTextColor
                 labelColor = theme.secondaryTextColor
             }
             else -> {
                 fillColor = surfaceTranslucent
-                strokeColor = theme.borderColor
-                strokeW = strokePx
                 glyphColor = theme.accentColor
                 iconTintColor = theme.textColor
                 labelColor = theme.textColor
@@ -336,11 +322,6 @@ internal class BallHintPillController(
         }
 
         bg.setColor(fillColor)
-        if (strokeW > 0 && strokeColor != 0) {
-            bg.setStroke(strokeW, strokeColor)
-        } else {
-            bg.setStroke(0, Color.TRANSPARENT)
-        }
 
         if (prefixGlyph.isNotEmpty()) {
             glyph.text = prefixGlyph

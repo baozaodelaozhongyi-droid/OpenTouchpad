@@ -19,6 +19,7 @@ import io.github.opentouchpad.service.TouchpadGestureHost
 import io.github.opentouchpad.service.TouchpadGesturePrefs
 import io.github.opentouchpad.service.TouchpadInputController
 import io.github.opentouchpad.service.TouchpadInputHost
+import io.github.opentouchpad.service.TwoFingerSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,6 +76,10 @@ class TouchpadInputControllerTest {
         override fun onFlushCancelledTapsIfIdle() = Unit
         override fun onFlushPendingBoundsRebuild() = Unit
 
+        override var twoFinger: TwoFingerSession? = null
+        override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
+            requireNotNull(twoFinger).finish(moved, held, vx, vy, 800, 96, 260)
+        }
         override var dragging: Boolean = false
         override fun startDrag(armTimeout: Boolean) { dragging = true }
         override fun endDrag() { dragging = false }
@@ -130,6 +135,9 @@ class TouchpadInputControllerTest {
             override val pressFeedback: Boolean = true
             override val touchRingEnabled: Boolean = false
             override val padEdgeDeadZoneDp: Int = 12
+            override val twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
+            override val twoFingerSpacingDp = 64
+            override val twoFingerLongPressMs: Int = 450
             override val longPressMs: Int = 600
             override val padDragLockGestureEnabled: Boolean = true
             override val padDragLockExtraHoldMs: Int = 400
@@ -212,6 +220,40 @@ class TouchpadInputControllerTest {
             } finally {
                 sDown.recycle()
                 sUp.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun padUpDeliversTwoFingerTapsSynchronouslyAndSkipsStationaryAdjustments() {
+        instrumentation.runOnMainSync {
+            val (host, controller, engine) = buildEnv()
+            val plans = mutableListOf<TwoFingerPlan>()
+            val backend = object : TwoFingerBackend {
+                override fun preview(frame: TwoFingerFrame) = Unit
+                override fun clear() = Unit
+                override fun release(plan: TwoFingerPlan) { plans += plan }
+            }
+            for (mode in TwoFingerState.entries) {
+                plans.clear()
+                host.twoFinger = TwoFingerSession(1080, 2400, 2f, backend, mode, 400f, 900f)
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, down, action, 300f, 380f, 0)
+                    try {
+                        event.offsetLocation(-150f, -260f)
+                        controller.handleTouch(event, engine)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+                assertEquals(if (mode.adjusting) 0 else 1, plans.size)
+                if (mode == TwoFingerState.ANCHOR) {
+                    assertEquals(TrailPoint(400f, 900f), plans.single().frame.first.single())
+                    assertEquals(TrailPoint(host.cursorX, host.cursorY), plans.single().frame.second.single())
+                }
+                assertEquals(0, host.taps)
+                host.twoFinger?.close()
             }
         }
     }

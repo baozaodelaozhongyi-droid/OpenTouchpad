@@ -168,6 +168,8 @@ object ConfigBackupCodec {
         "customLayoutEnabled",
         "buttonPageAutoReturn",
         "panelPositionLocked",
+        "realtimeTwoFinger",
+        "realtimeSingleSwipe",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",
@@ -249,6 +251,8 @@ object ConfigBackupCodec {
         addAll(COLOR_INT_KEYS)
         addAll(BOUNDED_INT_KEYS.keys)
         addAll(CursorTuning.sliders.keys)
+        addAll(twoFingerSliders.keys)
+        add(TwoFingerOrientation.KEY)
         addAll(BALL_ACTION_KEYS)
         addAll(ASSIST_STRING_KEYS)
         addAll(BALL_RADIAL_SLOT_KEYS)
@@ -322,6 +326,8 @@ object ConfigBackupCodec {
         for ((k, v) in rawSettings) {
             val key = k as? String ?: continue
             rawEntryCount++
+            // The live.5 child switch is redundant when the master is present.
+            if (key == "realtimeSinglePress" && v is Boolean && rawSettings["realtimeSingleSwipe"] is Boolean) continue
             if (key == LEGACY_BUTTONS_KEY) {
                 hasLegacyButtons = true
                 legacyButtonsRaw = v
@@ -515,7 +521,7 @@ object ConfigBackupCodec {
         if (key in COLOR_INT_KEYS) {
             return asColorInt(raw)?.let { SanitizedValue(it) }
         }
-        CursorTuning.sliders[key]?.let { slider ->
+        (CursorTuning.sliders[key] ?: twoFingerSliders[key])?.let { slider ->
             return asClampedInt(raw, slider.range)?.let(slider::normalize)?.let { SanitizedValue(it) }
         }
         BOUNDED_INT_KEYS[key]?.let { range ->
@@ -528,6 +534,10 @@ object ConfigBackupCodec {
         if (key == "themeMode") {
             val s = raw as? String ?: return null
             return if (s in VALID_THEME_MODE_IDS) SanitizedValue(s) else null
+        }
+        if (key == TwoFingerOrientation.KEY) {
+            val id = raw as? String ?: return null
+            return if (TwoFingerOrientation.entries.any { it.id == id }) SanitizedValue(id) else null
         }
         if (key == "ballSwipeTrackMode") {
             val s = raw as? String ?: return null

@@ -1,11 +1,13 @@
 package io.github.opentouchpad.service
 
+import io.github.opentouchpad.MutablePanelSpringState
 import io.github.opentouchpad.PANEL_GLIDE_HIT_BOTTOM
 import io.github.opentouchpad.PANEL_GLIDE_HIT_LEFT
 import io.github.opentouchpad.PANEL_GLIDE_HIT_RIGHT
 import io.github.opentouchpad.PANEL_GLIDE_HIT_TOP
 import io.github.opentouchpad.controlWidthRange
 import io.github.opentouchpad.panelExtraHeightLimitDp
+import io.github.opentouchpad.stepPanelGlideInPlace
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,14 +23,24 @@ class PanelDragDeformLogicTest {
     }
 
     @Test
-    fun wallBumpAxesDecodeAllEdgeAndCornerCombinations() {
-        assertEquals(0f to 0f, computeWallBumpAxes(0))
-        assertEquals(-1f to 0f, computeWallBumpAxes(PANEL_GLIDE_HIT_LEFT))
-        assertEquals(1f to 0f, computeWallBumpAxes(PANEL_GLIDE_HIT_RIGHT))
-        assertEquals(0f to -1f, computeWallBumpAxes(PANEL_GLIDE_HIT_TOP))
-        assertEquals(0f to 1f, computeWallBumpAxes(PANEL_GLIDE_HIT_BOTTOM))
-        assertEquals(-1f to 1f, computeWallBumpAxes(PANEL_GLIDE_HIT_LEFT or PANEL_GLIDE_HIT_BOTTOM))
-        assertEquals(1f to -1f, computeWallBumpAxes(PANEL_GLIDE_HIT_RIGHT or PANEL_GLIDE_HIT_TOP))
+    fun wallBumpsOpposeNormalVelocityAtEveryEdgeAndCorner() {
+        val impact = FloatArray(2)
+        for (dx in -1..1) {
+            for (dy in -1..1) {
+                val glide = floatArrayOf(5f, 5f, dx * 800f, dy * 500f)
+                val hits = stepPanelGlideInPlace(glide, 0.020f, 10f, 10f, 1f, impactOut = impact)
+                val horizontal = listOf(PANEL_GLIDE_HIT_LEFT, 0, PANEL_GLIDE_HIT_RIGHT)[dx + 1]
+                val vertical = listOf(PANEL_GLIDE_HIT_TOP, 0, PANEL_GLIDE_HIT_BOTTOM)[dy + 1]
+                assertEquals(horizontal or vertical, hits)
+                val spring = MutablePanelSpringState()
+                applyPanelGlideImpact(spring, impact[0], impact[1], 1f)
+                assertEquals(-dx.toFloat(), kotlin.math.sign(spring.vx), 0f)
+                assertEquals(-dy.toFloat(), kotlin.math.sign(spring.vy), 0f)
+                if (dx != 0 && dy != 0) {
+                    assertTrue(kotlin.math.abs(spring.vx) > kotlin.math.abs(spring.vy))
+                }
+            }
+        }
     }
 
     @Test

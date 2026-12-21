@@ -10,6 +10,26 @@ import org.junit.Test
 
 class TouchpadMathTest {
     @Test
+    fun extendedHandCornersFitThroughMaximumTiltWithoutChangingContactPixel() {
+        for (density in listOf(1f, 2.625f, 4f)) for (dp in listOf(8, 40, 60, 120, 160)) {
+            val size = (density * dp).roundToInt()
+            val spec = computeCursorWindowSpec(8, 8, density, size)
+            val h = spec.hotspotPx
+            assertEquals(500, cursorWindowOriginForHotspot(499.6f, h) + h)
+            for (tip in listOf(14.0, 17.5)) for (deg in listOf(-3.5, 0.0, 3.5)) {
+                val radians = Math.toRadians(deg)
+                val c = kotlin.math.cos(radians)
+                val s = kotlin.math.sin(radians)
+                for (x in listOf(-tip, 40 - tip)) for (y in listOf(-6.0, 34.0)) {
+                    val k = size * CURSOR_DYNAMICS_MAX_SCALE / 40
+                    assertTrue(h + (x * c - y * s) * k in 0.0..spec.windowSizePx.toDouble())
+                    assertTrue(h + (y * c + x * s) * k in 0.0..spec.windowSizePx.toDouble())
+                }
+            }
+        }
+    }
+
+    @Test
     fun arrowCursorUsesTopLeftAsThePointerHotspot() {
         assertEquals(100, cursorViewOrigin(100f, 100f, 0f).x)
         assertEquals(100, cursorViewOrigin(100f, 100f, 0f).y)

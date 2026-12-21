@@ -1,14 +1,23 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TrailPoint
+import io.github.opentouchpad.TwoFingerBackend
+import io.github.opentouchpad.TwoFingerFrame
+import io.github.opentouchpad.TwoFingerState
+import io.github.opentouchpad.TwoFingerPlan
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MAX_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
 import io.github.opentouchpad.computePointerAccelerationMultiplier
 import io.github.opentouchpad.dragPrecisionMultiplier
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,6 +87,14 @@ class TouchpadGestureEngineTest {
         override var density: Float = 2f
         override var padCornerRadius: Float = 24f
         override var dragging: Boolean = false
+        override var singleSwipe: LiveStrokeStream<TrailPoint>? = null
+        override var dwellClickEnabled = false
+        var adjustedStep: Pair<Float, Float>? = null
+        override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean) = adjustedStep
+        override var twoFinger: TwoFingerSession? = null
+        override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
+            twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
+        }
         override var isPassThroughActive: Boolean = false
         override var isFullPanelVisible: Boolean = true
         override var hasPendingTouchableRegion: Boolean = false
@@ -98,6 +115,9 @@ class TouchpadGestureEngineTest {
         override var pressFeedback: Boolean = true
         override var touchRingEnabled: Boolean = true
         override var padEdgeDeadZoneDp: Int = 8
+        override var twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
+        override var twoFingerSpacingDp = 64
+        override var twoFingerLongPressMs: Int = 450
         override var longPressMs: Int = 500
         override var padDragLockGestureEnabled: Boolean = true
         override var padDragLockExtraHoldMs: Int = 400
@@ -186,7 +206,9 @@ class TouchpadGestureEngineTest {
             padPressReleaseCount++
         }
 
+        var chargeMs = 0L
         override fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long) {
+            chargeMs = longPressMs
             cursorTouchDownCount++
         }
 
@@ -221,6 +243,8 @@ class TouchpadGestureEngineTest {
         }
 
         override fun cancelDrag() {
+            twoFinger?.close()
+            twoFinger = null
             dragging = false
             dragCancelCount++
             dragTrailPoints.clear()
@@ -306,6 +330,773 @@ class TouchpadGestureEngineTest {
             hasPad = true,
             eventTimeNs = clock.nowNs,
         )
+    }
+
+    private data class Segment(
+        val from: TrailPoint, val to: TrailPoint, val lift: Boolean, val done: (Boolean) -> Unit,
+    )
+
+    private inner class SingleRig(enabled: Boolean = true) : LiveStrokeSink<TrailPoint> {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val segments = mutableListOf<Segment>()
+        val failures = mutableListOf<LiveGestureFailure>()
+        var allowed = true
+        var stops = 0
+        val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
+        val engine = host.engine(scheduler, clock)
+        init {
+            if (enabled) host.singleSwipe = stream
+        }
+        override fun send(from: TrailPoint, to: TrailPoint, lift: Boolean, done: (Boolean) -> Unit): Boolean {
+            segments += Segment(from, to, lift, done)
+            return true
+        }
+        override fun stop() { stops++ }
+        fun down() = downInsidePad(engine, clock)
+        fun hold() {
+            down()
+            scheduler.advanceBy(500)
+        }
+        fun move(dy: Float) {
+            scheduler.advanceBy(16)
+            engine.onTouchMove(0, 300f, 1500f + dy, 200f, 200f + dy, clock.nowNs)
+        }
+        fun up() = engine.onTouchUp(clock.nowNs)
+        fun cursor() = TrailPoint(host.cursorX, host.cursorY).pixel()
+    }
+
+    @Test fun livePressBeginsOnlyOnLatchAndStaysDownThroughTheSecondHold() = with(SingleRig()) {
+        down()
+        scheduler.advanceBy(499)
+        assertTrue(segments.isEmpty())
+        scheduler.advanceBy(1)
+        val press = segments.single()
+        assertEquals(cursor(), press.from)
+        assertEquals(press.from, press.to)
+        assertFalse(press.lift)
+        press.done(true)
+        move(1f)
+        scheduler.advanceBy(6_500)
+        assertTrue(stream.busy)
+        assertTrue(host.dragStartCalls.isEmpty())
+        assertEquals(1, segments.size)
+        move(-65f)
+        val drag = segments.last()
+        assertEquals(press.to, drag.from)
+        assertTrue(drag.to.y < press.to.y)
+        assertFalse(drag.lift)
+        drag.done(true)
+        up()
+        assertEquals(3, segments.size)
+        assertTrue(segments.last().lift)
+        assertEquals(drag.to, segments.last().to)
+        segments.last().done(true)
+        assertFalse(stream.busy)
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount + host.previewCount)
+        assertTrue(host.customSwipes.isEmpty())
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun releaseWhilePressIsPendingEndsTheSameStrokeExactlyOnce() {
+        for (moving in listOf(false, true)) with(SingleRig()) {
+            hold()
+            if (moving) move(60f)
+            up()
+            val press = segments.single()
+            press.done(true)
+            press.done(false)
+            assertEquals(2, segments.size)
+            val release = segments.last()
+            assertEquals(press.to, release.from)
+            assertEquals(cursor(), release.to)
+            assertTrue(release.lift)
+            release.done(true)
+            assertFalse(stream.busy)
+            assertEquals(0, host.longPressAtCursorCount + host.tapClickCount)
+            assertTrue(host.customSwipes.isEmpty())
+        }
+    }
+
+    @Test fun livePressLeavesOrdinaryTouchAndUnavailableOriginsAlone() = with(SingleRig()) {
+        down()
+        up()
+        down()
+        move(-60f)
+        scheduler.advanceBy(1_500)
+        up()
+        assertEquals(1, host.tapClickCount)
+        allowed = false
+        hold()
+        up()
+        assertEquals(1, host.longPressAtCursorCount)
+        hold()
+        scheduler.advanceBy(400)
+        assertTrue(host.dragging)
+        assertTrue(segments.isEmpty())
+        assertTrue(host.customSwipes.isEmpty())
+    }
+
+    @Test fun stationaryPressFailureOrInterruptCannotRearmLockOrReplayTheHold() {
+        for (mode in listOf("cancel", "timeout", "interrupt", "screenOff", "rebuild", "pointerCancel")) {
+            with(SingleRig()) {
+                hold()
+                val first = segments.single()
+                when (mode) {
+                    "cancel" -> first.done(false)
+                    "timeout" -> scheduler.advanceBy(6_000)
+                    "interrupt" -> engine.onInterrupt()
+                    "screenOff" -> engine.onScreenOff()
+                    "rebuild" -> engine.onPanelRemoved()
+                    "pointerCancel" -> engine.onTouchCancel()
+                }
+                scheduler.advanceBy(1_000)
+                up()
+                assertFalse(stream.busy)
+                assertTrue(host.dragStartCalls.isEmpty())
+                assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+                assertTrue(host.customSwipes.isEmpty())
+                hold()
+                first.done(true)
+                assertTrue(stream.busy)
+                assertEquals(2, segments.size)
+                engine.onTouchCancel()
+            }
+        }
+    }
+
+    @Test fun liveSwipeFollowsCursorAndCoalescesToTheActualUpPosition() = with(SingleRig()) {
+        val origin = cursor()
+        hold()
+        assertTrue(engine.hasLiveSwipe)
+        segments.single().done(true)
+        move(1f)
+        assertEquals(1, segments.size)
+        move(-45f)
+        val first = segments[1]
+        assertEquals(origin, first.from)
+        assertEquals(cursor(), first.to)
+        assertFalse(first.lift)
+        first.done(true)
+        scheduler.advanceBy(6_500)
+        assertTrue(stream.busy)
+        assertFalse(host.dragging)
+        move(30f)
+        val second = segments.last()
+        assertEquals(first.to, second.from)
+        assertEquals(cursor(), second.to)
+        assertTrue(second.to.y > first.to.y)
+        assertTrue("Precision gain after rest can keep the cursor short of its origin", second.to.y < origin.y)
+        move(70f)
+        scheduler.advanceBy(16)
+        engine.onTouchUp(clock.nowNs, 300f, 1620f)
+        assertEquals(3, segments.size)
+        second.done(true)
+        val last = segments.last()
+        assertEquals(4, segments.size)
+        assertTrue(last.lift)
+        assertEquals(second.to, last.from)
+        assertEquals(cursor(), last.to)
+        assertTrue(last.to.y > second.to.y)
+        last.done(true)
+        assertFalse(stream.busy)
+        assertEquals(0, host.previewCount)
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+        assertTrue(host.customSwipes.isEmpty())
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun optingOutKeepsTapCursorMotionStationaryHoldAndDragLock() = with(SingleRig(enabled = false)) {
+        down()
+        up()
+        down()
+        move(-80f)
+        up()
+        assertEquals(1, host.tapClickCount)
+        hold()
+        up()
+        assertEquals(1, host.longPressAtCursorCount)
+        hold()
+        scheduler.advanceBy(400)
+        assertTrue(host.dragging)
+        assertFalse(engine.hasLiveSwipe)
+        move(40f)
+        up()
+        assertTrue(segments.isEmpty())
+        assertTrue(host.customSwipes.isEmpty())
+    }
+
+    @Test fun unavailableStartAndUpOnlyFlickKeepReleaseBehavior() {
+        for (upOnly in listOf(false, true)) with(SingleRig()) {
+            allowed = false
+            hold()
+            if (!upOnly) {
+                move(-60f)
+                allowed = true
+                move(-80f)
+            }
+            scheduler.advanceBy(16)
+            engine.onTouchUp(clock.nowNs, 300f, 1380f)
+            assertTrue(segments.isEmpty())
+            assertEquals(1, host.customSwipes.size)
+        }
+    }
+
+    @Test fun upOnlyFlickFinishesTheExistingLivePress() = with(SingleRig()) {
+        hold()
+        val press = segments.single()
+        press.done(true)
+        scheduler.advanceBy(16)
+        engine.onTouchUp(clock.nowNs, 300f, 1380f)
+        val release = segments.last()
+        assertEquals(2, segments.size)
+        assertEquals(press.to, release.from)
+        assertTrue(release.to.y < press.to.y)
+        assertTrue(release.lift)
+        release.done(true)
+        assertTrue(host.customSwipes.isEmpty())
+    }
+
+    @Test fun interruptedLiveContactCannotReplayOrEndNextDrag() {
+        val interruptions = listOf<TouchpadGestureEngine.() -> Unit>(
+            { onTouchCancel() }, { onScreenOff() }, { onInterrupt() }, { onPanelRemoved() },
+            { onLandscapeAutoHide() }, { onPassThroughEntered() }, { onPointerUp(0, 0, canceled = true) },
+        )
+        for (interrupt in interruptions) with(SingleRig()) {
+            hold()
+            segments.single().done(true)
+            move(-50f)
+            val old = segments[1]
+            engine.interrupt()
+            up()
+            assertFalse(stream.busy)
+            assertEquals(1, stops)
+            assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+            assertTrue(host.customSwipes.isEmpty())
+            hold()
+            segments.last().done(true)
+            move(60f)
+            old.done(false)
+            assertTrue(stream.busy)
+            assertTrue(failures.isEmpty())
+            up()
+            segments.last().done(true)
+            assertTrue(segments.last().lift)
+            segments.last().done(true)
+            assertFalse(stream.busy)
+        }
+    }
+
+    @Test fun liveFailureDoesNotSendASecondSwipeOnRelease() = with(SingleRig()) {
+        hold()
+        segments.single().done(true)
+        move(-50f)
+        segments.last().done(false)
+        move(-90f)
+        up()
+        assertEquals(listOf(LiveGestureFailure.CANCELLED), failures)
+        assertEquals(2, segments.size)
+        assertTrue(host.customSwipes.isEmpty())
+        assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+    }
+
+    private class PreviewFrames : OverlayFrameScheduler {
+        val pending = mutableListOf<Runnable>()
+        override fun postFrame(callback: Runnable) { pending += callback }
+        override fun removeFrame(callback: Runnable) { pending.remove(callback) }
+        fun draw() = pending.removeAt(0).run()
+    }
+
+    private inner class DualRig(
+        state: TwoFingerState = TwoFingerState.DEFAULT,
+        frames: OverlayFrameScheduler? = null,
+    ) : TwoFingerBackend {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply { padDragLockGestureEnabled = false }
+        val engine = host.engine(scheduler, clock)
+        val plans = mutableListOf<TwoFingerPlan>()
+        var visible: TwoFingerFrame? = null
+        val session = TwoFingerSession(1080, 2400, 2f, this, state, host.cursorX, host.cursorY, frames)
+        init { host.twoFinger = session }
+        override fun preview(frame: TwoFingerFrame) { visible = frame }
+        override fun release(plan: TwoFingerPlan) { plans += plan }
+        override fun clear() { visible = null }
+        fun down() = downInsidePad(engine, clock)
+        fun up() = engine.onTouchUp(clock.nowNs)
+        fun tap() { down(); up() }
+        fun advance(ms: Long) = scheduler.advanceBy(ms)
+        fun move(dx: Float = 60f, dy: Float = -60f) {
+            advance(16)
+            engine.onTouchMove(0, 300f + dx, 1500f + dy, 200f + dx, 200f + dy, clock.nowNs)
+        }
+    }
+
+    @Test fun dwellSuppressesSingleTapAndHoldButNotExplicitTwoFingerHolds() {
+        with(SingleRig()) {
+            host.dwellClickEnabled = true
+            host.cursorStartDeadzoneDp = 0
+            down()
+            assertEquals(0L, host.chargeMs)
+            val start = cursor()
+            move(dy = -10f)
+            val aimed = cursor()
+            assertTrue(aimed.y < start.y)
+            up()
+            assertEquals(aimed, cursor())
+            hold()
+            up()
+            assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+            assertTrue(segments.isEmpty())
+        }
+        for (mode in TwoFingerState.entries) with(DualRig(mode)) {
+            host.dwellClickEnabled = true
+            down()
+            assertEquals(if (mode == TwoFingerState.ROTATE) 0L else host.twoFingerLongPressMs.toLong(), host.chargeMs)
+            advance(host.twoFingerLongPressMs - 1L)
+            assertFalse(engine.isLongPressFired)
+            advance(1L)
+            assertEquals(mode != TwoFingerState.ROTATE, engine.isLongPressFired)
+            engine.onTouchCancel()
+        }
+    }
+
+    @Test fun cursorAssistanceResumesAfterLiveDragAndCannotBendAnAnchorGesture() {
+        with(SingleRig()) {
+            host.adjustedStep = 0f to 0f
+            hold()
+            val start = cursor()
+            segments.single().done(true)
+            move(-65f)
+            val end = cursor()
+            assertTrue(end.y < start.y)
+            segments.last().done(true)
+            up()
+            segments.last().done(true)
+            down()
+            move(65f)
+            assertEquals(end, cursor())
+            up()
+        }
+        with(DualRig(TwoFingerState.ANCHOR)) {
+            host.adjustedStep = 0f to 0f
+            down()
+            advance(host.twoFingerLongPressMs.toLong())
+            val start = host.cursorX
+            move()
+            assertTrue(host.cursorX > start)
+            up()
+            assertTrue(plans.single().frame.anchored)
+        }
+    }
+
+    @Test fun coalescedPreviewsKeepEveryTurnAndReleaseBeforeTheNextFrame() {
+        for (mode in TwoFingerState.entries) {
+            val frames = PreviewFrames()
+            val live = DualRig(mode)
+            val batched = DualRig(mode, frames)
+            for (rig in listOf(live, batched)) {
+                rig.down()
+                if (!mode.adjusting) rig.advance(500)
+            }
+            val initial = batched.visible
+            for ((x, y) in listOf(40f to 60f, -70f to 10f, -120f to -24f, 50f to 90f)) {
+                live.move(x, y)
+                batched.move(x, y)
+                assertEquals(live.session.position, batched.session.position)
+                assertTrue(initial === batched.visible)
+            }
+            assertEquals(1, frames.pending.size)
+            frames.draw()
+            assertEquals(live.visible!!.first, batched.visible!!.first)
+            assertEquals(live.visible!!.second, batched.visible!!.second)
+            for (rig in listOf(live, batched)) {
+                rig.move(90f, 50f)
+                rig.advance(100)
+                rig.up()
+            }
+            assertTrue(frames.pending.isEmpty())
+            val expected = live.plans.single()
+            val actual = batched.plans.single()
+            assertEquals(expected.frame.first, actual.frame.first)
+            assertEquals(expected.frame.second, actual.frame.second)
+            assertEquals(expected.durationMs, actual.durationMs)
+            assertEquals(expected.settleMs, actual.settleMs)
+            if (mode == TwoFingerState.ANCHOR) assertTrue(batched.visible!!.pinOnly)
+            else assertNull(batched.visible)
+        }
+    }
+
+    @Test fun pendingPreviewCannotReopenGuideAfterCancelNewContactOrModeExit() {
+        val frames = PreviewFrames()
+        with(DualRig(TwoFingerState.ROTATE, frames)) {
+            down()
+            move()
+            val stale = frames.pending.single()
+            engine.onTouchCancel()
+            assertTrue(frames.pending.isEmpty())
+            stale.run()
+            assertNull(visible)
+            down()
+            move()
+            down()
+            assertTrue(frames.pending.isEmpty())
+            assertEquals(0f, visible!!.degrees!!, 0f)
+            move()
+            assertEquals(1, frames.pending.size)
+            session.close()
+            assertTrue(frames.pending.isEmpty())
+            assertNull(visible)
+            assertTrue(plans.isEmpty())
+        }
+    }
+
+    @Test fun layoutIsCapturedOnDownAndUpdatesOnNextContact() = with(DualRig()) {
+        tap()
+        host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
+        host.twoFingerSpacingDp = 88
+        val tap = plans.single().frame
+        assertEquals(128f, tap.second.single().x - tap.first.single().x, 0f)
+        down()
+        advance(450)
+        host.twoFingerSpacingDp = 24
+        up()
+        val hold = plans.last().frame
+        assertEquals(176f, hold.second.single().y - hold.first.single().y, 0f)
+        assertEquals(hold.first.single().x, hold.second.single().x, 0f)
+    }
+
+    @Test fun eachTapReleasesSynchronouslyWithoutChangingMode() {
+        for (mode in listOf(TwoFingerState.DEFAULT, TwoFingerState.ANCHOR)) with(DualRig(mode)) {
+            repeat(3) { index ->
+                tap()
+                assertEquals(index + 1, plans.size)
+                assertEquals(io.github.opentouchpad.TAP_STROKE_DURATION_MS, plans.last().durationMs)
+                assertEquals(mode == TwoFingerState.ANCHOR, plans.last().frame.anchored)
+                assertEquals(0, scheduler.pendingCount())
+            }
+            advance(6000)
+            assertEquals(3, plans.size)
+            assertEquals(mode, session.state)
+            down()
+            advance(2500)
+            assertEquals(0, scheduler.pendingCount())
+            up()
+            assertEquals(800L, plans.last().durationMs)
+            session.close()
+            assertNull(visible)
+            host.twoFinger = null
+            tap()
+            assertEquals(1, host.tapClickCount)
+        }
+    }
+
+    @Test fun defaultMovesNormallyAndFirstHoldPansWithoutMovingCursor() = with(DualRig()) {
+        down()
+        move()
+        advance(1500)
+        up()
+        assertTrue(plans.isEmpty())
+        val x = host.cursorX
+        assertTrue(x > 540f)
+        down()
+        advance(500)
+        up()
+        assertEquals(800L, plans.single().durationMs)
+        down()
+        advance(500)
+        move()
+        advance(1000)
+        assertEquals(TwoFingerState.DEFAULT, session.state)
+        up()
+        assertEquals(x, host.cursorX, 0f)
+        assertEquals(96L, plans.last().settleMs)
+        assertTrue(plans.last().frame.first.size >= 2)
+        assertEquals(0, host.dragPauseTimeoutCount + host.dragRefreshTimeoutCount)
+    }
+
+    @Test fun adjustmentsLatchImmediatelyAndMirrorWithoutSpuriousTaps() {
+        for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) with(DualRig(mode)) {
+            host.sensitivity = 2f
+            tap()
+            down()
+            assertEquals(if (mode == TwoFingerState.ZOOM) 1 else 0, scheduler.pendingCount())
+            advance(6500)
+            if (mode == TwoFingerState.ZOOM) assertNull(visible)
+            up()
+            down()
+            move(4f, 4f)
+            up()
+            down()
+            move()
+            assertEquals(0, scheduler.pendingCount())
+            if (mode == TwoFingerState.ZOOM) {
+                val advance = 12f / hypot(60f, -60f)
+                move(60f * advance, -60f * advance)
+            } else {
+                move(0f, 0f)
+            }
+            up()
+            assertTrue(plans.isEmpty())
+            for (dx in listOf(24f, -24f)) {
+                down()
+                val dy = if (mode == TwoFingerState.ZOOM) 0f else -180f
+                move(dx, dy)
+                assertEquals(0, scheduler.pendingCount())
+                val preview = requireNotNull(visible)
+                up()
+                assertNull(visible)
+                val plan = plans.last()
+                assertEquals(preview.first, plan.frame.first)
+                assertEquals(preview.second, plan.frame.second)
+                assertEquals(260L, plan.durationMs)
+                if (mode == TwoFingerState.ZOOM) {
+                    val expectedScale = if (dx > 0f) 1.25f else 2.0.pow(-0.25).toFloat()
+                    assertEquals(expectedScale, plan.frame.scale!!, 0.001f)
+                    assertNull(plan.frame.degrees)
+                } else {
+                    assertEquals(dx * 1.5f, plan.frame.degrees!!, 0.001f)
+                    assertNull(plan.frame.scale)
+                }
+            }
+            if (mode == TwoFingerState.ZOOM) {
+                // Crossing slop inward starts smoothly near 1.0x without a first-frame jump.
+                down()
+                move(-13f, 0f)
+                assertEquals(0, scheduler.pendingCount())
+                assertEquals(2.0.pow(-2.0 / 96.0).toFloat(), visible!!.scale!!, 0.001f)
+                up()
+                // Pure vertical movement in HORIZONTAL orientation still arms via 360-degree radial slop.
+                down()
+                move(0f, -13f)
+                assertEquals(0, scheduler.pendingCount())
+                assertTrue(visible!!.scale!! in 1f..1.01f)
+                move(0f, -36f)
+                up()
+                val vertical = plans.last().frame
+                assertTrue(vertical.scale!! > 1.1f)
+                assertNull(vertical.degrees)
+                assertTrue(vertical.second.first().y < vertical.first.first().y)
+
+                down()
+                move(24f, -48f)
+                up()
+                val diag = plans.last().frame
+                assertTrue(diag.scale!! > 1f)
+                assertNull(diag.degrees)
+                assertTrue(diag.second.first().y < diag.first.first().y)
+            }
+            assertEquals(if (mode == TwoFingerState.ZOOM) 5 else 2, plans.size)
+            assertEquals(mode, session.state)
+            assertEquals(540f, host.cursorX, 0f)
+            assertEquals(1200f, host.cursorY, 0f)
+            assertEquals(0, scheduler.pendingCount())
+            assertTrue(host.dragStartCalls.isEmpty())
+        }
+    }
+
+    @Test fun zoomLongPressSlidesCursorAndRepositionsNextZoomCenter() = with(DualRig(TwoFingerState.ZOOM)) {
+        host.twoFingerLongPressMs = 450
+        down()
+        assertEquals(1, scheduler.pendingCount())
+        assertTrue(visible != null)
+        advance(449)
+        assertTrue(visible != null)
+        assertFalse(engine.isLongPressFired)
+        advance(1)
+        assertTrue(engine.isLongPressFired)
+        assertFalse(engine.isCustomSwipeArmed)
+        assertNull(visible)
+        assertEquals(1, host.cursorLongPressLatchedCount)
+        assertEquals(1, host.hapticLatchCount)
+        assertEquals(0, scheduler.pendingCount())
+        up()
+        assertTrue(plans.isEmpty())
+        assertEquals(540f, host.cursorX, 0f)
+        assertEquals(1200f, host.cursorY, 0f)
+        assertEquals(TwoFingerState.ZOOM, session.state)
+
+        // Small deliberate post-hold nudge (< 6 dp tap slop) commits instead of rolling back.
+        down()
+        advance(450)
+        assertNull(visible)
+        move(6f, 0f)
+        assertTrue(engine.isMoved)
+        assertNull(visible)
+        assertEquals(549f, host.cursorX, 0.01f)
+        up()
+        assertTrue(plans.isEmpty())
+        assertEquals(549f, host.cursorX, 0.01f)
+
+        // Full cursor slide runs at normal speed without reviving the zoom preview.
+        down()
+        advance(450)
+        assertNull(visible)
+        move(60f, -40f)
+        assertNull(visible)
+        assertEquals(639f, host.cursorX, 0.01f)
+        assertEquals(1140f, host.cursorY, 0.01f)
+        up()
+        assertTrue(plans.isEmpty())
+        assertEquals(TwoFingerState.ZOOM, session.state)
+        assertEquals(639f, host.cursorX, 0.01f)
+        assertEquals(1140f, host.cursorY, 0.01f)
+
+        // Subsequent zoom contact centers around the new cursor position.
+        down()
+        val start = requireNotNull(visible)
+        assertEquals(639f, (start.first.first().x + start.second.first().x) / 2f, 0.01f)
+        assertEquals(1140f, (start.first.first().y + start.second.first().y) / 2f, 0.01f)
+        move(24f, 0f)
+        up()
+        val zoomed = plans.single().frame
+        assertEquals(639f, (zoomed.first.first().x + zoomed.second.first().x) / 2f, 0.01f)
+        assertEquals(1140f, (zoomed.first.first().y + zoomed.second.first().y) / 2f, 0.01f)
+
+        // Cancelling after hold clears longPressFired and leaves no plan.
+        down()
+        advance(450)
+        assertTrue(engine.isLongPressFired)
+        engine.onTouchCancel()
+        assertFalse(engine.isLongPressFired)
+        assertNull(visible)
+        assertEquals(1, plans.size)
+    }
+
+    @Test fun verticalZoomSnapshotsDirectionAndUsesFinalUpPosition() = with(DualRig(TwoFingerState.ZOOM)) {
+        host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.VERTICAL
+        down()
+        host.twoFingerOrientation = io.github.opentouchpad.TwoFingerOrientation.HORIZONTAL
+        move(0f, 16f)
+        assertEquals(1.0625f, visible!!.scale!!, 0.001f)
+        assertEquals(visible!!.first.first().x, visible!!.second.first().x, 0.01f)
+        engine.onTouchUp(clock.nowNs, 300f, 1532f)
+        assertEquals(1.3125f, plans.single().frame.scale!!, 0.001f)
+        assertEquals(plans.single().frame.first.first().x, plans.single().frame.second.first().x, 0.01f)
+        assertNull(plans.single().frame.degrees)
+    }
+
+    @Test fun timingIsCapturedPerContactAndNeverChangesSingleFingerCharging() = with(DualRig()) {
+        host.longPressMs = 1200
+        host.padDragLockExtraHoldMs = 950
+        host.twoFingerLongPressMs = 150
+        down()
+        assertEquals(150L, host.chargeMs)
+        host.twoFingerLongPressMs = 1500
+        advance(149)
+        assertNull(visible)
+        advance(1)
+        assertTrue(visible != null)
+        advance(2000)
+        assertEquals(TwoFingerState.DEFAULT, session.state)
+        up()
+        assertEquals(800L, plans.single().durationMs)
+        session.close()
+        host.twoFinger = null
+        down()
+        assertEquals(1200L, host.chargeMs)
+        up()
+        assertEquals(1, host.tapClickCount)
+        assertEquals(0, scheduler.pendingCount())
+    }
+
+    @Test fun anchorKeepsAbsolutePositionAcrossFidgetsMovesAndPassThrough() = with(DualRig(TwoFingerState.ANCHOR)) {
+        host.twoFingerLongPressMs = 250
+        val pin = requireNotNull(session.anchor)
+        repeat(3) {
+            val before = host.cursorX
+            down()
+            move(2f, 0f)
+            assertEquals(before, host.cursorX, 0f)
+            move(40f, 0f)
+            assertEquals(pin, visible!!.first.single())
+            assertEquals(host.cursorX, visible!!.second.single().x, 0f)
+            up()
+            assertTrue(visible!!.pinOnly)
+        }
+        val b = host.cursorX
+        down()
+        advance(250)
+        assertEquals(0, scheduler.pendingCount())
+        move(16f, 35f)
+        up()
+        val plan = plans.single().frame
+        assertEquals(pin, plan.first.single())
+        assertEquals(b, plan.second.first().x, 0f)
+        assertEquals(host.cursorX, plan.second.last().x, 0f)
+        down()
+        engine.onPassThroughEntered()
+        assertTrue(visible!!.pinOnly)
+        assertEquals(pin, session.anchor)
+        tap()
+        tap()
+        assertEquals(3, plans.size)
+        assertEquals(pin, plans.last().frame.first.single())
+        assertEquals(host.cursorX, plans.last().frame.second.single().x, 0f)
+        assertTrue(visible!!.pinOnly)
+    }
+
+    @Test fun overlappingSuspensionsDropOldInputAndLeaveTheNextContactUsable() {
+        for (mode in TwoFingerState.entries) for (beforeHold in listOf(true, false)) {
+            for (first in 0..2) for (second in 0..2) {
+                val frames = PreviewFrames()
+                with(DualRig(mode, frames)) {
+                    down()
+                    if (beforeHold) {
+                        advance(100)
+                    } else {
+                        if (!mode.adjusting) advance(500)
+                        move()
+                        assertEquals(1, frames.pending.size)
+                    }
+                    val staleFrame = frames.pending.singleOrNull()
+                    fun interrupt(hook: Int) = when (hook) {
+                        0 -> engine.onScreenOff()
+                        1 -> engine.onPanelRemoved()
+                        else -> engine.onInterrupt()
+                    }
+                    interrupt(first)
+                    interrupt(second)
+                    assertEquals(1, host.dragCancelCount)
+                    assertFalse(engine.isFingerDown)
+                    assertFalse(engine.isCustomSwipeArmed)
+                    assertTrue(frames.pending.isEmpty())
+                    assertEquals(0, scheduler.pendingCount())
+                    staleFrame?.run()
+                    engine.onPointerUp(0, clock.nowNs)
+                    engine.onTouchUp(clock.nowNs, 420f, 1500f)
+                    engine.onTouchCancel()
+                    advance(2000)
+                    assertNull(visible)
+                    assertTrue(plans.isEmpty())
+                    assertTrue(host.customSwipes.isEmpty())
+                    assertEquals(0, host.tapClickCount + host.longPressAtCursorCount)
+                    tap()
+                    assertEquals(1, host.tapClickCount)
+                    assertEquals(0, scheduler.pendingCount())
+                }
+            }
+        }
+    }
+
+    @Test fun everyInterruptionDisarmsCurrentContactWithoutInjection() {
+        for (mode in TwoFingerState.entries) for (hook in 0..5) with(DualRig(mode)) {
+            down()
+            advance(510L)
+            move()
+            when (hook) {
+                0 -> engine.onTouchCancel()
+                1 -> engine.onPassThroughEntered()
+                2 -> engine.onInterrupt()
+                3 -> engine.onScreenOff()
+                4 -> engine.onPanelRemoved()
+                else -> engine.onLandscapeAutoHide()
+            }
+            assertEquals(0, scheduler.pendingCount())
+            advance(6000)
+            assertTrue(plans.isEmpty())
+        }
     }
 
     @Test
@@ -660,6 +1451,28 @@ class TouchpadGestureEngineTest {
         assertFalse(engine.isCustomSwipeArmed)
     }
 
+    /**
+     * Independent reference for fast straight segments (duration in ms to travel in px).
+     * At density 2 and sensitivity 1 these flicks pass through position smoothing.
+     * Superpose rectangular speed pulses using the continuous unit step response,
+     * then apply the default 35% precision curve without pointer acceleration.
+     */
+    private fun precisionFlickDistance(vararg segments: Pair<Int, Int>): Float {
+        fun response(ms: Int) = 1.0 - 5.0 * exp(-ms / 20.0) + 4.0 * exp(-ms / 16.0)
+        var distance = 0.0
+        for (i in segments.indices) {
+            var speed = 0.0
+            var age = 0
+            for (j in i downTo 0) {
+                val (ms, px) = segments[j]
+                speed += (500.0 * px / ms) * (response(age + ms) - response(age))
+                age += ms
+            }
+            distance += segments[i].second * (1.0 - 0.65 / hypot(1.0, speed / 60.0))
+        }
+        return distance.toFloat()
+    }
+
     @Test
     fun stage1LongPressThenDragTriggersCustomSwipeWithFlingVelocity() {
         val clock = FakeClock()
@@ -688,6 +1501,7 @@ class TouchpadGestureEngineTest {
         engine.onTouchMove(0, 300f, 1380f, 200f, 80f, clock.nowNs)
         clock.nowMs += 16L
         engine.onTouchMove(0, 300f, 1300f, 200f, 0f, clock.nowNs)
+        val previewY = host.cursorY
 
         clock.nowMs += 8L
         engine.onTouchUp(clock.nowNs)
@@ -697,7 +1511,8 @@ class TouchpadGestureEngineTest {
         assertEquals(500f, swipe.startX, 0.01f)
         assertEquals(1200f, swipe.startY, 0.01f)
         assertEquals(500f, swipe.endX, 0.01f)
-        assertEquals(1007.50f, swipe.endY, 0.05f)
+        assertEquals(1200f - precisionFlickDistance(20 to 50, 16 to 70, 16 to 80), swipe.endY, 0.001f)
+        assertEquals(previewY, swipe.endY, 0f)
         assertTrue("Expected strong negative Y fling velocity, got ${swipe.vy}", swipe.vy < -500f)
         assertEquals(1, host.touchRingReleaseCount)
         assertFalse(engine.isCustomSwipeArmed)
@@ -1146,7 +1961,7 @@ class TouchpadGestureEngineTest {
         clock.nowMs += 25L
         engine.onTouchUp(clock.nowNs, 340f, 1500f)
         val swipe = host.customSwipes.single()
-        assertEquals(36.57f, swipe.endX - swipe.startX, 0.05f)
+        assertEquals(precisionFlickDistance(25 to 40), swipe.endX - swipe.startX, 0.001f)
         assertTrue(swipe.vx > 0f)
 
         downInsidePad(engine, clock)
@@ -1313,10 +2128,12 @@ class TouchpadGestureEngineTest {
         downInsidePad(engine, clock)
         scheduler.advanceBy(520L)
         engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        val preview = host.cursorX
         scheduler.advanceBy(5L)
         engine.onTouchUp(clock.nowNs, 335f, 1500f)
         val flick = host.customSwipes.last()
-        assertEquals(31.08f, flick.endX - flick.startX, 0.05f)
+        assertEquals(precisionFlickDistance(20 to 30, 5 to 5), flick.endX - flick.startX, 0.001f)
+        assertTrue(flick.endX > preview)
         assertTrue(flick.vx > 500f)
     }
 

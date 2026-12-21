@@ -378,6 +378,32 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun changingAccentAndBallColorsKeepsTheAttachedWindow() {
+        val prefs = Prefs(targetContext).apply {
+            minimized = true
+            floatingBallColor = 0
+            dynamicColor = false
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForBallReady(service))
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val token = requireNotNull(ball.windowToken)
+            val alpha = ball.alpha
+            for (color in listOf(0xFF141413.toInt(), 0xFFFAF9F5.toInt())) {
+                prefs.uiAccentColor = color
+                service.updateThemeAppearance()
+                assertTrue(service.floatingBallForTest() === ball && ball.windowToken === token)
+                assertTrue(ball.alpha == alpha)
+            }
+            prefs.floatingBallColor = 0xFFC96442.toInt()
+            service.updateBallColor()
+            assertTrue(service.floatingBallForTest() === ball && ball.windowToken === token)
+            assertTrue(ball.alpha == alpha)
+        }
+    }
+
+    @Test
     fun mismatchedReleaseCancelsPulledBallWithoutCommittingLongSwipe() {
         Prefs(targetContext).apply {
             minimized = true

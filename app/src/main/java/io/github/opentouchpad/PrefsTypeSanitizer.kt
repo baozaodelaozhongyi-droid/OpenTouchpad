@@ -66,6 +66,8 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
         "ballRadialShowLabels",
         "ballRadialKeepOpenRepeatable",
         "longPressButtonToCustomize",
+        "realtimeTwoFinger",
+        "realtimeSingleSwipe",
         "padDragLockGestureEnabled",
         "haptics",
         "edgeHaptics",
@@ -157,7 +159,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
         "scrollDistance",
         "swipeDistance",
     )
-    for (sliderKey in CursorTuning.sliders.keys) {
+    for (sliderKey in CursorTuning.sliders.keys + twoFingerSliders.keys) {
         put(sliderKey, PrefValueKind.INT)
     }
 
@@ -182,6 +184,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
     putAll(
         PrefValueKind.STRING,
         "themeMode",
+        TwoFingerOrientation.KEY,
         "ballSwipeTrackMode",
         "ballLongSwipeMode",
         "ballRadialInteractionMode",

@@ -127,6 +127,10 @@ internal class DisplayStateSyncEngine(
 
     fun syncBoundsIfChanged(rebuildNow: Boolean): Boolean {
         if (!host.isReady || host.isDestroyed) return false
+        if (host.isScreenOff) {
+            pendingBoundsRebuild = true
+            return false
+        }
         val snapshot = host.refreshDisplayMetrics()
         val panelDesynced = isSnapshotDesynced(snapshot)
         if (snapshot.metricsChanged) {
@@ -217,7 +221,7 @@ internal class DisplayStateSyncEngine(
     }
 
     fun flushPendingRebuild() {
-        if (host.isDestroyed || host.isInteracting) return
+        if (host.isDestroyed || host.isScreenOff || host.isInteracting) return
         host.onInteractionIdle()
         if (!pendingBoundsRebuild && !host.hasPendingKeyboardMinimizeSync) return
         scheduler.removeCallbacks(flushBoundsRebuildRunnable)

@@ -84,6 +84,8 @@ jobs:
 
   apk:
     name: Release APK
+    outputs:
+      trial: ${{ steps.trial.outputs.built }}
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.fast_unit_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -126,6 +128,32 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
+      - name: Build and verify the signed side-by-side trial
+        id: trial
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev/two-finger-gestures'
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/ks/release.jks
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          test -s "$RELEASE_KEYSTORE_PATH" || exit 0
+          ./gradlew --no-daemon -PliveTrial=true assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tools" verify --verbose "$apk"
+          "$(dirname "$tools")/aapt" dump badging "$apk" > "$RUNNER_TEMP/live-badging.txt"
+          grep -F "package: name='io.github.opentouchpad.trial'" "$RUNNER_TEMP/live-badging.txt"
+          cp "$apk" "$RUNNER_TEMP/OpenTouchpad-live.apk"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.trial.outputs.built == 'true'
+        with:
+          name: OpenTouchpad-live
+          path: ${{ runner.temp }}/OpenTouchpad-live.apk
+          if-no-files-found: error
+
   release-apk-smoke:
     name: Release APK Smoke (R8)
     needs: apk
@@ -141,6 +169,13 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: OpenTouchpad-apk
+          path: ${{ runner.temp }}/release-apk
+
+      - name: Download the signed trial for side-by-side installation
+        if: needs.apk.outputs.trial == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: OpenTouchpad-live
           path: ${{ runner.temp }}/release-apk
 
       - name: Prepare installable release APK

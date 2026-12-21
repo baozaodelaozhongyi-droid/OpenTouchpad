@@ -23,6 +23,7 @@ internal class PanelButtonStyle(
     val dark: Boolean,
     val opacity: Int,
     dragAccent: Int?,
+    val activeMode: PadAction? = PadAction.DRAG_LOCK,
 ) {
     val dragColor = dragAccent ?: palette.buttonBg
     val dragTint = dragAccent ?: palette.buttonTint
@@ -84,8 +85,9 @@ internal class PanelButtonRenderer {
     ) {
         actionViews.forEachIndexed { index, view ->
             val slot = actionSlots.getOrNull(index) ?: return@forEachIndexed
-            if (buttons.getOrNull(slot) == PadAction.DRAG_LOCK) {
-                applyStyle(view, PadAction.DRAG_LOCK, style, density, view.width, view.height)
+            val action = buttons.getOrNull(slot) ?: return@forEachIndexed
+            if (action.isPadMode) {
+                applyStyle(view, action, style, density, view.width, view.height)
             }
         }
     }
@@ -108,7 +110,7 @@ internal class PanelButtonRenderer {
         }
         when (action) {
             PadAction.MOVE_PANEL, PadAction.RESIZE_PANEL -> paint(p.handleBg, p.handleStroke, p.handleTint, p.handleText)
-            PadAction.DRAG_LOCK -> paint(style.dragColor, style.dragStroke, style.dragTint, style.dragText)
+            style.activeMode -> paint(style.dragColor, style.dragStroke, style.dragTint, style.dragText)
             else -> paint(p.buttonBg, p.buttonStroke, p.buttonTint, p.buttonText)
         }
     }

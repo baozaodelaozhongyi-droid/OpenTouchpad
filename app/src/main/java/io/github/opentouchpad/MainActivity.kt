@@ -63,8 +63,11 @@ class MainActivity : Activity() {
     private var pendingScrollY = -1
     private var settingsBgImageView: ImageView? = null
     private var settingsBgScrimView: View? = null
-    private var settingsBgBitmap: Bitmap? = null
-    private var settingsBgLoadGen: Long = 0L
+    private class LoadedBackground(val bitmap: Bitmap, val revision: Long, val maxDim: Int)
+
+    private var loadedBackground: LoadedBackground? = null
+    private val settingsBgBitmap: Bitmap? get() = loadedBackground?.bitmap
+    @Volatile private var settingsBgLoadGen: Long = 0L
     private var isSettingsBgHidden: Boolean = false
     private var backInvokedCallback: OnBackInvokedCallback? = null
     private var bgIoExecutor: ThreadPoolExecutor? = null
@@ -135,7 +138,7 @@ class MainActivity : Activity() {
             cachedHasCustomSettingsBg = false
             themeRevealController.releaseRevealBackground()
             settingsBgImageView?.setImageDrawable(null)
-            settingsBgBitmap = null
+            loadedBackground = null
             toast(getString(R.string.bg_image_cleared))
             recreateKeepingScroll()
         }
@@ -180,7 +183,7 @@ class MainActivity : Activity() {
             TouchpadService.instance?.reloadTouchpadBackground()
             themeRevealController.releaseRevealBackground()
             settingsBgImageView?.setImageDrawable(null)
-            settingsBgBitmap = null
+            loadedBackground = null
             SettingsUiKit.resetCardExpansionState()
             applyExcludeFromRecents(false)
             toast(getString(R.string.reset_done))
@@ -302,6 +305,14 @@ class MainActivity : Activity() {
                 insets
             }
         }
+        val retained = lastNonConfigurationInstance as? LoadedBackground
+        if (retained != null && !retained.bitmap.isRecycled &&
+            retained.revision == CustomBackgroundManager.settingsRevision &&
+            retained.maxDim == settingsBackgroundMaxDim() && hasCustomSettingsBg
+        ) {
+            loadedBackground = retained
+            applySettingsBackground()
+        }
         setContentView(rootContainer)
         updateSystemBars()
 
@@ -321,6 +332,14 @@ class MainActivity : Activity() {
                 }
             })
         }
+    }
+
+    // Transfer ownership before onDestroy recycles the old screen's bitmap.
+    // Keep the revision from decode time, since a later save can itself trigger recreate().
+    override fun onRetainNonConfigurationInstance(): Any? {
+        val background = loadedBackground ?: return null
+        loadedBackground = null
+        return background
     }
 
     override fun onDestroy() {
@@ -343,7 +362,7 @@ class MainActivity : Activity() {
         bgIoExecutor = null
         settingsBgImageView?.setImageDrawable(null)
         settingsBgBitmap?.recycle()
-        settingsBgBitmap = null
+        loadedBackground = null
         Prefs.clearAllLivePreviews()
     }
 
@@ -415,7 +434,7 @@ class MainActivity : Activity() {
             settingsBgImageView?.visibility = View.GONE
             settingsBgScrimView?.visibility = View.GONE
             settingsBgBitmap?.recycle()
-            settingsBgBitmap = null
+            loadedBackground = null
             invalidateThemeCache()
         }
     }
@@ -844,11 +863,7 @@ class MainActivity : Activity() {
         }
 
         override fun onServiceThemeChanged() {
-            TouchpadService.instance?.let { svc ->
-                svc.updatePanelAppearance()
-                svc.updateBallAppearance()
-                svc.updateTouchRingAppearance()
-            }
+            TouchpadService.instance?.updateThemeAppearance()
         }
 
         override fun onThemeTransitionCommitted(winnerScroller: ScrollView, winnerBindings: UiBindings, newDark: Boolean) {
@@ -869,7 +884,6 @@ class MainActivity : Activity() {
 
         override fun onFallbackImmediateThemeSwitch(targetDark: Boolean) {
             this@MainActivity.baseThemeDark = targetDark
-            reload()
             recreateKeepingScroll()
         }
     }
@@ -900,6 +914,10 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun settingsBackgroundMaxDim(): Int = resources.displayMetrics.run {
+        maxOf(widthPixels, heightPixels).coerceAtLeast(1080)
+    }
+
     private fun applySettingsBackground() {
         val existing = settingsBgBitmap
         if (existing != null && !existing.isRecycled) {
@@ -916,12 +934,12 @@ class MainActivity : Activity() {
             settingsBgScrimView?.visibility = View.GONE
             return
         }
-        val dm = resources.displayMetrics
-        val maxDim = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1080)
+        val maxDim = settingsBackgroundMaxDim()
         val gen = ++settingsBgLoadGen
         val expectedRevision = CustomBackgroundManager.settingsRevision
         val appContext = applicationContext
         getBgIoExecutor().execute {
+            if (gen != settingsBgLoadGen || expectedRevision != CustomBackgroundManager.settingsRevision) return@execute
             val bgFile = CustomBackgroundManager.getSettingsBgFile(appContext)
             val decoded = if (bgFile.exists() && bgFile.length() > 0L) {
                 CustomBackgroundManager.loadBackgroundBitmap(bgFile, maxDim)
@@ -940,7 +958,7 @@ class MainActivity : Activity() {
                 }
                 if (decoded != null) {
                     settingsBgBitmap?.let { old -> if (old !== decoded && !old.isRecycled) old.recycle() }
-                    settingsBgBitmap = decoded
+                    loadedBackground = LoadedBackground(decoded, expectedRevision, maxDim)
                     cachedHasCustomSettingsBg = true
                     settingsBgImageView?.setImageBitmap(decoded)
                     settingsBgImageView?.visibility = View.VISIBLE

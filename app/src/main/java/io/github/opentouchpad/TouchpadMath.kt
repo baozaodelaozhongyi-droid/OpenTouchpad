@@ -186,6 +186,7 @@ internal fun computeCursorWindowSpec(
     arrowSizePx: Int,
     handSizePx: Int = arrowSizePx,
     density: Float = 1f,
+    twoFingerHandSizePx: Int = 0,
 ): CursorWindowSpec {
     val arrow = arrowSizePx.coerceAtLeast(0)
     val hand = handSizePx.coerceAtLeast(0)
@@ -194,9 +195,13 @@ internal fun computeCursorWindowSpec(
     val handReach = if (hand > 0) {
         kotlin.math.ceil((hand * CURSOR_HAND_MOTION_FACTOR + safeDensity) * 0.5f).toInt()
     } else 0
-    val inset = (handReach - arrowHotspot).coerceAtLeast(0)
+    // The index and paired tips sit at (14,6) and (17.5,6) in a 40-unit square.
+    // Include the full raster at 1.03x and +/-3.5 degrees plus a filtering pixel.
+    val leading = if (twoFingerHandSizePx > 0) kotlin.math.ceil(twoFingerHandSizePx * 0.51f).toInt() + 1 else 0
+    val trailing = if (twoFingerHandSizePx > 0) kotlin.math.ceil(twoFingerHandSizePx * 0.93f).toInt() + 1 else 0
+    val inset = (maxOf(handReach, leading) - arrowHotspot).coerceAtLeast(0)
     val hotspot = inset + arrowHotspot
-    val tail = maxOf((arrow - arrowHotspot).coerceAtLeast(0), handReach)
+    val tail = maxOf((arrow - arrowHotspot).coerceAtLeast(0), handReach, trailing)
     return CursorWindowSpec(
         arrowSizePx = arrow,
         handSizePx = hand,

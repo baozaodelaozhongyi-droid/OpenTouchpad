@@ -16,6 +16,7 @@ internal interface TouchpadInputHost {
     val cursor: CursorArrowView?
     fun prepareTouchDown(): Boolean
     fun onPadFingerDown() {}
+    fun onPadHold() {}
     fun onPadFingerUp() {}
     val trackDragEdge: Boolean get() = false
     fun onDragEdge(x: Float, y: Float) {}
@@ -27,11 +28,13 @@ internal class TouchpadInputController(
     private val host: TouchpadInputHost,
 ) : TouchpadFeedback {
     private var useLocalCoords = false
+    private var unbuffered = false
     private val padNormOut = FloatArray(2)
 
     fun handleTouch(e: MotionEvent, touchpadGesture: TouchpadGestureEngine) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                unbuffered = false
                 if (!host.prepareTouchDown()) return
                 val pad = host.padArea
                 val p = host.panel
@@ -66,6 +69,10 @@ internal class TouchpadInputController(
                     hasPad = pad != null,
                     eventTimeNs = motionEventTimeNs(e),
                 )
+                if (pad != null && touchpadGesture.isFingerDown && touchpadGesture.hasLivePair) {
+                    pad.requestUnbufferedDispatch(e)
+                    unbuffered = true
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -73,6 +80,12 @@ internal class TouchpadInputController(
                 if (activeId == TouchpadGestureEngine.INVALID_POINTER_ID) return
                 val ptrIdx = e.findPointerIndex(activeId)
                 if (ptrIdx < 0) return
+                // Only opt into per-report delivery once the single-finger hold
+                // has actually latched. Ordinary cursor motion stays batched.
+                if (!unbuffered && touchpadGesture.hasLiveSwipe) {
+                    host.padArea?.requestUnbufferedDispatch(e)
+                    unbuffered = true
+                }
                 if (host.trackDragEdge) {
                     updatePadNormCoords(e.getX(ptrIdx), e.getY(ptrIdx), eventRawX(e, ptrIdx), eventRawY(e, ptrIdx))
                     host.onDragEdge(padNormOut[0], padNormOut[1])
@@ -172,6 +185,7 @@ internal class TouchpadInputController(
         host.cursor?.onPadMovedPastSlop()
     }
     override fun onCursorLongPressLatched() {
+        host.onPadHold()
         host.cursor?.onLongPressLatched()
     }
     override fun onCursorTouchUp() {

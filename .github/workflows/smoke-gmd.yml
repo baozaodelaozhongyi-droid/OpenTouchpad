@@ -23,12 +23,14 @@ on:
     branches: [ main, master, 'dev/**', 'wip/**', 'ci/**' ]
     paths:
       - 'app/src/**'
+      - 'scripts/ci_two_finger_probe.py'
       - 'app/build.gradle.kts'
       - 'gradle.properties'
       - '.github/workflows/smoke-gmd.yml'
   pull_request:
     paths:
       - 'app/src/**'
+      - 'scripts/ci_two_finger_probe.py'
       - 'app/build.gradle.kts'
       - 'gradle.properties'
       - '.github/workflows/smoke-gmd.yml'
@@ -345,6 +347,94 @@ jobs:
             app/build/reports/androidTests/connected/**
             app/build/reports/jacoco/androidTestJacocoReport/**
             app/build/outputs/code_coverage/**
+          retention-days: 7
+          if-no-files-found: warn
+
+  two-finger-api36:
+    name: API 36 · Two-finger input coexistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the debug app and instrumentation
+        run: |
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          python3 -m venv "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
+          sudo chmod 666 /dev/kvm
+      - name: Exercise the emulator touchscreen and accessibility injector independently
+        shell: bash
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          image='system-images;android-36;google_apis;x86_64'
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install emulator platform-tools "$image" >/dev/null
+          # Keep avdmanager and the emulator on the same AVD registry.
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n probe --package "$image" --device pixel_6 \
+            --path "$ANDROID_AVD_HOME/probe.avd"
+          test -s "$ANDROID_AVD_HOME/probe.avd/config.ini"
+          test -s "$ANDROID_AVD_HOME/probe.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx probe
+          export ANDROID_SERIAL=emulator-5554
+          adb start-server
+          emulator_log="$RUNNER_TEMP/emulator.log"
+          "$ANDROID_HOME/emulator/emulator" -port 5554 -avd probe -no-snapshot -no-window \
+            -gpu swiftshader_indirect -noaudio -no-boot-anim -grpc 8554 >"$emulator_log" 2>&1 &
+          emulator_pid=$!
+          # Some emulator versions acknowledge "emu kill" but never exit after gRPC use.
+          stop_probe() {
+            timeout 5s adb emu kill || true
+            for i in {1..10}; do
+              kill -0 "$emulator_pid" 2>/dev/null || return 0
+              sleep 1
+            done
+            kill -KILL "$emulator_pid" 2>/dev/null || true
+          }
+          trap stop_probe EXIT
+          deadline=$((SECONDS + 240))
+          until timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              tail -100 "$emulator_log"
+              exit 1
+            fi
+            sleep 2
+          done
+          adb shell wm dismiss-keyguard
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          # Collect all traces even when one suite fails. Each suite is
+          # a fresh instrumentation process with its own virtual touch source.
+          probe_status=0
+          run_gesture_probe() {
+            "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py "$@" 2>&1 | tee -a two-finger-probe.txt || probe_status=1
+          }
+          run_gesture_probe
+          run_gesture_probe --trial
+          run_gesture_probe --single
+          run_gesture_probe --press
+          exit "$probe_status"
+      - name: Publish gesture observations
+        if: always()
+        run: |
+          if test -f two-finger-probe.txt; then
+            grep -E 'dualProbe=|^API 36 virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-finger-api36
+          path: two-finger-probe.txt
           retention-days: 7
           if-no-files-found: warn
 

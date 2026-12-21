@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">OpenTouchpad Live</string>
+    <string name="service_label">OpenTouchpad Live (trial)</string>
+    <string name="tile_label">Touchpad Live</string>
+    <string name="realtime_two_finger">Live two-finger gestures (trial)</string>
+    <string name="realtime_two_pending">Start above the pad. Drag to rotate or zoom. Your first movement sets the pinch direction. Lift and drag again to choose a new angle. Hold and drag to pan or anchor with only the hands visible. Turning this off restores gestures on release. Changing this switch exits the current mode.</string>
+</resources>

@@ -90,6 +90,9 @@ class Prefs internal constructor(
 
     init {
         repairCorruptPreferences()
+        // live.5 stored the child switch even when its parent was off.
+        // The original master switch alone controls live single-finger input.
+        if (sp.contains("realtimeSinglePress")) sp.edit().remove("realtimeSinglePress").apply()
         migrateCompactLayout()
         migrateUniformGrid()
         migrateWarmColors()
@@ -1228,6 +1231,10 @@ class Prefs internal constructor(
         get() = sp.safeGetInt("longPressMs", 600)
         set(v) = sp.edit().putInt("longPressMs", v).apply()
 
+    var realtimeSingleSwipe: Boolean
+        get() = sp.safeGetBoolean("realtimeSingleSwipe", false)
+        set(v) = sp.edit().putBoolean("realtimeSingleSwipe", v).apply()
+
     /** 「光标处长按」（LONG_PRESS）在屏幕上保持按压的时长（300–3000 ms）。 */
     var cursorHoldMs: Int
         get() = sp.safeGetInt("cursorHoldMs", CURSOR_HOLD_DEFAULT_MS).coerceIn(CURSOR_HOLD_MIN_MS, CURSOR_HOLD_MAX_MS)
@@ -1247,6 +1254,29 @@ class Prefs internal constructor(
     var padDragLockExtraHoldMs: Int
         get() = resolvePadDragLockExtraHoldMs(sp.safeGetInt("padDragLockExtraHoldMs", PAD_DRAG_LOCK_EXTRA_HOLD_DEFAULT_MS))
         set(v) = sp.edit().putInt("padDragLockExtraHoldMs", resolvePadDragLockExtraHoldMs(v)).apply()
+
+    var twoFingerHandSizeDp: Int
+        get() = TwoFingerLayout.handSize.run { normalize(getLiveInt(key, default)) }
+        set(v) = TwoFingerLayout.handSize.run { putLiveInt(key, normalize(v)) }
+
+    fun previewTwoFingerHandSizeDp(v: Int) =
+        TwoFingerLayout.handSize.run { setLivePreviewInt(key, normalize(v)) }
+
+    var twoFingerOrientation: TwoFingerOrientation
+        get() = TwoFingerOrientation.fromId(sp.safeGetString(TwoFingerOrientation.KEY, null))
+        set(v) = sp.edit().putString(TwoFingerOrientation.KEY, v.id).apply()
+
+    var twoFingerSpacingDp: Int
+        get() = readTuning(TwoFingerLayout.spacing)
+        set(v) = writeTuning(TwoFingerLayout.spacing, v)
+
+    var twoFingerLongPressMs: Int
+        get() = readTuning(TwoFingerTiming.longPress)
+        set(v) = writeTuning(TwoFingerTiming.longPress, v)
+
+    var realtimeTwoFinger: Boolean
+        get() = sp.safeGetBoolean("realtimeTwoFinger", false)
+        set(v) = sp.edit().putBoolean("realtimeTwoFinger", v).apply()
 
     /** 拖拽锁定无操作自动取消超时时长（0–30000 ms）；0 表示关闭。默认 5000 ms。 */
     var dragLockTimeoutMs: Int

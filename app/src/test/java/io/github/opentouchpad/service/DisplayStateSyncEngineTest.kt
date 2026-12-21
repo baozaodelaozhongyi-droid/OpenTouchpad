@@ -189,6 +189,46 @@ class DisplayStateSyncEngineTest {
     }
 
     @Test
+    fun interruptedRotationWhileAsleepCommitsOnlyLatestDisplayWhenIdle() {
+        for (interruptBeforeSleep in listOf(true, false)) {
+            val (host, scheduler) = createHarness()
+            val engine = host.engine
+            host.isInteracting = true
+            host.setLiveDisplay(2400, 1080, landscape = true, rotation = 1)
+            engine.onOverlayWindowConfigurationChanged()
+            assertTrue(engine.pendingBoundsRebuild)
+            host.isInteracting = false
+            engine.flushPendingRebuild()
+            if (interruptBeforeSleep) engine.onInterrupt()
+            host.isScreenOff = true
+            engine.onScreenOff()
+            if (!interruptBeforeSleep) engine.onInterrupt()
+            host.setLiveDisplay(1080, 2400, landscape = false, rotation = 2)
+            engine.requestPanelRebuild()
+            engine.onOverlayWindowConfigurationChanged()
+            assertFalse(engine.syncBoundsIfChanged(rebuildNow = true))
+            assertEquals(1, host.observedRot)
+            assertEquals(0, scheduler.pendingCount())
+            assertEquals(0, host.rebuildCount)
+
+            host.isScreenOff = false
+            host.isInteracting = true
+            engine.onScreenOn()
+            engine.onUserPresent()
+            scheduler.advanceBy(1000)
+            assertEquals(0, host.rebuildCount)
+            host.setLiveDisplay(2400, 1080, landscape = true, rotation = 3)
+            host.isInteracting = false
+            repeat(3) { engine.flushPendingRebuild() }
+            scheduler.runImmediate()
+            assertEquals(1, host.rebuildCount)
+            assertEquals(3, host.lastPanelRot)
+            assertFalse(engine.pendingBoundsRebuild)
+            assertEquals(0, scheduler.pendingCount())
+        }
+    }
+
+    @Test
     fun configChangeDuringScreenOffDoesNotRebuildUntilScreenTurnsOnWithLivePortraitMetrics() {
         val (host, scheduler) = createHarness()
 

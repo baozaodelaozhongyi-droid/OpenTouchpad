@@ -37,6 +37,7 @@ class ServiceActionDispatcherTest {
         override fun dpToPx(dp: Int): Int = dp * 3
         override fun tapAtCursor() { events += "tap" }
         override fun longPressAtCursor() { events += "longPress" }
+        override fun toggleTwoFinger(action: PadAction) { events += action.id }
         override fun toggleDragLock() { events += "dragLock" }
         override fun pinchAtCursor(zoomIn: Boolean) { events += if (zoomIn) "zoomIn" else "zoomOut" }
         override fun swipeBy(dx: Float, dy: Float, durationMs: Long) {
@@ -144,6 +145,11 @@ class ServiceActionDispatcherTest {
 
         assertEquals(listOf("tap", "longPress", "dragLock", "zoomIn", "zoomOut"), host.events)
         assertEquals(3, host.hapticCount) // CLICK + LONG_PRESS + ZOOM_IN
+
+        host.events.clear()
+        val modes = PadAction.entries.filter { it.isTwoFinger }
+        for (mode in modes) dispatcher.performAction(mode, withHaptic = false)
+        assertEquals(modes.map { it.id }, host.events)
 
         // Scroll & swipe distances
         host.events.clear()

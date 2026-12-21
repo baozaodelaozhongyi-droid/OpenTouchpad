@@ -13,6 +13,7 @@ import io.github.opentouchpad.service.GestureQueueEngine
 import io.github.opentouchpad.service.GestureQueueHost
 import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
 import io.github.opentouchpad.service.dispatchDragPath
+import io.github.opentouchpad.service.dispatchTwoFinger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +58,43 @@ class DragPathTest : GestureQueueHost, GestureExecutor<GestureDescription> {
         val probe = Path(path).apply { lineTo(-1f, -1f) }
         assertTrue(PathMeasure(probe, false).getPosTan(0f, point, null))
         return point
+    }
+
+    @Test
+    fun bothContactsContinueThroughHoldMoveAndSettleOrTerminateTogether() {
+        val a = TrailPoint(120f, 180f)
+        val b = TrailPoint(360f, 280f)
+        val c = TrailPoint(420f, 490f)
+        val frame = TwoFingerFrame(listOf(a), listOf(b, c), anchored = true)
+        for (interrupt in listOf(0, 1, 2)) {
+            gestures.clear()
+            queue.dispatchTwoFinger(TwoFingerPlan(frame, 300, 480, 96))
+            for (phase in 0 until interrupt) {
+                val gesture = gestures.last()
+                assertEquals(2, gesture.strokeCount)
+                for (i in 0..1) {
+                    val stroke = gesture.getStroke(i)
+                    assertTrue(stroke.willContinue())
+                    assertEquals(if (phase == 0) 0L else 480L, stroke.startTime)
+                    assertEquals(if (phase == 0) 1L else 300L, stroke.duration)
+                }
+                complete()
+            }
+            if (interrupt < 2) queue.resetState(clearQueue = true)
+            val lift = gestures.last()
+            assertEquals(2, lift.strokeCount)
+            for (i in 0..1) {
+                val stroke = lift.getStroke(i)
+                assertFalse(stroke.willContinue())
+                assertEquals(if (interrupt < 2) 1L else 96L, stroke.duration)
+                val xy = stationaryPointOf(stroke.path)
+                val expected = if (i == 0) a else if (interrupt == 0) b else c
+                assertEquals(expected.x, xy[0], 0.01f)
+                assertEquals(expected.y, xy[1], 0.01f)
+            }
+            complete()
+            assertFalse(queue.isBusy)
+        }
     }
 
     @Test

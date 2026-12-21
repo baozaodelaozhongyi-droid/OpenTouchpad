@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
@@ -19,6 +20,9 @@ import io.github.opentouchpad.DEFAULT_PANEL_WIDTH_DP
 import io.github.opentouchpad.DRAG_END_SETTLE_MS
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
+import io.github.opentouchpad.TwoFingerState
+import io.github.opentouchpad.TwoFingerOrientation
+import io.github.opentouchpad.TWO_FINGER_SHRINK_MAX_START_RADIUS_DP
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.ThemeMode
 import io.github.opentouchpad.TouchpadService
@@ -27,6 +31,7 @@ import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -442,6 +447,304 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun twoFingerButtonStaysOnPageUntilExitAndCannotStrandTheMode() {
+        val modes = PadAction.entries.filter { it.isTwoFinger }
+        val prefs = Prefs(targetContext).apply {
+            buttonCount = 8
+            applyButtonPageCount(2)
+            buttonPageAutoReturn = true
+            dragLockTimeoutMs = 1000
+            setButtonPage(1, modes + List(4) { PadAction.NONE })
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+        fun click(action: PadAction) {
+            instrumentation.runOnMainSync { requireNotNull(service.actionButtonViewForTest(action)).performClick() }
+        }
+        click(PadAction.NEXT_PAGE)
+        for (action in modes) {
+            click(action)
+            assertEquals(action, snapshotOnMain(service).activeMode)
+            assertEquals(action.twoFingerState, snapshotOnMain(service).twoFingerState)
+        }
+        SystemClock.sleep(1650)
+        assertEquals(1, snapshotOnMain(service).activePage)
+        assertEquals(PadAction.TWO_FINGER_ANCHOR, snapshotOnMain(service).activeMode)
+        click(PadAction.TWO_FINGER_ANCHOR)
+        assertNull(snapshotOnMain(service).activeMode)
+        assertTrue(waitUntil { snapshotOnMain(service).activePage == 0 })
+        click(PadAction.NEXT_PAGE)
+        click(PadAction.TWO_FINGER_ROTATE)
+        prefs.setButtonPage(1, listOf(PadAction.TWO_FINGER_PAN) + List(7) { PadAction.CLICK })
+        assertTrue(waitUntil { snapshotOnMain(service).activeMode == null })
+        instrumentation.runOnMainSync {
+            service.performAction(PadAction.TWO_FINGER_PAN, false)
+            service.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        }
+        assertEquals(TwoFingerState.DEFAULT, snapshotOnMain(service).twoFingerState)
+        instrumentation.runOnMainSync { service.onInterrupt() }
+        assertNull(snapshotOnMain(service).activeMode)
+    }
+
+    @Test
+    fun independentButtonsPanZoomRotateAndPinAcrossContacts() {
+        val prefs = Prefs(targetContext).apply {
+            longPressMs = 1100
+            twoFingerHandSizeDp = 60
+            twoFingerSpacingDp = 80
+            twoFingerOrientation = TwoFingerOrientation.VERTICAL
+            twoFingerLongPressMs = 300
+            padDragLockExtraHoldMs = 650
+            padDragLockGestureEnabled = false
+        }
+        val service = enableAccessibilityService()
+        val captured = AtomicReference<List<TouchSample>?>(null)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            attachTouchRecorder(scenario, captured)
+            assertTrue(waitForPadReady(service))
+            val initial = snapshotOnMain(service)
+            val cx = initial.screenW / 2f
+            val cy = initial.screenH * 0.35f
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(cx, cy)
+                service.performAction(PadAction.DRAG_LOCK, false)
+                service.performAction(PadAction.TWO_FINGER_PAN, false)
+            }
+            fun state() = snapshotOnMain(service).twoFingerState
+            fun select(action: PadAction) {
+                instrumentation.runOnMainSync { service.performAction(action, false) }
+                assertEquals(action, snapshotOnMain(service).activeMode)
+            }
+            fun tap() {
+                instrumentation.runOnMainSync {
+                    val pad = requireNotNull(service.padAreaForTest())
+                    val loc = IntArray(2)
+                    pad.getLocationOnScreen(loc)
+                    val x = loc[0] + pad.width / 2f
+                    val y = loc[1] + pad.height / 2f
+                    val down = SystemClock.uptimeMillis()
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, down + 30, x, y)
+                }
+            }
+            var pinned: View? = null
+            fun checkPin(active: Boolean) {
+                val pin = requireNotNull(service.anchorPinForTest)
+                assertTrue(pin === pinned)
+                assertFalse(pin.source.previewOccluded)
+                val lp = pin.layoutParams as WindowManager.LayoutParams
+                assertEquals(pin.source.layoutParams.width, lp.width)
+                assertEquals(lp.width, lp.height)
+                assertEquals(cx.roundToInt(), lp.x + pin.source.windowHotspotPx)
+                assertEquals(cy.roundToInt(), lp.y + pin.source.windowHotspotPx)
+                val guide = service.twoFingerGuideForTest
+                if (!active) {
+                    assertNull(guide)
+                    return
+                }
+                requireNotNull(guide)
+                val bounds = guide.layoutParams as WindowManager.LayoutParams
+                assertEquals(0, bounds.x)
+                assertEquals(0, bounds.y)
+                assertEquals(initial.screenW, bounds.width)
+                assertEquals(initial.screenH, bounds.height)
+                val location = IntArray(2)
+                guide.getLocationOnScreen(location)
+                assertEquals(0, location[0])
+                assertEquals(0, location[1])
+                pin.getLocationOnScreen(location)
+                assertEquals(lp.x, location[0])
+                assertEquals(lp.y, location[1])
+                assertEquals(cx, guide.frame.first.single().x, 0f)
+                assertEquals(cy, guide.frame.first.single().y, 0f)
+            }
+            fun stroke(dx: Float, dy: Float, hold: Boolean = false) {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                val down = SystemClock.uptimeMillis()
+                var x = 0f
+                var y = 0f
+                instrumentation.runOnMainSync {
+                    pad.getLocationOnScreen(loc)
+                    x = loc[0] + pad.width / 2f
+                    y = loc[1] + pad.height / 2f
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                }
+                if (hold) SystemClock.sleep(prefs.twoFingerLongPressMs + 120L)
+                instrumentation.runOnMainSync {
+                    val now = SystemClock.uptimeMillis()
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, now, x + dx, y + dy)
+                }
+                SystemClock.sleep(85L)
+                assertNull(captured.get())
+                instrumentation.runOnMainSync {
+                    if (pinned != null && hold) {
+                        // The fixed hand and cursor suffice. No full-screen guide during a drag.
+                        checkPin(active = false)
+                        dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
+                        checkPin(active = false)
+                        return@runOnMainSync
+                    }
+                    val guide = requireNotNull(service.twoFingerGuideForTest)
+                    val cursor = requireNotNull(guide.source)
+                    assertEquals(hold, guide.frame.handsOnly)
+                    val density = cursor.resources.displayMetrics.density
+                    if (pinned != null) {
+                        checkPin(active = true)
+                    } else {
+                        assertTrue(cursor.previewOccluded)
+                        assertEquals((60 * density).roundToInt(), cursor.twoFingerHandSizePx)
+                        val a = guide.frame.first.first()
+                        val b = guide.frame.second.first()
+                        val startSpan = hypot(b.x - a.x, b.y - a.y)
+                        if (cursor.twoFingerState == TwoFingerState.ROTATE) {
+                            assertEquals(a.x, b.x, 0.01f)
+                            assertNull(guide.frame.scale)
+                            assertTrue(requireNotNull(guide.frame.degrees) * dx > 0f)
+                            assertTrue(guide.frame.first.size > 2)
+                        } else {
+                            assertNull(guide.frame.degrees)
+                            if (cursor.twoFingerState == TwoFingerState.ZOOM) {
+                                assertEquals(2, guide.frame.first.size)
+                                val ea = guide.frame.first.last()
+                                val eb = guide.frame.second.last()
+                                assertEquals(0f, (b.x - a.x) * (eb.y - ea.y) - (b.y - a.y) * (eb.x - ea.x), 1f)
+                                if (dx != 0f) {
+                                    assertTrue(b.x > a.x)
+                                    assertTrue(requireNotNull(guide.frame.scale) > 1f)
+                                } else {
+                                    assertEquals(a.x, b.x, 0.01f)
+                                    assertTrue((requireNotNull(guide.frame.scale) - 1f) * dy > 0f)
+                                }
+                            } else {
+                                assertEquals(a.x, b.x, 0.01f)
+                            }
+                        }
+                        val shrinking = (guide.frame.scale ?: 1f) < 1f
+                        if (shrinking) {
+                            assertTrue(startSpan > 80 * density)
+                            assertTrue(startSpan <= TWO_FINGER_SHRINK_MAX_START_RADIUS_DP * 2f * density + 0.5f)
+                        } else {
+                            assertEquals(80 * density, startSpan, 0.01f)
+                        }
+                    }
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + dx, y + dy)
+                    assertFalse(cursor.previewOccluded)
+                    assertNull(service.twoFingerGuideForTest)
+                    if (pinned != null) checkPin(active = false)
+                }
+            }
+            fun delivered(): List<TouchSample> {
+                assertTrue("Expected dual gesture in ${state()}", waitUntil { captured.get() != null })
+                assertTrue(waitUntil { !snapshotOnMain(service).passThroughActive })
+                val events = requireNotNull(captured.getAndSet(null))
+                assertEquals(MotionEvent.ACTION_UP, events.last().action)
+                assertEquals(1, events.count { it.action == MotionEvent.ACTION_POINTER_DOWN })
+                assertEquals(1, events.count { it.action == MotionEvent.ACTION_POINTER_UP })
+                return events
+            }
+
+            assertEquals(TwoFingerState.DEFAULT, state())
+            tap()
+            delivered()
+            stroke(64f, -48f, hold = true)
+            delivered()
+            assertEquals(cx, snapshotOnMain(service).cursorX, 0.01f)
+            select(PadAction.TWO_FINGER_ZOOM)
+            tap()
+            assertEquals(TwoFingerState.ZOOM, state())
+            stroke(64f, 48f)
+            delivered()
+            stroke(0f, -48f)
+            delivered()
+            run {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                val down = SystemClock.uptimeMillis()
+                var x = 0f
+                var y = 0f
+                lateinit var cursor: io.github.opentouchpad.CursorArrowView
+                instrumentation.runOnMainSync {
+                    pad.getLocationOnScreen(loc)
+                    x = loc[0] + pad.width / 2f
+                    y = loc[1] + pad.height / 2f
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, down, down, x, y)
+                    cursor = requireNotNull(service.twoFingerGuideForTest?.source)
+                    assertTrue(cursor.previewOccluded)
+                }
+                SystemClock.sleep(prefs.twoFingerLongPressMs + 120L)
+                instrumentation.runOnMainSync {
+                    assertNull(service.twoFingerGuideForTest)
+                    assertFalse(cursor.previewOccluded)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, down, SystemClock.uptimeMillis(), x + 48f, y)
+                    assertNull(service.twoFingerGuideForTest)
+                    assertFalse(cursor.previewOccluded)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, down, SystemClock.uptimeMillis(), x + 48f, y)
+                }
+                SystemClock.sleep(85L)
+                assertNull(captured.get())
+                assertTrue(snapshotOnMain(service).cursorX > cx)
+                assertEquals(TwoFingerState.ZOOM, state())
+                instrumentation.runOnMainSync { service.moveCursorForTest(cx, cy) }
+            }
+            assertEquals(TwoFingerState.ZOOM, state())
+            select(PadAction.TWO_FINGER_ROTATE)
+            tap()
+            assertEquals(TwoFingerState.ROTATE, state())
+            stroke(64f, -48f)
+            delivered()
+            stroke(-64f, 48f)
+            delivered()
+            assertEquals(TwoFingerState.ROTATE, state())
+            select(PadAction.TWO_FINGER_ANCHOR)
+            assertEquals(TwoFingerState.ANCHOR, state())
+            instrumentation.runOnMainSync {
+                pinned = service.anchorPinForTest
+                checkPin(active = false)
+            }
+            instrumentation.runOnMainSync {
+                prefs.previewTwoFingerHandSizeDp(120)
+                service.updateCursorAppearance()
+                val resized = requireNotNull(service.anchorPinForTest)
+                assertTrue(resized !== pinned)
+                val density = resized.resources.displayMetrics.density
+                assertEquals((120 * density).roundToInt(), resized.source.twoFingerHandSizePx)
+                prefs.twoFingerHandSizeDp = 120
+                service.updateCursorAppearance()
+                pinned = service.anchorPinForTest
+            }
+            instrumentation.waitForIdleSync()
+            stroke(48f, 0f)
+            stroke(0f, -32f)
+            tap()
+            delivered()
+            instrumentation.runOnMainSync { checkPin(active = false) }
+            assertTrue(snapshotOnMain(service).cursorX > cx)
+            stroke(0f, 48f, hold = true)
+            val moves = delivered().filter { it.action == MotionEvent.ACTION_MOVE }
+            assertTrue(moves.isNotEmpty())
+            for (move in moves) {
+                assertEquals(2, move.pointerCount)
+                assertEquals(cx, move.x, 1f)
+                assertEquals(cy, move.y, 1f)
+            }
+            instrumentation.runOnMainSync { service.performAction(PadAction.TWO_FINGER_ANCHOR, false) }
+            assertNull(state())
+            instrumentation.runOnMainSync {
+                assertNull(service.anchorPinForTest)
+                assertNull(service.twoFingerGuideForTest)
+                assertFalse(requireNotNull(pinned).isAttachedToWindow)
+            }
+            select(PadAction.TWO_FINGER_ANCHOR)
+            select(PadAction.DRAG_LOCK)
+            instrumentation.runOnMainSync { assertNull(service.anchorPinForTest) }
+            assertTrue(snapshotOnMain(service).dragging)
+            SystemClock.sleep(300)
+            assertNull(captured.get())
+        }
+    }
+
+    @Test
     fun dragLockInjectsPreviewedPixelsWithAndWithoutInitialHold() {
         val service = enableAccessibilityService()
         val prefs = Prefs(targetContext)
@@ -554,7 +857,11 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
         assertEquals(before.cursorX, afterCancel.cursorX, 0.01f)
         assertEquals(before.cursorY, afterCancel.cursorY, 0.01f)
 
+        // Switching into and out of a two-finger mode must clear any armed shortcut drawing state.
         instrumentation.runOnMainSync {
+            service.performAction(PadAction.GESTURE_SHORTCUT, withHaptic = false)
+            service.performAction(PadAction.TWO_FINGER_PAN, withHaptic = false)
+            service.performAction(PadAction.TWO_FINGER_PAN, withHaptic = false)
             val pad = requireNotNull(service.padAreaForTest())
             val location = IntArray(2)
             pad.getLocationOnScreen(location)

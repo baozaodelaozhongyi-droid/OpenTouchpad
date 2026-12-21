@@ -99,6 +99,12 @@ internal class PanelDragVelocityTracker {
         count++
     }
 
+    /** Only release uses the tail direction. The live deformation still follows the full fit. */
+    fun computeReleaseGlideInto(out: FloatArray, nowNs: Long, density: Float): Boolean {
+        computeVelocityInto(out, nowNs, suppressReversedTail = true)
+        return computePanelReleaseGlideVelocityInto(out, out[0], out[1], density)
+    }
+
     fun computeVelocityInto(
         out: FloatArray,
         nowNs: Long,
@@ -229,11 +235,7 @@ internal data class PanelSpringState(
             kotlin.math.abs(swingVel) < 0.015f
 }
 
-/**
- * 半隐式欧拉子步弹簧积分：
- * - 拖动中：高响应欠阻尼弹簧紧跟手指方向与速度，独立钟摆通道呈现惯性滞后与急转甩尾；
- * - 停顿或松手时：欠阻尼弹性弹簧自然回弹，呈现出 Q 弹果冻惯性收尾，绝不僵硬卡顿。
- */
+/** 不可变入口与逐帧动画使用同一套动力学。 */
 internal fun stepPanelDragSpring(
     state: PanelSpringState,
     targetX: Float,
@@ -243,69 +245,9 @@ internal fun stepPanelDragSpring(
     isDragging: Boolean,
     targetSwing: Float = 0f,
 ): PanelSpringState {
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = if (clampedDt > 0.012f) 2 else 1
-    val stepDt = clampedDt / subSteps
-
-    val motionOmega = if (isDragging) 22f else 25f
-    val motionZeta = if (isDragging) 0.62f else 0.50f
-    val motionK = motionOmega * motionOmega
-    val motionC = 2f * motionZeta * motionOmega
-
-    val grabOmega = if (isDragging) 28f else 26f
-    val grabZeta = if (isDragging) 0.82f else 0.80f
-    val grabK = grabOmega * grabOmega
-    val grabC = 2f * grabZeta * grabOmega
-
-    val swingOmega = if (isDragging) 17.5f else 21f
-    val swingZeta = if (isDragging) 0.52f else 0.48f
-    val swingK = swingOmega * swingOmega
-    val swingC = 2f * swingZeta * swingOmega
-
-    var x = state.x
-    var y = state.y
-    var vx = state.vx
-    var vy = state.vy
-    var grab = state.grab
-    var grabVel = state.grabVel
-    var swing = state.swing
-    var swingVel = state.swingVel
-
-    repeat(subSteps) {
-        val ax = motionK * (targetX - x) - motionC * vx
-        val ay = motionK * (targetY - y) - motionC * vy
-        vx += ax * stepDt
-        vy += ay * stepDt
-        x += vx * stepDt
-        y += vy * stepDt
-
-        val aGrab = grabK * (targetGrab - grab) - grabC * grabVel
-        grabVel += aGrab * stepDt
-        grab = (grab + grabVel * stepDt).coerceIn(0f, 1.15f)
-
-        val aSwing = swingK * (targetSwing - swing) - swingC * swingVel
-        swingVel += aSwing * stepDt
-        swing = (swing + swingVel * stepDt).coerceIn(-1.45f, 1.45f)
-    }
-
-    // 安全限幅，防止极端输入产生数值发散
-    val mag = kotlin.math.hypot(x, y)
-    if (mag > 1.35f) {
-        val s = 1.35f / mag
-        x *= s
-        y *= s
-    }
-
-    return PanelSpringState(
-        x = x,
-        y = y,
-        vx = vx,
-        vy = vy,
-        grab = grab,
-        grabVel = grabVel,
-        swing = swing,
-        swingVel = swingVel,
-    )
+    val s = MutablePanelSpringState(state.x, state.y, state.vx, state.vy, state.grab, state.grabVel, state.swing, state.swingVel)
+    stepPanelDragSpringInPlace(s, targetX, targetY, targetGrab, dtSec, isDragging, targetSwing)
+    return PanelSpringState(s.x, s.y, s.vx, s.vy, s.grab, s.grabVel, s.swing, s.swingVel)
 }
 
 /** 使用 3×3 齐次矩阵（Android Matrix 行优先顺序）投影二维点 (x, y)。 */
@@ -795,15 +737,30 @@ internal fun computePanelReleaseGlideVelocityInto(
     val t = ((speed - minSpeed) / (PANEL_GLIDE_RAMP_SPAN_DP_PER_SEC * safeDensity)).coerceIn(0f, 1f)
     val smoothRamp = t * t * (3f - 2f * t)
     val glideSpeed = (speed * PANEL_GLIDE_VELOCITY_GAIN * smoothRamp).coerceAtMost(maxSpeed)
+    if (glideSpeed <= PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * safeDensity) {
+        out[0] = 0f
+        out[1] = 0f
+        return false
+    }
     val invSpeed = 1f / speed
     out[0] = vxPxPerSec * invSpeed * glideSpeed
     out[1] = vyPxPerSec * invSpeed * glideSpeed
     return true
 }
 
+private fun glideWallFactor(position: Float, velocity: Float, limit: Float): Float = when {
+    velocity > 0f -> (limit - position) / velocity
+    velocity < 0f -> -position / velocity
+    else -> Float.POSITIVE_INFINITY
+}
+
 /**
- * 解析指数衰减单步推进面板滑行状态 [posAndVel] = [x, y, vx, vy]（帧率无关、零分配）。
- * 撞击屏幕边界时将对应轴速度归零，并返回命中的边界掩码（[PANEL_GLIDE_HIT_LEFT] 等）。
+ * Advance [posAndVel] = [x, y, vx, vy]. Return the wall mask and optionally
+ * write signed normal velocities at contact into [impactOut].
+ *
+ * Use s = tau * (1 - exp(-t/tau)) as the integration variable. Position is
+ * x0 + vx0 * s and velocity is vx0 * (1 - s/tau). In this coordinate both
+ * wall crossings and the stop threshold are linear, even within a long frame.
  */
 internal fun stepPanelGlideInPlace(
     posAndVel: FloatArray,
@@ -812,60 +769,52 @@ internal fun stepPanelGlideInPlace(
     maxY: Float,
     density: Float,
     tauSec: Float = PANEL_GLIDE_TAU_SEC,
+    impactOut: FloatArray? = null,
 ): Int {
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val safeTau = tauSec.coerceAtLeast(0.005f)
-    val decay = kotlin.math.exp((-clampedDt / safeTau).toDouble()).toFloat()
-    val distFactor = safeTau * (1f - decay)
-    val safeMaxX = maxX.coerceAtLeast(0f)
-    val safeMaxY = maxY.coerceAtLeast(0f)
-
-    val vx0 = posAndVel[2]
-    val vy0 = posAndVel[3]
-    var nx = posAndVel[0] + vx0 * distFactor
-    var ny = posAndVel[1] + vy0 * distFactor
-    var nvx = vx0 * decay
-    var nvy = vy0 * decay
-    var hits = 0
-
-    if (nx <= 0f) {
-        if (vx0 < 0f) {
-            hits = hits or PANEL_GLIDE_HIT_LEFT
-            nvx = 0f
-        }
-        nx = 0f
-    } else if (nx >= safeMaxX) {
-        if (vx0 > 0f) {
-            hits = hits or PANEL_GLIDE_HIT_RIGHT
-            nvx = 0f
-        }
-        nx = safeMaxX
-    }
-
-    if (ny <= 0f) {
-        if (vy0 < 0f) {
-            hits = hits or PANEL_GLIDE_HIT_TOP
-            nvy = 0f
-        }
-        ny = 0f
-    } else if (ny >= safeMaxY) {
-        if (vy0 > 0f) {
-            hits = hits or PANEL_GLIDE_HIT_BOTTOM
-            nvy = 0f
-        }
-        ny = safeMaxY
-    }
-
+    val dt = dtSec.coerceIn(0.001f, 0.040f)
+    val tau = tauSec.coerceAtLeast(0.005f)
+    val limitX = maxX.coerceAtLeast(0f)
+    val limitY = maxY.coerceAtLeast(0f)
+    val x = posAndVel[0].coerceIn(0f, limitX)
+    val y = posAndVel[1].coerceIn(0f, limitY)
+    val vx = posAndVel[2]
+    val vy = posAndVel[3]
+    val speed = kotlin.math.hypot(vx, vy)
     val stopSpeed = PANEL_GLIDE_STOP_SPEED_DP_PER_SEC * density.coerceAtLeast(1f)
-    if (kotlin.math.hypot(nvx, nvy) < stopSpeed) {
-        nvx = 0f
-        nvy = 0f
+    if (speed <= stopSpeed) {
+        posAndVel[0] = x
+        posAndVel[1] = y
+        posAndVel[2] = 0f
+        posAndVel[3] = 0f
+        impactOut?.fill(0f, 0, 2)
+        return 0
     }
 
-    posAndVel[0] = nx
-    posAndVel[1] = ny
-    posAndVel[2] = nvx
-    posAndVel[3] = nvy
+    val wallX = glideWallFactor(x, vx, limitX)
+    val wallY = glideWallFactor(y, vy, limitY)
+    val firstWall = minOf(wallX, wallY)
+    val decay = kotlin.math.exp(-dt / tau)
+    val frame = tau * (1f - decay)
+    var stop = tau * (1f - stopSpeed / speed)
+    if (firstWall <= minOf(frame, stop)) {
+        // On contact, only the tangent keeps moving. It may already be too slow.
+        val tangent = kotlin.math.abs(if (wallX <= wallY) vy else vx)
+        stop = if (tangent <= stopSpeed) firstWall else maxOf(firstWall, tau * (1f - stopSpeed / tangent))
+    }
+    val travel = minOf(frame, stop)
+    val hitX = wallX <= travel
+    val hitY = wallY <= travel
+    var hits = 0
+    if (hitX) hits = hits or (if (vx < 0f) PANEL_GLIDE_HIT_LEFT else PANEL_GLIDE_HIT_RIGHT)
+    if (hitY) hits = hits or (if (vy < 0f) PANEL_GLIDE_HIT_TOP else PANEL_GLIDE_HIT_BOTTOM)
+    if (impactOut != null) {
+        impactOut[0] = if (hitX) vx * (1f - wallX / tau) else 0f
+        impactOut[1] = if (hitY) vy * (1f - wallY / tau) else 0f
+    }
+    posAndVel[0] = if (hitX) (if (vx < 0f) 0f else limitX) else (x + vx * travel).coerceIn(0f, limitX)
+    posAndVel[1] = if (hitY) (if (vy < 0f) 0f else limitY) else (y + vy * travel).coerceIn(0f, limitY)
+    posAndVel[2] = if (hitX || frame >= stop) 0f else vx * decay
+    posAndVel[3] = if (hitY || frame >= stop) 0f else vy * decay
     return hits
 }
 
@@ -906,6 +855,10 @@ internal class MutablePanelSpringState(
     var swing: Float = 0f,
     var swingVel: Float = 0f,
 ) {
+    val motionStep = SpringStepMath()
+    val grabStep = SpringStepMath()
+    val swingStep = SpringStepMath()
+
     val isSettled: Boolean
         get() = kotlin.math.abs(x) < 0.002f &&
             kotlin.math.abs(y) < 0.002f &&
@@ -966,64 +919,45 @@ internal fun stepPanelDragSpringInPlace(
     isDragging: Boolean,
     targetSwing: Float = 0f,
 ) {
-    val clampedDt = dtSec.coerceIn(0.001f, 0.040f)
-    val subSteps = if (clampedDt > 0.012f) 2 else 1
-    val stepDt = clampedDt / subSteps
+    val dt = dtSec.coerceIn(0.001f, 0.040f)
+    with(state) {
+        if (isDragging) {
+            motionStep.prepare(dt, omega = 22f, zeta = 0.62f)
+            grabStep.prepare(dt, omega = 28f, zeta = 0.82f)
+            swingStep.prepare(dt, omega = 17.5f, zeta = 0.52f)
+        } else {
+            motionStep.prepare(dt, omega = 25f, zeta = 0.50f)
+            grabStep.prepare(dt, omega = 26f, zeta = 0.80f)
+            swingStep.prepare(dt, omega = 21f, zeta = 0.48f)
+        }
 
-    val motionOmega = if (isDragging) 22f else 25f
-    val motionZeta = if (isDragging) 0.62f else 0.50f
-    val motionK = motionOmega * motionOmega
-    val motionC = 2f * motionZeta * motionOmega
+        motionStep.advance(x, vx, targetX) { value, speed ->
+            x = value
+            vx = speed
+        }
+        motionStep.advance(y, vy, targetY) { value, speed ->
+            y = value
+            vy = speed
+        }
+        grabStep.advance(grab, grabVel, targetGrab, 0f, 1.15f) { value, speed ->
+            grab = value
+            grabVel = speed
+        }
+        swingStep.advance(swing, swingVel, targetSwing, -1.45f, 1.45f) { value, speed ->
+            swing = value
+            swingVel = speed
+        }
 
-    val grabOmega = if (isDragging) 28f else 26f
-    val grabZeta = if (isDragging) 0.82f else 0.80f
-    val grabK = grabOmega * grabOmega
-    val grabC = 2f * grabZeta * grabOmega
-
-    val swingOmega = if (isDragging) 17.5f else 21f
-    val swingZeta = if (isDragging) 0.52f else 0.48f
-    val swingK = swingOmega * swingOmega
-    val swingC = 2f * swingZeta * swingOmega
-
-    var x = state.x
-    var y = state.y
-    var vx = state.vx
-    var vy = state.vy
-    var grab = state.grab
-    var grabVel = state.grabVel
-    var swing = state.swing
-    var swingVel = state.swingVel
-
-    repeat(subSteps) {
-        val ax = motionK * (targetX - x) - motionC * vx
-        val ay = motionK * (targetY - y) - motionC * vy
-        vx += ax * stepDt
-        vy += ay * stepDt
-        x += vx * stepDt
-        y += vy * stepDt
-
-        val aGrab = grabK * (targetGrab - grab) - grabC * grabVel
-        grabVel += aGrab * stepDt
-        grab = (grab + grabVel * stepDt).coerceIn(0f, 1.15f)
-
-        val aSwing = swingK * (targetSwing - swing) - swingC * swingVel
-        swingVel += aSwing * stepDt
-        swing = (swing + swingVel * stepDt).coerceIn(-1.45f, 1.45f)
+        // Keep tangential and inward motion at the deformation limit.
+        val mag = kotlin.math.hypot(x, y)
+        if (mag > 1.35f) {
+            val nx = x / mag
+            val ny = y / mag
+            val outward = (vx * nx + vy * ny).coerceAtLeast(0f)
+            x = 1.35f * nx
+            y = 1.35f * ny
+            vx -= outward * nx
+            vy -= outward * ny
+        }
     }
-
-    val mag = kotlin.math.hypot(x, y)
-    if (mag > 1.35f) {
-        val s = 1.35f / mag
-        x *= s
-        y *= s
-    }
-
-    state.x = x
-    state.y = y
-    state.vx = vx
-    state.vy = vy
-    state.grab = grab
-    state.grabVel = grabVel
-    state.swing = swing
-    state.swingVel = swingVel
 }
