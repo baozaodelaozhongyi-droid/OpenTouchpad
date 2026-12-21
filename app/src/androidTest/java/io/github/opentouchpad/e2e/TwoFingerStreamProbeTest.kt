@@ -198,6 +198,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
                 from = next
                 sentMs += start
                 targets += next
+                status("rotationSegment=$index")
             }
         } finally {
             if (open != null) status("cleanup=" + dispatch(service, segment(from, false, 1)))

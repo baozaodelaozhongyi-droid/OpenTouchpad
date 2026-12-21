@@ -32,7 +32,7 @@ import io.github.opentouchpad.resolveClampedSwipeSegment
 import io.github.opentouchpad.resolveDragLockTimeoutMs
 import kotlin.math.roundToInt
 
-internal interface GestureDispatchHost {
+internal interface GestureDispatchHost : LiveStrokeHost {
     val isCleanedUp: Boolean
     val screenW: Int
     val screenH: Int
@@ -40,14 +40,12 @@ internal interface GestureDispatchHost {
     val cursorY: Float
     val density: Float
     val windowManager: WindowManager?
-    val panel: View?
     val panelParams: WindowManager.LayoutParams?
     val panelLocationOnScreen: IntArray
     val isBallSnappingBack: Boolean
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
     val realtimeSingleSwipe: Boolean
-    val legacyLiveTimingForTest: Boolean
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int
@@ -73,11 +71,6 @@ internal interface GestureDispatchHost {
     fun onLiveGestureFailure(reason: LiveGestureFailure, single: Boolean)
     fun hapticLatch()
     fun hapticRelease()
-    fun dispatchAccessibilityGesture(
-        gesture: GestureDescription,
-        callback: AccessibilityService.GestureResultCallback,
-        handler: Handler?,
-    ): Boolean
 }
 
 internal class HandlerGestureDispatchScheduler(

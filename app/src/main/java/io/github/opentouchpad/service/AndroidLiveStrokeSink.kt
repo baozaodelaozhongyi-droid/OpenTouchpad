@@ -6,12 +6,23 @@ import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
 import android.os.Handler
 import android.os.SystemClock
+import android.view.View
 import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.TrailPoint
 
+internal interface LiveStrokeHost {
+    val panel: View?
+    val legacyLiveTimingForTest: Boolean
+    fun dispatchAccessibilityGesture(
+        gesture: GestureDescription,
+        callback: GestureResultCallback,
+        handler: Handler?,
+    ): Boolean
+}
+
 /** Keep each virtual pointer attached to its own most recently accepted stroke. */
 internal class AndroidLiveStrokeSink<T : Any>(
-    private val host: GestureDispatchHost,
+    private val host: LiveStrokeHost,
     private val legacyHandler: Handler,
     private val count: Int,
     private val point: (T, Int) -> TrailPoint,

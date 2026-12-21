@@ -69,6 +69,7 @@ def run_tests(controller, proto):
     ]
     stop = threading.Event()
     move = threading.Event()
+    segment_done = threading.Event()
     if not single:
         move.set()
     errors = []
@@ -80,13 +81,19 @@ def run_tests(controller, proto):
             controller.sendTouch(proto.TouchEvent(touches=[point]), timeout=2)
 
         px = x
-        start = time.monotonic()
+        last_progress = time.monotonic()
         moving_since = None
         try:
             while not stop.is_set():
                 now = time.monotonic()
-                if now - start > (22 if single else 12):
-                    errors.append(TimeoutError("Test did not request a lift"))
+                # The raw probe waits for six separate Android callbacks. Each
+                # completed segment proves progress, even on a slow emulator.
+                # Keep a stall watchdog and the hard 150 s instrumentation cap.
+                if segment_done.is_set():
+                    segment_done.clear()
+                    last_progress = now
+                if now - last_progress > (22 if single else 12):
+                    errors.append(TimeoutError("Timed out waiting for gesture progress or lift"))
                     break
                 # The guest requests motion after the pad latches (swipe)
                 # or the target View itself fires onLongClick (press and drag).
@@ -121,6 +128,8 @@ def run_tests(controller, proto):
                         worker.start()
                     elif message == "move":
                         move.set()
+                    elif not trial and message.startswith("rotationSegment="):
+                        segment_done.set()
                     elif message == "lift":
                         stop.set()
                     elif message == "sleep":
