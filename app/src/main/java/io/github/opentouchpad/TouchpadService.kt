@@ -352,6 +352,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val isFullPanelVisible: Boolean get() = this@TouchpadService.isFullPanelVisible()
             override val isTouchRingEnabled: Boolean get() = hotPrefs.touchRingEnabled
             override val realtimeSingleSwipe: Boolean get() = prefs.realtimeSingleSwipe
+            override val legacyLiveTimingForTest get() = this@TouchpadService.legacyLiveTimingForTest
             override val cursorHoldMs: Int get() = prefs.cursorHoldMs
             override val pinchTiming: PinchTiming get() = PinchTiming(prefs.pinchDurationMs, prefs.pinchGapMs)
             override val dragLockHoldMs: Int get() = prefs.dragLockHoldMs
@@ -3258,6 +3259,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         )
     }
 
+    internal var legacyLiveTimingForTest = false
     internal fun padAreaForTest(): View? = padArea
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView

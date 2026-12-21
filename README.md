@@ -34,6 +34,10 @@ In Pan and Anchor, tap for an immediate two-finger tap on release (0 ms added wa
 
 ## Android 16+ trial / Android 16 及以上实验版
 
+In `0.6.34-live.7`, live one- and two-finger motion uses 4–8 ms strokes based on the screen refresh rate. Two-finger input can reach the injector before the next preview frame. The hold threshold, sensitivity and smoothing settings are unchanged. The API 36 test compares movement delivery against the previous 32 ms timing on the same contact.
+
+`0.6.34-live.7` 根据屏幕刷新率把实时单指和双指移动段从固定 32 毫秒缩短至 4–8 毫秒。双指派发无需等待预览绘制。长按阈值、灵敏度和平滑设置保持不变。API 36 测试在同一触点上交替使用新旧时长，记录目标窗口收到对应坐标的时间。
+
 In `0.6.34-live.6`, one switch controls both gestures. Enable **Live one-finger swipe and drag (trial)** under **Touch & Feedback**. Exit other modes and place the cursor outside the panel. Hold the pad until the first vibration. Move immediately to swipe, or wait for the app to recognize a long press, then drag. Lift to release. Lifting too soon in place may tap.
 
 `0.6.34-live.6` 在「触控板面板 → 触控与反馈」中使用一个开关「单指实时滑动与长按拖动（实验）」。退出其他模式，把光标移到面板外，按住触控板。首次振动时光标处按下，立即移动可以滑动，等应用响应长按后再移动可以拖动。松手即放开，过早原地松手可能触发点击。

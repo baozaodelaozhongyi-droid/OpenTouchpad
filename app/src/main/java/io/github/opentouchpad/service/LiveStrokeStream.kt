@@ -1,10 +1,19 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.TrailPoint
+import kotlin.math.roundToInt
+
+// Leave about half of a frame for the Android callback and the next input.
+// Avoid both a long queue on slow displays and a sub-4 ms dispatch loop.
+internal fun liveMotionDurationMs(refreshHz: Float): Long {
+    if (!refreshHz.isFinite() || refreshHz <= 0f) return 8L
+    return (500f / refreshHz).roundToInt().coerceIn(4, 8).toLong()
+}
 
 // GestureDescription rounds path samples to pixels. A continuation with no
 // pixel change and no lift produces zero events and Android cancels it.
-internal fun TrailPoint.pixel() = TrailPoint(Math.round(x).toFloat(), Math.round(y).toFloat())
+internal fun pixelPoint(x: Float, y: Float) = TrailPoint(Math.round(x).toFloat(), Math.round(y).toFloat())
+internal fun TrailPoint.pixel() = pixelPoint(x, y)
 
 internal enum class LiveGestureFailure { CANCELLED, REJECTED, CALLBACK_TIMEOUT, IDLE_TIMEOUT }
 

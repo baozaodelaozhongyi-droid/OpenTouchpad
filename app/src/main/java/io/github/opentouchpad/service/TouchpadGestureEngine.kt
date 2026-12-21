@@ -168,6 +168,7 @@ internal class TouchpadGestureEngine(
     private var customSwipeArmed = false
     private var liveSwipe: LiveStrokeStream<TrailPoint>? = null
     val hasLiveSwipe get() = liveSwipe != null
+    val hasLivePair get() = drag.twoFinger?.stream != null
 
     private fun cancelLiveSwipe() {
         val stream = liveSwipe
@@ -240,10 +241,10 @@ internal class TouchpadGestureEngine(
             if (dual == null && !drag.dragging) {
                 // An unsafe origin falls back to the original hold and lock.
                 // An attempted DOWN owns this contact even if Android rejects it.
-                liveSwipe = drag.singleSwipe?.also { it.begin(TrailPoint(cx, cy).pixel()) }?.takeIf { it.claimed }
+                liveSwipe = drag.singleSwipe?.also { it.begin(pixelPoint(cx, cy)) }?.takeIf { it.claimed }
             }
             val start = dual?.position
-            swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
+            if (liveSwipe == null) swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
             if (dual == null && liveSwipe == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(cx, cy, cx, cy)
             }
@@ -431,7 +432,7 @@ internal class TouchpadGestureEngine(
             if (rawX == lastRawX && rawY == lastRawY) return
             lastRawX = rawX
             lastRawY = rawY
-            dual.move(dx * prefs.sensitivity, dy * prefs.sensitivity, 0f, 0f, held = false)
+            dual.move(dx * prefs.sensitivity, dy * prefs.sensitivity, 0f, 0f, held = false, release = release)
             return
         }
         val density = host.density.coerceAtLeast(1f)
@@ -534,7 +535,7 @@ internal class TouchpadGestureEngine(
                 dual.move(
                     (lastRawX - downRawX) * prefs.sensitivity,
                     (lastRawY - downRawY) * prefs.sensitivity,
-                    0f, 0f, customSwipeArmed,
+                    0f, 0f, customSwipeArmed, release,
                 )
                 swipeVelocityTracker.addMovement(eventTimeNs / 1_000_000L, dual.position.x, dual.position.y)
             }
@@ -545,7 +546,7 @@ internal class TouchpadGestureEngine(
         val nextX = clampGestureCoord(rawNextX, host.screenW)
         val nextY = clampGestureCoord(rawNextY, host.screenH)
         host.onCursorMoved(nextX, nextY)
-        if (moved && dual != null && !dual.adjusting) dual.move(0f, 0f, nextX, nextY, customSwipeArmed)
+        if (moved && dual != null && !dual.adjusting) dual.move(0f, 0f, nextX, nextY, customSwipeArmed, release)
         if (!moved) return // Tentative motion must not trigger edge feedback.
 
         val maxCursorX = (host.screenW - 1).coerceAtLeast(0).toFloat()
@@ -569,10 +570,10 @@ internal class TouchpadGestureEngine(
         if (customSwipeArmed) {
             customSwipeEndX = nextX
             customSwipeEndY = nextY
-            swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
             val live = liveSwipe
+            if (live == null) swipeVelocityTracker.addMovement(eventTimeMs, nextX, nextY)
             if (live?.eligible == true && !release && dual == null && !drag.dragging) {
-                live.move(TrailPoint(nextX, nextY).pixel())
+                live.move(pixelPoint(nextX, nextY))
             }
             if (dual == null && live == null && prefs.touchRingEnabled) {
                 feedback.onSwipePreview(customSwipeStartX, customSwipeStartY, nextX, nextY)
@@ -779,7 +780,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(dragLockStage2Runnable)
         // A high sensitivity setting can turn tiny finger travel into a long
         // cursor vector. Require intent in both finger and screen coordinates.
-        val (vx, vy) = if (customSwipeArmed && beyondFlingSlop()) {
+        val (vx, vy) = if (customSwipeArmed && liveSwipe == null && beyondFlingSlop()) {
             swipeVelocityTracker.computeVelocity(eventTimeMs, stopThresholdMs = 50L)
         } else {
             0f to 0f
@@ -801,7 +802,7 @@ internal class TouchpadGestureEngine(
             host.onFlushPendingBoundsRebuild()
             return
         }
-        if (live?.finish(TrailPoint(customSwipeEndX, customSwipeEndY).pixel()) == true) {
+        if (live?.finish(pixelPoint(customSwipeEndX, customSwipeEndY)) == true) {
             // Even after a failed or cancelled continuation this contact is consumed.
             customSwipeArmed = false
             feedback.onTouchRingRelease()

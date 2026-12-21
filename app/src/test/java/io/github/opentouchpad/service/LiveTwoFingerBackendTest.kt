@@ -10,7 +10,18 @@ import org.junit.Test
 
 internal class LiveTwoFingerBackendTest {
     private data class Part(val from: FingerPair, val to: FingerPair, val lift: Boolean, val done: (Boolean) -> Unit)
-    private class Rig(val mode: TwoFingerState) : LiveStrokeSink<FingerPair>, GestureDispatchScheduler, TwoFingerBackend {
+    private class Frames : OverlayFrameScheduler {
+        var pending: Runnable? = null
+        override fun postFrame(callback: Runnable) {
+            check(pending == null)
+            pending = callback
+        }
+        override fun removeFrame(callback: Runnable) { if (pending === callback) pending = null }
+        fun draw() = requireNotNull(pending).also { pending = null }.run()
+    }
+
+    private class Rig(val mode: TwoFingerState, frames: OverlayFrameScheduler? = null) :
+        LiveStrokeSink<FingerPair>, GestureDispatchScheduler, TwoFingerBackend {
         var allowed = true
         var accepted = true
         var timeout: Runnable? = null
@@ -21,7 +32,7 @@ internal class LiveTwoFingerBackendTest {
         var frame: TwoFingerFrame? = null
         val parts = mutableListOf<Part>()
         val live = LiveTwoFingerBackend(this, this, this, { allowed }, {}, { failures += it })
-        val session = TwoFingerSession(1080, 2400, 2f, live, mode, 540f, 600f)
+        val session = TwoFingerSession(1080, 2400, 2f, live, mode, 540f, 600f, frames)
         fun begin() = session.begin(540f, 600f, HotPrefsCache())
         fun move(dx: Float, held: Boolean = false) = session.move(dx, 0f, 540f + dx, 600f, held)
         fun up(moved: Boolean = true) = session.finish(moved, !mode.adjusting && moved, 0f, 0f, 500, 0, 240L)
@@ -40,6 +51,59 @@ internal class LiveTwoFingerBackendTest {
             return accepted
         }
         override fun stop() { stops++ }
+    }
+
+    @Test fun liveUpdatesPrecedeThePreviewEvenWhenTheDisplaySkipsFrames() {
+        for (mode in TwoFingerState.entries) {
+            val frames = Frames()
+            with(Rig(mode, frames)) {
+                begin()
+                if (!mode.adjusting) {
+                    move(48f)
+                    session.hold()
+                }
+                assertTrue(parts.isEmpty())
+                val initial = frame
+                move(85f, held = !mode.adjusting)
+                val first = parts.single()
+                assertSame(initial, frame)
+                move(100f, held = !mode.adjusting)
+                move(-95f, held = !mode.adjusting)
+                first.done(true)
+                assertEquals(2, parts.size)
+                val reversed = parts.last()
+                assertEquals(first.to, reversed.from)
+                reversed.done(true)
+                assertSame(initial, frame)
+                frames.draw()
+                val visible = requireNotNull(frame)
+                assertEquals(visible.first.last().pixel(), reversed.to.a)
+                assertEquals(visible.second.last().pixel(), reversed.to.b)
+                if (mode == TwoFingerState.ROTATE) assertTrue(visible.first.size > 2)
+                assertEquals(2, parts.size)
+                move(20f, held = !mode.adjusting)
+                val stale = requireNotNull(frames.pending)
+                up()
+                assertNull(frames.pending)
+                stale.run()
+                parts.last().done(true)
+                assertTrue(parts.last().lift)
+                parts.last().done(true)
+                assertFalse(live.busy)
+                assertEquals(4, parts.size)
+                assertEquals(0, released)
+            }
+        }
+    }
+
+    @Test fun releaseOnlyDeltaNeverStartsALivePair() {
+        with(Rig(TwoFingerState.ROTATE, Frames())) {
+            begin()
+            session.move(100f, 0f, 540f, 600f, held = false, release = true)
+            up()
+            assertTrue(parts.isEmpty())
+            assertEquals(1, released)
+        }
     }
 
     @Test fun eachModeWaitsForMotionAndCoalescesUntilLift() {

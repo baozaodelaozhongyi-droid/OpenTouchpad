@@ -282,9 +282,10 @@ internal class TwoFingerMotion(
         return TwoFingerFrame(straight(-1f), straight(1f), scale = end / start)
     }
 
-    private fun rotationFrame(): TwoFingerFrame {
-        // At most 4 degrees per chord. Both contacts use exactly opposite offsets.
-        val steps = ceil(abs(degrees) / 4f).toInt()
+    private fun rotationFrame(tipsOnly: Boolean = false): TwoFingerFrame {
+        // A full preview/release uses chords of at most 4 degrees. Live
+        // dispatch only needs the two endpoints, even for a full turn.
+        val steps = if (tipsOnly) 1 else ceil(abs(degrees) / 4f).toInt()
         val first = ArrayList<TrailPoint>(steps + 1)
         val second = ArrayList<TrailPoint>(steps + 1)
         val radians = Math.toRadians(degrees.toDouble())
@@ -329,7 +330,7 @@ internal class TwoFingerMotion(
             TwoFingerFrame(samples.map { offset(it, -radius) }, samples.map { offset(it, radius) }, handsOnly = tipsOnly)
         }
         TwoFingerState.ZOOM -> if (liveZoom) liveZoomFrame() else zoomFrame()
-        TwoFingerState.ROTATE -> rotationFrame()
+        TwoFingerState.ROTATE -> rotationFrame(tipsOnly)
     }
 
     fun finish(

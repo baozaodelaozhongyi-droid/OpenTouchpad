@@ -92,9 +92,12 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
         private val origin = IntArray(2).also { pad.getLocationOnScreen(it) }
         private val x = origin[0] + pad.width * 0.5f
         private val y = origin[1] + pad.height * 0.5f
+        var dispatchedNs = 0L
+            private set
 
         fun send(action: Int, dx: Float, dy: Float = 0f) = instrumentation.runOnMainSync {
             val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
+            dispatchedNs = SystemClock.elapsedRealtimeNanos()
             dispatchScreenTouch(pad, loc, action, start, SystemClock.uptimeMillis(), x + dx, y + dy)
         }
     }

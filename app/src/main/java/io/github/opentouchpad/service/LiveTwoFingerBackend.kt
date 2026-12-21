@@ -25,14 +25,23 @@ internal class LiveTwoFingerBackend(
         scheduler, sink, { start -> start.a != start.b && canStart(start) }, onIdle, onFailure,
     )
     val busy get() = stream.busy
+    val eligible get() = stream.eligible
 
     fun begin() = stream.begin()
     fun cancel() = stream.cancel()
 
     override fun preview(frame: TwoFingerFrame) {
+        draw(frame)
+        track(frame)
+    }
+
+    fun draw(frame: TwoFingerFrame) {
         // Do not keep drawing a moving pair after losing the target contact.
         if (stream.claimed && !busy && !frame.pinOnly) return
         fallback.preview(frame)
+    }
+
+    fun track(frame: TwoFingerFrame) {
         if (!stream.eligible || frame.pinOnly) return
         stream.move(frame.endPixels()) {
             FingerPair(frame.first.first().pixel(), frame.second.first().pixel())

@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.TouchpadService
+import io.github.opentouchpad.service.liveMotionDurationMs
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -19,19 +20,22 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
     // Keep ordinary Android frame batching for the virtual touchscreen. For
     // endpoint measurements, request raw delivery and retain any batched data.
     override var unbufferedTarget = false
-    private data class Sample(val count: Int, val x: Float, val y: Float, val history: Boolean = false)
+    private data class Sample(
+        val count: Int, val x: Float, val y: Float, val receivedNs: Long, val history: Boolean = false,
+    )
     private val samples = CopyOnWriteArrayList<Sample>()
     override fun recordTarget(event: MotionEvent) {
+        val received = SystemClock.elapsedRealtimeNanos()
         if (event.actionMasked == MotionEvent.ACTION_MOVE) {
             val offsetX = event.rawX - event.x
             val offsetY = event.rawY - event.y
             for (i in 0 until event.historySize) {
                 samples += Sample(
-                    event.pointerCount, event.getHistoricalX(i) + offsetX, event.getHistoricalY(i) + offsetY, true,
+                    event.pointerCount, event.getHistoricalX(i) + offsetX, event.getHistoricalY(i) + offsetY, received, true,
                 )
             }
         }
-        samples += Sample(event.pointerCount, event.rawX, event.rawY)
+        samples += Sample(event.pointerCount, event.rawX, event.rawY, received)
     }
 
     private fun awaitHold(service: TouchpadService) {
@@ -71,6 +75,43 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
         }
         assertReleased(service)
         status("result=trial-live-single-swipe-single-lift")
+    }
+
+    // Isolate the stroke duration on one device, one contact, and the same
+    // receiver. ABBA balances direction and drift. Exclude two warm-up moves.
+    @Test fun compareSegmentDeliveryTimesOnReversals() = trial { service ->
+        unbufferedTarget = true
+        val contact = press(service)
+        awaitHold(service)
+        val old = mutableListOf<Long>()
+        val current = mutableListOf<Long>()
+        var hz = 0f
+        instrumentation.runOnMainSync { hz = requireNotNull(service.padAreaForTest()?.display).refreshRate }
+        try {
+            repeat(26) { index ->
+                val legacy = index % 4 in 1..2
+                instrumentation.runOnMainSync { service.legacyLiveTimingForTest = legacy }
+                val start = samples.size
+                contact.send(MotionEvent.ACTION_MOVE, if (index % 2 == 0) 50f else -50f)
+                val expected = snapshotOnMain(service).cursorX
+                var hit: Sample? = null
+                val matched = waitUntil(5_000, 5) {
+                    hit = samples.drop(start).firstOrNull { abs(it.x - expected) <= 1f }
+                    hit != null
+                }
+                assertTrue("No endpoint for sample $index at $expected: ${samples.drop(start)}", matched)
+                val us = (requireNotNull(hit).receivedNs - contact.dispatchedNs) / 1_000L
+                if (index >= 2) (if (legacy) old else current).add(us)
+            }
+        } finally {
+            instrumentation.runOnMainSync { service.legacyLiveTimingForTest = false }
+            contact.send(MotionEvent.ACTION_UP, -50f)
+        }
+        assertReleased(service)
+        assertEquals(12, old.size)
+        assertEquals(old.size, current.size)
+        // Scheduling noise on a shared emulator is not a pass/fail condition.
+        status("latency inputToEndpointUs hz=$hz legacy32=$old live${liveMotionDurationMs(hz)}=$current")
     }
 
     private fun verticalSwipe(service: TouchpadService): Contact {

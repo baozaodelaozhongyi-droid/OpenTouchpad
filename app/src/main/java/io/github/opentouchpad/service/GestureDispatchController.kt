@@ -48,6 +48,7 @@ internal interface GestureDispatchHost {
     val isFullPanelVisible: Boolean
     val isTouchRingEnabled: Boolean
     val realtimeSingleSwipe: Boolean
+    val legacyLiveTimingForTest: Boolean
     val pinchTiming: PinchTiming
     val cursorHoldMs: Int
     val dragLockHoldMs: Int

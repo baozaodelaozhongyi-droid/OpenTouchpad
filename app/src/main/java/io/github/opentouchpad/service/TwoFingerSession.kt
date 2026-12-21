@@ -28,7 +28,8 @@ internal class TwoFingerSession(
     private val render = Runnable {
         if (previewPending) {
             previewPending = false
-            motion.preview()
+            // A display callback must never submit a second gesture sample.
+            if (stream == null) motion.preview() else stream.draw(motion.frame())
         }
     }
 
@@ -51,10 +52,15 @@ internal class TwoFingerSession(
 
     fun hold() = motion.hold()
 
-    fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean) {
+    fun move(dx: Float, dy: Float, x: Float, y: Float, held: Boolean, release: Boolean = false) {
         if (state == TwoFingerState.DEFAULT && !held) return
-        motion.move(dx, dy, x, y, held, show = frames == null)
-        if (frames != null && !previewPending) {
+        motion.move(dx, dy, x, y, held, show = frames == null && !release)
+        // UP can carry a final coordinate, but cannot start a live contact.
+        if (release || frames == null) return
+        if (stream?.eligible == true && (adjusting || held)) {
+            stream.track(motion.frame(tipsOnly = true))
+        }
+        if (!previewPending) {
             previewPending = true
             frames.postFrame(render)
         }
@@ -65,7 +71,7 @@ internal class TwoFingerSession(
         longPressMs: Int, settleMs: Int, pinchMs: Long,
     ) {
         cancelPreview()
-        if (stream != null && stream.finish(motion.frame())) {
+        if (stream != null && stream.finish(motion.frame(tipsOnly = true))) {
             motion.idle()
         } else {
             motion.finish(moved, held, vx, vy, longPressMs, settleMs, pinchMs)

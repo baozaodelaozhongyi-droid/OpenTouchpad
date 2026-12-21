@@ -109,6 +109,7 @@ def run_tests(controller, proto):
     worker = None
     result = None
     passed = False
+    expected_tests = 5 if single and not press else 4
     # Never let a suspended guest block the job without publishing its partial trace.
     with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
         try:
@@ -127,7 +128,7 @@ def run_tests(controller, proto):
                         exercise_power()
                     elif message.startswith("result="):
                         result = message
-                if "OK (4 tests)" in line:
+                if f"OK ({expected_tests} tests)" in line:
                     passed = True
         finally:
             stop.set()

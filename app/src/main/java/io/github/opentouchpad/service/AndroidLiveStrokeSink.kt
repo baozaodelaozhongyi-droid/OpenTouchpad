@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
 import android.os.Handler
+import io.github.opentouchpad.BuildConfig
 import io.github.opentouchpad.TrailPoint
 
 /** Only used by an opted-in trial session. Keep each continuation attached to its own stroke. */
@@ -16,10 +17,18 @@ internal class AndroidLiveStrokeSink<T : Any>(
 ) : LiveStrokeSink<T> {
     private var open: List<StrokeDescription>? = null
     private var last: T? = null
+    private var motionMs = 8L
 
     override fun send(from: T, to: T, lift: Boolean, done: (Boolean) -> Unit): Boolean {
         val previous = open
-        val duration = if (from == to) 1L else 32L
+        // Read once per contact. Touch reports can arrive much faster than
+        // display updates, and querying Display on each MOVE adds overhead.
+        if (previous == null) motionMs = liveMotionDurationMs(host.panel?.display?.refreshRate ?: 60f)
+        val duration = when {
+            from == to -> 1L
+            BuildConfig.DEBUG && host.legacyLiveTimingForTest -> 32L
+            else -> motionMs
+        }
         val builder = GestureDescription.Builder()
         val strokes = List(count) { i ->
             val start = point(from, i)
