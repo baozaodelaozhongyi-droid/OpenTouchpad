@@ -37,7 +37,7 @@
 ### Customizable Multi-Page Action Buttons
 - **Flexible layouts**: Choose from 4, 8, 12, 16, or 18-button presets, or build a **Custom Layout** with per-edge button counts, draggable capsule width dividers, corner-seam ownership, presets, and left/right mirroring.
 - **Multi-page key ring**: Add multiple button pages with optional auto-return to Page 1 after single actions (and inactivity auto-return for scrolling/volume/zoom).
-- **Rich action catalog**: Tap, Long Press, Drag Lock, continuous Pinch Zoom In/Out, directional scroll/swipe/page-turn, Back/Home/Recents/Last App, Notifications, Quick Settings, Lock Screen, Power Menu, Screenshot, Flashlight, Volume & Media controls, Screen Rotation Lock, and more.
+- **Rich action catalog**: Tap, Long Press, Drag Lock, continuous Pinch Zoom In/Out, directional scroll/page-turn, Back/Home/Recents/Last App, Notifications, Quick Settings, Lock Screen, Power Menu, Screenshot, Flashlight, Volume & Media controls, Screen Rotation Lock, and more.
 
 ### Floating Ball & Radial Quick Tools
 - **Rich floating-ball gestures**: Single tap, double tap, two-stage long press, 4- or 8-direction Stage-1 and Stage-2 swipes (Hybrid / Distance / Hold trigger), continuous repeat on hold, magnetic/locked/free swipe rails, smart sector allocation, and anti-occlusion hint pills.
@@ -112,7 +112,7 @@ OpenTouchpad **never** requests `INTERNET`, network state, location, or advertis
 
 ## Build & Verification
 
-Requirements: **JDK 17+** and **Android SDK 35** (Gradle 8.9 via `./gradlew`, checksum-verified in [`gradle-wrapper.properties`](gradle/wrapper/gradle-wrapper.properties)).
+Requirements: **JDK 17+** and **Android SDK 35** (Gradle 9.9.4 via `./gradlew`, checksum-verified in [`gradle-wrapper.properties`](gradle/wrapper/gradle-wrapper.properties)).
 
 ```bash
 ./gradlew --no-daemon test koverVerify lintDebug assembleRelease
