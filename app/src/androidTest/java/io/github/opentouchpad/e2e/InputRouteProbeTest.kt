@@ -4,8 +4,11 @@ import android.accessibilityservice.AccessibilityService.GestureResultCallback
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.Presentation
 import android.content.Context
+import android.content.Intent
+import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -16,7 +19,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
+import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
@@ -158,6 +164,14 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
         // prevents mirroring. Only the test Presentation renders to this surface.
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
         reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(Looper.getMainLooper()))
+        try {
+            withDisplay(reader.surface, height, ::receiver) { chains() }
+        } finally {
+            main { reader.close() }
+        }
+    }
+
+    private fun withDisplay(surface: Surface, pixels: Int, content: (Context) -> View, run: () -> Unit) {
         var screen: VirtualDisplay? = null
         var window: Presentation? = null
         try {
@@ -167,31 +181,168 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                 val manager = requireNotNull(activity.getSystemService(DisplayManager::class.java))
                 val virtual = requireNotNull(manager.createVirtualDisplay(
-                    "OpenTouchpad test", width, height, activity.resources.displayMetrics.densityDpi,
-                    reader.surface, flags,
+                    "OpenTouchpad test", width, pixels, activity.resources.displayMetrics.densityDpi,
+                    surface, flags,
                 ))
                 screen = virtual
                 displayId = virtual.display.displayId
                 check(displayId != Display.DEFAULT_DISPLAY)
                 window = Presentation(activity, virtual.display).apply {
-                    setContentView(receiver(context))
+                    setContentView(content(context))
                     show()
                 }
             }
             instrumentation.waitForIdleSync()
-            chains()
+            run()
         } finally {
             main {
                 window?.dismiss()
                 screen?.release()
-                reader.close()
             }
         }
+    }
+
+    @Test fun visibleDisplay() = experiment("visibleDisplay") {
+        val pixels = height / 2
+        lateinit var preview: TextureView
+        main {
+            preview = TextureView(activity)
+            activity.setContentView(FrameLayout(activity).apply { addView(preview, -1, pixels) })
+        }
+        var surface: Surface? = null
+        assertTrue("No host texture", waitUntil(5_000, 50) {
+            main {
+                preview.surfaceTexture?.let {
+                    it.setDefaultBufferSize(width, pixels)
+                    surface = Surface(it)
+                }
+            }
+            surface != null
+        })
+        try {
+            withDisplay(requireNotNull(surface), pixels, ::sliderPanel) {
+                val manager = requireNotNull(activity.getSystemService(ActivityManager::class.java))
+                // Query only. Do not launch or mirror any existing application.
+                val allowed = manager.isActivityStartAllowedOnDisplay(
+                    activity, displayId, Intent(activity, MainActivity::class.java),
+                )
+                status("route=preflight display=$displayId ordinaryMainActivityAllowed=$allowed")
+                operateSlider(preview, pixels)
+            }
+        } finally {
+            surface?.release()
+        }
+    }
+
+    private val progressUpdates = CopyOnWriteArrayList<Int>()
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun sliderPanel(context: Context): View {
+        val panel = FrameLayout(context)
+        panel.setBackgroundColor(Color.DKGRAY)
+        slider = SeekBar(context).apply {
+            max = 1000
+            progress = 500
+            setOnTouchListener { _, event ->
+                if (event.actionMasked != MotionEvent.ACTION_MOVE) actions += event.actionMasked
+                false
+            }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    progressUpdates += value
+                    panel.setBackgroundColor(when {
+                        value < 380 -> Color.BLUE
+                        value > 620 -> Color.GREEN
+                        else -> Color.DKGRAY
+                    })
+                }
+                override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar) = Unit
+            })
+        }
+        panel.addView(slider, FrameLayout.LayoutParams(-1, 180, Gravity.CENTER))
+        return panel
+    }
+
+    private fun operateSlider(preview: TextureView, pixels: Int) {
+        // Read a color on the host texture, independent of the widget callbacks.
+        // Only the test panel renders into this texture.
+        fun renderedColor(): Int {
+            var color = 0
+            main {
+                preview.getBitmap(16, 16)?.let { image ->
+                    color = image.getPixel(8, 5)
+                    image.recycle()
+                }
+            }
+            return color
+        }
+        assertTrue("No rendered panel", waitUntil(5_000, 50) {
+            val color = renderedColor()
+            Color.red(color) in 60..76 && Color.green(color) in 60..76 && Color.blue(color) in 60..76
+        })
+        // A first frame can appear before the input window has been registered.
+        SystemClock.sleep(500)
+        val center = width / 2f
+        var y = pixels / 2f
+        main {
+            val loc = IntArray(2).also { slider.getLocationOnScreen(it) }
+            y = loc[1] + slider.height / 2f
+            check(preview.isShown && preview.display?.displayId == Display.DEFAULT_DISPLAY)
+        }
+        start()
+        var x = center
+        var stroke = StrokeDescription(Path().apply { moveTo(x, y) }, 0L, 1L, true)
+        val opened = dispatch(listOf(stroke))
+        status("route=visibleDown callback=$opened target=$actions")
+        motion()
+        val visible = mutableListOf<String>()
+        var sent = 0
+        var result = opened
+        val deadline = SystemClock.uptimeMillis() + 10_000L
+        while (down && result == "ok" && visible.size < 5 && SystemClock.uptimeMillis() < deadline) {
+            val next = (center + dx * 5f).coerceIn(width * 0.1f, width * 0.9f)
+            if (abs(next - x) > 4f) {
+                val path = Path().apply { moveTo(x, y); lineTo(next, y) }
+                stroke = stroke.continueStroke(path, 0L, 1L, true)
+                result = dispatch(listOf(stroke))
+                sent++
+                x = next
+            }
+            val color = renderedColor()
+            val side = when {
+                Color.blue(color) > 220 && Color.green(color) < 35 -> "left"
+                Color.green(color) > 220 && Color.blue(color) < 35 -> "right"
+                else -> null
+            }
+            if (side != null && side != visible.lastOrNull()) visible += side
+            SystemClock.sleep(12)
+        }
+        val tracked = down && actions.toList() == listOf(MotionEvent.ACTION_DOWN) && visible.size >= 3
+        status("route=visibleBeforeLift sourceDown=$down sent=$sent callback=$result actions=$actions " +
+            "nativeUpdates=${progressUpdates.size} min=${progressUpdates.minOrNull()} " +
+            "max=${progressUpdates.maxOrNull()} rendered=$visible")
+        status("lift")
+        assertTrue("Physical UP missing", waitUntil(3_000, 10) { !down })
+        if (result == "ok") {
+            stroke = stroke.continueStroke(Path().apply { moveTo(x, y) }, 0L, 1L, false)
+            result = dispatch(listOf(stroke))
+        }
+        waitUntil(2_000, 20) { actions.lastOrNull() == MotionEvent.ACTION_UP }
+        val clean = actions.toList() == listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)
+        val observed = tracked && clean && sourceCancels == 0 && result == "ok"
+        status("route=visibleAfterLift callback=$result actions=$actions sourceCancels=$sourceCancels observed=$observed")
     }
 
     private fun chains() {
         instrumentation.waitForIdleSync()
         chain("noFinger", 1, 16L)
+        if (actions.isEmpty()) {
+            // A newly attached Presentation may not yet have an input window.
+            SystemClock.sleep(500)
+            chain("noFingerRetry", 1, 16L)
+        }
         start()
         chain("stationary", 1, 16L)
         chain("stationary", 2, 16L)

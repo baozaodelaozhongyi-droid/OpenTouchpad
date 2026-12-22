@@ -444,7 +444,7 @@ jobs:
             "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py "$@" 2>&1 | tee -a two-finger-probe.txt || probe_status=1
           }
           if [[ "$PROBE_ROUTES" == true ]]; then
-            for route in sameDisplay otherDisplay shortSwipes widgets; do
+            for route in sameDisplay otherDisplay visibleDisplay shortSwipes widgets; do
               run_gesture_probe --route "$route"
             done
             exit "$probe_status"
