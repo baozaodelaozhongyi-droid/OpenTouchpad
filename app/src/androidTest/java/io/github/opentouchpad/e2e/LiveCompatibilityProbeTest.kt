@@ -14,43 +14,64 @@ import org.junit.runner.RunWith
 
 /** Measure interruption separately from a missing input source or an inactive service. */
 @RunWith(AndroidJUnit4::class)
-@SdkSuppress(maxSdkVersion = 35)
-class LegacyLiveProbeTest : LiveTrialTestBase() {
+@SdkSuppress(minSdkVersion = LIVE_GESTURE_MIN_API)
+class LiveCompatibilityProbeTest : LiveTrialTestBase() {
+    private var mode: PadAction? = null
     private val positions = CopyOnWriteArrayList<Float>()
     @Volatile private var longClicks = 0
 
     override fun recordTarget(event: MotionEvent) {
-        // A rotation changes the vertical separation. A swipe changes screen X.
-        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-            positions += if (event.pointerCount == 2) event.getY(1) - event.y else event.rawX
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) return
+        if (event.pointerCount != (if (mode == null) 1 else 2)) return
+        positions += when (mode) {
+            PadAction.TWO_FINGER_ROTATE -> event.getY(1) - event.y
+            PadAction.TWO_FINGER_ZOOM -> event.getX(1) - event.x
+            PadAction.TWO_FINGER_ANCHOR -> event.getX(1)
+            else -> event.rawX
         }
     }
 
-    @Test fun rotate() = observe(rotation = true)
+    @Test fun rotate() = observe(PadAction.TWO_FINGER_ROTATE)
+    @Test fun zoom() = observe(PadAction.TWO_FINGER_ZOOM)
+    @Test fun pan() = observe(PadAction.TWO_FINGER_PAN)
+    @Test fun anchor() = observe(PadAction.TWO_FINGER_ANCHOR)
     @Test fun swipe() = observe()
     @Test fun press() = observe(longPress = true)
 
-    private fun observe(rotation: Boolean = false, longPress: Boolean = false) {
-        val action = if (rotation) PadAction.TWO_FINGER_ROTATE else null
+    @Test fun stationary() = observe(longPress = true, stationary = true)
+
+    private fun observe(action: PadAction? = null, longPress: Boolean = false, stationary: Boolean = false) {
+        mode = action
         val bind: ((View) -> Unit)? = if (longPress) {
             { view -> view.setOnLongClickListener { longClicks++; true } }
         } else null
         trial(action, bind) { service ->
-            assertTrue("Missing legacy debug override", LIVE_GESTURE_MIN_API == 26)
+            if (action == PadAction.TWO_FINGER_ANCHOR) {
+                // Leave the fixed contact at the original cursor, start the moving one to its right.
+                instrumentation.runOnMainSync {
+                    val state = service.snapshotOverlayStateForTest()
+                    service.moveCursorForTest(state.screenW * 0.68f, state.screenH * 0.3f)
+                }
+            }
             val start = service.lastGestureDispatchNsForTest
-            val down = if (rotation) listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN)
+            val down = if (action != null) listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN)
                 else listOf(MotionEvent.ACTION_DOWN)
-            val up = if (rotation) listOf(MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP)
+            val up = if (action != null) listOf(MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP)
                 else listOf(MotionEvent.ACTION_UP)
             fun transitions() = actions.filter { it != MotionEvent.ACTION_MOVE }
             val followed = try {
                 status(touchRequest(service))
+                if (action == PadAction.TWO_FINGER_PAN || action == PadAction.TWO_FINGER_ANCHOR) {
+                    assertTrue("No pad contact", waitUntil(5_000, 20) { snapshotOnMain(service).padFingerDown })
+                    SystemClock.sleep(750)
+                    status("move")
+                }
                 assertTrue("Service did not attempt live dispatch", waitUntil(8_000, 20) {
                     service.lastGestureDispatchNsForTest > start
                 })
-                if (!rotation) {
+                if (action == null) {
                     waitUntil(2_000, 20) { if (longPress) longClicks > 0 else actions.isNotEmpty() }
-                    status("move")
+                    if (!stationary) status("move")
                 }
                 // Keep the independent source moving for at least one complete reversal.
                 SystemClock.sleep(1_600)
@@ -64,10 +85,15 @@ class LegacyLiveProbeTest : LiveTrialTestBase() {
                     (high > path.first() + 10f && x < high - 10f) ||
                         (low < path.first() - 10f && x > low + 10f)
                 }
-                status("beforeLift sourceDown=${state.padFingerDown} busy=${state.gestureBusy} " +
+                val label = action?.name ?: when {
+                    stationary -> "stationary"
+                    longPress -> "press"
+                    else -> "swipe"
+                }
+                status("beforeLift mode=$label sourceDown=${state.padFingerDown} busy=${state.gestureBusy} " +
                     "actions=${transitions()} moves=${path.size} reversed=$reversed longClicks=$longClicks")
                 state.padFingerDown && state.gestureBusy && transitions() == down &&
-                    reversed && (!longPress || longClicks == 1)
+                    (stationary || reversed) && (!longPress || longClicks == 1)
             } finally {
                 status("lift")
             }
@@ -76,7 +102,7 @@ class LegacyLiveProbeTest : LiveTrialTestBase() {
                 !state.padFingerDown && !state.gestureBusy
             }
             instrumentation.waitForIdleSync()
-            val clean = idle && transitions() == down + up
+            val clean = idle && transitions() == down + up && (!longPress || longClicks == 1)
             status("afterLift idle=$idle actions=${transitions()} clean=$clean")
             status("result=" + if (followed && clean) "live-observed" else "live-not-demonstrated")
         }

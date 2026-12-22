@@ -51,13 +51,15 @@ def exercise_power():
 
 def run_tests(controller, proto):
     namespace = "io.github.opentouchpad"
+    api = int(os.environ["PROBE_API"])
+    observe = sys.argv[2] if sys.argv[1:2] == ["--observe"] else None
     press = "--press" in sys.argv
     single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
-    api = int(os.environ["PROBE_API"])
-    if api < 36:
-        mode = "press" if press else "swipe" if single else "rotate"
-        tests = (f"LegacyLiveProbeTest#{mode}",) if trial else ("TwoFingerStreamProbeTest",)
+    if observe:
+        tests = (f"LiveCompatibilityProbeTest#{observe}",)
+    elif api < 36:
+        tests = ("TwoFingerStreamProbeTest",)
     elif press:
         tests = ("LiveSinglePressE2ETest",)
     elif single:
@@ -74,7 +76,7 @@ def run_tests(controller, proto):
     stop = threading.Event()
     move = threading.Event()
     segment_done = threading.Event()
-    if not single:
+    if not single and observe not in ("pan", "anchor", "swipe", "press", "stationary"):
         move.set()
     errors = []
     samples = []
@@ -96,7 +98,7 @@ def run_tests(controller, proto):
                 if segment_done.is_set():
                     segment_done.clear()
                     last_progress = now
-                if now - last_progress > (22 if single else 12):
+                if now - last_progress > (22 if single or observe else 12):
                     errors.append(TimeoutError("Timed out waiting for gesture progress or lift"))
                     break
                 # The guest requests motion after the pad latches (swipe)
@@ -119,7 +121,7 @@ def run_tests(controller, proto):
     worker = None
     result = None
     passed = False
-    expected_tests = 1 if api < 36 else (5 if single and not press else 4)
+    expected_tests = 1 if observe or api < 36 else (5 if single and not press else 4)
     # Never let a suspended guest block the job without publishing its partial trace.
     with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
         try:
@@ -148,11 +150,14 @@ def run_tests(controller, proto):
                 worker.join()
     if errors:
         raise errors[0]
-    if api >= 36 and press and result != "result=trial-live-press-drag-single-lift":
+    if press and result != "result=trial-live-press-drag-single-lift":
         raise RuntimeError("Missing long-click and drag confirmation from the target")
-    if process.returncode or not passed or not result or len(set(samples)) < 3:
+    source_ok = len(set(samples)) >= 3
+    if observe == "stationary":
+        source_ok = len(samples) >= 3 and len(set(samples)) == 1
+    if process.returncode or not passed or not result or not source_ok:
         raise RuntimeError("Missing test results or continuous virtual touchscreen input")
-    print(f"API {api} virtual touchscreen reports={len(samples)} {result}")
+    print(f"API {api} virtual touchscreen reports={len(samples)} suite={tests[0]} {result}")
 
 
 if __name__ == "__main__":

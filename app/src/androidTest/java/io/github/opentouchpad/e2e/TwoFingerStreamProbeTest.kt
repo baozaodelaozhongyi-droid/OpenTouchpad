@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService.GestureResultCallback
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -13,6 +14,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.opentouchpad.LIVE_GESTURE_MIN_API
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TouchpadService
@@ -31,7 +33,7 @@ import org.junit.runner.RunWith
  * independently of Android's accessibility injector. Never select a production backend here.
  */
 @RunWith(AndroidJUnit4::class)
-@SdkSuppress(minSdkVersion = io.github.opentouchpad.LIVE_GESTURE_MIN_API)
+@SdkSuppress(minSdkVersion = LIVE_GESTURE_MIN_API)
 class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
     private data class Sample(
         val action: Int,
@@ -107,6 +109,12 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
     }
 
     private fun control(service: TouchpadService, phase: String): Boolean {
+        // Older injectors may defer CANCEL for an interrupted gesture until the
+        // next dispatch. Only attribute it to a contact still open before DOWN.
+        val previousOpen = phase == "recovery" && Build.VERSION.SDK_INT < 36 &&
+            samples.lastOrNull()?.action in listOf(
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE,
+            )
         samples.clear()
         val state = snapshotOnMain(service)
         val center = state.screenW * 0.5f
@@ -126,7 +134,11 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
                 stroke.continueStroke(segment(signs[i], false), 0, 175, false)
             })
         } else "skipped"
-        val trace = delivered()
+        val events = delivered()
+        val trace = if (previousOpen && events.firstOrNull()?.action == MotionEvent.ACTION_CANCEL) {
+            status("previousContact=cancelled-before-recovery-down")
+            events.drop(1)
+        } else events
         val moves = trace.filter { it.action == MotionEvent.ACTION_MOVE }
         val followedPath = moves.any { kotlin.math.abs(it.dx) > 3f * halfSpan } &&
             moves.lastOrNull()?.let { kotlin.math.abs(it.dx) < 2.5f * halfSpan } == true
@@ -268,7 +280,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             }
             assertTrue(waitForPadReady(service))
             instrumentation.waitForIdleSync()
-            if (android.os.Build.VERSION.SDK_INT >= 36) probeSamePixelContinuation(service)
+            if (Build.VERSION.SDK_INT >= 36) probeSamePixelContinuation(service)
             assertTrue("No valid two-contact control", control(service, "control"))
 
             var command = ""

@@ -436,9 +436,16 @@ jobs:
             "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py "$@" 2>&1 | tee -a two-finger-probe.txt || probe_status=1
           }
           run_gesture_probe
-          run_gesture_probe --trial
-          run_gesture_probe --single
-          run_gesture_probe --press
+          if [[ "$PROBE_API" == 36 ]]; then
+            run_gesture_probe --trial
+            run_gesture_probe --single
+            run_gesture_probe --press
+          fi
+          if [[ "${{ strategy.job-total }}" -gt 1 ]]; then
+            for mode in rotate zoom pan anchor swipe press stationary; do
+              run_gesture_probe --observe "$mode"
+            done
+          fi
           exit "$probe_status"
       - name: Publish gesture observations
         if: always()

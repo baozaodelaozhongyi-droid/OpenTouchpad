@@ -80,3 +80,9 @@ flowchart TD
 | Release R8 smoke | `scripts/ci_release_apk_smoke.sh` on API 35 | Every `build.yml` run |
 | Multi-API UI/Render/E2E | `smoke-gmd.yml` (19 instrumentation test files across API 28, 31, 35 Phone & Tablet) | Merged JaCoCo Line `>= 95%` |
 | Android 16 coexistence | `scripts/ci_two_finger_probe.py` on API 36 emulator via gRPC virtual touch | `two-finger-api36` job in `smoke-gmd.yml` |
+
+### Testing live input on older Android versions
+
+Enable `probe_legacy_live` in the GMD Smoke Tests workflow to include API 26–35 and run the same seven observations on API 36. A push with `[probe-legacy-live]` in its head commit message also enables the matrix. Only the older emulator jobs set `-PprobeLegacyLive=true` for their debug builds. Release builds keep the API 36 minimum for live input.
+
+Each `two-finger-api<N>` artifact contains a two-contact control without competing touch, an injection during virtual touchscreen input, and a recovery control. The host then exercises rotation, zoom, pan, anchored movement, swipe, long-press drag and stationary long press in separate instrumentation processes. Read the `beforeLift`, `afterLift` and `result` lines together. A successful job means the measurements completed. Only `live-observed` confirms that the source stayed down, the target reversed direction for moving tests, and the gesture ended once on release. Each long-press case also requires one Android long-click callback.
