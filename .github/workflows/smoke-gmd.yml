@@ -3,6 +3,10 @@ name: GMD Smoke Tests
 on:
   workflow_dispatch:
     inputs:
+      probe_legacy_live:
+        description: 'Also measure live gesture coexistence on API 26–35 (isolated debug builds)'
+        type: boolean
+        default: false
       enable_motion_tests:
         description: 'Run GMD smoke tests with real animators enabled'
         type: boolean
@@ -354,7 +358,13 @@ jobs:
           if-no-files-found: warn
 
   two-finger-api36:
-    name: API 36 · Two-finger input coexistence
+    name: API ${{ matrix.api }} · Live input coexistence
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ${{ fromJSON((inputs.probe_legacy_live || contains(github.event.head_commit.message, '[probe-legacy-live]')) && '[36,35,34,33,32,31,30,29,28,27,26]' || '[36]') }}
+    env:
+      PROBE_API: ${{ matrix.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -369,7 +379,7 @@ jobs:
           python-version: '3.12'
       - name: Build the debug app and instrumentation
         run: |
-          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest -PprobeLegacyLive=${{ matrix.api < 36 }}
           python3 -m venv "$RUNNER_TEMP/probe"
           "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
           sudo chmod 666 /dev/kvm
@@ -377,7 +387,9 @@ jobs:
         shell: bash
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          image='system-images;android-36;google_apis;x86_64'
+          arch=x86_64
+          if [[ "$PROBE_API" == 27 ]]; then arch=x86; fi
+          image="system-images;android-${PROBE_API};google_apis;${arch}"
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager --install emulator platform-tools "$image" >/dev/null
           # Keep avdmanager and the emulator on the same AVD registry.
@@ -413,6 +425,7 @@ jobs:
             fi
             sleep 2
           done
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$PROBE_API"
           adb shell wm dismiss-keyguard
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -431,12 +444,12 @@ jobs:
         if: always()
         run: |
           if test -f two-finger-probe.txt; then
-            grep -E 'dualProbe=|^API 36 virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E 'dualProbe=|^API [0-9]+ virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
           fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: two-finger-api36
+          name: two-finger-api${{ matrix.api }}
           path: two-finger-probe.txt
           retention-days: 7
           if-no-files-found: warn

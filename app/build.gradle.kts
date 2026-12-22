@@ -30,6 +30,7 @@ android {
         applicationId = "io.github.opentouchpad"
         minSdk = 26
         targetSdk = 35
+        buildConfigField("int", "LIVE_GESTURE_MIN_API", "36")
         versionCode = 147
         versionName = "0.6.34"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -53,6 +54,10 @@ android {
 
     buildTypes {
         debug {
+            // Only the isolated virtual touchscreen probe exercises unverified platforms.
+            if (providers.gradleProperty("probeLegacyLive").orNull.toBoolean()) {
+                buildConfigField("int", "LIVE_GESTURE_MIN_API", "26")
+            }
             enableUnitTestCoverage = providers.gradleProperty("enableUnitTestCoverage").orNull.toBoolean()
             enableAndroidTestCoverage = providers.gradleProperty("enableAndroidTestCoverage").orNull.toBoolean()
         }

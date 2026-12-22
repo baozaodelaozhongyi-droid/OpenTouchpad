@@ -8,7 +8,7 @@ import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
 
-internal const val LIVE_GESTURE_MIN_API = 36
+internal const val LIVE_GESTURE_MIN_API = BuildConfig.LIVE_GESTURE_MIN_API
 internal const val TWO_FINGER_ZOOM_MIN_SCALE = 0.20f
 internal const val TWO_FINGER_ZOOM_CORE_LOCK_SCALE = 0.35f
 internal const val TWO_FINGER_ZOOM_MIN_CONTROL_RADIUS_DP = 48f

@@ -1,4 +1,4 @@
-"""Run only against the isolated API 36 emulator created by smoke-gmd.yml."""
+"""Run only against the isolated emulator created by smoke-gmd.yml."""
 
 import math
 import os
@@ -54,7 +54,11 @@ def run_tests(controller, proto):
     press = "--press" in sys.argv
     single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
-    if press:
+    api = int(os.environ["PROBE_API"])
+    if api < 36:
+        mode = "press" if press else "swipe" if single else "rotate"
+        tests = (f"LegacyLiveProbeTest#{mode}",) if trial else ("TwoFingerStreamProbeTest",)
+    elif press:
         tests = ("LiveSinglePressE2ETest",)
     elif single:
         tests = ("LiveSingleSwipeE2ETest",)
@@ -115,7 +119,7 @@ def run_tests(controller, proto):
     worker = None
     result = None
     passed = False
-    expected_tests = 5 if single and not press else 4
+    expected_tests = 1 if api < 36 else (5 if single and not press else 4)
     # Never let a suspended guest block the job without publishing its partial trace.
     with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
         try:
@@ -136,7 +140,7 @@ def run_tests(controller, proto):
                         exercise_power()
                     elif message.startswith("result="):
                         result = message
-                if f"OK ({expected_tests} tests)" in line:
+                if f"OK ({expected_tests} {'test' if expected_tests == 1 else 'tests'})" in line:
                     passed = True
         finally:
             stop.set()
@@ -144,11 +148,11 @@ def run_tests(controller, proto):
                 worker.join()
     if errors:
         raise errors[0]
-    if press and result != "result=trial-live-press-drag-single-lift":
+    if api >= 36 and press and result != "result=trial-live-press-drag-single-lift":
         raise RuntimeError("Missing long-click and drag confirmation from the target")
     if process.returncode or not passed or not result or len(set(samples)) < 3:
         raise RuntimeError("Missing test results or continuous virtual touchscreen input")
-    print(f"API 36 virtual touchscreen reports={len(samples)} {result}")
+    print(f"API {api} virtual touchscreen reports={len(samples)} {result}")
 
 
 if __name__ == "__main__":

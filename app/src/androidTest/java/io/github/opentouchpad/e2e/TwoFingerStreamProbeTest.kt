@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
  * independently of Android's accessibility injector. Never select a production backend here.
  */
 @RunWith(AndroidJUnit4::class)
-@SdkSuppress(minSdkVersion = 36)
+@SdkSuppress(minSdkVersion = io.github.opentouchpad.LIVE_GESTURE_MIN_API)
 class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
     private data class Sample(
         val action: Int,
@@ -268,7 +268,7 @@ class TwoFingerStreamProbeTest : ServiceE2ETestBase() {
             }
             assertTrue(waitForPadReady(service))
             instrumentation.waitForIdleSync()
-            probeSamePixelContinuation(service)
+            if (android.os.Build.VERSION.SDK_INT >= 36) probeSamePixelContinuation(service)
             assertTrue("No valid two-contact control", control(service, "control"))
 
             var command = ""
