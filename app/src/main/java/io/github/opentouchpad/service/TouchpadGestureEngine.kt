@@ -101,7 +101,14 @@ internal interface TouchpadGestureHost {
     fun onSyncScreenBounds()
     fun onCursorMoved(nextX: Float, nextY: Float)
     val dwellClickEnabled: Boolean get() = false
-    fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? = null
+    fun adjustCursorStep(
+        dx: Float,
+        dy: Float,
+        direct: Boolean,
+        cursorSpeedDpPerSec: Float = 0f,
+        ballisticsMultiplier: Float = 1f,
+        dtSec: Float = 0.016f,
+    ): Pair<Float, Float>? = null
     fun onEdgeHapticTick()
     fun onHapticLatch()
 
@@ -553,17 +560,34 @@ internal class TouchpadGestureEngine(
         )
         val strength = if (precision || !prefs.pointerSmoothingDragOnly) prefs.pointerSmoothingMs else 0
         pointerFilter.step(dx, dy, dt, density, strength)
-        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, gain, release)
+        val dtSec = (dt / 1_000_000_000f).coerceIn(0.0015f, 0.25f)
+        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, gain, dtSec, release)
     }
 
-    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float, release: Boolean) {
+    private fun moveCursor(
+        dx: Float,
+        dy: Float,
+        eventTimeNs: Long,
+        density: Float,
+        gain: Float,
+        dtSec: Float,
+        release: Boolean,
+    ) {
         val effectiveGain = prefs.sensitivity * gain
         val dual = drag.twoFinger
         val rawStepX = dx * effectiveGain
         val rawStepY = dy * effectiveGain
         // Target snap would change the path of an injected contact.
         val adjusted = if (dual == null && liveSwipe == null) {
-            host.adjustCursorStep(rawStepX, rawStepY, drag.dragging || customSwipeArmed)
+            val cursorSpeedDpPerSec = maxOf(pointerFilter.speed, pointerBallistics.smoothedSpeedDpPerSec) * effectiveGain
+            host.adjustCursorStep(
+                dx = rawStepX,
+                dy = rawStepY,
+                direct = drag.dragging || customSwipeArmed,
+                cursorSpeedDpPerSec = cursorSpeedDpPerSec,
+                ballisticsMultiplier = gain,
+                dtSec = dtSec,
+            )
         } else null
         val stepX = adjusted?.first ?: rawStepX
         val stepY = adjusted?.second ?: rawStepY

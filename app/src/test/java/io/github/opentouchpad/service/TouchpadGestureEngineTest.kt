@@ -93,7 +93,22 @@ class TouchpadGestureEngineTest {
         override fun setLiveSwipeInput(active: Boolean) { liveInput += active }
         override var dwellClickEnabled = false
         var adjustedStep: Pair<Float, Float>? = null
-        override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean) = adjustedStep
+        var lastAdjustSpeedDpPerSec: Float = -1f
+        var lastAdjustBallisticsMul: Float = -1f
+        var lastAdjustDtSec: Float = -1f
+        override fun adjustCursorStep(
+            dx: Float,
+            dy: Float,
+            direct: Boolean,
+            cursorSpeedDpPerSec: Float,
+            ballisticsMultiplier: Float,
+            dtSec: Float,
+        ): Pair<Float, Float>? {
+            lastAdjustSpeedDpPerSec = cursorSpeedDpPerSec
+            lastAdjustBallisticsMul = ballisticsMultiplier
+            lastAdjustDtSec = dtSec
+            return adjustedStep
+        }
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
             twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
@@ -765,6 +780,21 @@ class TouchpadGestureEngineTest {
             up()
             assertTrue(plans.single().frame.anchored)
         }
+    }
+
+    @Test fun cursorAssistanceReceivesPhysicalSpeedBallisticsAndDt() {
+        val (engine, host, clock) = newRig()
+        host.pointerAccelEnabled = true
+        host.pointerAccelMinMul = 0.5f
+        host.pointerSmoothingMs = 0
+        host.sensitivity = 1.5f
+        downInsidePad(engine, clock, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 16L
+        engine.onTouchMove(0, 340f, 1500f, 240f, 200f, clock.nowNs)
+        assertTrue("Expected positive cursor speed in dp/s, got ${host.lastAdjustSpeedDpPerSec}", host.lastAdjustSpeedDpPerSec > 100f)
+        assertTrue("Expected finite ballistics multiplier, got ${host.lastAdjustBallisticsMul}", host.lastAdjustBallisticsMul in 0.49f..2.5f)
+        assertEquals(0.016f, host.lastAdjustDtSec, 0.001f)
+        engine.onTouchUp(clock.nowNs, 340f, 1500f)
     }
 
     @Test fun coalescedPreviewsKeepEveryTurnAndReleaseBeforeTheNextFrame() {

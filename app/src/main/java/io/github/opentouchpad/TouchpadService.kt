@@ -74,6 +74,7 @@ import io.github.opentouchpad.service.RotationGuardController
 import io.github.opentouchpad.service.RotationGuardHost
 import io.github.opentouchpad.service.ServiceActionDispatcher
 import io.github.opentouchpad.service.ServiceActionHost
+import io.github.opentouchpad.service.SnapTargetOverlayController
 import io.github.opentouchpad.service.cursorOverlayParams
 import io.github.opentouchpad.service.TorchStateController
 import io.github.opentouchpad.service.TouchRingOverlayController
@@ -350,6 +351,37 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         },
         onClearLayoutDirty = { layoutBatcher.clearRingDirty() },
     )
+
+    private val snapTargetOverlay: SnapTargetOverlayController = SnapTargetOverlayController(
+        context = this,
+        handler = main,
+        windowManagerProvider = { if (::wm.isInitialized) wm else null },
+        dpToPx = { dp(it) },
+        resolveAccentColor = { resolveTouchRingColor() },
+        onWindowAttached = { raiseCursorAboveOverlays() },
+    )
+
+    private val panelSnapLocation = IntArray(2)
+
+    private fun currentPanelSnapRect(): SnapRect? {
+        if (!isFullPanelVisible()) return null
+        val p = panel ?: return null
+        val lp = panelParams ?: return null
+        val w = p.width.takeIf { it > 0 } ?: lp.width
+        val h = p.height.takeIf { it > 0 } ?: lp.height
+        if (w <= 0 || h <= 0) return null
+        val x: Int
+        val y: Int
+        if (p.isAttachedToWindow) {
+            p.getLocationOnScreen(panelSnapLocation)
+            x = panelSnapLocation[0]
+            y = panelSnapLocation[1]
+        } else {
+            x = lp.x
+            y = lp.y
+        }
+        return SnapRect(x, y, x + w, y + h)
+    }
 
     private val rotationGuard: RotationGuardController = RotationGuardController(
         context = this,
@@ -724,8 +756,22 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onHapticLatch() = hapticLatch()
 
             override val dwellClickEnabled: Boolean get() = assist?.enabled("dwell") == true
-            override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? =
-                assist?.takeIf { it.enabled("snap") }?.adjust(dx, dy, direct)
+            override fun adjustCursorStep(
+                dx: Float,
+                dy: Float,
+                direct: Boolean,
+                cursorSpeedDpPerSec: Float,
+                ballisticsMultiplier: Float,
+                dtSec: Float,
+            ): Pair<Float, Float>? =
+                assist?.takeIf { it.enabled("snap") }?.adjust(
+                    dx = dx,
+                    dy = dy,
+                    dragging = direct,
+                    cursorSpeedDpPerSec = cursorSpeedDpPerSec,
+                    ballisticsMultiplier = ballisticsMultiplier,
+                    dtSec = dtSec,
+                )
             override fun onTapClick() = tapOrDouble()
             override fun onLongPressAtCursor() =
                 gestureDispatch.longPressAt(cursorX, cursorY, showFeedbackRing = false)
@@ -1220,6 +1266,18 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             rotation = { @Suppress("DEPRECATION") wm.defaultDisplay.rotation },
             busy = { gestureDispatch.isBusy || touchpadGesture.hasLiveSwipe ||
                 touchpadGesture.isCustomSwipeArmed || gestureDispatch.twoFinger != null },
+            panelBounds = ::currentPanelSnapRect,
+            onSnapHighlightChanged = { target, edgeCapture ->
+                if (target != null && !cleanedUp && !powerThermal.isScreenOff &&
+                    isFullPanelVisible() && !gestureDispatch.isPassThroughActive
+                ) {
+                    snapTargetOverlay.showTarget(target.rect, edgeCapture = edgeCapture)
+                } else {
+                    snapTargetOverlay.hide()
+                }
+            },
+            allowOwnPackageScan = { allowOwnPackageAssistScanForTest },
+            asyncScanning = true,
         ).also { it.refresh() }
         KeepAliveService.onAccessibilityConnected(this)
         TouchpadTileService.requestTileUpdate(this)
@@ -1276,6 +1334,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         gestureDispatch.cancelDrag()
         touchRingOverlay.destroy()
+        snapTargetOverlay.destroy()
         ballHintPill.destroy()
         panelTransition.cancelTransitions(immediate = true)
         removePanel(immediate = true)
@@ -1371,6 +1430,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             current.alpha = if (current === floatingBall.ballView) floatingBall.restingAlpha() else 1f
         }
         touchRingOverlay.onScreenOff(isDragging = gestureDispatch.dragging)
+        snapTargetOverlay.onScreenOff()
         touchpadBg.onScreenOff(isFullPanelVisible(), panelTransition.hasRunningOutgoing)
         if (cursorView?.visibility != View.VISIBLE) {
             cursorView?.releaseCachedBitmap()
@@ -1391,6 +1451,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             isFullPanelVisible = isFullPanelVisible(),
             isBusy = touchpadGesture.isCustomSwipeArmed || gestureDispatch.dragging,
         )
+        snapTargetOverlay.onTrimMemory(level = level, isFullPanelVisible = isFullPanelVisible())
     }
 
     @Deprecated("Deprecated in Java")
@@ -1483,6 +1544,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         assist?.suspend()
         syncAssistBlocked()
         touchRingOverlay.clear()
+        snapTargetOverlay.hide(immediate = true)
         if (!powerThermal.isScreenOff) {
             if (isFullPanelVisible() && cursorCommitTracker.isDesynced) {
                 updateCursor(immediate = true)
@@ -1496,7 +1558,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (powerThermal.isScreenOff) return
-        if (event != null && event.packageName?.toString() != packageName) assist?.invalidateTargets()
+        if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
+            assist?.invalidateTargets()
+        }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {
             return
@@ -1593,6 +1657,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             touchpadGesture.onLandscapeAutoHide()
             syncAssistBlocked()
             touchRingOverlay.remove()
+            snapTargetOverlay.remove()
             hideCursor()
         } else if (wasHidden && isFullPanelVisible() && !prefs.minimized) {
             prefRefreshHandler.post { assist?.refresh() }
@@ -1642,6 +1707,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         touchRingOverlay.remove()
+        snapTargetOverlay.remove()
         gestureDispatch.resetState(clearQueue = true)
         removeCursorWindow(immediate = false)
         buildPanel()
@@ -1777,11 +1843,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     override fun updateTouchRingAppearance() {
         if (!this::prefs.isInitialized) return
         refreshHotPrefs()
+        val accent = resolveTouchRingColor()
+        snapTargetOverlay.updateAccent(accent)
         if (!hotPrefs.touchRingEnabled) {
             touchRingOverlay.remove()
             return
         }
-        touchRingOverlay.updateAccent(resolveTouchRingColor())
+        touchRingOverlay.updateAccent(accent)
     }
 
     override fun toggleMinimize() {
@@ -1997,6 +2065,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun hideCursor() {
         touchRingOverlay.removeGuide()
+        snapTargetOverlay.hide(immediate = true)
         cursorView?.resetDynamics()
         cursorView?.visibility = View.GONE
         cursorView?.releaseCachedBitmap()
@@ -3151,7 +3220,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             touchRingOverlay.show(cursorX, cursorY, TAP_STROKE_DURATION_MS)
             return
         }
-        gestureDispatch.tapAt(cursorX, cursorY)
+        val click = assist?.resolveClickPoint(cursorX, cursorY)
+        val tapX = click?.x ?: cursorX
+        val tapY = click?.y ?: cursorY
+        if (click?.snappedTarget != null) {
+            snapTargetOverlay.pulseClick()
+        }
+        gestureDispatch.tapAt(tapX, tapY)
     }
 
     private fun tapOrDouble() {
@@ -3202,6 +3277,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         resetShortcutDrawing()
         activePresses.cancelAll()
         touchpadGesture.onPassThroughEntered()
+        snapTargetOverlay.hide(immediate = true)
         floatingBall.onEnterPassThrough()
         if (!radialMenu.isPassThroughActive) {
             radialMenu.dismiss(immediate = true)
@@ -3436,6 +3512,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal var legacyLiveTimingForTest = false
+    @Volatile internal var allowOwnPackageAssistScanForTest = false
     @Volatile internal var lastGestureDispatchNsForTest = 0L
         private set
     internal var cursorLayoutUpdateCountForTest = 0
@@ -3451,6 +3528,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun padAreaForTest(): View? = padArea
     internal fun cursorViewForTest(): CursorArrowView? = cursorView
     internal fun touchRingViewForTest(): TouchRingView? = touchRingOverlay.viewForTest
+    internal fun snapHighlightViewForTest(): SnapTargetHighlightView? = snapTargetOverlay.viewForTest
+    internal fun snapHighlightRectForTest(): SnapRect? = snapTargetOverlay.currentTargetRectForTest
+    internal fun isSnapEdgeCaptureForTest(): Boolean = snapTargetOverlay.isEdgeCaptureForTest
+    internal fun snapTargetCountForTest(): Int = assist?.snapTargetCountForTest() ?: 0
+    internal fun refreshAssistTargetsForTest() {
+        assist?.invalidateTargets(immediate = true)
+    }
     internal fun showTouchRingForTest(x: Float, y: Float, holdMs: Long = 0L) = touchRingOverlay.show(x, y, holdMs)
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
@@ -3490,6 +3574,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         updateCursor(immediate = true)
         scheduleTouchableRegionUpdate()
         flushPanelTouchableRegionNow(force = true)
+        assist?.onMotion()
     }
 
     internal fun openRadialMenuForTest(dragSession: Boolean, kind: RadialMenuKind = RadialMenuKind.QUICK_TOOLS) {

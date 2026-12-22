@@ -1044,4 +1044,44 @@ class CustomViewsRenderingTest {
             ring.clear()
         }
     }
+
+    @Test
+    fun snapTargetHighlightViewRendersHoverEdgeCaptureAndClickPulse() {
+        instrumentation.runOnMainSync {
+            val view = SnapTargetHighlightView(targetContext).apply {
+                accent = Color.parseColor("#34D399")
+                paddingPx = 12f
+            }
+            layoutView(view, 140, 140)
+            val bmp = Bitmap.createBitmap(140, 140, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bmp)
+                // Hidden state draws nothing
+                view.draw(canvas)
+                assertFalse(hasVisiblePixel(bmp, step = 2))
+
+                // Direct hover + click pulse
+                view.showHighlight(isEdgeCapture = false)
+                assertTrue(view.isShowingForTest)
+                view.pulseClick()
+                view.draw(canvas)
+                assertTrue("Direct hover highlight should render visible pixels", hasVisiblePixel(bmp, step = 2))
+
+                // Edge-capture mode + accent change
+                bmp.eraseColor(Color.TRANSPARENT)
+                view.accent = Color.parseColor("#60A5FA")
+                view.showHighlight(isEdgeCapture = true)
+                view.draw(canvas)
+                assertTrue("Edge-capture highlight should render visible pixels", hasVisiblePixel(bmp, step = 2))
+
+                // Hide & clear lifecycle
+                view.hideHighlight(immediate = false)
+                view.hideHighlight(immediate = true)
+                assertFalse(view.isShowingForTest)
+                view.clear()
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
 }
