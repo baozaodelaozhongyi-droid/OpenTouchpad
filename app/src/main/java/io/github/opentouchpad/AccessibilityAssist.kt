@@ -3,8 +3,8 @@ package io.github.opentouchpad
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
-import android.content.Context
 import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -28,6 +28,8 @@ import android.view.Surface
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import java.util.ArrayDeque
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -43,13 +45,31 @@ internal class AccessibilityAssist(
     private val placePanel: (Int) -> Unit,
     private val rotation: () -> Int,
     private val busy: () -> Boolean = { false },
+    private val panelBounds: () -> SnapRect? = { null },
+    private val allowOwnPackageScan: () -> Boolean = { false },
+    private val asyncScanning: Boolean = false,
 ) : SensorEventListener {
+    private data class TargetScanResult(
+        val snapSnapshot: SnapTargetSnapshot,
+        val targetRects: List<SnapRect>,
+        val clickableRects: List<SnapRect>,
+    ) {
+        companion object {
+            val EMPTY = TargetScanResult(SnapTargetSnapshot.EMPTY, emptyList(), emptyList())
+        }
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private val sensors = service.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val vibrator = service.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     private val targets = ArrayList<AccessibilityNodeInfo>()
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
-    private val clickableTargets = HashSet<AccessibilityNodeInfo>()
+    @Volatile private var scanResult = TargetScanResult.EMPTY
+    private val snapState = MutableSnapAssistState()
+    private var scanExecutor: ExecutorService? = null
+    private var scanInFlight = false
+    private var rescanPending = false
+    private var scanGeneration = 0
     private var targetsDirty = true
     private var lastScan = 0L
     private var focusedBounds: Rect? = null
@@ -84,9 +104,22 @@ internal class AccessibilityAssist(
             if (intent?.action == Intent.ACTION_USER_PRESENT) refresh()
         }
     }
+    private val debouncedScanRunnable = Runnable {
+        if (!disposed && active() && needsTargetScan()) {
+            triggerTargetScan(force = false)
+        }
+    }
     private val density get() = service.resources.displayMetrics.density
 
     fun enabled(key: String) = key in featureKeys
+
+    internal fun snapTargetCountForTest(): Int = scanResult.snapSnapshot.smallTargets.size
+    internal fun lockedSnapTargetForTest(): SnapRect? = snapState.lockedTarget?.rect
+    internal fun lastSnapGainForTest(): Float = snapState.currentGain
+    internal fun lastSnapSteerForTest(): Float = snapState.lastApproachSteerPx
+
+    private fun needsTargetScan(): Boolean =
+        enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")
 
     fun refresh() {
         if (disposed) return
@@ -107,121 +140,300 @@ internal class AccessibilityAssist(
             edgeY = 0f
         }
         handler.removeCallbacks(dwellTick)
+        handler.removeCallbacks(debouncedScanRunnable)
         resetDwell()
-        invalidateTargets()
-        if (!enabled("snap") && !enabled("talkback") && !enabled("advanced_haptics") && !enabled("dwell")) clearTargets()
+        targetsDirty = true
+        targetBounds = null
+        if (!enabled("snap")) {
+            snapState.reset()
+        }
+        if (!needsTargetScan()) {
+            clearTargets()
+        } else if (active()) {
+            triggerTargetScan(force = true)
+        }
         syncSensors()
         if (!enabled("voice") || !active() || !unlocked()) stopVoice()
         else if (recognizer == null && !voiceWanted && active() && unlocked()) startVoice()
         if (fingerDown && enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun invalidateTargets() {
+    fun invalidateTargets(immediate: Boolean = false) {
         targetsDirty = true
         targetBounds = null
+        if (disposed || !active() || !needsTargetScan()) return
+        if (asyncScanning && !enabled("talkback")) {
+            handler.removeCallbacks(debouncedScanRunnable)
+            if (immediate) {
+                triggerTargetScan(force = true)
+            } else {
+                handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
     private fun clearTargets() {
+        scanGeneration++
+        rescanPending = false
         targets.forEach { it.recycle() }
         targets.clear()
         targetRects.clear()
-        clickableTargets.clear()
+        scanResult = TargetScanResult.EMPTY
         focusedBounds = null
+        snapState.reset()
+    }
+
+    private fun ensureScanExecutor(): ExecutorService {
+        scanExecutor?.let { return it }
+        return Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "OpenTouchpad-A11yScan").apply { isDaemon = true }
+        }.also { scanExecutor = it }
+    }
+
+    private fun triggerTargetScan(force: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && !targetsDirty && now - lastScan < 1000L) return
+        if (!force && now - lastScan < 150L) return
+        if (!asyncScanning || enabled("talkback")) {
+            scanTargetsSync(now)
+            return
+        }
+        if (scanInFlight) {
+            rescanPending = true
+            return
+        }
+        scanInFlight = true
+        targetsDirty = false
+        lastScan = now
+        val generation = scanGeneration
+        val metrics = service.resources.displayMetrics
+        val snapDensity = metrics.density
+        val screenW = metrics.widthPixels
+        val screenH = metrics.heightPixels
+        val panelSnapRect = panelBounds()
+        val allowOwn = allowOwnPackageScan()
+        val ownPkg = service.packageName
+        val exec = runCatching { ensureScanExecutor() }.getOrNull() ?: run {
+            scanInFlight = false
+            return
+        }
+        runCatching {
+            exec.execute {
+                val result = collectTargetsOffThread(
+                    ownPkg = ownPkg,
+                    allowOwnPackage = allowOwn,
+                    density = snapDensity,
+                    screenW = screenW,
+                    screenH = screenH,
+                    panelRect = panelSnapRect,
+                )
+                handler.post {
+                    scanInFlight = false
+                    if (disposed) return@post
+                    if (generation == scanGeneration && needsTargetScan()) {
+                        scanResult = result
+                    }
+                    if (rescanPending) {
+                        rescanPending = false
+                        if (active() && needsTargetScan()) {
+                            targetsDirty = true
+                            triggerTargetScan(force = false)
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            scanInFlight = false
+        }
     }
 
     @Suppress("DEPRECATION")
-    private fun scanTargets() {
-        val now = SystemClock.uptimeMillis()
-        if (!targetsDirty && now - lastScan < 1000) return
-        if (now - lastScan < 150) return
-        clearTargets()
-        targetsDirty = false
-        lastScan = now
-        val root = service.rootInActiveWindow ?: return
-        if (root.packageName?.toString() == service.packageName) {
-            root.recycle()
-            return
+    private fun collectTargetsOffThread(
+        ownPkg: String,
+        allowOwnPackage: Boolean,
+        density: Float,
+        screenW: Int,
+        screenH: Int,
+        panelRect: SnapRect?,
+    ): TargetScanResult {
+        val root = runCatching { service.rootInActiveWindow }.getOrNull() ?: return TargetScanResult.EMPTY
+        if (!allowOwnPackage && root.packageName?.toString() == ownPkg) {
+            runCatching { root.recycle() }
+            return TargetScanResult.EMPTY
         }
+        val rawClickables = ArrayList<SnapRect>(64)
+        val rawAllTargets = ArrayList<SnapRect>(64)
+        val scratch = Rect()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
-            if (++visited <= 600) {
-                for (i in 0 until node.childCount.coerceAtMost(100)) {
-                    if (queue.size + visited < 600) node.getChild(i)?.let { queue.add(it) }
+            if (++visited <= MAX_SCAN_NODES) {
+                val childCount = runCatching { node.childCount }.getOrDefault(0).coerceAtMost(MAX_CHILDREN_PER_NODE)
+                for (i in 0 until childCount) {
+                    if (queue.size + visited < MAX_SCAN_NODES) {
+                        runCatching { node.getChild(i) }.getOrNull()?.let { queue.add(it) }
+                    }
                 }
             }
-            if (visited <= 600 && node.isVisibleToUser && node.isEnabled &&
-                (node.isClickable || (enabled("talkback") && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())))) {
-                targets.add(node)
-                targetRects[node] = Rect().also { node.getBoundsInScreen(it) }
-                if (node.isClickable) clickableTargets.add(node)
-            } else node.recycle()
+            val keepClickable = visited <= MAX_SCAN_NODES &&
+                runCatching { node.isVisibleToUser && node.isEnabled && node.isClickable }.getOrDefault(false)
+            if (keepClickable) {
+                runCatching { node.getBoundsInScreen(scratch) }
+                if (!scratch.isEmpty) {
+                    val sr = SnapRect(scratch.left, scratch.top, scratch.right, scratch.bottom)
+                    rawClickables.add(sr)
+                    rawAllTargets.add(sr)
+                }
+            }
+            runCatching { node.recycle() }
         }
+        val snapshot = buildSnapTargetSnapshot(
+            rawClickables = rawClickables,
+            density = density,
+            screenW = screenW,
+            screenH = screenH,
+            panelRect = panelRect,
+        )
+        return TargetScanResult(
+            snapSnapshot = snapshot,
+            targetRects = rawAllTargets,
+            clickableRects = rawClickables,
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scanTargetsSync(now: Long = SystemClock.uptimeMillis()) {
+        if (!targetsDirty && now - lastScan < 1000L) return
+        if (now - lastScan < 150L) return
+        targets.forEach { it.recycle() }
+        targets.clear()
+        targetRects.clear()
+        focusedBounds = null
+        targetsDirty = false
+        lastScan = now
+        val root = service.rootInActiveWindow
+        if (root == null) {
+            scanResult = TargetScanResult.EMPTY
+            return
+        }
+        if (!allowOwnPackageScan() && root.packageName?.toString() == service.packageName) {
+            root.recycle()
+            scanResult = TargetScanResult.EMPTY
+            return
+        }
+        val rawClickables = ArrayList<SnapRect>(64)
+        val rawAllTargets = ArrayList<SnapRect>(64)
+        val includeTalkback = enabled("talkback")
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            if (++visited <= MAX_SCAN_NODES) {
+                for (i in 0 until node.childCount.coerceAtMost(MAX_CHILDREN_PER_NODE)) {
+                    if (queue.size + visited < MAX_SCAN_NODES) node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+            if (visited <= MAX_SCAN_NODES && node.isVisibleToUser && node.isEnabled &&
+                (node.isClickable || (includeTalkback && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())))
+            ) {
+                val rect = Rect().also { node.getBoundsInScreen(it) }
+                val sr = SnapRect(rect.left, rect.top, rect.right, rect.bottom)
+                if (!sr.isEmpty) {
+                    rawAllTargets.add(sr)
+                    if (node.isClickable) rawClickables.add(sr)
+                }
+                if (includeTalkback) {
+                    targets.add(node)
+                    targetRects[node] = rect
+                } else {
+                    node.recycle()
+                }
+            } else {
+                node.recycle()
+            }
+        }
+        val metrics = service.resources.displayMetrics
+        scanResult = TargetScanResult(
+            snapSnapshot = buildSnapTargetSnapshot(
+                rawClickables = rawClickables,
+                density = metrics.density,
+                screenW = metrics.widthPixels,
+                screenH = metrics.heightPixels,
+                panelRect = panelBounds(),
+            ),
+            targetRects = rawAllTargets,
+            clickableRects = rawClickables,
+        )
     }
 
     private fun nodeBounds(node: AccessibilityNodeInfo): Rect = targetRects.getValue(node)
 
-    fun adjust(dx: Float, dy: Float, dragging: Boolean): Pair<Float, Float> {
-        if (!enabled("snap") || dragging) return dx to dy
-        scanTargets()
+    fun adjust(
+        dx: Float,
+        dy: Float,
+        dragging: Boolean,
+        cursorSpeedDpPerSec: Float = 0f,
+        ballisticsMultiplier: Float = 1f,
+        dtSec: Float = 0.016f,
+    ): Pair<Float, Float> {
+        if (!enabled("snap") || dragging || blocked) {
+            if (dragging || blocked) snapState.reset()
+            return dx to dy
+        }
+        triggerTargetScan(force = false)
         val (x, y) = position()
-        val nextX = x + dx
-        val nextY = y + dy
-        val radius = 28f * density
-        var bounds: Rect? = null
-        var nearestDistance = radius
-        for (node in clickableTargets) {
-            val rect = nodeBounds(node)
-            if (rect.isEmpty || rect.width() > 240 * density || rect.height() > 160 * density) continue
-            val distance = distanceToRect(nextX, nextY, rect)
-            if (distance < nearestDistance) {
-                bounds = rect
-                nearestDistance = distance
-            }
-        }
-        if (bounds == null) return dx to dy
-        val proximity = (1f - nearestDistance / radius).coerceIn(0f, 1f)
-        val gain = 1f - 0.6f * proximity * proximity
-        var deltaX = dx * gain
-        var deltaY = dy * gain
-        if (hypot(dx, dy) < 8f * density && !bounds.contains(x.toInt(), y.toInt())) {
-            deltaX += (bounds.exactCenterX() - x) * 0.035f
-            deltaY += (bounds.exactCenterY() - y) * 0.035f
-        }
-        return deltaX to deltaY
+        return snapState.adjustStep(
+            x = x,
+            y = y,
+            dx = dx,
+            dy = dy,
+            cursorSpeedDpPerSec = cursorSpeedDpPerSec,
+            ballisticsMultiplier = ballisticsMultiplier,
+            dtSec = dtSec,
+            density = density,
+            snapshot = scanResult.snapSnapshot,
+            dragging = false,
+        )
     }
-
-    private fun distanceToRect(x: Float, y: Float, r: Rect): Float =
-        hypot(x - x.coerceIn(r.left.toFloat(), r.right.toFloat()), y - y.coerceIn(r.top.toFloat(), r.bottom.toFloat()))
 
     fun onMotion() {
         if (blocked || featureKeys.isEmpty() || !active()) return
         val (x, y) = position()
-        if (enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")) {
-            scanTargets()
-            var node: AccessibilityNodeInfo? = null
+        if (needsTargetScan()) {
+            triggerTargetScan(force = false)
+            var matchedRect: Rect? = null
+            var talkbackNode: AccessibilityNodeInfo? = null
             var smallestArea = Long.MAX_VALUE
-            for (candidate in targets) {
-                val rect = nodeBounds(candidate)
-                val area = rect.width().toLong() * rect.height()
-                if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
-                    node = candidate
-                    smallestArea = area
+            if (enabled("talkback")) {
+                for (candidate in targets) {
+                    val rect = nodeBounds(candidate)
+                    val area = rect.width().toLong() * rect.height()
+                    if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
+                        talkbackNode = candidate
+                        matchedRect = rect
+                        smallestArea = area
+                    }
+                }
+            } else {
+                for (candidate in scanResult.targetRects) {
+                    if (candidate.contains(x, y) && candidate.area < smallestArea) {
+                        matchedRect = Rect(candidate.left, candidate.top, candidate.right, candidate.bottom)
+                        smallestArea = candidate.area
+                    }
                 }
             }
-            val bounds = node?.let(::nodeBounds)
-            if (bounds != targetBounds) {
-                targetBounds = bounds
-                if (enabled("advanced_haptics") && bounds != null) vibrate(longArrayOf(0, 25), intArrayOf(0, 100))
+            if (matchedRect != targetBounds) {
+                targetBounds = matchedRect
+                if (enabled("advanced_haptics") && matchedRect != null) vibrate(longArrayOf(0, 25), intArrayOf(0, 100))
             }
             val now = SystemClock.uptimeMillis()
-            if (enabled("talkback") && node != null && bounds != focusedBounds && now - lastFocusTime > 300) {
-                val focusedNode = node
-                if (runCatching { focusedNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
-                    focusedBounds = bounds
+            if (enabled("talkback") && talkbackNode != null && matchedRect != focusedBounds && now - lastFocusTime > 300) {
+                if (runCatching { talkbackNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
+                    focusedBounds = matchedRect
                     lastFocusTime = now
                 }
             }
@@ -258,7 +470,10 @@ internal class AccessibilityAssist(
 
     fun setBlocked(value: Boolean) {
         blocked = value
-        if (value) resetDwell()
+        if (value) {
+            resetDwell()
+            snapState.reset()
+        }
     }
 
     private fun resetDwell() {
@@ -368,14 +583,16 @@ internal class AccessibilityAssist(
         sensors?.unregisterListener(this)
         sensorRegistered = false
         gravityBase = null
+        handler.removeCallbacksAndMessages(null)
         clearTargets()
         targetsDirty = true
-        handler.removeCallbacksAndMessages(null)
     }
 
     fun dispose() {
         disposed = true
         suspend()
+        scanExecutor?.shutdownNow()
+        scanExecutor = null
         if (receiverRegistered) {
             runCatching { service.unregisterReceiver(unlockReceiver) }
             receiverRegistered = false
@@ -413,13 +630,13 @@ internal class AccessibilityAssist(
         if (blocked || busy() || !active() || !unlocked()) return
         when (id) {
             "focus_next" -> {
-                scanTargets()
-                val candidates = clickableTargets.sortedWith(compareBy({ nodeBounds(it).top }, { nodeBounds(it).left }))
+                triggerTargetScan(force = false)
+                val candidates = scanResult.clickableRects.sortedWith(compareBy({ it.top }, { it.left }))
                 if (candidates.isEmpty()) return
                 val (x, y) = position()
-                val current = candidates.indexOfFirst { nodeBounds(it).contains(x.toInt(), y.toInt()) }
-                val bounds = nodeBounds(candidates[(current + 1) % candidates.size])
-                move(bounds.exactCenterX() - x, bounds.exactCenterY() - y)
+                val current = candidates.indexOfFirst { it.contains(x, y) }
+                val bounds = candidates[(current + 1) % candidates.size]
+                move(bounds.centerX - x, bounds.centerY - y)
             }
             "dwell_toggle" -> prefs.setFeatureEnabled("dwell", !enabled("dwell"))
             "camera" -> runCatching { service.startActivity(Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -492,6 +709,12 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(restartVoice)
         recognizer?.destroy()
         recognizer = null
+    }
+
+    private companion object {
+        private const val MAX_SCAN_NODES = 600
+        private const val MAX_CHILDREN_PER_NODE = 100
+        private const val ASYNC_SCAN_DEBOUNCE_MS = 140L
     }
 }
 

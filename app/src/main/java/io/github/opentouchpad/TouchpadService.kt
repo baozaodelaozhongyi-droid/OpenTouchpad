@@ -351,6 +351,28 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         onClearLayoutDirty = { layoutBatcher.clearRingDirty() },
     )
 
+    private val panelSnapLocation = IntArray(2)
+
+    private fun currentPanelSnapRect(): SnapRect? {
+        if (!isFullPanelVisible()) return null
+        val p = panel ?: return null
+        val lp = panelParams ?: return null
+        val w = p.width.takeIf { it > 0 } ?: lp.width
+        val h = p.height.takeIf { it > 0 } ?: lp.height
+        if (w <= 0 || h <= 0) return null
+        val x: Int
+        val y: Int
+        if (p.isAttachedToWindow) {
+            p.getLocationOnScreen(panelSnapLocation)
+            x = panelSnapLocation[0]
+            y = panelSnapLocation[1]
+        } else {
+            x = lp.x
+            y = lp.y
+        }
+        return SnapRect(x, y, x + w, y + h)
+    }
+
     private val rotationGuard: RotationGuardController = RotationGuardController(
         context = this,
         host = object : RotationGuardHost {
@@ -724,8 +746,22 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onHapticLatch() = hapticLatch()
 
             override val dwellClickEnabled: Boolean get() = assist?.enabled("dwell") == true
-            override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? =
-                assist?.takeIf { it.enabled("snap") }?.adjust(dx, dy, direct)
+            override fun adjustCursorStep(
+                dx: Float,
+                dy: Float,
+                direct: Boolean,
+                cursorSpeedDpPerSec: Float,
+                ballisticsMultiplier: Float,
+                dtSec: Float,
+            ): Pair<Float, Float>? =
+                assist?.takeIf { it.enabled("snap") }?.adjust(
+                    dx = dx,
+                    dy = dy,
+                    dragging = direct,
+                    cursorSpeedDpPerSec = cursorSpeedDpPerSec,
+                    ballisticsMultiplier = ballisticsMultiplier,
+                    dtSec = dtSec,
+                )
             override fun onTapClick() = tapOrDouble()
             override fun onLongPressAtCursor() =
                 gestureDispatch.longPressAt(cursorX, cursorY, showFeedbackRing = false)
@@ -1220,6 +1256,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             rotation = { @Suppress("DEPRECATION") wm.defaultDisplay.rotation },
             busy = { gestureDispatch.isBusy || touchpadGesture.hasLiveSwipe ||
                 touchpadGesture.isCustomSwipeArmed || gestureDispatch.twoFinger != null },
+            panelBounds = ::currentPanelSnapRect,
+            allowOwnPackageScan = { allowOwnPackageAssistScanForTest },
+            asyncScanning = true,
         ).also { it.refresh() }
         KeepAliveService.onAccessibilityConnected(this)
         TouchpadTileService.requestTileUpdate(this)
@@ -1496,7 +1535,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (powerThermal.isScreenOff) return
-        if (event != null && event.packageName?.toString() != packageName) assist?.invalidateTargets()
+        if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
+            assist?.invalidateTargets()
+        }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {
             return
@@ -3436,6 +3477,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal var legacyLiveTimingForTest = false
+    @Volatile internal var allowOwnPackageAssistScanForTest = false
     @Volatile internal var lastGestureDispatchNsForTest = 0L
         private set
     internal var cursorLayoutUpdateCountForTest = 0
@@ -3451,6 +3493,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun padAreaForTest(): View? = padArea
     internal fun cursorViewForTest(): CursorArrowView? = cursorView
     internal fun touchRingViewForTest(): TouchRingView? = touchRingOverlay.viewForTest
+    internal fun snapTargetCountForTest(): Int = assist?.snapTargetCountForTest() ?: 0
+    internal fun lockedSnapTargetForTest(): SnapRect? = assist?.lockedSnapTargetForTest()
+    internal fun lastSnapGainForTest(): Float = assist?.lastSnapGainForTest() ?: 1f
+    internal fun lastSnapSteerForTest(): Float = assist?.lastSnapSteerForTest() ?: 0f
+    internal fun refreshAssistTargetsForTest() {
+        assist?.invalidateTargets(immediate = true)
+    }
     internal fun showTouchRingForTest(x: Float, y: Float, holdMs: Long = 0L) = touchRingOverlay.show(x, y, holdMs)
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView

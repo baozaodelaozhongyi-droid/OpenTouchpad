@@ -58,6 +58,7 @@ abstract class ServiceE2ETestBase {
     private fun clearTestOverrides() {
         TouchpadService.instance?.let { svc ->
             svc.imeVisibleOverrideForTest = null
+            svc.allowOwnPackageAssistScanForTest = false
         }
     }
 
