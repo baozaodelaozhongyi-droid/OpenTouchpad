@@ -1,0 +1,385 @@
+package io.github.opentouchpad.e2e
+
+import android.accessibilityservice.AccessibilityService.GestureResultCallback
+import android.accessibilityservice.GestureDescription
+import android.accessibilityservice.GestureDescription.StrokeDescription
+import android.annotation.SuppressLint
+import android.app.Presentation
+import android.content.Context
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Display
+import android.view.MotionEvent
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.opentouchpad.MainActivity
+import io.github.opentouchpad.TouchpadService
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Isolated emulator only. Use the real pad window, but replace its gesture policy for one contact. */
+@RunWith(AndroidJUnit4::class)
+@SdkSuppress(minSdkVersion = 35)
+class InputRouteProbeTest : ServiceE2ETestBase() {
+    private lateinit var service: TouchpadService
+    private lateinit var activity: MainActivity
+    private var width = 0
+    private var height = 0
+    private var displayId = Display.DEFAULT_DISPLAY
+    private var origin = 0f
+    @Volatile private var dx = 0f
+    @Volatile private var down = false
+    @Volatile private var sourceMoves = 0
+    @Volatile private var sourceCancels = 0
+    private val actions = CopyOnWriteArrayList<Int>()
+    private val positions = CopyOnWriteArrayList<Float>()
+
+    private fun status(message: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("dualProbe", message) })
+    }
+
+    private fun main(block: () -> Unit) = instrumentation.runOnMainSync(block)
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun experiment(name: String, body: () -> Unit) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("virtualTouch") == "true")
+        service = enableAccessibilityService()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            assertTrue(waitForPadReady(service))
+            var request = ""
+            scenario.onActivity { host ->
+                activity = host
+                val state = service.snapshotOverlayStateForTest()
+                width = state.screenW
+                height = state.screenH
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2).also { pad.getLocationOnScreen(it) }
+                request = "touch ${loc[0] + pad.width / 2} ${loc[1] + pad.height / 2} ${pad.width / 4}"
+                pad.setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            origin = event.rawX
+                            down = true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            dx = event.rawX - origin
+                            sourceMoves++
+                        }
+                        MotionEvent.ACTION_CANCEL -> { sourceCancels++; down = false }
+                        MotionEvent.ACTION_UP -> down = false
+                    }
+                    true
+                }
+            }
+            try {
+                touch = request
+                body()
+            } finally {
+                status("lift")
+                waitUntil(2_000, 20) { !down }
+                status("route=$name sourceMoves=$sourceMoves sourceCancels=$sourceCancels released=${!down}")
+            }
+            assertTrue("No physical movement reached the pad", sourceMoves >= 3)
+            status("result=measured-$name")
+        }
+    }
+
+    private lateinit var touch: String
+    private fun start() {
+        instrumentation.waitForIdleSync()
+        status(touch)
+        assertTrue("No physical DOWN", waitUntil(6_000, 10) { down })
+    }
+
+    private fun motion() {
+        status("move")
+        assertTrue("Missing physical MOVE", waitUntil(5_000, 10) { sourceMoves >= 3 && abs(dx) > 10 })
+    }
+
+    private fun dispatch(strokes: List<StrokeDescription>): String {
+        val description = GestureDescription.Builder().setDisplayId(displayId).apply {
+            strokes.forEach { addStroke(it) }
+        }.build()
+        val done = CountDownLatch(1)
+        var result = "timeout"
+        val accepted = service.dispatchGesture(description, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                result = "ok"
+                done.countDown()
+            }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                result = "cancel"
+                done.countDown()
+            }
+        }, null)
+        if (!accepted) return "rejected"
+        done.await(5, TimeUnit.SECONDS)
+        return result
+    }
+
+    private fun receiver(context: Context) = object : View(context) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                val index = event.pointerCount - 1
+                for (h in 0 until event.historySize) positions += event.getHistoricalX(index, h)
+                positions += event.getX(index)
+            } else actions += event.actionMasked
+            return true
+        }
+    }
+
+    @Test fun sameDisplay() = experiment("sameDisplay") {
+        main { activity.setContentView(receiver(activity)) }
+        chains()
+    }
+
+    @Test fun otherDisplay() = experiment("otherDisplay") {
+        // Public so Android tracks the display for accessibility. OWN_CONTENT_ONLY
+        // prevents mirroring. Only the test Presentation renders to this surface.
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(Looper.getMainLooper()))
+        var screen: VirtualDisplay? = null
+        var window: Presentation? = null
+        try {
+            main {
+                val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                val manager = requireNotNull(activity.getSystemService(DisplayManager::class.java))
+                val virtual = requireNotNull(manager.createVirtualDisplay(
+                    "OpenTouchpad test", width, height, activity.resources.displayMetrics.densityDpi,
+                    reader.surface, flags,
+                ))
+                screen = virtual
+                displayId = virtual.display.displayId
+                check(displayId != Display.DEFAULT_DISPLAY)
+                window = Presentation(activity, virtual.display).apply {
+                    setContentView(receiver(context))
+                    show()
+                }
+            }
+            instrumentation.waitForIdleSync()
+            chains()
+        } finally {
+            main {
+                window?.dismiss()
+                screen?.release()
+                reader.close()
+            }
+        }
+    }
+
+    private fun chains() {
+        instrumentation.waitForIdleSync()
+        chain("noFinger", 1, 16L)
+        start()
+        chain("stationary", 1, 16L)
+        chain("stationary", 2, 16L)
+        motion()
+        for (duration in listOf(1L, 16L, 48L, 48L, 16L, 1L)) {
+            for (count in 1..2) chain("moving", count, duration)
+        }
+        // Also try closing the target *after* the physical UP, as the app does.
+        chain("release", 1, 16L)
+    }
+
+    private fun chain(phase: String, count: Int, duration: Long) {
+        val moving = phase == "moving" || phase == "release"
+        val before = sourceMoves
+        val callbacks = mutableListOf<String>()
+        val expected = mutableListOf<Float>()
+        val center = width * 0.5f
+        val y = height * 0.3f
+        var previous: List<StrokeDescription>? = null
+        var last = 0f
+        actions.clear()
+        positions.clear()
+        val began = SystemClock.uptimeMillis()
+        for (step in 0..10) {
+            if (phase == "release" && step == 10) {
+                status("lift")
+                assertTrue("No physical UP", waitUntil(3_000, 10) { !down })
+            } else if (moving && step > 0) {
+                if (!waitUntil(500, 8) { abs(dx - last) >= 8f || !down } || !down) break
+            }
+            val next = if (moving) dx else listOf(60f, -60f, 45f)[step]
+            val lift = step == (if (moving) 10 else 2)
+            val strokes = List(count) { i ->
+                val x = if (count == 1) center else center + (if (i == 0) -180f else 180f)
+                val sign = if (i == count - 1) 1 else -1
+                val path = Path().apply {
+                    moveTo(x + sign * last, y)
+                    if (next != last) lineTo(x + sign * next, y)
+                }
+                previous?.get(i)?.continueStroke(path, 0, duration, !lift)
+                    ?: StrokeDescription(path, 0, duration, !lift)
+            }
+            val result = dispatch(strokes)
+            callbacks += result
+            if (result != "ok") break
+            expected += center + (if (count == 1) 0f else 180f) + next
+            previous = strokes
+            last = next
+        }
+        val elapsed = SystemClock.uptimeMillis() - began
+        SystemClock.sleep(100)
+        val path = positions.toList()
+        var offset = 0
+        val hits = expected.count { goal ->
+            val i = (offset until path.size).firstOrNull { abs(path[it] - goal) <= 3f }
+            if (i != null) offset = i + 1
+            i != null
+        }
+        val clean = actions.toList() == if (count == 1) listOf(0, 1) else listOf(0, 5, 6, 1)
+        val reversed = path.isNotEmpty() && path.max() - path.min() > 20f &&
+            path.zipWithNext().any { (a, b) -> a < b } && path.zipWithNext().any { (a, b) -> a > b }
+        status("route=chain display=$displayId phase=$phase fingers=$count ms=$duration " +
+            "sourceDown=$down sourceMoves=${sourceMoves - before} callbacks=${callbacks.joinToString(",")} " +
+            "elapsedMs=$elapsed actions=$actions moves=${path.size} matched=$hits reversed=$reversed clean=$clean")
+    }
+
+    private lateinit var scroll: ScrollView
+    private lateinit var slider: SeekBar
+    @Volatile private var clicks = 0
+
+    private fun widgetsOnScreen() {
+        main {
+            slider = SeekBar(activity).apply {
+                max = 1000
+                progress = 500
+                contentDescription = "ProbeSlider"
+            }
+            scroll = object : ScrollView(activity) {
+                override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                    actions += event.actionMasked
+                    return super.dispatchTouchEvent(event)
+                }
+            }.apply {
+                contentDescription = "ProbeScroll"
+                addView(View(activity).apply {
+                    setOnClickListener { clicks++ }
+                }, this@InputRouteProbeTest.width, this@InputRouteProbeTest.height * 20)
+            }
+            activity.setContentView(FrameLayout(activity).apply {
+                addView(scroll, FrameLayout.LayoutParams(-1, -1).apply { topMargin = 180 })
+                addView(slider, -1, 180)
+            })
+        }
+        instrumentation.waitForIdleSync()
+        main { scroll.scrollTo(0, height * 8) }
+    }
+
+    private fun scrollY(): Int {
+        var value = 0
+        main { value = scroll.scrollY }
+        return value
+    }
+
+    @Test fun shortSwipes() = experiment("shortSwipes") {
+        widgetsOnScreen()
+        start()
+        motion()
+        // Independent, closed gestures. Measure actual scrolling and child
+        // clicks because a successful callback can describe a tap or a fling.
+        for (duration in listOf(1L, 8L, 16L, 32L, 64L)) {
+            val callbacks = mutableListOf<String>()
+            val delta = mutableListOf<Int>()
+            val directions = mutableListOf<Int>()
+            val initial = scrollY()
+            val before = sourceMoves
+            actions.clear()
+            clicks = 0
+            var last = dx
+            for (step in 1..10) {
+                if (!waitUntil(500, 8) { !down || abs(dx - last) >= 12f } || !down) break
+                val next = dx
+                val direction = if (next > last) 1 else -1
+                last = next
+                directions += direction
+                val from = scrollY()
+                val path = Path().apply {
+                    moveTo(width * 0.5f, height * 0.4f)
+                    lineTo(width * 0.5f, height * 0.4f - direction * 180f)
+                }
+                callbacks += dispatch(listOf(StrokeDescription(path, 0L, duration)))
+                SystemClock.sleep(80)
+                delta += scrollY() - from
+            }
+            SystemClock.sleep(180)
+            val events = actions.toList()
+            status("route=short ms=$duration sourceDown=$down sourceMoves=${sourceMoves - before} " +
+                "callbacks=${callbacks.joinToString(",")} downs=${events.count { it == 0 }} " +
+                "moves=${events.count { it == 2 }} ups=${events.count { it == 1 }} " +
+                "cancels=${events.count { it == 3 }} clicks=$clicks directions=$directions " +
+                "deltas=$delta net=${scrollY() - initial}")
+        }
+    }
+
+    private fun ownNode(label: String): AccessibilityNodeInfo? {
+        for (window in service.windows) {
+            val root = window.root ?: continue
+            if (root.packageName != targetContext.packageName) continue
+            val node = root.findAccessibilityNodeInfosByText(label).firstOrNull {
+                it.contentDescription == label && it.packageName == targetContext.packageName
+            }
+            if (node != null) return node
+        }
+        return null
+    }
+
+    @Test fun widgets() = experiment("widgets") {
+        widgetsOnScreen()
+        assertTrue("Probe widgets missing from app window", waitUntil(5_000, 100) {
+            ownNode("ProbeSlider") != null && ownNode("ProbeScroll") != null
+        })
+        val bar = requireNotNull(ownNode("ProbeSlider"))
+        val list = requireNotNull(ownNode("ProbeScroll"))
+        start()
+        motion()
+        val values = mutableListOf<Int>()
+        var accepted = 0
+        var matched = 0
+        var last = dx
+        for (i in 1..24) {
+            if (!waitUntil(500, 8) { !down || abs(dx - last) >= 10f } || !down) break
+            last = dx
+            val desired = (500 + last * 5).toInt().coerceIn(0, 1000)
+            val args = Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, desired.toFloat())
+            }
+            if (bar.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) accepted++
+            main { values += slider.progress }
+            if (values.last() == desired) matched++
+        }
+        status("route=slider sourceDown=$down accepted=$accepted matched=$matched values=$values")
+        val y = scrollY()
+        val fraction = Bundle().apply {
+            putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_SCROLL_AMOUNT_FLOAT, 0.125f)
+        }
+        val scrolled = list.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id, fraction)
+        SystemClock.sleep(900)
+        val delta = scrollY() - y
+        status("route=scroll sourceDown=$down granular=${list.isGranularScrollingSupported} " +
+            "accepted=$scrolled requested=0.125 viewport=${scroll.height} delta=$delta touchEvents=${actions.size}")
+    }
+}

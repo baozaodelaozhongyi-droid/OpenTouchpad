@@ -52,11 +52,14 @@ def exercise_power():
 def run_tests(controller, proto):
     namespace = "io.github.opentouchpad"
     api = int(os.environ["PROBE_API"])
+    route = sys.argv[2] if sys.argv[1:2] == ["--route"] else None
     observe = sys.argv[2] if sys.argv[1:2] == ["--observe"] else None
     press = "--press" in sys.argv
     single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
-    if observe:
+    if route:
+        tests = (f"InputRouteProbeTest#{route}",)
+    elif observe:
         tests = (f"LiveCompatibilityProbeTest#{observe}",)
     elif api < 36:
         tests = ("TwoFingerStreamProbeTest",)
@@ -76,7 +79,7 @@ def run_tests(controller, proto):
     stop = threading.Event()
     move = threading.Event()
     segment_done = threading.Event()
-    if not single and observe not in ("pan", "anchor", "swipe", "press", "stationary"):
+    if not route and not single and observe not in ("pan", "anchor", "swipe", "press", "stationary"):
         move.set()
     errors = []
     samples = []
@@ -98,7 +101,7 @@ def run_tests(controller, proto):
                 if segment_done.is_set():
                     segment_done.clear()
                     last_progress = now
-                if now - last_progress > (22 if single or observe else 12):
+                if now - last_progress > (22 if single or observe or route else 12):
                     errors.append(TimeoutError("Timed out waiting for gesture progress or lift"))
                     break
                 # The guest requests motion after the pad latches (swipe)
@@ -121,7 +124,7 @@ def run_tests(controller, proto):
     worker = None
     result = None
     passed = False
-    expected_tests = 1 if observe or api < 36 else (5 if single and not press else 4)
+    expected_tests = 1 if route or observe or api < 36 else (5 if single and not press else 4)
     # Never let a suspended guest block the job without publishing its partial trace.
     with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
         try:
@@ -134,6 +137,8 @@ def run_tests(controller, proto):
                         worker.start()
                     elif message == "move":
                         move.set()
+                    elif route and message.startswith("route="):
+                        segment_done.set()
                     elif not trial and message.startswith("rotationSegment="):
                         segment_done.set()
                     elif message == "lift":
@@ -150,6 +155,8 @@ def run_tests(controller, proto):
                 worker.join()
     if errors:
         raise errors[0]
+    if route and result != f"result=measured-{route}":
+        raise RuntimeError("Missing input route measurements")
     if press and result != "result=trial-live-press-drag-single-lift":
         raise RuntimeError("Missing long-click and drag confirmation from the target")
     source_ok = len(set(samples)) >= 3
