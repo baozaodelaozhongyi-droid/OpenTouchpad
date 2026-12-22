@@ -1,4 +1,4 @@
-"""Run only against the isolated emulator created by smoke-gmd.yml."""
+"""Run only against the isolated API 36 emulator created by smoke-gmd.yml."""
 
 import math
 import os
@@ -51,19 +51,10 @@ def exercise_power():
 
 def run_tests(controller, proto):
     namespace = "io.github.opentouchpad"
-    api = int(os.environ["PROBE_API"])
-    route = sys.argv[2] if sys.argv[1:2] == ["--route"] else None
-    observe = sys.argv[2] if sys.argv[1:2] == ["--observe"] else None
     press = "--press" in sys.argv
     single = press or "--single" in sys.argv
     trial = single or "--trial" in sys.argv
-    if route:
-        tests = (f"InputRouteProbeTest#{route}",)
-    elif observe:
-        tests = (f"LiveCompatibilityProbeTest#{observe}",)
-    elif api < 36:
-        tests = ("TwoFingerStreamProbeTest",)
-    elif press:
+    if press:
         tests = ("LiveSinglePressE2ETest",)
     elif single:
         tests = ("LiveSingleSwipeE2ETest",)
@@ -79,7 +70,7 @@ def run_tests(controller, proto):
     stop = threading.Event()
     move = threading.Event()
     segment_done = threading.Event()
-    if not route and not single and observe not in ("pan", "anchor", "swipe", "press", "stationary"):
+    if not single:
         move.set()
     errors = []
     samples = []
@@ -97,11 +88,11 @@ def run_tests(controller, proto):
                 now = time.monotonic()
                 # The raw probe waits for six separate Android callbacks. Each
                 # completed segment proves progress, even on a slow emulator.
-                # Keep a stall watchdog as well as an overall instrumentation cap.
+                # Keep a stall watchdog and the hard 150 s instrumentation cap.
                 if segment_done.is_set():
                     segment_done.clear()
                     last_progress = now
-                if now - last_progress > (22 if single or observe or route else 12):
+                if now - last_progress > (22 if single else 12):
                     errors.append(TimeoutError("Timed out waiting for gesture progress or lift"))
                     break
                 # The guest requests motion after the pad latches (swipe)
@@ -124,11 +115,9 @@ def run_tests(controller, proto):
     worker = None
     result = None
     passed = False
-    expected_tests = 1 if route or observe or api < 36 else (5 if single and not press else 4)
+    expected_tests = 5 if single and not press else 4
     # Never let a suspended guest block the job without publishing its partial trace.
-    # The route sweep measures many consecutive callbacks in one process.
-    cap = "300s" if route else "150s"
-    with subprocess.Popen(["timeout", cap, *command], stdout=subprocess.PIPE, text=True) as process:
+    with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
         try:
             for line in process.stdout:
                 print(line, end="", flush=True)
@@ -139,8 +128,6 @@ def run_tests(controller, proto):
                         worker.start()
                     elif message == "move":
                         move.set()
-                    elif route and message.startswith("route="):
-                        segment_done.set()
                     elif not trial and message.startswith("rotationSegment="):
                         segment_done.set()
                     elif message == "lift":
@@ -149,7 +136,7 @@ def run_tests(controller, proto):
                         exercise_power()
                     elif message.startswith("result="):
                         result = message
-                if f"OK ({expected_tests} {'test' if expected_tests == 1 else 'tests'})" in line:
+                if f"OK ({expected_tests} tests)" in line:
                     passed = True
         finally:
             stop.set()
@@ -157,16 +144,11 @@ def run_tests(controller, proto):
                 worker.join()
     if errors:
         raise errors[0]
-    if route and result != f"result=measured-{route}":
-        raise RuntimeError("Missing input route measurements")
     if press and result != "result=trial-live-press-drag-single-lift":
         raise RuntimeError("Missing long-click and drag confirmation from the target")
-    source_ok = len(set(samples)) >= 3
-    if observe == "stationary":
-        source_ok = len(samples) >= 3 and len(set(samples)) == 1
-    if process.returncode or not passed or not result or not source_ok:
+    if process.returncode or not passed or not result or len(set(samples)) < 3:
         raise RuntimeError("Missing test results or continuous virtual touchscreen input")
-    print(f"API {api} virtual touchscreen reports={len(samples)} suite={tests[0]} {result}")
+    print(f"API 36 virtual touchscreen reports={len(samples)} {result}")
 
 
 if __name__ == "__main__":

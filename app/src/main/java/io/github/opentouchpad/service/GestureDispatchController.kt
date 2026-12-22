@@ -353,8 +353,7 @@ internal class GestureDispatchController(
     // Keep a short continuation deadline on the same looper as touch input,
     // without waiting behind the next overlay traversal's sync barrier.
     private val liveScheduler = if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API) {
-        val liveHandler = if (Build.VERSION.SDK_INT >= 28) Handler.createAsync(handler.looper) else handler
-        HandlerGestureDispatchScheduler(liveHandler)
+        HandlerGestureDispatchScheduler(Handler.createAsync(handler.looper))
     } else null
 
     private val singleStream: LiveStrokeStream<TrailPoint>? = liveScheduler?.let { scheduler ->

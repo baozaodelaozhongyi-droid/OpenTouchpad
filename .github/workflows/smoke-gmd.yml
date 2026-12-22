@@ -3,14 +3,6 @@ name: GMD Smoke Tests
 on:
   workflow_dispatch:
     inputs:
-      probe_input_routes:
-        description: 'Compare same-display timing, separate displays and widget actions on API 35 and 36'
-        type: boolean
-        default: false
-      probe_legacy_live:
-        description: 'Also measure live gesture coexistence on API 26–35 (isolated debug builds)'
-        type: boolean
-        default: false
       enable_motion_tests:
         description: 'Run GMD smoke tests with real animators enabled'
         type: boolean
@@ -362,17 +354,7 @@ jobs:
           if-no-files-found: warn
 
   two-finger-api36:
-    name: API ${{ matrix.api }} · ${{ matrix.routes && 'Input routes' || 'Live input coexistence' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        api: ${{ fromJSON((inputs.probe_legacy_live || contains(github.event.head_commit.message, '[probe-legacy-live]')) && '[36,35,34,33,32,31,30,29,28,27,26]' || '[36]') }}
-        routes: [false]
-        include: ${{ fromJSON((inputs.probe_input_routes || contains(github.event.head_commit.message, '[probe-input-routes]')) && '[{"api":35,"routes":true},{"api":36,"routes":true}]' || '[]') }}
-    env:
-      PROBE_ROUTES: ${{ matrix.routes }}
-      PROBE_LEGACY: ${{ inputs.probe_legacy_live || contains(github.event.head_commit.message, '[probe-legacy-live]') }}
-      PROBE_API: ${{ matrix.api }}
+    name: API 36 · Two-finger input coexistence
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -387,7 +369,7 @@ jobs:
           python-version: '3.12'
       - name: Build the debug app and instrumentation
         run: |
-          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest -PprobeLegacyLive=${{ matrix.api < 36 && !matrix.routes }}
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
           python3 -m venv "$RUNNER_TEMP/probe"
           "$RUNNER_TEMP/probe/bin/pip" install grpcio-tools==1.71.0
           sudo chmod 666 /dev/kvm
@@ -395,9 +377,7 @@ jobs:
         shell: bash
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          arch=x86_64
-          if [[ "$PROBE_API" == 27 ]]; then arch=x86; fi
-          image="system-images;android-${PROBE_API};google_apis;${arch}"
+          image='system-images;android-36;google_apis;x86_64'
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager --install emulator platform-tools "$image" >/dev/null
           # Keep avdmanager and the emulator on the same AVD registry.
@@ -433,7 +413,6 @@ jobs:
             fi
             sleep 2
           done
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$PROBE_API"
           adb shell wm dismiss-keyguard
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -443,34 +422,21 @@ jobs:
           run_gesture_probe() {
             "$RUNNER_TEMP/probe/bin/python" -u scripts/ci_two_finger_probe.py "$@" 2>&1 | tee -a two-finger-probe.txt || probe_status=1
           }
-          if [[ "$PROBE_ROUTES" == true ]]; then
-            for route in sameDisplay otherDisplay visibleDisplay shortSwipes widgets; do
-              run_gesture_probe --route "$route"
-            done
-            exit "$probe_status"
-          fi
           run_gesture_probe
-          if [[ "$PROBE_API" == 36 ]]; then
-            run_gesture_probe --trial
-            run_gesture_probe --single
-            run_gesture_probe --press
-          fi
-          if [[ "$PROBE_LEGACY" == true ]]; then
-            for mode in rotate zoom pan anchor swipe press stationary; do
-              run_gesture_probe --observe "$mode"
-            done
-          fi
+          run_gesture_probe --trial
+          run_gesture_probe --single
+          run_gesture_probe --press
           exit "$probe_status"
       - name: Publish gesture observations
         if: always()
         run: |
           if test -f two-finger-probe.txt; then
-            grep -E 'dualProbe=|^API [0-9]+ virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E 'dualProbe=|^API 36 virtual' two-finger-probe.txt >> "$GITHUB_STEP_SUMMARY" || true
           fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ matrix.routes && 'input-routes' || 'two-finger' }}-api${{ matrix.api }}
+          name: two-finger-api36
           path: two-finger-probe.txt
           retention-days: 7
           if-no-files-found: warn
