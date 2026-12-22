@@ -39,6 +39,12 @@ internal class TwoFingerSession(
         frames?.removeFrame(render)
     }
 
+    private fun requestPreview() {
+        if (frames == null || previewPending) return
+        previewPending = true
+        frames.postFrame(render)
+    }
+
     fun begin(x: Float, y: Float, prefs: TouchpadGesturePrefs) {
         cancelPreview()
         stream?.begin()
@@ -47,7 +53,11 @@ internal class TwoFingerSession(
             prefs.twoFingerOrientation, prefs.twoFingerSpacingDp,
             liveZoom = stream != null,
         )
-        motion.begin(x, y, show = state != TwoFingerState.DEFAULT)
+        // Adding the full-screen guide window can block DOWN long enough to
+        // consume the entire zoom hold. Let the first MOVE share its frame.
+        val deferGuide = stream != null && adjusting && frames != null
+        motion.begin(x, y, show = !deferGuide && state != TwoFingerState.DEFAULT)
+        if (deferGuide) requestPreview()
     }
 
     fun hold() = motion.hold()
@@ -60,10 +70,7 @@ internal class TwoFingerSession(
         if (stream?.eligible == true && (adjusting || held)) {
             stream.track(motion)
         }
-        if (!previewPending) {
-            previewPending = true
-            frames.postFrame(render)
-        }
+        requestPreview()
     }
 
     fun finish(

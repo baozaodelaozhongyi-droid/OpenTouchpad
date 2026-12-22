@@ -58,7 +58,7 @@ class LiveTrialE2ETest : LiveTrialTestBase() {
         }
         val contact = press(service)
         contact.send(MotionEvent.ACTION_MOVE, 50f)
-        assertTrue("No initial rotation", waitUntil { actions.contains(MotionEvent.ACTION_MOVE) })
+        assertTrue("No initial rotation", waitUntil { actions.contains(MotionEvent.ACTION_MOVE) && angle() != null })
         // Wait for distinct preview frames so coalescing cannot hide the fine steps.
         for (step in 1..5) {
             val previous = requireNotNull(angle())
@@ -83,8 +83,7 @@ class LiveTrialE2ETest : LiveTrialTestBase() {
     }
 
     @Test fun diagonalPinchReversesOnTheSameLineBeforeLift() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
-        val contact = press(service)
-        contact.send(MotionEvent.ACTION_MOVE, 48f, 48f)
+        val contact = press(service, 48f, 48f)
         assertTrue("No expansion: $pinch", waitUntil {
             pinch.size >= 2 && pinch.last().dx > pinch.first().dx + 10f
         })
@@ -106,7 +105,17 @@ class LiveTrialE2ETest : LiveTrialTestBase() {
     }
 
     @Test fun switchingOffDuringLiveZoomEndsBothPointersAndClearsMode() = trial(PadAction.TWO_FINGER_ZOOM) { service ->
-        press(service).send(MotionEvent.ACTION_MOVE, 80f)
+        // A deliberate hold should only reposition the center. The next
+        // contact must be able to pinch immediately without a stale preview.
+        val start = snapshotOnMain(service).cursorX
+        val hold = press(service)
+        SystemClock.sleep(Prefs(targetContext).twoFingerLongPressMs + 100L)
+        hold.send(MotionEvent.ACTION_MOVE, 50f)
+        assertTrue("Held zoom did not move center", snapshotOnMain(service).cursorX > start + 5f)
+        hold.send(MotionEvent.ACTION_UP, 50f)
+        assertTrue(actions.isEmpty())
+        status("trial heldZoomReposition=true noInjectedTap=true")
+        press(service, 80f)
         assertTrue("No live pinch", waitUntil(8_000) { actions.contains(MotionEvent.ACTION_MOVE) })
         assertTrue(snapshotOnMain(service).padFingerDown)
         instrumentation.runOnMainSync { Prefs(targetContext).realtimeTwoFinger = false }

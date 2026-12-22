@@ -62,6 +62,28 @@ internal class LiveTwoFingerBackendTest {
         override fun stop() { stops++ }
     }
 
+    @Test fun liveZoomAndRotationNeverAttachTheGuideDuringDown() {
+        for (mode in listOf(TwoFingerState.ZOOM, TwoFingerState.ROTATE)) {
+            val frames = Frames()
+            with(Rig(mode, frames)) {
+                begin()
+                assertNull(frame)
+                assertTrue(parts.isEmpty())
+                frames.draw()
+                assertNotNull(frame)
+                assertTrue(parts.isEmpty())
+                session.cancelContact()
+                begin()
+                val stale = requireNotNull(frames.pending)
+                session.cancelContact()
+                stale.run()
+                assertNull(frame)
+                assertNull(frames.pending)
+                assertTrue(parts.isEmpty())
+            }
+        }
+    }
+
     @Test fun liveUpdatesPrecedeThePreviewEvenWhenTheDisplaySkipsFrames() {
         for (mode in TwoFingerState.entries) {
             val frames = Frames()

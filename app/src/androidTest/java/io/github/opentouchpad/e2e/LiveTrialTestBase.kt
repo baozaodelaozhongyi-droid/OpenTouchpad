@@ -114,10 +114,21 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
         }
     }
 
-    protected fun press(service: TouchpadService): Contact {
+    protected fun press(service: TouchpadService, initialDx: Float = 0f, initialDy: Float = 0f): Contact {
         lateinit var contact: Contact
-        instrumentation.runOnMainSync { contact = Contact(requireNotNull(service.padAreaForTest())) }
-        contact.send(MotionEvent.ACTION_DOWN, 0f)
+        var initialMoveUs = -1L
+        instrumentation.runOnMainSync {
+            contact = Contact(requireNotNull(service.padAreaForTest()))
+            contact.sendOnMain(MotionEvent.ACTION_DOWN, 0f)
+            if (initialDx != 0f || initialDy != 0f) {
+                // A round trip to the instrumentation thread can itself exceed
+                // the zoom hold threshold on a busy emulator.
+                val start = contact.dispatchedNs
+                contact.sendOnMain(MotionEvent.ACTION_MOVE, initialDx, initialDy)
+                initialMoveUs = (contact.dispatchedNs - start) / 1_000L
+            }
+        }
+        if (initialMoveUs >= 0L) status("trial sourceMoveAfterDownUs=$initialMoveUs")
         return contact
     }
 }
