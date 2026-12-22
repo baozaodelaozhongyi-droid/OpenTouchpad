@@ -40,7 +40,6 @@ internal fun isContinuousPageAction(action: PadAction): Boolean = when (action) 
     PadAction.ZOOM_IN, PadAction.ZOOM_OUT,
     PadAction.SCROLL_UP, PadAction.SCROLL_DOWN, PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT,
     PadAction.PAGE_UP, PadAction.PAGE_DOWN, PadAction.PAGE_LEFT, PadAction.PAGE_RIGHT,
-    PadAction.SWIPE_UP, PadAction.SWIPE_DOWN, PadAction.SWIPE_LEFT, PadAction.SWIPE_RIGHT,
     -> true
     else -> false
 }

@@ -52,8 +52,6 @@ object ConfigBackupCodec {
     private const val LONG_PRESS_MAX_MS = 1500
     private const val SCROLL_DISTANCE_MIN_DP = 60
     private const val SCROLL_DISTANCE_MAX_DP = 500
-    private const val SWIPE_DISTANCE_MIN_DP = 60
-    private const val SWIPE_DISTANCE_MAX_DP = 1200
     private const val CURSOR_OPACITY_MIN_PERCENT = 10
     private const val CURSOR_OPACITY_MAX_PERCENT = 100
     private const val FLOATING_BALL_OPACITY_MIN_PERCENT = 20
@@ -235,7 +233,6 @@ object ConfigBackupCodec {
         put("dragLockTimeoutMs", DRAG_LOCK_TIMEOUT_MIN_MS..DRAG_LOCK_TIMEOUT_MAX_MS)
         put("padEdgeDeadZone", 0..PAD_EDGE_DEAD_ZONE_MAX_DP)
         put("scrollDistance", SCROLL_DISTANCE_MIN_DP..SCROLL_DISTANCE_MAX_DP)
-        put("swipeDistance", SWIPE_DISTANCE_MIN_DP..SWIPE_DISTANCE_MAX_DP)
         put("buttonCustomizeHoldMs", BUTTON_CUSTOMIZE_HOLD_MIN_MS..BUTTON_CUSTOMIZE_HOLD_MAX_MS)
     }
 

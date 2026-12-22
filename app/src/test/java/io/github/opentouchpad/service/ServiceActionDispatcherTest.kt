@@ -23,7 +23,6 @@ class ServiceActionDispatcherTest {
         override var screenW: Int = 1080
         override var screenH: Int = 2400
         override var scrollDistanceDp: Int = 180
-        override var swipeDistanceDp: Int = 420
         override var excludeFromRecents: Boolean = false
         override var rootInActiveWindow: AccessibilityNodeInfo? = null
         override val settingsActivityClass: Class<*> = String::class.java
@@ -151,26 +150,18 @@ class ServiceActionDispatcherTest {
         for (mode in modes) dispatcher.performAction(mode, withHaptic = false)
         assertEquals(modes.map { it.id }, host.events)
 
-        // Scroll & swipe distances
+        // Scroll distances
         host.events.clear()
         dispatcher.performAction(PadAction.SCROLL_UP, withHaptic = false)
         dispatcher.performAction(PadAction.SCROLL_DOWN, withHaptic = false)
         dispatcher.performAction(PadAction.SCROLL_LEFT, withHaptic = false)
         dispatcher.performAction(PadAction.SCROLL_RIGHT, withHaptic = false)
-        dispatcher.performAction(PadAction.SWIPE_UP, withHaptic = false)
-        dispatcher.performAction(PadAction.SWIPE_DOWN, withHaptic = false)
-        dispatcher.performAction(PadAction.SWIPE_LEFT, withHaptic = false)
-        dispatcher.performAction(PadAction.SWIPE_RIGHT, withHaptic = false)
         assertEquals(
             listOf(
                 "swipe(0,-540,150)",
                 "swipe(0,540,150)",
                 "swipe(-540,0,150)",
                 "swipe(540,0,150)",
-                "swipe(0,-1260,320)",
-                "swipe(0,1260,320)",
-                "swipe(-1260,0,320)",
-                "swipe(1260,0,320)",
             ),
             host.events,
         )

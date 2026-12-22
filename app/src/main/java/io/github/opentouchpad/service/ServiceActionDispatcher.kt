@@ -148,7 +148,6 @@ internal interface ServiceActionHost {
     val screenW: Int
     val screenH: Int
     val scrollDistanceDp: Int
-    val swipeDistanceDp: Int
     val excludeFromRecents: Boolean
     val rootInActiveWindow: AccessibilityNodeInfo?
     val settingsActivityClass: Class<*>
@@ -214,11 +213,6 @@ internal class ServiceActionDispatcher internal constructor(
             PadAction.SCROLL_DOWN -> host.swipeBy(0f, host.dpToPx(host.scrollDistanceDp).toFloat(), 150)
             PadAction.SCROLL_LEFT -> host.swipeBy(-host.dpToPx(host.scrollDistanceDp).toFloat(), 0f, 150)
             PadAction.SCROLL_RIGHT -> host.swipeBy(host.dpToPx(host.scrollDistanceDp).toFloat(), 0f, 150)
-
-            PadAction.SWIPE_UP -> host.swipeBy(0f, -host.dpToPx(host.swipeDistanceDp).toFloat(), 320)
-            PadAction.SWIPE_DOWN -> host.swipeBy(0f, host.dpToPx(host.swipeDistanceDp).toFloat(), 320)
-            PadAction.SWIPE_LEFT -> host.swipeBy(-host.dpToPx(host.swipeDistanceDp).toFloat(), 0f, 320)
-            PadAction.SWIPE_RIGHT -> host.swipeBy(host.dpToPx(host.swipeDistanceDp).toFloat(), 0f, 320)
 
             PadAction.PAGE_UP -> performPageTurn(SwipeDirection.UP)
             PadAction.PAGE_DOWN -> performPageTurn(SwipeDirection.DOWN)

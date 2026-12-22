@@ -202,7 +202,6 @@ class ConfigBackupCodecTest {
             "dragLockTimeoutMs" to 12000,
             "padEdgeDeadZone" to 14,
             "scrollDistance" to 260,
-            "swipeDistance" to 500,
             "haptics" to false,
             "edgeHaptics" to false,
             "pressFeedback" to false,
@@ -425,12 +424,32 @@ class ConfigBackupCodecTest {
         assertEquals(0, s["dragLockTimeoutMs"])
         assertEquals(PAD_EDGE_DEAD_ZONE_MAX_DP, s["padEdgeDeadZone"])
         assertEquals(60, s["scrollDistance"])
-        assertEquals(1200, s["swipeDistance"])
+        assertNull(s["swipeDistance"]) // retired key ignored safely
 
         // Button list sanitized: unknown & MOVE_BALL replaced with NONE, truncated to maxSlots=4
         assertEquals("movepanel,none,home,none", s["buttons_4"])
         assertEquals(listOf("buttons_4"), result.repairedKeys)
         assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, result.confirmationKind)
+
+        // Legacy swipe action IDs migrate cleanly to scroll actions without lossy repair
+        val migratedJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "appVersion": "0.6.34",
+              "settings": {
+                "buttonCount": 8,
+                "buttons_8": "movepanel,swipeup,swipedown,swipeleft,swiperight,back,home,recents"
+              }
+            }
+        """.trimIndent()
+        val migrated = ConfigBackupCodec.decode(migratedJson) as ConfigImportResult.Success
+        assertEquals(
+            "movepanel,scrollup,scrolldown,scrollleft,scrollright,back,home,recents",
+            migrated.settings["buttons_8"],
+        )
+        assertTrue(migrated.repairedKeys.isEmpty())
+        assertEquals(0, migrated.ignoredKeyCount)
     }
 
     @Test

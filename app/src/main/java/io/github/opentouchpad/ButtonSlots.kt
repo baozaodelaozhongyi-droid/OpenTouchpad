@@ -64,7 +64,7 @@ internal val DEFAULT_BUTTONS_18: List<PadAction> = listOf(
     PadAction.CLICK, PadAction.LONG_PRESS, PadAction.DRAG_LOCK, PadAction.SCROLL_UP,
     PadAction.SCROLL_DOWN, PadAction.NOTIFICATIONS, PadAction.BACK, PadAction.HOME,
     PadAction.RECENTS, PadAction.KEYBOARD, PadAction.SCREENSHOT, PadAction.MINIMIZE,
-    PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT, PadAction.SWIPE_LEFT, PadAction.SWIPE_RIGHT,
+    PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT, PadAction.VOLUME_UP, PadAction.VOLUME_DOWN,
     PadAction.MOVE_PANEL, PadAction.RESIZE_PANEL,
 )
 

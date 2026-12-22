@@ -1304,10 +1304,6 @@ class Prefs internal constructor(
         get() = sp.safeGetInt("scrollDistance", 180)
         set(v) = sp.edit().putInt("scrollDistance", v).apply()
 
-    var swipeDistanceDp: Int
-        get() = sp.safeGetInt("swipeDistance", 420)
-        set(v) = sp.edit().putInt("swipeDistance", v).apply()
-
     var haptics: Boolean
         get() = sp.safeGetBoolean("haptics", true)
         set(v) = sp.edit().putBoolean("haptics", v).apply()

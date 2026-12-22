@@ -18,10 +18,6 @@ internal val PadAction.labelRes: Int
         PadAction.SCROLL_DOWN -> R.string.act_scroll_down
         PadAction.SCROLL_LEFT -> R.string.act_scroll_left
         PadAction.SCROLL_RIGHT -> R.string.act_scroll_right
-        PadAction.SWIPE_UP -> R.string.act_swipe_up
-        PadAction.SWIPE_DOWN -> R.string.act_swipe_down
-        PadAction.SWIPE_LEFT -> R.string.act_swipe_left
-        PadAction.SWIPE_RIGHT -> R.string.act_swipe_right
         PadAction.NOTIFICATIONS -> R.string.act_notifications
         PadAction.QUICK_SETTINGS -> R.string.act_quick_settings
         PadAction.LOCK_SCREEN -> R.string.act_lock_screen
@@ -78,10 +74,6 @@ internal val PadAction.iconRes: Int
         PadAction.SCROLL_DOWN -> R.drawable.ic_lu_chevron_down
         PadAction.SCROLL_LEFT -> R.drawable.ic_lu_chevron_left
         PadAction.SCROLL_RIGHT -> R.drawable.ic_lu_chevron_right
-        PadAction.SWIPE_UP -> R.drawable.ic_lu_arrow_up_to_line
-        PadAction.SWIPE_DOWN -> R.drawable.ic_lu_arrow_down_to_line
-        PadAction.SWIPE_LEFT -> R.drawable.ic_lu_arrow_left_to_line
-        PadAction.SWIPE_RIGHT -> R.drawable.ic_lu_arrow_right_to_line
         PadAction.NOTIFICATIONS -> R.drawable.ic_lu_bell
         PadAction.QUICK_SETTINGS -> R.drawable.ic_lu_sliders_horizontal
         PadAction.LOCK_SCREEN -> R.drawable.ic_lu_lock

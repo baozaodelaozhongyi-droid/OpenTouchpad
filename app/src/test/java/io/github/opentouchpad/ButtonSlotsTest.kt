@@ -197,10 +197,6 @@ class ButtonSlotsTest {
             PadAction.SCROLL_DOWN,
             PadAction.SCROLL_LEFT,
             PadAction.SCROLL_RIGHT,
-            PadAction.SWIPE_UP,
-            PadAction.SWIPE_DOWN,
-            PadAction.SWIPE_LEFT,
-            PadAction.SWIPE_RIGHT,
             PadAction.MOVE_PANEL,
             PadAction.RESIZE_PANEL,
             PadAction.MOVE_BALL,
@@ -226,6 +222,29 @@ class ButtonSlotsTest {
         assertFalse(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.RESIZE_PANEL))
         assertFalse(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.NEXT_PAGE))
         assertTrue(PadAction.BALL_LONG_PRESS_ACTIONS.contains(PadAction.BACK))
+    }
+
+    @Test
+    fun legacySwipeActionIdsMigrateToScrollActions() {
+        assertEquals(PadAction.SCROLL_UP, PadAction.fromId("swipeup"))
+        assertEquals(PadAction.SCROLL_DOWN, PadAction.fromId("swipedown"))
+        assertEquals(PadAction.SCROLL_LEFT, PadAction.fromId("swipeleft"))
+        assertEquals(PadAction.SCROLL_RIGHT, PadAction.fromId("swiperight"))
+
+        val decoded = decodeButtonSlots("movepanel,swipeup,swipedown,swipeleft,swiperight,back,home,recents", 8)
+        assertEquals(
+            listOf(
+                PadAction.MOVE_PANEL,
+                PadAction.SCROLL_UP,
+                PadAction.SCROLL_DOWN,
+                PadAction.SCROLL_LEFT,
+                PadAction.SCROLL_RIGHT,
+                PadAction.BACK,
+                PadAction.HOME,
+                PadAction.RECENTS,
+            ),
+            decoded,
+        )
     }
 
     @Test

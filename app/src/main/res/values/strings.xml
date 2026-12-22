@@ -33,10 +33,6 @@
     <string name="act_scroll_down">Scroll Down</string>
     <string name="act_scroll_left">Scroll Left</string>
     <string name="act_scroll_right">Scroll Right</string>
-    <string name="act_swipe_up">Swipe Up</string>
-    <string name="act_swipe_down">Swipe Down</string>
-    <string name="act_swipe_left">Swipe Left</string>
-    <string name="act_swipe_right">Swipe Right</string>
     <string name="act_notifications">Open Notifications</string>
     <string name="act_quick_settings">Quick Settings</string>
     <string name="act_lock_screen">Lock Screen</string>

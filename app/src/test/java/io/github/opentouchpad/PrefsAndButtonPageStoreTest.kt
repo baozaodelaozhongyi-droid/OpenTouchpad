@@ -334,8 +334,6 @@ class PrefsAndButtonPageStoreTest {
         assertEquals(PAD_EDGE_DEAD_ZONE_MAX_DP, prefs.padEdgeDeadZoneDp)
         prefs.scrollDistanceDp = 240
         assertEquals(240, prefs.scrollDistanceDp)
-        prefs.swipeDistanceDp = 520
-        assertEquals(520, prefs.swipeDistanceDp)
         prefs.haptics = false
         assertFalse(prefs.haptics)
         prefs.edgeHaptics = false

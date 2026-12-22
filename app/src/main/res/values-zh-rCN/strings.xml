@@ -33,10 +33,6 @@
     <string name="act_scroll_down">向下滚动</string>
     <string name="act_scroll_left">向左滚动</string>
     <string name="act_scroll_right">向右滚动</string>
-    <string name="act_swipe_up">快速上滑</string>
-    <string name="act_swipe_down">快速下滑</string>
-    <string name="act_swipe_left">快速左滑</string>
-    <string name="act_swipe_right">快速右滑</string>
     <string name="act_notifications">展开通知面板</string>
     <string name="act_quick_settings">快捷设置 / 控制中心</string>
     <string name="act_lock_screen">锁屏</string>

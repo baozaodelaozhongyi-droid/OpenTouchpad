@@ -801,7 +801,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val screenW: Int get() = this@TouchpadService.screenW
             override val screenH: Int get() = this@TouchpadService.screenH
             override val scrollDistanceDp: Int get() = prefs.scrollDistanceDp
-            override val swipeDistanceDp: Int get() = prefs.swipeDistanceDp
             override val excludeFromRecents: Boolean get() = prefs.excludeFromRecents
             override val rootInActiveWindow: AccessibilityNodeInfo?
                 get() = this@TouchpadService.rootInActiveWindow

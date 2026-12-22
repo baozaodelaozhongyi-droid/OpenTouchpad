@@ -360,7 +360,7 @@ class CustomButtonLayoutTest {
         assertEquals(PageReturnPolicy.IMMEDIATE, resolvePageAutoReturn(PadAction.SCREENSHOT, 3, 2, true, true, false))
 
         // 连续调节 / 连按类 -> 1500ms 防抖回首页
-        for (act in listOf(PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.SCROLL_UP, PadAction.PAGE_DOWN, PadAction.SWIPE_LEFT)) {
+        for (act in listOf(PadAction.VOLUME_UP, PadAction.VOLUME_DOWN, PadAction.SCROLL_UP, PadAction.PAGE_DOWN, PadAction.SCROLL_LEFT)) {
             assertEquals("Expected DEBOUNCED for $act", PageReturnPolicy.DEBOUNCED,
                 resolvePageAutoReturn(act, 2, 1, true, true, false))
         }

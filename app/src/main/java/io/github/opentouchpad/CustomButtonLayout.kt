@@ -1119,7 +1119,7 @@ internal val SECONDARY_PAGE_ACTION_POOL: List<PadAction> = listOf(
     PadAction.MEDIA_PLAY_PAUSE, PadAction.MEDIA_PREVIOUS, PadAction.MEDIA_NEXT,
     PadAction.SCREENSHOT, PadAction.QUICK_SETTINGS, PadAction.LOCK_SCREEN,
     PadAction.POWER, PadAction.FLASHLIGHT, PadAction.KEYBOARD,
-    PadAction.SWIPE_LEFT, PadAction.SWIPE_RIGHT, PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT,
+    PadAction.PAGE_LEFT, PadAction.PAGE_RIGHT, PadAction.SCROLL_LEFT, PadAction.SCROLL_RIGHT,
     PadAction.SETTINGS,
 )
 

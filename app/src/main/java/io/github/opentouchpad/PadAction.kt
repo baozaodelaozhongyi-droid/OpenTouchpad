@@ -26,11 +26,6 @@ enum class PadAction(
     SCROLL_LEFT("scrollleft", "←"),
     SCROLL_RIGHT("scrollright", "→"),
 
-    SWIPE_UP("swipeup", "⤒"),
-    SWIPE_DOWN("swipedown", "⤓"),
-    SWIPE_LEFT("swipeleft", "⇤"),
-    SWIPE_RIGHT("swiperight", "⇥"),
-
     NOTIFICATIONS("notifications", "☰"),
     QUICK_SETTINGS("quicksettings", "☷"),
     LOCK_SCREEN("lockscreen", "🔒"),
@@ -100,6 +95,10 @@ enum class PadAction(
         fun fromId(id: String?): PadAction? = when (id) {
             null -> null
             "two_finger", "two_finger_mode" -> TWO_FINGER_PAN
+            "swipeup" -> SCROLL_UP
+            "swipedown" -> SCROLL_DOWN
+            "swipeleft" -> SCROLL_LEFT
+            "swiperight" -> SCROLL_RIGHT
             else -> BY_ID[id]
         }
 
