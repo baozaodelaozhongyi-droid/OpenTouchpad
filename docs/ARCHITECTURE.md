@@ -86,3 +86,13 @@ flowchart TD
 Enable `probe_legacy_live` in the GMD Smoke Tests workflow to include API 26–35 and run the same seven observations on API 36. A push with `[probe-legacy-live]` in its head commit message also enables the matrix. Only the older emulator jobs set `-PprobeLegacyLive=true` for their debug builds. Release builds keep the API 36 minimum for live input.
 
 Each `two-finger-api<N>` artifact contains a two-contact control without competing touch, an injection during virtual touchscreen input, and a recovery control. The host then exercises rotation, zoom, pan, anchored movement, swipe, long-press drag and stationary long press in separate instrumentation processes. Read the `beforeLift`, `afterLift` and `result` lines together. A successful job means the measurements completed. Only `live-observed` confirms that the source stayed down, the target reversed direction for moving tests, and the gesture ended once on release. Each long-press case also requires one Android long-click callback.
+
+### Comparing input routes on Android 15 and 16
+
+Enable `probe_input_routes` on GMD Smoke Tests or include `[probe-input-routes]` in the push's head commit message. The `input-routes-api35` and `input-routes-api36` artifacts contain the raw results. Each case runs in an isolated instrumentation process. The host sends virtual touchscreen events to the pad window, where a test listener replaces the normal gesture engine. These experiments measure platform behavior independently of production settings.
+
+- `sameDisplay` and `otherDisplay` compare continued contacts with no finger, a stationary finger and a moving finger. The latter routes input to a test Presentation on a separate, non-mirroring virtual display. For each moving trial, check the source MOVE count, callbacks, target transitions and matched endpoints together. A clean transition sequence alone does not prove tracking. The release phase requests a physical lift before the last continuation.
+- `shortSwipes` first verifies a normal swipe on a native ScrollView. It then records the scroll deltas, cancellations and child clicks for individual swipes, a two-part swipe and a non-clickable child. Each attempt requests 180 pixels of finger travel. Scroll inertia can carry over between attempts.
+- `widgets` addresses only the test application's labeled SeekBar and ScrollView. It reads the actual widget values after accessibility actions. Widget actions do not establish general touch support.
+
+The workflow checks that measurements were collected. A negative platform capability is a valid observation.

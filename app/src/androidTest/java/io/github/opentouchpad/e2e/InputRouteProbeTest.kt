@@ -215,15 +215,17 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
         actions.clear()
         positions.clear()
         val began = SystemClock.uptimeMillis()
-        for (step in 0..10) {
-            if (phase == "release" && step == 10) {
+        val control = floatArrayOf(60f, -60f, 45f)
+        val end = if (moving) 10 else control.lastIndex
+        for (step in 0..end) {
+            if (phase == "release" && step == end) {
                 status("lift")
                 assertTrue("No physical UP", waitUntil(3_000, 10) { !down })
             } else if (moving && step > 0) {
                 if (!waitUntil(500, 8) { abs(dx - last) >= 8f || !down } || !down) break
             }
-            val next = if (moving) dx else listOf(60f, -60f, 45f)[step]
-            val lift = step == (if (moving) 10 else 2)
+            val next = if (moving) dx else control[step]
+            val lift = step == end
             val strokes = List(count) { i ->
                 val x = if (count == 1) center else center + (if (i == 0) -180f else 180f)
                 val sign = if (i == count - 1) 1 else -1
@@ -269,6 +271,7 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
                 progress = 500
                 contentDescription = "ProbeSlider"
             }
+            val contentHeight = height * 20
             scroll = object : ScrollView(activity) {
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                     actions += event.actionMasked
@@ -277,8 +280,10 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
             }.apply {
                 contentDescription = "ProbeScroll"
                 addView(View(activity).apply {
+                    // ScrollView measures its child with an unspecified vertical size.
+                    minimumHeight = contentHeight
                     setOnClickListener { clicks++ }
-                }, this@InputRouteProbeTest.width, this@InputRouteProbeTest.height * 20)
+                }, -1, contentHeight)
             }
             activity.setContentView(FrameLayout(activity).apply {
                 addView(scroll, FrameLayout.LayoutParams(-1, -1).apply { topMargin = 180 })
@@ -286,7 +291,12 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
             })
         }
         instrumentation.waitForIdleSync()
-        main { scroll.scrollTo(0, height * 8) }
+        main {
+            scroll.scrollTo(0, height * 8)
+            check(scroll.canScrollVertically(1) && scroll.canScrollVertically(-1)) {
+                "No scroll range: viewport=${scroll.height}, child=${scroll.getChildAt(0).height}"
+            }
+        }
     }
 
     private fun scrollY(): Int {
@@ -295,13 +305,41 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
         return value
     }
 
+    private fun swipe(direction: Int, duration: Long, split: Boolean = false): String {
+        val x = width * 0.5f
+        val y = height * 0.4f
+        val mid = y - direction * 80f
+        val end = y - direction * 180f
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x, if (split) mid else end)
+        }
+        val first = StrokeDescription(path, 0L, duration, split)
+        val opened = dispatch(listOf(first))
+        if (!split || opened != "ok") return opened
+        val finish = Path().apply { moveTo(x, mid); lineTo(x, end) }
+        return dispatch(listOf(first.continueStroke(finish, 0L, duration, false)))
+    }
+
     @Test fun shortSwipes() = experiment("shortSwipes") {
         widgetsOnScreen()
+        val y = scrollY()
+        val baseline = swipe(1, 320L)
+        assertTrue("Control swipe did not move ScrollView", waitUntil(2_000, 20) { scrollY() > y })
+        status("route=scrollControl callback=$baseline delta=${scrollY() - y}")
+        SystemClock.sleep(750)
         start()
         motion()
         // Independent, closed gestures. Measure actual scrolling and child
         // clicks because a successful callback can describe a tap or a fling.
-        for (duration in listOf(1L, 8L, 16L, 32L, 64L)) {
+        for ((duration, kind) in listOf(
+            1L to "single", 8L to "single", 16L to "single", 32L to "single", 64L to "single",
+            1L to "split", 1L to "plain",
+        )) {
+            main {
+                scroll.getChildAt(0).isClickable = kind != "plain"
+                scroll.scrollTo(0, height * 8)
+            }
             val callbacks = mutableListOf<String>()
             val delta = mutableListOf<Int>()
             val directions = mutableListOf<Int>()
@@ -317,17 +355,13 @@ class InputRouteProbeTest : ServiceE2ETestBase() {
                 last = next
                 directions += direction
                 val from = scrollY()
-                val path = Path().apply {
-                    moveTo(width * 0.5f, height * 0.4f)
-                    lineTo(width * 0.5f, height * 0.4f - direction * 180f)
-                }
-                callbacks += dispatch(listOf(StrokeDescription(path, 0L, duration)))
+                callbacks += swipe(direction, duration, split = kind == "split")
                 SystemClock.sleep(80)
                 delta += scrollY() - from
             }
             SystemClock.sleep(180)
             val events = actions.toList()
-            status("route=short ms=$duration sourceDown=$down sourceMoves=${sourceMoves - before} " +
+            status("route=short kind=$kind ms=$duration sourceDown=$down sourceMoves=${sourceMoves - before} " +
                 "callbacks=${callbacks.joinToString(",")} downs=${events.count { it == 0 }} " +
                 "moves=${events.count { it == 2 }} ups=${events.count { it == 1 }} " +
                 "cancels=${events.count { it == 3 }} clicks=$clicks directions=$directions " +

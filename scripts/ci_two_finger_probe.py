@@ -97,7 +97,7 @@ def run_tests(controller, proto):
                 now = time.monotonic()
                 # The raw probe waits for six separate Android callbacks. Each
                 # completed segment proves progress, even on a slow emulator.
-                # Keep a stall watchdog and the hard 150 s instrumentation cap.
+                # Keep a stall watchdog as well as an overall instrumentation cap.
                 if segment_done.is_set():
                     segment_done.clear()
                     last_progress = now
@@ -126,7 +126,9 @@ def run_tests(controller, proto):
     passed = False
     expected_tests = 1 if route or observe or api < 36 else (5 if single and not press else 4)
     # Never let a suspended guest block the job without publishing its partial trace.
-    with subprocess.Popen(["timeout", "150s", *command], stdout=subprocess.PIPE, text=True) as process:
+    # The route sweep measures many consecutive callbacks in one process.
+    cap = "300s" if route else "150s"
+    with subprocess.Popen(["timeout", cap, *command], stdout=subprocess.PIPE, text=True) as process:
         try:
             for line in process.stdout:
                 print(line, end="", flush=True)
