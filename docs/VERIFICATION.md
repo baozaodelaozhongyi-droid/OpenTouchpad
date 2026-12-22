@@ -78,14 +78,13 @@ Install [AppVerifier](https://github.com/soupslurpr/AppVerifier), select OpenTou
 OpenTouchpad is designed for transparent, auditable builds:
 - **Zero runtime dependencies**: Pure Android SDK Kotlin codebase (verified by `RepoPolicyTest.appBuildGradleHasZeroRuntimeDependencies`).
 - **No Play signing dependency block**: [`app/build.gradle.kts`](../app/build.gradle.kts) sets `dependenciesInfo { includeInApk = false; includeInBundle = false }` (verified by `RepoPolicyTest.platformHygieneEnforcesBackupRulesPredictiveBackAndReproducibleBuilds`).
-- **Pinned Gradle Wrapper**: [`gradle/wrapper/gradle-wrapper.properties`](../gradle/wrapper/gradle-wrapper.properties) pins Gradle `8.9` with `distributionSha256Sum`, and CI runs `gradle/actions/wrapper-validation` to verify `gradle-wrapper.jar` against official Gradle checksums.
+- **Pinned Gradle Wrapper**: [`gradle/wrapper/gradle-wrapper.properties`](../gradle/wrapper/gradle-wrapper.properties) pins Gradle `9.9.4` with `distributionSha256Sum`, and CI runs `gradle/actions/wrapper-validation` to verify `gradle-wrapper.jar` against official Gradle checksums.
 
 ### Toolchain Used by Official CI Releases
 - **OS**: Linux (`ubuntu-latest`)
 - **JDK**: Eclipse Temurin `17`
-- **Gradle**: `8.9` (via `./gradlew`)
-- **Android Gradle Plugin**: `8.7.3` (`compileSdk = 35`)
-- **Kotlin**: `2.0.21`
+- **Gradle**: `9.9.4` (via `./gradlew`)
+- **Android Gradle Plugin**: `9.5.3` (`compileSdk = 35`, built-in Kotlin)
 
 ### Reproduce a Tagged Release Locally
 ```bash

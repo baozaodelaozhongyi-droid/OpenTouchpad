@@ -1,10 +1,10 @@
 import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.testing.jacoco.tasks.JacocoReport
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlinx.kover")
     id("jacoco")
 }
@@ -117,9 +117,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
 
-    kotlinOptions {
-        jvmTarget = "17"
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -285,7 +287,7 @@ tasks.register<JacocoReport>("androidTestJacocoReport") {
     val excludes = listOf("**/R.class", "**/R\$*.class", "**/BuildConfig.*", "**/Manifest*.*")
     classDirectories.setFrom(
         files(
-            fileTree(layout.buildDirectory.dir("tmp/kotlin-classes/debug")) { exclude(excludes) },
+            fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) { exclude(excludes) },
             fileTree(layout.buildDirectory.dir("intermediates/javac/debug/compileDebugJavaWithJavac/classes")) { exclude(excludes) },
         ),
     )
@@ -308,7 +310,7 @@ tasks.register<JacocoReport>("mergedJacocoReport") {
     val excludes = listOf("**/R.class", "**/R\$*.class", "**/BuildConfig.*", "**/Manifest*.*")
     classDirectories.setFrom(
         files(
-            fileTree(layout.buildDirectory.dir("tmp/kotlin-classes/debug")) { exclude(excludes) },
+            fileTree(layout.buildDirectory.dir("intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes")) { exclude(excludes) },
             fileTree(layout.buildDirectory.dir("intermediates/javac/debug/compileDebugJavaWithJavac/classes")) { exclude(excludes) },
         ),
     )

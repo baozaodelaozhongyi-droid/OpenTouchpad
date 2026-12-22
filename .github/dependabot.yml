@@ -28,3 +28,6 @@ updates:
       prefix: "chore(deps)"
     labels:
       - "dependencies"
+    ignore:
+      # Upgrading the wrapper overwrites OpenTouchpad's custom pre-JVM low-memory guard in gradlew.
+      - dependency-name: "gradle-wrapper"

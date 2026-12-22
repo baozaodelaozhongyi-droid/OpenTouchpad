@@ -263,8 +263,8 @@ class RepoPolicyTest {
         val root = repoRoot()
         val gradlew = File(root, "gradlew")
         assertTrue("gradlew wrapper must exist at repo root", gradlew.isFile)
-        assertTrue("gradle-wrapper.properties must pin Gradle 8.9",
-            File(root, "gradle/wrapper/gradle-wrapper.properties").readText().contains("gradle-8.9"))
+        assertTrue("gradle-wrapper.properties must pin Gradle 9.9.4",
+            File(root, "gradle/wrapper/gradle-wrapper.properties").readText().contains("gradle-9.9.4"))
 
         fun runGuard(extraEnv: Map<String, String>): Pair<Int, String> {
             val pb = ProcessBuilder("sh", gradlew.absolutePath, "--version")
