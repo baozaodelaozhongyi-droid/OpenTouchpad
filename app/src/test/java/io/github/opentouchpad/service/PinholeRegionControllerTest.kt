@@ -412,6 +412,7 @@ class PinholeRegionControllerTest {
         h.candidatePoints = floatArrayOf(250f, 350f)
         h.flush(padFingerDown = true)
         assertTrue(h.state.hasCustomTouchableRegionApplied)
+        assertEquals(1, h.state.applyCount)
 
         // Trigger a deferred trailing commit
         h.clock.nowMs += 4L

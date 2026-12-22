@@ -60,10 +60,13 @@ class RepoPolicyTest {
             "android.permission.ACCESS_FINE_LOCATION",
             "android.permission.ACCESS_COARSE_LOCATION",
             "com.google.android.gms.permission.AD_ID",
+            "android.permission.WAKE_LOCK",
+            "android.permission.SCHEDULE_EXACT_ALARM",
+            "android.permission.USE_EXACT_ALARM",
         )
         val violations = declared.intersect(forbidden)
         assertTrue(
-            "OpenTouchpad must stay offline/zero-telemetry; forbidden permissions found: $violations",
+            "OpenTouchpad must stay offline/zero-telemetry and zero-WakeLock/exact-alarm; forbidden permissions found: $violations",
             violations.isEmpty(),
         )
     }

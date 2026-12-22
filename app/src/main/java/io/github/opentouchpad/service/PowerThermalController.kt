@@ -61,6 +61,8 @@ internal class PowerThermalController(
     private var thermalStatusListener: Any? = null
     private var screenStateReceiverRegistered: Boolean = false
 
+    internal val isThermalListenerRegisteredForTest: Boolean get() = thermalListenerRegistered
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {

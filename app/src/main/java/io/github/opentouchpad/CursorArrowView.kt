@@ -94,6 +94,11 @@ class CursorArrowView(context: Context) : View(context) {
     private var decorativeFrameIntervalNs: Long = DECORATIVE_FRAME_INTERVAL_NORMAL_NS
     private var chargeStartScheduled = false
 
+    internal var drawCountForTest: Int = 0
+        private set
+    internal val isFrameLoopActiveForTest: Boolean get() = frameLoopActive
+    internal val isChargeStartScheduledForTest: Boolean get() = chargeStartScheduled
+
     private val isShowingHand: Boolean
         get() = twoFingerState != null || longPressArmed || dragArmed || handPreviewActive
 
@@ -745,6 +750,7 @@ class CursorArrowView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
         if (previewOccluded) return
+        drawCountForTest++
         val showHand = isShowingHand
         // Hiding the single-finger drag grip must not hide both injected contacts.
         val paint = if (showHand && twoFingerState == null) handPaint else arrowPaint

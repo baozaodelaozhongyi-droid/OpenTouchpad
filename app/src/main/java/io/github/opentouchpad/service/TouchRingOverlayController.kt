@@ -117,6 +117,8 @@ internal class TouchRingOverlayController(
     private var touchRingParams: WindowManager.LayoutParams? = null
     private var touchRingNeedsRaise: Boolean = false
 
+    internal val viewForTest: TouchRingView? get() = touchRing
+
     private val idleController = TouchRingIdleController(
         scheduler = HandlerGestureDispatchScheduler(handler),
         isRingAttached = { touchRing != null },

@@ -209,6 +209,8 @@ class TouchRingView(context: Context) : View(context) {
     private var lastActivityNs = 0L
     internal var slowHoldPending = false
         private set
+    internal val isFrameLoopActiveForTest: Boolean get() = frameLoopActive
+    internal val holdHaloBitmapForTest: Bitmap? get() = holdHaloBitmap
 
     private fun scheduleNextFrame(intervalNs: Long) {
         slowHoldPending = intervalNs > decorativeFrameIntervalNs

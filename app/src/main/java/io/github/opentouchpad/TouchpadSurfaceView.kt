@@ -63,6 +63,15 @@ class TouchpadSurfaceView(context: Context) : View(context) {
     private var cachedTiltShader: LinearGradient? = null
     private var cachedTiltShaderOpacity = -1
 
+    internal var drawCountForTest: Int = 0
+        private set
+    internal val cachedSurfaceShaderForTest: Shader? get() = cachedSurfaceShader
+    internal val cachedCausticShaderForTest: Shader? get() = cachedCausticShader
+    internal val cachedBevelShaderForTest: Shader? get() = cachedBevelShader
+    internal val cachedStrokeShaderForTest: Shader? get() = cachedStrokeShader
+    internal val cachedTiltShaderForTest: Shader? get() = cachedTiltShader
+    internal val isTrailingGlassScheduledForTest: Boolean get() = trailingGlassScheduled
+
     private var cachedBgSource: Bitmap? = null
     private var bgBitmapShader: BitmapShader? = null
     private var bgMatrixDirty = true
@@ -659,6 +668,7 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
         val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
         if (clampedOpacity <= 0) return
+        drawCountForTest++
 
         val density = resources.displayMetrics.density
         if (density != cachedDensity) {

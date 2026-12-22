@@ -115,6 +115,11 @@ class BubbleDrawable(
     private var cachedBevelShader: LinearGradient? = null
     private var cachedStrokeShader: LinearGradient? = null
 
+    internal val cachedFillShaderForTest: Shader? get() = cachedFillShader
+    internal val cachedCausticShaderForTest: Shader? get() = cachedCausticShader
+    internal val cachedBevelShaderForTest: Shader? get() = cachedBevelShader
+    internal val cachedStrokeShaderForTest: Shader? get() = cachedStrokeShader
+
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }

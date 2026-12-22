@@ -278,6 +278,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun updateCursorWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): Boolean {
         if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
+            cursorLayoutUpdateCountForTest++
             cursorCommitTracker.onCommitted(p.x, p.y)
             return true
         }
@@ -3437,9 +3438,20 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal var legacyLiveTimingForTest = false
     @Volatile internal var lastGestureDispatchNsForTest = 0L
         private set
+    internal var cursorLayoutUpdateCountForTest = 0
+        private set
     internal val padHoldMsForTest get() = hotPrefs.longPressMs
     internal val pendingLiveSwipeForTest get() = gestureDispatch.singleSwipe?.pending ?: 0L
+    internal val isConservePowerForTest get() = powerThermal.isConservePower
+    internal val isThermalListenerRegisteredForTest get() = powerThermal.isThermalListenerRegisteredForTest
+    internal val isTorchCallbackRegisteredForTest get() = torchController.isCallbackRegistered
+    internal val isTouchpadBgBitmapLoadedForTest get() = touchpadBg.bitmap != null
+    internal val isLayoutFlushScheduledForTest get() = layoutBatcher.isFlushScheduled()
+    internal val pinholeApplyCountForTest get() = pinholeRegion.applyCount
     internal fun padAreaForTest(): View? = padArea
+    internal fun cursorViewForTest(): CursorArrowView? = cursorView
+    internal fun touchRingViewForTest(): TouchRingView? = touchRingOverlay.viewForTest
+    internal fun showTouchRingForTest(x: Float, y: Float, holdMs: Long = 0L) = touchRingOverlay.show(x, y, holdMs)
     internal fun panelViewForTest(): View? = panel
     internal fun floatingBallForTest(): View? = floatingBall.ballView
     internal fun radialOverlayViewForTest(): View? = radialMenu.overlayViewForTest

@@ -79,6 +79,9 @@ internal class PinholeRegionState(
     var isTrailingCommitScheduled: Boolean = false
         private set
 
+    var applyCount: Int = 0
+        private set
+
     private val pinholeTrailingCommitRunnable = Runnable {
         isTrailingCommitScheduled = false
         onTrailingCommit()
@@ -254,6 +257,7 @@ internal class PinholeRegionState(
             }
         }
         if (applier.applyRegion(panelW, panelH, contentCount, pinholeRectsScratch, newCount)) {
+            applyCount++
             val applyNowMs = clock.uptimeMillis()
             lastPinholeIpcUptimeMs = applyNowMs
             if (anyPointUncoveredBeforeCommit || lastCommitUptimeMs <= 0L) {
@@ -334,6 +338,7 @@ internal class PinholeRegionController(
     val hasCustomTouchableRegionApplied: Boolean get() = state.hasCustomTouchableRegionApplied
     val lastCommitUptimeMs: Long get() = state.lastCommitUptimeMs
     val isTrailingCommitScheduled: Boolean get() = state.isTrailingCommitScheduled
+    val applyCount: Int get() = state.applyCount
 
     fun cancelTrailingCommit() = state.cancelTrailingCommit()
 
