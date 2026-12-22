@@ -544,7 +544,7 @@
     <string name="two_long_press_hint">In Pan or Anchor, hold this long, then lift for a two-finger long press or drag to move both fingers (Pan) or just finger 2 (Anchor). In Zoom, hold this long to slide the cursor and reposition the zoom center. Taps are sent immediately on release.</string>
     <string name="realtime_two_finger">Real-time two-finger gestures</string>
     <string name="realtime_single_swipe">Live one-finger swipe and drag</string>
-    <string name="realtime_single_swipe_hint">Place the cursor outside the panel and hold the pad. The first vibration presses at the cursor. Move immediately to swipe, or wait for the app to recognize a long press, then drag. Lift to release. A live press bypasses Drag Lock. Lifting too soon in place may tap.</string>
+    <string name="realtime_single_swipe_hint">Hold the pad with the cursor outside the panel. The default wait is 250 ms unless you set a custom time. The first vibration presses at the cursor. Move immediately to swipe, or wait for the app to recognize a long press, then drag. Lift to release. A live press bypasses Drag Lock. Lifting too soon in place may tap.</string>
     <string name="live_swipe_cancelled">System cancelled the swipe. Lift and retry.</string>
     <string name="live_swipe_rejected">Could not send the swipe. Lift and retry.</string>
     <string name="live_swipe_timeout">Swipe timed out waiting for Android. Lift and retry.</string>
@@ -554,7 +554,7 @@
     <string name="live_gesture_timeout">Two-finger gesture timed out waiting for Android. Lift and retry.</string>
     <string name="live_gesture_idle">Two-finger gesture idle for 60 seconds. Lift and retry.</string>
     <string name="realtime_two_legacy">Platform limit: on Android 8–15, physical touch interrupts accessibility gesture injection. Gestures preview while you drag and execute accurately on release.</string>
-    <string name="realtime_two_pending">Start above the pad. Drag to rotate or zoom. Your first movement sets the pinch direction. Lift and drag again to choose a new angle. Hold and drag to pan or anchor with only the hands visible. Turning this off restores gestures on release. Changing this switch exits the current mode.</string>
+    <string name="realtime_two_pending">Start above the pad. The default hold time is 250 ms unless you set a custom time. Drag to rotate or zoom. Your first movement sets the pinch direction. Lift and drag again to choose a new angle. Hold and drag to pan or anchor with only the hands visible. Turning this off restores gestures on release. Changing this switch exits the current mode.</string>
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>

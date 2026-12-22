@@ -61,6 +61,7 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "touchRingEnabled" ||
         key == "padEdgeDeadZone" ||
         key == "longPressMs" ||
+        key == "realtimeSingleSwipe" ||
         key == "padDragLockGestureEnabled" ||
         key == "padDragLockExtraHoldMs" ||
         key in twoFingerSliders || key == TwoFingerOrientation.KEY ||

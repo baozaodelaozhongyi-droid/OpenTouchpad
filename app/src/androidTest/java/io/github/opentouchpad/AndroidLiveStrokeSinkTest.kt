@@ -5,7 +5,6 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.os.Handler
-import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.service.AndroidLiveStrokeSink
 import io.github.opentouchpad.service.LiveStrokeHost
@@ -28,7 +27,6 @@ class AndroidLiveStrokeSinkTest : LiveStrokeHost {
         fun cancel() = callback.onCancelled(gesture)
     }
 
-    override val panel: View? = null
     override var legacyLiveTimingForTest = false
     private val requests = mutableListOf<Request>()
     private val results = mutableListOf<Boolean>()
@@ -76,7 +74,7 @@ class AndroidLiveStrokeSinkTest : LiveStrokeHost {
         val end = FingerPair(a, TrailPoint(150f, 300f))
         assertTrue(sink.send(start, turn, false) { results += it })
         assertTrue(sink.send(turn, end, false) { results += it })
-        assertEquals(0L, sink.continuationDelayMs(lift = true))
+        assertEquals(0L, sink.continuationDelayMs(pending = 2, lift = true))
         assertTrue(sink.send(end, end, true) { results += it })
         sink.stop()
         assertEquals(3, requests.size)
@@ -98,12 +96,12 @@ class AndroidLiveStrokeSinkTest : LiveStrokeHost {
         val tip = TrailPoint(80f, 150f)
         legacyLiveTimingForTest = true
         assertTrue(sink.send(start, start, false) { results += it })
-        assertEquals(2, sink.maxPendingMoves)
+        assertEquals(3, sink.maxPendingMoves)
         assertStroke(requests[0], 0, start, start, 1, true)
         requests[0].complete()
         assertTrue(sink.send(start, tip, false) { results += it })
         assertNull(requests[1].handler)
-        assertStroke(requests[1], 0, start, tip, 4, true)
+        assertStroke(requests[1], 0, start, tip, 1, true)
         accept = false
         assertFalse(sink.send(tip, start, false) { results += it })
         accept = true

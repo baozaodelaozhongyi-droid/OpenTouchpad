@@ -115,6 +115,7 @@ class ServiceOptimizationControllersTest {
             "twoFingerSpacingDp",
             "twoFingerLongPressMs",
             "realtimeTwoFinger",
+            "realtimeSingleSwipe",
             "dragLockTimeoutMs",
             "haptics",
             "edgeHaptics",

@@ -1,30 +1,18 @@
 package io.github.opentouchpad.service
 
-import kotlin.math.roundToInt
-
-// Submit the endpoint at the earliest positive stroke duration. The previous
-// quarter-frame timing remains available for same-device debug comparisons.
-internal fun liveMotionDurationMs(refreshHz: Float, legacy: Boolean = false): Long {
-    if (!legacy) return 1L
-    val hz = if (refreshHz.isFinite() && refreshHz > 0f) refreshHz else 60f
-    return (250f / hz).roundToInt().coerceIn(2, 4).toLong()
-}
-
-// Pace additional submissions while a callback is outstanding. Three 1 ms
-// segments bound the scheduled motion even if all callbacks arrive late.
+// A single outstanding segment leaves room for an immediate correction.
+// While two are outstanding, pace the last slot to coalesce rapid updates.
 internal const val LIVE_MOVE_LIMIT = 3
-internal fun liveContinuationDelayMs(elapsedMs: Long, lift: Boolean, legacy: Boolean = false): Long? = when {
-    lift -> 0L
-    legacy -> if (elapsedMs >= 4L) 0L else null
-    else -> (3L - elapsedMs).coerceAtLeast(0L)
-}
+internal const val LIVE_SEGMENT_MS = 1L
+internal fun liveContinuationDelayMs(elapsedMs: Long, pending: Long, lift: Boolean, legacy: Boolean = false): Long =
+    if (lift || (!legacy && pending == 1L)) 0L else (3L - elapsedMs).coerceAtLeast(0L)
 
 internal enum class LiveGestureFailure { CANCELLED, REJECTED, CALLBACK_TIMEOUT, IDLE_TIMEOUT }
 
 internal interface LiveStrokeSink<T : Any> {
     val maxPendingMoves: Int get() = LIVE_MOVE_LIMIT
     /** Null waits for the previous callback. Zero permits immediate chaining. */
-    fun continuationDelayMs(lift: Boolean): Long? = null
+    fun continuationDelayMs(pending: Long, lift: Boolean): Long? = null
     /** Acknowledgement is asynchronous on the same thread as the caller. */
     fun send(from: T, to: T, lift: Boolean, done: (Boolean) -> Unit): Boolean
     fun stop()
@@ -133,7 +121,7 @@ internal class LiveStrokeStream<T : Any>(
         }
         if (!lifting && pending >= sink.maxPendingMoves) return
         if (pending > 0) {
-            val delay = sink.continuationDelayMs(lifting) ?: return
+            val delay = sink.continuationDelayMs(pending, lifting) ?: return
             if (delay > 0) {
                 // The last MOVE of a burst may have no later input to wake us.
                 // New samples replace the target without pushing out its deadline.

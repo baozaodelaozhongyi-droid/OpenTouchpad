@@ -243,15 +243,15 @@ internal class TouchpadGestureEngine(
             customSwipeStartY = cy
             customSwipeEndX = cx
             customSwipeEndY = cy
+            if (dual == null && !drag.dragging) {
+                // The live start check verifies the pixel is outside the panel.
+                // Send DOWN before updating the overlay's touchable region.
+                liveSwipe = drag.singleSwipe?.also { it.begin(pixelPoint(cx, cy)) }?.takeIf { it.claimed }
+            }
             host.onFlushTouchableRegion(true)
             val now = clock.uptimeMillis()
             rebaseMotion(now * 1_000_000L)
             dual?.hold()
-            if (dual == null && !drag.dragging) {
-                // An unsafe origin falls back to the original hold and lock.
-                // An attempted DOWN owns this contact even if Android rejects it.
-                liveSwipe = drag.singleSwipe?.also { it.begin(pixelPoint(cx, cy)) }?.takeIf { it.claimed }
-            }
             val start = dual?.position
             if (liveSwipe == null) swipeVelocityTracker.addMovement(now, start?.x ?: cx, start?.y ?: cy)
             if (dual == null && liveSwipe == null && prefs.touchRingEnabled) {
@@ -388,7 +388,12 @@ internal class TouchpadGestureEngine(
         if (drag.dragging) {
             drag.pauseDragTimeout()
         } else if (scheduleLongPress) {
-            scheduler.postDelayed(longPressRunnable, activeLongPressMs)
+            // DOWN may already have waited for the UI thread and preview setup.
+            // Match the progress animation's input timestamp. Even overdue holds
+            // stay queued so an already pending UP or CANCEL can still win.
+            val live = if (dual == null) drag.singleSwipe != null else dual.stream != null
+            val elapsed = if (live) clock.uptimeMillis() - eventTimeNs / 1_000_000L else 0L
+            scheduler.postDelayed(longPressRunnable, (activeLongPressMs - elapsed.coerceAtLeast(0L)).coerceAtLeast(0L))
         }
     }
 

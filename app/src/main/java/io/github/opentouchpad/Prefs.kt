@@ -2,6 +2,9 @@ package io.github.opentouchpad
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+
+internal const val LIVE_PAD_HOLD_MS = 250
 
 internal fun SharedPreferences.safeGetBoolean(key: String, defValue: Boolean): Boolean = try {
     getBoolean(key, defValue)
@@ -1229,8 +1232,12 @@ class Prefs internal constructor(
         set(v) = sp.edit().putInt("pinchGapMs", v.coerceIn(PINCH_GAP_MS)).apply()
 
     // ── 手感 ──
+    // Use the faster default only while live input is available. An explicit
+    // slider value (including an imported one) always takes precedence.
     var longPressMs: Int
-        get() = sp.safeGetInt("longPressMs", 600)
+        get() = sp.safeGetInt(
+            "longPressMs", if (Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API && realtimeSingleSwipe) LIVE_PAD_HOLD_MS else 600,
+        )
         set(v) = sp.edit().putInt("longPressMs", v).apply()
 
     var realtimeSingleSwipe: Boolean
@@ -1273,7 +1280,10 @@ class Prefs internal constructor(
         set(v) = writeTuning(TwoFingerLayout.spacing, v)
 
     var twoFingerLongPressMs: Int
-        get() = readTuning(TwoFingerTiming.longPress)
+        get() = TwoFingerTiming.longPress.run {
+            val live = Build.VERSION.SDK_INT >= LIVE_GESTURE_MIN_API && realtimeTwoFinger
+            normalize(sp.safeGetInt(key, if (live) LIVE_PAD_HOLD_MS else default))
+        }
         set(v) = writeTuning(TwoFingerTiming.longPress, v)
 
     var realtimeTwoFinger: Boolean

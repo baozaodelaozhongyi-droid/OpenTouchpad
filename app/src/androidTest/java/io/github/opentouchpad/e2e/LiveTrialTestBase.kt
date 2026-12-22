@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.opentouchpad.LIVE_PAD_HOLD_MS
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
@@ -37,12 +38,18 @@ abstract class LiveTrialTestBase : ServiceE2ETestBase() {
         val prefs = Prefs(targetContext)
         assertFalse(prefs.realtimeTwoFinger)
         assertFalse(prefs.realtimeSingleSwipe)
+        assertEquals(600, prefs.longPressMs)
+        assertEquals(450, prefs.twoFingerLongPressMs)
         if (action == null) {
             // Both suites use the same single switch and the default hold intervals.
             prefs.realtimeSingleSwipe = true
+            assertEquals(LIVE_PAD_HOLD_MS, prefs.longPressMs)
+            assertEquals(450, prefs.twoFingerLongPressMs)
             assertTrue(prefs.padDragLockGestureEnabled)
         } else {
             prefs.realtimeTwoFinger = true
+            assertEquals(LIVE_PAD_HOLD_MS, prefs.twoFingerLongPressMs)
+            assertEquals(600, prefs.longPressMs)
         }
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

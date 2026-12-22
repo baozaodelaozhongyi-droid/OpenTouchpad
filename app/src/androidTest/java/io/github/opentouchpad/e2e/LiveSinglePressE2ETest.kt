@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
+import io.github.opentouchpad.LIVE_PAD_HOLD_MS
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.TouchpadService
 import java.util.concurrent.CopyOnWriteArrayList
@@ -23,6 +24,7 @@ class LiveSinglePressE2ETest : LiveTrialTestBase() {
     @Volatile private var longClicks = 0
     @Volatile private var clicks = 0
     @Volatile private var longClickMs = -1L
+    @Volatile private var receivedDownNs = 0L
     @Volatile private var drops = 0
 
     @SuppressLint("ClickableViewAccessibility")
@@ -41,6 +43,7 @@ class LiveSinglePressE2ETest : LiveTrialTestBase() {
             pointerIds += event.getPointerId(0)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    receivedDownNs = SystemClock.elapsedRealtimeNanos()
                     downAt = SystemClock.uptimeMillis()
                     origin = event.rawX
                 }
@@ -107,10 +110,35 @@ class LiveSinglePressE2ETest : LiveTrialTestBase() {
     }
 
     @Test fun stationaryLongClickDoesNotRepeatOnRelease() = trial(pressTarget = ::bindTarget) { service ->
-        val contact = press(service)
-        awaitLongClick(service)
-        contact.send(MotionEvent.ACTION_UP, 0f)
-        assertOneRelease(service)
+        // The first contact uses the live default. Alternate it with the
+        // previous 600 ms threshold on the same Android long-click recognizer.
+        val prefs = Prefs(targetContext)
+        assertEquals(LIVE_PAD_HOLD_MS, prefs.longPressMs)
+        repeat(8) { index ->
+            val threshold = if (index % 4 in 1..2) 600 else LIVE_PAD_HOLD_MS
+            instrumentation.runOnMainSync {
+                actions.clear()
+                pointerIds.clear()
+                longClicks = 0
+                drops = 0
+                if (index > 0) prefs.longPressMs = threshold
+            }
+            assertTrue(waitUntil {
+                var ready = false
+                instrumentation.runOnMainSync { ready = service.padHoldMsForTest == threshold }
+                ready
+            })
+            val contact = press(service)
+            awaitLongClick(service)
+            val sent = service.lastGestureDispatchNsForTest
+            val holdUs = (sent - contact.dispatchedNs) / 1_000L
+            val deliveryUs = (receivedDownNs - sent) / 1_000L
+            assertTrue("Early press $holdUs us", holdUs >= (threshold - 2) * 1_000L)
+            assertTrue(deliveryUs >= 0L)
+            status("hold thresholdMs=$threshold inputToSubmitUs=$holdUs submitToDownUs=$deliveryUs targetMs=$longClickMs")
+            contact.send(MotionEvent.ACTION_UP, 0f)
+            assertOneRelease(service)
+        }
         status("press stationary longClicks=$longClicks clicks=$clicks releases=$drops")
     }
 

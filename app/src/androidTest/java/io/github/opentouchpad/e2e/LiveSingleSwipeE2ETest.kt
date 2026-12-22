@@ -6,7 +6,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.TouchpadService
-import io.github.opentouchpad.service.liveMotionDurationMs
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -78,7 +77,7 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
         status("result=trial-live-single-swipe-single-lift")
     }
 
-    // Compare against the previous quarter-frame, two-pending policy on the
+    // Compare against the previous fixed 3 ms continuation policy on the
     // same contact. ABBA balances direction and drift. Exclude two warm-up moves.
     @Test fun compareSegmentDeliveryTimesOnReversals() = trial { service ->
         unbufferedTarget = true
@@ -99,7 +98,12 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
                 val current = mutableListOf<Long>()
                 val oldEvents = mutableListOf<Long>()
                 val currentEvents = mutableListOf<Long>()
+                val oldGaps = mutableListOf<Long>()
+                val currentGaps = mutableListOf<Long>()
+                val oldSubmissions = mutableListOf<Long>()
+                val currentSubmissions = mutableListOf<Long>()
                 var overlapped = 0
+                var oldOverlapped = 0
                 repeat(42) { index ->
                     awaitCallbacks()
                     val legacy = index % 4 in 1..2
@@ -113,14 +117,16 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
                     }
                     var start = 0
                     var expected = 0f
+                    var firstDispatch = 0L
                     instrumentation.runOnMainSync {
-                        // A fast final correction can land before the previous
-                        // 4 ms gate. No further input will arrive to wake it.
                         if (scenario == "burst") contact.sendOnMain(MotionEvent.ACTION_MOVE, sign * 20f)
+                        firstDispatch = service.lastGestureDispatchNsForTest
                         start = samples.size
                         contact.sendOnMain(MotionEvent.ACTION_MOVE, sign * 50f)
                         expected = service.snapshotOverlayStateForTest().cursorX
-                        if (index >= 2 && !legacy && service.pendingLiveSwipeForTest == 2L) overlapped++
+                        if (index >= 2 && service.pendingLiveSwipeForTest == 2L) {
+                            if (legacy) oldOverlapped++ else overlapped++
+                        }
                     }
                     var hit: Sample? = null
                     val matched = waitUntil(5_000, 5) {
@@ -131,6 +137,12 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
                     if (index >= 2) {
                         val endpoint = requireNotNull(hit)
                         val us = (endpoint.receivedNs - contact.dispatchedNs) / 1_000L
+                        val sent = service.lastGestureDispatchNsForTest
+                        assertTrue(sent >= contact.dispatchedNs && sent <= endpoint.receivedNs)
+                        (if (legacy) oldSubmissions else currentSubmissions).add((sent - contact.dispatchedNs) / 1_000L)
+                        if (scenario != "isolated") {
+                            (if (legacy) oldGaps else currentGaps).add((sent - firstDispatch) / 1_000L)
+                        }
                         (if (legacy) old else current).add(us)
                         (if (legacy) oldEvents else currentEvents).add(endpoint.eventMs - contact.dispatchedMs)
                     }
@@ -138,11 +150,15 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
                 assertEquals(20, old.size)
                 assertEquals(old.size, current.size)
                 // Scheduling noise on a shared emulator is not a pass/fail condition.
-                val before = liveMotionDurationMs(hz, legacy = true)
-                status("latency inputToEndpointUs hz=$hz scenario=$scenario overlapped=$overlapped " +
-                    "previous$before=$old live${liveMotionDurationMs(hz)}=$current")
-                status("latency inputToEventMs hz=$hz scenario=$scenario previous$before=$oldEvents " +
-                    "live${liveMotionDurationMs(hz)}=$currentEvents")
+                val tag = "hz=$hz scenario=$scenario"
+                status("latency inputToEndpointUs $tag previous=$old live=$current")
+                status("latency inputToEventMs $tag previous=$oldEvents live=$currentEvents")
+                status("latency inputToSubmitUs $tag previous=$oldSubmissions live=$currentSubmissions")
+                if (scenario != "isolated") {
+                    status("latency submitGapUs $tag previous=$oldGaps live=$currentGaps")
+                    status("latency overlapped $tag previous=$oldOverlapped live=$overlapped")
+                    if (scenario == "burst") assertEquals(current.size, overlapped)
+                }
             }
             awaitCallbacks()
         } finally {
@@ -154,9 +170,8 @@ class LiveSingleSwipeE2ETest : LiveTrialTestBase() {
         var finalX = 0f
         instrumentation.runOnMainSync {
             contact.sendOnMain(MotionEvent.ACTION_MOVE, 25f)
-            SystemClock.sleep(4)
             contact.sendOnMain(MotionEvent.ACTION_MOVE, -20f)
-            SystemClock.sleep(4)
+            SystemClock.sleep(3)
             contact.sendOnMain(MotionEvent.ACTION_MOVE, 20f)
             contact.sendOnMain(MotionEvent.ACTION_UP, -45f)
             pending = service.pendingLiveSwipeForTest

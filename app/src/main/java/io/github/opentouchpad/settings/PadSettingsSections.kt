@@ -326,6 +326,7 @@ internal fun buildPadCard(
                 onChange = { prefs.padEdgeDeadZoneDp = it },
             ),
         )
+        lateinit var singleHoldSlider: SliderController
         padRows.add(
             slider(
                 scope = scope,
@@ -335,6 +336,7 @@ internal fun buildPadCard(
                 value = prefs.longPressMs,
                 unit = "ms",
                 hint = scope.getString(R.string.custom_swipe_hint),
+                bind = { singleHoldSlider = it },
                 onChange = { prefs.longPressMs = it },
             ),
         )
@@ -345,7 +347,10 @@ internal fun buildPadCard(
                     title = scope.getString(R.string.realtime_single_swipe),
                     checked = prefs.realtimeSingleSwipe,
                     hint = scope.getString(R.string.realtime_single_swipe_hint),
-                    onChange = { prefs.realtimeSingleSwipe = it },
+                    onChange = {
+                        prefs.realtimeSingleSwipe = it
+                        singleHoldSlider.setValue(prefs.longPressMs)
+                    },
                 ),
             )
         }
@@ -434,6 +439,7 @@ internal fun buildPadCard(
             value: Int,
             unit: String = "ms",
             preview: ((Int) -> Unit)? = null,
+            bind: ((SliderController) -> Unit)? = null,
             commit: (Int) -> Unit,
         ) {
             padRows.add(
@@ -445,6 +451,7 @@ internal fun buildPadCard(
                     max = spec.range.last / spec.step,
                     value = value / spec.step,
                     format = { "${it * spec.step} $unit" },
+                    bind = bind,
                     onPreview = { preview?.invoke(it * spec.step) },
                     onChange = { commit(it * spec.step) },
                 ).apply { tag = spec.key },
@@ -489,9 +496,10 @@ internal fun buildPadCard(
             TwoFingerLayout.spacing, R.string.set_two_spacing, R.string.two_spacing_hint,
             prefs.twoFingerSpacingDp, unit = "dp",
         ) { prefs.twoFingerSpacingDp = it }
+        lateinit var pairHoldSlider: SliderController
         twoFingerSlider(
             TwoFingerTiming.longPress, R.string.set_two_long_press, R.string.two_long_press_hint,
-            prefs.twoFingerLongPressMs,
+            prefs.twoFingerLongPressMs, bind = { pairHoldSlider = it },
         ) { prefs.twoFingerLongPressMs = it }
         val legacy = android.os.Build.VERSION.SDK_INT < io.github.opentouchpad.LIVE_GESTURE_MIN_API
         padRows.add(
@@ -501,7 +509,10 @@ internal fun buildPadCard(
                 checked = !legacy && prefs.realtimeTwoFinger,
                 hint = scope.getString(if (legacy) R.string.realtime_two_legacy else R.string.realtime_two_pending),
                 bind = { it.isEnabled = !legacy },
-                onChange = { prefs.realtimeTwoFinger = it },
+                onChange = {
+                    prefs.realtimeTwoFinger = it
+                    pairHoldSlider.setValue(prefs.twoFingerLongPressMs / TwoFingerTiming.longPress.step)
+                },
             ).apply { isEnabled = !legacy },
         )
         padRows.add(cardSubHeaderRow(scope, scope.getString(R.string.pad_group_visibility)))

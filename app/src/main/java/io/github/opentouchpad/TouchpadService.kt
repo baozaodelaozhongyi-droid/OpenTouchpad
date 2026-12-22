@@ -457,7 +457,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 gesture: GestureDescription,
                 callback: GestureResultCallback,
                 handler: Handler?,
-            ): Boolean = dispatchGesture(gesture, callback, handler)
+            ): Boolean {
+                if (BuildConfig.DEBUG) lastGestureDispatchNsForTest = SystemClock.elapsedRealtimeNanos()
+                return dispatchGesture(gesture, callback, handler)
+            }
         },
     )
 
@@ -3433,6 +3436,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     internal var legacyLiveTimingForTest = false
+    @Volatile internal var lastGestureDispatchNsForTest = 0L
+        private set
+    internal val padHoldMsForTest get() = hotPrefs.longPressMs
     internal val pendingLiveSwipeForTest get() = gestureDispatch.singleSwipe?.pending ?: 0L
     internal fun padAreaForTest(): View? = padArea
     internal fun panelViewForTest(): View? = panel

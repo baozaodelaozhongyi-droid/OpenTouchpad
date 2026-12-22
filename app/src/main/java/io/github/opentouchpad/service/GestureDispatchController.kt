@@ -34,6 +34,7 @@ import io.github.opentouchpad.resolveDragLockTimeoutMs
 import kotlin.math.roundToInt
 
 internal interface GestureDispatchHost : LiveStrokeHost {
+    val panel: View?
     val isCleanedUp: Boolean
     val screenW: Int
     val screenH: Int

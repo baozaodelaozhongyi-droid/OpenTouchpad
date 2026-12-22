@@ -8,19 +8,13 @@ import org.junit.Test
 
 internal class LiveStrokeLatencyTest {
     @Test fun endpointTimingAndContinuationPacingAreIndependent() {
-        for (hz in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY, 30f, 59.94f, 60f, 90f, 120f, 240f)) {
-            assertEquals(1L, liveMotionDurationMs(hz))
-        }
-        assertEquals(4L, liveMotionDurationMs(Float.NaN, legacy = true))
-        assertEquals(4L, liveMotionDurationMs(60f, legacy = true))
-        assertEquals(3L, liveMotionDurationMs(90f, legacy = true))
-        assertEquals(2L, liveMotionDurationMs(120f, legacy = true))
-        assertEquals(null, liveContinuationDelayMs(3, false, legacy = true))
-        assertEquals(0L, liveContinuationDelayMs(4, false, legacy = true))
-        assertEquals(3L, liveContinuationDelayMs(0, false))
-        assertEquals(1L, liveContinuationDelayMs(2, false))
-        assertEquals(0L, liveContinuationDelayMs(3, false))
-        assertEquals(0L, liveContinuationDelayMs(0, true))
+        assertEquals(1L, LIVE_SEGMENT_MS)
+        assertEquals(3L, liveContinuationDelayMs(0, 1, false, legacy = true))
+        assertEquals(0L, liveContinuationDelayMs(0, 1, false))
+        assertEquals(3L, liveContinuationDelayMs(0, 2, false))
+        assertEquals(1L, liveContinuationDelayMs(2, 2, false))
+        assertEquals(0L, liveContinuationDelayMs(3, 2, false))
+        assertEquals(0L, liveContinuationDelayMs(0, 3, true))
     }
 
     private class Timeline : GestureDispatchScheduler {
@@ -49,8 +43,8 @@ internal class LiveStrokeLatencyTest {
             val acks = mutableListOf<(Boolean) -> Unit>()
             val sink = object : LiveStrokeSink<Int> {
                 private var sentAt = 0
-                override fun continuationDelayMs(lift: Boolean) =
-                    liveContinuationDelayMs((clock.now - sentAt).toLong(), lift)
+                override fun continuationDelayMs(pending: Long, lift: Boolean) =
+                    liveContinuationDelayMs((clock.now - sentAt).toLong(), pending, lift)
                 override fun send(from: Int, to: Int, lift: Boolean, done: (Boolean) -> Unit): Boolean {
                     targets += to
                     acks += done
@@ -61,6 +55,9 @@ internal class LiveStrokeLatencyTest {
             }
             val stream = LiveStrokeStream(clock, sink, { true }, {}, { error(it.name) })
             stream.begin(0)
+            stream.move(10)
+            assertEquals(listOf(0, 10), targets)
+            assertEquals(null, clock.wake)
             clock.now = 1
             stream.move(20)
             val wake = requireNotNull(clock.wake)
@@ -73,17 +70,17 @@ internal class LiveStrokeLatencyTest {
                 "lift" -> assertTrue(stream.finish(99))
                 "cancel" -> stream.cancel()
                 "new" -> stream.begin(42)
-                "return" -> stream.move(0)
+                "return" -> stream.move(10)
             }
             if (exit != "wake") assertEquals(null, clock.wake)
             clock.now = 3
             clock.tick()
             wake.run()
             val expected = when (exit) {
-                "lift" -> listOf(0, 99)
-                "new" -> listOf(0, 42)
-                "cancel", "return" -> listOf(0)
-                else -> listOf(0, -7)
+                "lift" -> listOf(0, 10, 99)
+                "new" -> listOf(0, 10, 42)
+                "cancel", "return" -> listOf(0, 10)
+                else -> listOf(0, 10, -7)
             }
             assertEquals(exit, expected, targets)
             stream.cancel()
@@ -103,8 +100,12 @@ internal class LiveStrokeLatencyTest {
         var lifts = 0
         val sink = object : LiveStrokeSink<Int> {
             override val maxPendingMoves = if (legacy) 2 else LIVE_MOVE_LIMIT
-            override fun continuationDelayMs(lift: Boolean) =
-                liveContinuationDelayMs((clock.now - sentAt).toLong(), lift, legacy)
+            // Historical two-slot, quarter-frame policy predating the 1 ms strokes.
+            override fun continuationDelayMs(pending: Long, lift: Boolean): Long? {
+                val elapsed = (clock.now - sentAt).toLong()
+                if (legacy) return if (lift || elapsed >= 4L) 0L else null
+                return liveContinuationDelayMs(elapsed, pending, lift)
+            }
 
             override fun send(from: Int, to: Int, lift: Boolean, done: (Boolean) -> Unit): Boolean {
                 assertEquals(0, lifts)
@@ -147,10 +148,9 @@ internal class LiveStrokeLatencyTest {
     }
 
     @Test fun fastReversalsTrackMoreCloselyAndFinishSoonerUnderCallbackLoad() {
-        for (hz in listOf(60f, 90f, 120f)) {
+        for ((hz, oldMs) in listOf(60 to 4, 90 to 3, 120 to 2)) {
             for (report in listOf(1, 2, 3, 4, 8, 16)) for (callback in listOf(1, 5, 12, 30)) {
-                val oldMs = liveMotionDurationMs(hz, legacy = true).toInt()
-                val newMs = liveMotionDurationMs(hz).toInt()
+                val newMs = LIVE_SEGMENT_MS.toInt()
                 val baseline = follow(oldMs, callback, report, legacy = true)
                 val result = follow(newMs, callback, report, legacy = false)
                 val trace = "hz=$hz report=$report callback=$callback new=$result old=$baseline"

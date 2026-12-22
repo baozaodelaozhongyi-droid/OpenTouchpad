@@ -141,7 +141,7 @@
     <string name="set_pointer_accel_threshold_hint">普通移动时，手指滑动超过此速度才会额外提速。慢移最低倍率设为 1.00× 时，阈值内保持原有灵敏度。</string>
     <string name="set_long_press">触控板长按手势识别时长</string>
     <string name="realtime_single_swipe">单指实时滑动与长按拖动</string>
-    <string name="realtime_single_swipe_hint">将光标移到面板外，按住触控板。首次振动时光标处按下，立即移动可滑动，等应用响应长按后再移动可拖动。松手即放开，不进入二阶锁定。过早原地松手可能触发点击。</string>
+    <string name="realtime_single_swipe_hint">将光标移到面板外，按住触控板。默认等待 250 毫秒，已自定义时长的沿用原值。首次振动时光标处按下，立即移动可滑动，等应用响应长按后再移动可拖动。松手即放开，不进入二阶锁定。过早原地松手可能触发点击。</string>
     <string name="live_swipe_cancelled">系统取消了单指滑动，请抬手重试</string>
     <string name="live_swipe_rejected">单指滑动发送失败，请抬手重试</string>
     <string name="live_swipe_timeout">单指滑动等待系统响应超时，请抬手重试</string>
@@ -551,7 +551,7 @@
     <string name="live_gesture_timeout">实时双指手势等待系统响应超时，请抬手重试</string>
     <string name="live_gesture_idle">实时双指已静止 60 秒，请抬手重试</string>
     <string name="realtime_two_legacy">系统限制：Android 8–15 上真实手指触摸会打断无障碍手势注入，暂不支持实时双指。当前采用“滑动预览、松手精准执行”。</string>
-    <string name="realtime_two_pending">先把光标移到面板上方。旋转和缩放直接拖动。缩放时，起手方向决定两指开合的直线，抬手再拖可换角度。平移和定锚长按后拖动，只显示手形。关闭可恢复松手执行。切换开关会退出当前双指模式。</string>
+    <string name="realtime_two_pending">先把光标移到面板上方。长按默认等待 250 毫秒，已自定义时长的沿用原值。旋转和缩放直接拖动。缩放时，起手方向决定两指开合的直线，抬手再拖可换角度。平移和定锚长按后拖动，只显示手形。关闭可恢复松手执行。切换开关会退出当前双指模式。</string>
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标吸附与减速</string>

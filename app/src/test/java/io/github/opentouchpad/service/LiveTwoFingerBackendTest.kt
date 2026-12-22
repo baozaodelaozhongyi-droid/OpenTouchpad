@@ -28,7 +28,7 @@ internal class LiveTwoFingerBackendTest {
         var accepted = true
         var pipeline = false
         override var maxPendingMoves = LIVE_MOVE_LIMIT
-        override fun continuationDelayMs(lift: Boolean) = if (pipeline) 0L else null
+        override fun continuationDelayMs(pending: Long, lift: Boolean) = if (pipeline) 0L else null
         var timeout: Runnable? = null
         var delay = 0L
         var stops = 0

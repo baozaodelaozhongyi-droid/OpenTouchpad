@@ -321,6 +321,7 @@ class TouchpadGestureEngineTest {
         pointerId: Int = 0,
         rawX: Float = 300f,
         rawY: Float = 1500f,
+        inputAgeMs: Long = 0L,
     ) {
         engine.onTouchDown(
             pointerId = pointerId,
@@ -331,7 +332,7 @@ class TouchpadGestureEngineTest {
             padW = 400f,
             padH = 400f,
             hasPad = true,
-            eventTimeNs = clock.nowNs,
+            eventTimeNs = clock.nowNs - inputAgeMs * 1_000_000L,
         )
     }
 
@@ -349,7 +350,7 @@ class TouchpadGestureEngineTest {
         var stops = 0
         var pipeline = false
         override val maxPendingMoves = 2
-        override fun continuationDelayMs(lift: Boolean) = if (pipeline) 0L else null
+        override fun continuationDelayMs(pending: Long, lift: Boolean) = if (pipeline) 0L else null
         val stream = LiveStrokeStream(scheduler, this, { allowed }, {}, { failures += it })
         val engine = host.engine(scheduler, clock)
         init {
@@ -371,6 +372,44 @@ class TouchpadGestureEngineTest {
         }
         fun up() = engine.onTouchUp(clock.nowNs)
         fun cursor() = TrailPoint(host.cursorX, host.cursorY).pixel()
+    }
+
+    @Test fun liveHoldUsesDownTimeAndRespectsCustomThresholdsAndEarlyRelease() {
+        for (threshold in listOf(200, 250, 600, 1450)) {
+            for (age in listOf(-15L, 0L, 96L, 180L)) with(SingleRig()) {
+                host.longPressMs = threshold
+                downInsidePad(engine, clock, inputAgeMs = age)
+                assertEquals(threshold.toLong(), host.chargeMs)
+                scheduler.advanceBy(threshold - age.coerceAtLeast(0) - 1)
+                assertTrue(segments.isEmpty())
+                scheduler.advanceBy(1)
+                assertEquals(1, segments.size)
+                engine.onTouchCancel()
+            }
+            with(SingleRig()) {
+                host.longPressMs = threshold
+                downInsidePad(engine, clock, inputAgeMs = 80)
+                scheduler.advanceBy(threshold - 81L)
+                up()
+                scheduler.advanceBy(500)
+                assertEquals(1, host.tapClickCount)
+                assertTrue(segments.isEmpty())
+            }
+        }
+        with(SingleRig()) {
+            downInsidePad(engine, clock, inputAgeMs = 800)
+            assertTrue(segments.isEmpty())
+            engine.onTouchCancel()
+            scheduler.advanceBy(1)
+            assertTrue(segments.isEmpty())
+        }
+        with(SingleRig(enabled = false)) {
+            downInsidePad(engine, clock, inputAgeMs = 140)
+            scheduler.advanceBy(499)
+            assertEquals(0, host.hapticLatchCount)
+            scheduler.advanceBy(1)
+            assertEquals(1, host.hapticLatchCount)
+        }
     }
 
     @Test fun livePressBeginsOnlyOnLatchAndStaysDownThroughTheSecondHold() = with(SingleRig()) {
