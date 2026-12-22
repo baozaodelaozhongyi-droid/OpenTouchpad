@@ -511,7 +511,7 @@ jobs:
           REC_MODE="none"
           REC_PID=""
           adb shell rm -f /sdcard/snap_highfreq_demo.mp4 || true
-          adb shell screenrecord --bit-rate 6000000 --time-limit 120 /sdcard/snap_highfreq_demo.mp4 >"$RUNNER_TEMP/screenrecord.log" 2>&1 &
+          adb shell screenrecord --bit-rate 6000000 --time-limit 180 /sdcard/snap_highfreq_demo.mp4 >"$RUNNER_TEMP/screenrecord.log" 2>&1 &
           REC_PID=$!
           sleep 1.5
           if adb shell pidof screenrecord >/dev/null 2>&1; then

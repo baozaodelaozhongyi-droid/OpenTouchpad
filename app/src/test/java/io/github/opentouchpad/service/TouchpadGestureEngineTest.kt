@@ -783,7 +783,10 @@ class TouchpadGestureEngineTest {
     }
 
     @Test fun cursorAssistanceReceivesPhysicalSpeedBallisticsAndDt() {
-        val (engine, host, clock) = newRig()
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = host.engine(scheduler, clock)
         host.pointerAccelEnabled = true
         host.pointerAccelMinMul = 0.5f
         host.pointerSmoothingMs = 0

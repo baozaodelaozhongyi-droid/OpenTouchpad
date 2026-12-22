@@ -475,40 +475,41 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 }
             }
 
-            for (frame in 1..56) {
-                val cur = snapshotOnMain(service)
-                val remX = targetX - cur.cursorX
-                val remY = targetY - cur.cursorY
-                val remDist = hypot(remX, remY)
-                if (remDist <= tolPx && committed) break
-
-                val desiredCursorStep = if (fast) {
-                    min(remDist, 14f * d)
-                } else if (remDist > 24f * d) {
-                    min(remDist, 8.5f * d)
-                } else {
-                    min(remDist, 0.9f * d)
-                }
-                val stepFingerX = if (remDist > 0.01f) (remX / remDist) * (desiredCursorStep / sensitivity) else 0f
-                val stepFingerY = if (remDist > 0.01f) (remY / remDist) * (desiredCursorStep / sensitivity) else 0f
-
-                val nextX = fingerX + stepFingerX
-                val nextY = fingerY + stepFingerY
-                if (nextX < minPadX || nextX > maxPadX || nextY < minPadY || nextY > maxPadY) {
-                    break
-                }
-                fingerX = nextX
-                fingerY = nextY
-                if (maxOf(abs(fingerX - startX), abs(fingerY - startY)) >= minCommitFingerPx) {
-                    committed = true
-                }
-
+            var stopStroke = false
+            for (frame in 1..48) {
                 SystemClock.sleep(16L)
-                val evTime = SystemClock.uptimeMillis()
                 instrumentation.runOnMainSync {
-                    dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, evTime, fingerX, fingerY)
+                    val cur = service.snapshotOverlayStateForTest()
+                    val remX = targetX - cur.cursorX
+                    val remY = targetY - cur.cursorY
+                    val remDist = hypot(remX, remY)
+                    if (remDist <= tolPx && committed) {
+                        stopStroke = true
+                        return@runOnMainSync
+                    }
+                    val desiredCursorStep = if (fast) {
+                        min(remDist, 18f * d)
+                    } else if (remDist > 22f * d) {
+                        min(remDist, 12f * d)
+                    } else {
+                        min(remDist, 1.5f * d)
+                    }
+                    val stepFingerX = if (remDist > 0.01f) (remX / remDist) * (desiredCursorStep / sensitivity) else 0f
+                    val stepFingerY = if (remDist > 0.01f) (remY / remDist) * (desiredCursorStep / sensitivity) else 0f
+                    val nextX = fingerX + stepFingerX
+                    val nextY = fingerY + stepFingerY
+                    if (nextX < minPadX || nextX > maxPadX || nextY < minPadY || nextY > maxPadY) {
+                        stopStroke = true
+                        return@runOnMainSync
+                    }
+                    fingerX = nextX
+                    fingerY = nextY
+                    if (maxOf(abs(fingerX - startX), abs(fingerY - startY)) >= minCommitFingerPx) {
+                        committed = true
+                    }
+                    dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(), fingerX, fingerY)
                 }
-                if (remDist <= tolPx && committed) break
+                if (stopStroke) break
             }
 
             SystemClock.sleep(16L)

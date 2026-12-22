@@ -90,6 +90,9 @@ internal class SnapTargetHighlightView(context: Context) : View(context) {
             invalidate()
             return
         }
+        // Seed initial opacity so frame 0 renders immediately without a 1-frame empty flash.
+        presence = maxOf(presence, 0.25f)
+        invalidate()
         fadeAnim = ValueAnimator.ofFloat(presence, 1f).apply {
             duration = FADE_IN_MS
             interpolator = DecelerateInterpolator()
