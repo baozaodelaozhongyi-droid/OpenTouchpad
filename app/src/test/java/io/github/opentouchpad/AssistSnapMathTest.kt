@@ -95,6 +95,11 @@ class AssistSnapMathTest {
         assertTrue(onlyLarge.smallTargets.isEmpty())
         assertEquals(1, onlyLarge.allClickables.size)
         assertEquals(SnapTargetSnapshot.EMPTY, buildSnapTargetSnapshot(listOf(SnapRect(0, 0, 800, 1600)), d, screenW, screenH))
+
+        // MDPI (density = 1.0) 100x100px tile (100dp square) stays eligible with light sizeFactor.
+        val mdpi = buildSnapTargetSnapshot(listOf(SnapRect(100, 100, 200, 200)), density = 1f, screenW = 480, screenH = 800)
+        assertEquals(1, mdpi.smallTargets.size)
+        assertTrue(mdpi.smallTargets.single().sizeFactor in 0.25f..0.40f)
     }
 
     @Test

@@ -119,7 +119,7 @@ internal data class ClickSnapOutcome(
 )
 
 internal const val SNAP_MIN_TARGET_DIM_DP = 4f
-internal const val SNAP_MAX_SMALL_MIN_DIM_DP = 76f
+internal const val SNAP_MAX_SMALL_MIN_DIM_DP = 104f
 internal const val SNAP_MAX_SMALL_MAX_DIM_DP = 168f
 internal const val SNAP_MAX_SMALL_AREA_DP2 = 10_800f
 internal const val SNAP_MAX_CAPTURE_RADIUS_DP = 7f
