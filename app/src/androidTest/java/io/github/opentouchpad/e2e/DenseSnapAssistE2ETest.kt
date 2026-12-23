@@ -464,13 +464,14 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         for (f in 1..frames) {
             SystemClock.sleep(frameSleepMs)
             val t = f.toFloat() / frames
+            val eventTime = downTime + f * frameSleepMs
             instrumentation.runOnMainSync {
                 dispatchScreenTouch(
                     padView,
                     loc,
                     MotionEvent.ACTION_MOVE,
                     downTime,
-                    SystemClock.uptimeMillis(),
+                    eventTime,
                     startX + fingerDx * t,
                     startY + fingerDy * t,
                 )
@@ -485,7 +486,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 loc,
                 MotionEvent.ACTION_UP,
                 downTime,
-                SystemClock.uptimeMillis(),
+                downTime + (frames + 1) * frameSleepMs,
                 startX + fingerDx,
                 startY + fingerDy,
             )
@@ -692,9 +693,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
             openLoopSwipe(service, fingerDx = fingerSweepDx, fingerDy = 0f, frames = 8)
             val afterSweep = snapshotOnMain(service)
+            val sweptDx = afterSweep.cursorX - beforeSweep.cursorX
+            val expectedSweepDx = fingerSweepDx * sensitivity
             assertTrue(
-                "Fast sweep must pass 1:1 without mud slowdown",
-                afterSweep.cursorX - beforeSweep.cursorX >= fingerSweepDx * sensitivity * 0.88f,
+                "Fast sweep must pass 1:1 without mud slowdown (swept=$sweptDx, expected=$expectedSweepDx)",
+                sweptDx >= expectedSweepDx * 0.88f,
             )
             assertTrue(
                 "Fast sweep must not deflect vertically",
