@@ -107,10 +107,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 isClickable = false
             }
 
+            val screenWidthDp = activity.resources.displayMetrics.widthPixels / d
             val column = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(d, 12), dp(d, 20), dp(d, 12), dp(d, 8))
+                setPadding(dp(d, 6), dp(d, 20), dp(d, 6), dp(d, 8))
             }
 
             val hudBox = LinearLayout(activity).apply {
@@ -135,7 +136,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             hudBox.addView(hudStats)
             column.addView(
                 hudBox,
-                LinearLayout.LayoutParams(dp(d, 336), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                LinearLayout.LayoutParams(dp(d, min(336, (screenWidthDp - 16f).roundToInt())), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(d, 6)
                 },
             )
@@ -194,7 +195,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val popupClicks = AtomicInteger(0)
 
             val searchBar = TextView(activity).apply {
-                text = "SEARCH BAR (264dp)"
+                text = "SEARCH BAR (256dp)"
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -226,7 +227,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     background = pillDrawable(Color.parseColor("#F472B6"), Color.parseColor("#FBCFE8"), dp(d, 10).toFloat(), dp(d, 2))
                 }
             }
-            rowSearch.addView(searchBar, LinearLayout.LayoutParams(dp(d, 264), dp(d, 38)))
+            rowSearch.addView(searchBar, LinearLayout.LayoutParams(dp(d, 256), dp(d, 38)))
             rowSearch.addView(
                 clearIcon,
                 LinearLayout.LayoutParams(dp(d, 34), dp(d, 34)).apply {
@@ -308,10 +309,10 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     background = pillDrawable(Color.parseColor("#FBBF24"), Color.parseColor("#FDE68A"), dp(d, 10).toFloat(), dp(d, 2))
                 }
             }
-            rowDesktop.addView(wideIcon2x1, LinearLayout.LayoutParams(dp(d, 166), dp(d, 54)))
+            rowDesktop.addView(wideIcon2x1, LinearLayout.LayoutParams(dp(d, 156), dp(d, 54)))
             rowDesktop.addView(
                 folderTile,
-                LinearLayout.LayoutParams(dp(d, 48), dp(d, 48)).apply {
+                LinearLayout.LayoutParams(dp(d, 46), dp(d, 46)).apply {
                     marginStart = dp(d, 14)
                 },
             )
@@ -372,7 +373,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     marginEnd = dp(d, 10)
                 },
             )
-            column.addView(outerCard, LinearLayout.LayoutParams(dp(d, 280), dp(d, 48)))
+            column.addView(outerCard, LinearLayout.LayoutParams(dp(d, 264), dp(d, 46)))
 
             root.addView(
                 column,
@@ -820,7 +821,10 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
 
             // Direct tap on `X` in STRONG tier
             glideCursorViaPad(service, clearRect.centerX, clearRect.centerY, sensitivity, fast = false)
-            assertTrue(waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), clearRect) })
+            assertTrue(
+                "STRONG must highlight `X` (hl=${service.snapHighlightRectForTest()}, clear=$clearRect)",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), clearRect) },
+            )
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.clearClicks.get() == 1 })
             updateHud(arena, AssistSnapMode.STRONG, "[4/5] STRONG TIER · ANTI-HIJACK OK!")
@@ -838,6 +842,8 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                         setPadding(dp(d, 6), dp(d, 6), dp(d, 6), dp(d, 6))
                         elevation = dp(d, 8).toFloat()
                     }
+                    val screenWidthDp = activity.resources.displayMetrics.widthPixels / d
+                    val popupRowWidthDp = min(220, (screenWidthDp * 0.62f).roundToInt())
                     val labels = listOf("Photos", "Camera", "Files")
                     labels.forEachIndexed { i, title ->
                         val row = TextView(activity).apply {
@@ -858,7 +864,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                         }
                         menuCard.addView(
                             row,
-                            LinearLayout.LayoutParams(dp(d, 220), dp(d, 44)).apply {
+                            LinearLayout.LayoutParams(dp(d, popupRowWidthDp), dp(d, 44)).apply {
                                 if (i > 0) topMargin = dp(d, 4)
                             },
                         )
@@ -866,7 +872,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     }
                     val popup = PopupWindow(
                         menuCard,
-                        dp(d, 232),
+                        dp(d, popupRowWidthDp + 12),
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         false,
                     ).apply {
