@@ -157,7 +157,10 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
         "dragLockTimeoutMs",
         "padEdgeDeadZone",
         "scrollDistance",
-        AssistSnapConfig.KEY,
+        AssistSnapConfig.KEY_STRENGTH,
+        AssistSnapConfig.KEY_BRAKE,
+        AssistSnapConfig.KEY_CAPTURE_RADIUS,
+        AssistSnapConfig.KEY_CLICK_RADIUS,
     )
     for (sliderKey in CursorTuning.sliders.keys + twoFingerSliders.keys) {
         put(sliderKey, PrefValueKind.INT)

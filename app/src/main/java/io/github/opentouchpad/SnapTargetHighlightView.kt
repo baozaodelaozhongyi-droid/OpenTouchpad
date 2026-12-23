@@ -231,8 +231,8 @@ internal class SnapTargetHighlightView(context: Context) : View(context) {
     }
 
     private companion object {
-        private const val FADE_IN_MS = 100L
-        private const val FADE_OUT_MS = 120L
-        private const val CLICK_PULSE_MS = 170L
+        private const val FADE_IN_MS = 65L
+        private const val FADE_OUT_MS = 45L
+        private const val CLICK_PULSE_MS = 130L
     }
 }

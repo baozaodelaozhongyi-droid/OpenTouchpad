@@ -120,7 +120,7 @@ internal class AccessibilityAssist(
 
     internal fun snapTargetCountForTest(): Int = scanResult.snapSnapshot.smallTargets.size
     internal fun lastSnapSteerForTest(): Float = snapState.lastApproachSteerPx
-    internal fun currentSnapStrengthForTest(): Int = snapConfig.strengthPercent
+    internal fun currentSnapConfigForTest(): AssistSnapConfig = snapConfig
 
     private fun needsTargetScan(): Boolean =
         enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")
@@ -129,7 +129,12 @@ internal class AccessibilityAssist(
         if (disposed) return
         featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
-        snapConfig = AssistSnapConfig.fromStrength(prefs.assistSnapStrength)
+        snapConfig = AssistSnapConfig.fromSettings(
+            strengthPercent = prefs.assistSnapStrength,
+            brakePercent = prefs.assistSnapBrake,
+            captureRadiusDp = prefs.assistSnapCaptureRadiusDp,
+            clickRadiusDp = prefs.assistSnapClickRadiusDp,
+        )
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -165,9 +170,12 @@ internal class AccessibilityAssist(
         if (fingerDown && enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun invalidateTargets(immediate: Boolean = false) {
+    fun invalidateTargets(immediate: Boolean = false, clearHighlight: Boolean = false) {
         targetsDirty = true
         targetBounds = null
+        if (clearHighlight) {
+            clearSnapHighlight()
+        }
         if (disposed || !active() || !needsTargetScan()) return
         if (asyncScanning && !enabled("talkback")) {
             handler.removeCallbacks(debouncedScanRunnable)
@@ -946,7 +954,7 @@ internal class AccessibilityAssist(
         private const val MAX_SCAN_NODES_PER_WINDOW = 900
         private const val MAX_SCAN_NODES_TOTAL = 1500
         private const val MAX_CHILDREN_PER_NODE = 100
-        private const val ASYNC_SCAN_DEBOUNCE_MS = 140L
+        private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
     }
 }
 

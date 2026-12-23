@@ -1559,7 +1559,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (powerThermal.isScreenOff) return
         if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
-            assist?.invalidateTargets()
+            val clearHighlight = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+            assist?.invalidateTargets(clearHighlight = clearHighlight)
         }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {
@@ -3533,7 +3536,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun isSnapEdgeCaptureForTest(): Boolean = snapTargetOverlay.isEdgeCaptureForTest
     internal fun snapTargetCountForTest(): Int = assist?.snapTargetCountForTest() ?: 0
     internal fun lastSnapSteerForTest(): Float = assist?.lastSnapSteerForTest() ?: 0f
-    internal fun currentSnapStrengthForTest(): Int = assist?.currentSnapStrengthForTest() ?: AssistSnapConfig.DEFAULT_STRENGTH
+    internal fun currentSnapConfigForTest(): AssistSnapConfig = assist?.currentSnapConfigForTest() ?: AssistSnapConfig.DEFAULT
     internal fun refreshAssistTargetsForTest() {
         assist?.invalidateTargets(immediate = true)
     }

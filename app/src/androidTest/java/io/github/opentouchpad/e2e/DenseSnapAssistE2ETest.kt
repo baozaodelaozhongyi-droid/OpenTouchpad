@@ -601,11 +601,27 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         waitUntil(timeoutMs = 2_000L, stepMs = 30L) { !snapshotOnMain(service).gestureBusy }
     }
 
-    private fun switchSnapStrength(prefs: Prefs, service: TouchpadService, percent: Int) {
-        prefs.assistSnapStrength = percent
+    private fun applySnapSliders(
+        prefs: Prefs,
+        service: TouchpadService,
+        strength: Int,
+        brake: Int,
+        captureDp: Int,
+        clickDp: Int,
+    ) {
+        prefs.assistSnapStrength = strength
+        prefs.assistSnapBrake = brake
+        prefs.assistSnapCaptureRadiusDp = captureDp
+        prefs.assistSnapClickRadiusDp = clickDp
         assertTrue(
-            "Service should switch live to snap strength $percent%",
-            waitUntil(timeoutMs = 3_000L, stepMs = 40L) { service.currentSnapStrengthForTest() == percent },
+            "Service should apply snap sliders live ($strength/$brake/$captureDp/$clickDp)",
+            waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
+                val cfg = service.currentSnapConfigForTest()
+                cfg.strengthPercent == strength &&
+                    cfg.brakePercent == brake &&
+                    cfg.captureRadiusDp == captureDp &&
+                    cfg.clickRadiusDp == clickDp
+            },
         )
     }
 
@@ -615,6 +631,9 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         val prefs = Prefs(targetContext).apply {
             setFeatureEnabled("snap", true)
             assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
+            assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
+            assistSnapCaptureRadiusDp = AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP
+            assistSnapClickRadiusDp = AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP
             pointerAccelEnabled = false
             this.sensitivity = sensitivity
             touchRingEnabled = true
@@ -738,26 +757,26 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             updateHud(arena, 60, "[2/5] 60% · RESCUED +1!")
             SystemClock.sleep(100L)
 
-            // ── Phase 3: Live slide to 0% · Highlight only, strictly zero steer & zero pullback ──
-            switchSnapStrength(prefs, service, 0)
-            updateHud(arena, 0, "[3/5] 0% SLIDER · HIGHLIGHT ONLY (0 DRAG)")
+            // ── Phase 3: Live set 0%/0%/0dp/0dp · Highlight inside only, strictly zero steer & zero edge warp ──
+            applySnapSliders(prefs, service, strength = 0, brake = 0, captureDp = 0, clickDp = 0)
+            updateHud(arena, 0, "[3/5] 0% · 0dp · HIGHLIGHT ONLY (0 DRAG)")
             val startZeroY = plusRect.centerY - 3.5f * d
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(plusRect.left - 5f * d, startZeroY)
             }
             SystemClock.sleep(100L)
             val zeroSteer = openLoopSwipe(service, fingerDx = 10f * d, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
-            assertEquals("0% slider must apply zero magnetic steer", 0f, zeroSteer, 0.0001f)
+            assertEquals("0% strength & 0dp capture must apply zero magnetic steer", 0f, zeroSteer, 0.0001f)
             assertTrue(
-                "0% slider still highlights `+` when hovering inside",
+                "Inside highlight still activates even when all sliders are 0",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), plusRect) },
             )
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 2 })
 
-            // ── Phase 4: Live slide to 100% · Max 13.4dp wide rescue + Card Body & Leaf priority ──
-            switchSnapStrength(prefs, service, 100)
-            updateHud(arena, 100, "[4/5] 100% SLIDER · MAX SNAP & CARD+LEAF")
+            // ── Phase 4: Live set 100% / 75% brake / 20dp capture / 16dp click · Wide rescue + Card & Leaf ──
+            applySnapSliders(prefs, service, strength = 100, brake = 75, captureDp = 20, clickDp = 16)
+            updateHud(arena, 100, "[4/5] 100% · 16dp RESCUE & CARD+LEAF")
 
             // Slow exit leftward away from `+` even at 100% must have strictly ZERO backward pullback!
             instrumentation.runOnMainSync {

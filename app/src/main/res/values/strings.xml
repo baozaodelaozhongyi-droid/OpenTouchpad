@@ -554,10 +554,17 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, popup menus, large folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Adjust snap strength below. Depends on accessibility nodes.</string>
+    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, video cards, large folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Tune snap strength, deceleration, capture radius, and click correction below. Depends on accessibility nodes.</string>
     <string name="set_assist_snap_strength">Snap strength</string>
-    <string name="set_assist_snap_strength_hint">0% keeps rounded target highlight and light edge-click rescue with zero pointer drag. Higher values strengthen inside steadying, low-speed approach magnetism, and safe edge capture while keeping 1:1 fast sweeps and instant exit release.</string>
-    <string name="assist_snap_strength_zero">0% (Highlight only)</string>
+    <string name="set_assist_snap_strength_hint">Controls low-speed approach magnetic pull toward targets (zero pullback on exit or parallel motion; 1:1 fast sweeps).</string>
+    <string name="set_assist_snap_brake">Deceleration</string>
+    <string name="set_assist_snap_brake_hint">Controls max pointer slowdown while aiming inside clickable targets (releases 90% immediately when moving outward).</string>
+    <string name="set_assist_snap_capture_radius">Capture radius</string>
+    <string name="set_assist_snap_capture_radius_hint">Max exterior whitespace distance where low-speed magnetic pull engages (automatically clamped below half the gap to neighbors).</string>
+    <string name="set_assist_snap_click_radius">Click correction radius</string>
+    <string name="set_assist_snap_click_radius_hint">Max exterior distance for edge-capture highlight and click-time near-miss rescue (0 dp disables click offset and highlights inside targets only).</string>
+    <string name="assist_snap_off_percent">0% (Off)</string>
+    <string name="assist_snap_off_dp">0 dp (Off)</string>
     <string name="assist_dwell">Dwell click</string>
     <string name="assist_dwell_hint">Keep a finger on the pad to click after resting. Small movements within the target keep the timer running. Move away to rearm. Replaces tap and long-press recognition while enabled.</string>
     <string name="assist_dwell_delay">Dwell delay</string>

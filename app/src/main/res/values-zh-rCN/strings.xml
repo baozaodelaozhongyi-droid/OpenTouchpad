@@ -551,10 +551,17 @@
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标吸附与减速</string>
-    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、菜单项、大文件夹与输入法按键，快滑穿越与密集区自动减弱干预。可在下方拖动滑块自定义吸附强度，需要当前界面提供无障碍节点。</string>
+    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键，快滑穿越与密集区自动减弱干预。开启后可在下方分别微调吸附强度、减速幅度、捕获半径与纠偏半径，需要当前界面提供无障碍节点。</string>
     <string name="set_assist_snap_strength">吸附强度</string>
-    <string name="set_assist_snap_strength_hint">0% 仅保留圆角高亮与轻微边缘点击纠偏；数值越高，目标内减速、低速朝向磁吸与安全捕获范围越强（仍保持快滑 1:1 透传与离开瞬时释放）。</string>
-    <string name="assist_snap_strength_zero">0%（仅高亮）</string>
+    <string name="set_assist_snap_strength_hint">控制低速朝目标靠近时的磁吸引导力度（离开与平行移动零回拉，快滑 1:1 透传）。</string>
+    <string name="set_assist_snap_brake">减速幅度</string>
+    <string name="set_assist_snap_brake_hint">控制指针进入可点击目标内部时的稳态减速比例（向外移出瞬时释放 90% 阻力）。</string>
+    <string name="set_assist_snap_capture_radius">捕获半径</string>
+    <string name="set_assist_snap_capture_radius_hint">控制目标外侧触发低速磁吸引导的最大范围（自动限制在不侵占相邻控件的空白区内）。</string>
+    <string name="set_assist_snap_click_radius">纠偏半径</string>
+    <string name="set_assist_snap_click_radius_hint">控制目标外侧边缘高亮与点击瞬间自动纠偏的最大范围（设为 0 则仅在目标内部高亮且不改写点击落点）。</string>
+    <string name="assist_snap_off_percent">0%（关闭）</string>
+    <string name="assist_snap_off_dp">0 dp（关闭）</string>
     <string name="assist_dwell">悬停自动点击</string>
     <string name="assist_dwell_hint">手指留在触控板上，光标停稳后自动点击。在目标内轻微移动保持计时，移开后再次触发。启用时接管触控板单击和长按。</string>
     <string name="assist_dwell_delay">悬停点击等待时间</string>

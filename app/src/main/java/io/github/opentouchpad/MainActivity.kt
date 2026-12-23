@@ -713,7 +713,7 @@ class MainActivity : Activity() {
             controllers = scope.bindings.cardControllers,
         ) {
                 val rows = mutableListOf<View>()
-                var snapModeRow: View? = null
+                val snapSliderRows = mutableListOf<View>()
                 val features = listOf(
                     Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
                     Triple("dwell", R.string.assist_dwell, R.string.assist_dwell_hint),
@@ -745,23 +745,60 @@ class MainActivity : Activity() {
                             else -> {
                                 prefs.setFeatureEnabled(key, enabled)
                                 if (key == "snap") {
-                                    snapModeRow?.visibility = if (enabled) View.VISIBLE else View.GONE
+                                    val vis = if (enabled) View.VISIBLE else View.GONE
+                                    snapSliderRows.forEach { it.visibility = vis }
                                 }
                             }
                         }
                     }
                     if (key == "snap") {
-                        rows += slider(
-                            scope = scope,
-                            title = getString(R.string.set_assist_snap_strength),
-                            min = AssistSnapConfig.MIN_STRENGTH,
-                            max = AssistSnapConfig.MAX_STRENGTH,
-                            value = prefs.assistSnapStrength,
-                            unit = "%",
-                            offLabel = getString(R.string.assist_snap_strength_zero),
-                            hint = getString(R.string.set_assist_snap_strength_hint),
-                        ) { prefs.assistSnapStrength = it }.also { snapModeRow = it }.apply {
-                            visibility = if (prefs.featureEnabled("snap")) View.VISIBLE else View.GONE
+                        val vis = if (prefs.featureEnabled("snap")) View.VISIBLE else View.GONE
+                        val sliders = listOf(
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_strength),
+                                min = AssistSnapConfig.MIN_STRENGTH,
+                                max = AssistSnapConfig.MAX_STRENGTH,
+                                value = prefs.assistSnapStrength,
+                                unit = "%",
+                                offLabel = getString(R.string.assist_snap_off_percent),
+                                hint = getString(R.string.set_assist_snap_strength_hint),
+                            ) { prefs.assistSnapStrength = it },
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_brake),
+                                min = AssistSnapConfig.MIN_BRAKE,
+                                max = AssistSnapConfig.MAX_BRAKE,
+                                value = prefs.assistSnapBrake,
+                                unit = "%",
+                                offLabel = getString(R.string.assist_snap_off_percent),
+                                hint = getString(R.string.set_assist_snap_brake_hint),
+                            ) { prefs.assistSnapBrake = it },
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_capture_radius),
+                                min = AssistSnapConfig.MIN_RADIUS_DP,
+                                max = AssistSnapConfig.MAX_RADIUS_DP,
+                                value = prefs.assistSnapCaptureRadiusDp,
+                                unit = "dp",
+                                offLabel = getString(R.string.assist_snap_off_dp),
+                                hint = getString(R.string.set_assist_snap_capture_radius_hint),
+                            ) { prefs.assistSnapCaptureRadiusDp = it },
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_click_radius),
+                                min = AssistSnapConfig.MIN_RADIUS_DP,
+                                max = AssistSnapConfig.MAX_RADIUS_DP,
+                                value = prefs.assistSnapClickRadiusDp,
+                                unit = "dp",
+                                offLabel = getString(R.string.assist_snap_off_dp),
+                                hint = getString(R.string.set_assist_snap_click_radius_hint),
+                            ) { prefs.assistSnapClickRadiusDp = it },
+                        )
+                        for (row in sliders) {
+                            row.visibility = vis
+                            snapSliderRows += row
+                            rows += row
                         }
                     }
                 }

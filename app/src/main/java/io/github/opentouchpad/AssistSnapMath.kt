@@ -6,52 +6,86 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Continuous slider-driven configuration for accessibility target snap & deceleration
- * ([strengthPercent] in `0..100`, default `60`):
- * - `0%`: visual highlight halo + light safe edge-click rescue only (zero cursor slowdown/pull);
- * - `1..100%`: smoothly scales inside deceleration (`0..70%`), low-speed approach-only magnetic
- *   guidance (`0..85%`), safe non-overlapping edge-capture radius (`6..16 dp`), and aiming speed
- *   window (`60..110` to `155..240 dp/s`) — while keeping ballistic fast pass-through, effortless
- *   outward exit release (`90%`), zero backward pullback, large-card anti-hijack, and dense damping.
+ * Independent slider-driven configuration for accessibility target snap & deceleration:
+ * - [strengthPercent] (`0..100`, default `60`): low-speed approach-only magnetic pull strength;
+ * - [brakePercent] (`0..80`, default `45`): max inside-target deceleration percentage;
+ * - [captureRadiusDp] (`0..24`, default `12`): max exterior approach magnetic capture radius (dp);
+ * - [clickRadiusDp] (`0..24`, default `12`): max click-time near-miss edge-rescue & halo radius (dp).
+ *
+ * Every outer radius is strictly clamped below `gapRadiusRatio * nearestGapPx` (`< 0.50 * gap`)
+ * so adjacent controls never overlap or hijack each other, while ballistic fast sweeps stay 1:1
+ * and outward exits release `90%` of braking immediately.
  */
 internal data class AssistSnapConfig(
     val strengthPercent: Int,
+    val brakePercent: Int,
+    val captureRadiusDp: Int,
+    val clickRadiusDp: Int,
     val showHighlight: Boolean = true,
-    val clickEdgeSnap: Boolean = true,
     val maxInsideBrake: Float,
     val maxApproachSteer: Float,
     val approachCosMin: Float,
     val approachCosFull: Float,
-    val maxOuterRadiusDp: Float,
+    val maxCaptureRadiusDp: Float,
+    val maxClickRadiusDp: Float,
     val gapRadiusRatio: Float,
     val speedFullDpPerSec: Float,
     val speedCutoffDpPerSec: Float,
     val highlightHideSpeedDpPerSec: Float,
 ) {
+    val clickEdgeSnap: Boolean get() = maxClickRadiusDp > 0f
+
     companion object {
-        const val KEY = "assistSnapStrength"
+        const val KEY_STRENGTH = "assistSnapStrength"
+        const val KEY_BRAKE = "assistSnapBrake"
+        const val KEY_CAPTURE_RADIUS = "assistSnapCaptureRadiusDp"
+        const val KEY_CLICK_RADIUS = "assistSnapClickRadiusDp"
+
         const val MIN_STRENGTH = 0
         const val MAX_STRENGTH = 100
         const val DEFAULT_STRENGTH = 60
 
-        val DEFAULT: AssistSnapConfig = fromStrength(DEFAULT_STRENGTH)
+        const val MIN_BRAKE = 0
+        const val MAX_BRAKE = 80
+        const val DEFAULT_BRAKE = 45
 
-        fun fromStrength(percent: Int, showHighlight: Boolean = true): AssistSnapConfig {
-            val clamped = percent.coerceIn(MIN_STRENGTH, MAX_STRENGTH)
-            val t = clamped / 100f
+        const val MIN_RADIUS_DP = 0
+        const val MAX_RADIUS_DP = 24
+        const val DEFAULT_CAPTURE_RADIUS_DP = 12
+        const val DEFAULT_CLICK_RADIUS_DP = 12
+
+        val DEFAULT: AssistSnapConfig = fromSettings()
+
+        fun fromSettings(
+            strengthPercent: Int = DEFAULT_STRENGTH,
+            brakePercent: Int = DEFAULT_BRAKE,
+            captureRadiusDp: Int = DEFAULT_CAPTURE_RADIUS_DP,
+            clickRadiusDp: Int = DEFAULT_CLICK_RADIUS_DP,
+            showHighlight: Boolean = true,
+        ): AssistSnapConfig {
+            val s = strengthPercent.coerceIn(MIN_STRENGTH, MAX_STRENGTH)
+            val b = brakePercent.coerceIn(MIN_BRAKE, MAX_BRAKE)
+            val cap = captureRadiusDp.coerceIn(MIN_RADIUS_DP, MAX_RADIUS_DP)
+            val clk = clickRadiusDp.coerceIn(MIN_RADIUS_DP, MAX_RADIUS_DP)
+            val st = s / 100f
+            val bt = b / MAX_BRAKE.toFloat()
+            val activityT = max(st, bt)
             return AssistSnapConfig(
-                strengthPercent = clamped,
+                strengthPercent = s,
+                brakePercent = b,
+                captureRadiusDp = cap,
+                clickRadiusDp = clk,
                 showHighlight = showHighlight,
-                clickEdgeSnap = true,
-                maxInsideBrake = 0.70f * t,
-                maxApproachSteer = 0.85f * t,
-                approachCosMin = 0.55f - 0.30f * t,
-                approachCosFull = 0.90f - 0.25f * t,
-                maxOuterRadiusDp = 6.0f + 10.0f * t,
-                gapRadiusRatio = 0.42f + 0.07f * t,
-                speedFullDpPerSec = 60f + 50f * t,
-                speedCutoffDpPerSec = 155f + 85f * t,
-                highlightHideSpeedDpPerSec = 220f + 80f * t,
+                maxInsideBrake = b / 100f,
+                maxApproachSteer = 0.85f * st,
+                approachCosMin = 0.55f - 0.30f * st,
+                approachCosFull = 0.90f - 0.25f * st,
+                maxCaptureRadiusDp = cap.toFloat(),
+                maxClickRadiusDp = clk.toFloat(),
+                gapRadiusRatio = 0.42f + 0.07f * activityT,
+                speedFullDpPerSec = 60f + 50f * activityT,
+                speedCutoffDpPerSec = 155f + 85f * activityT,
+                highlightHideSpeedDpPerSec = 220f + 80f * activityT,
             )
         }
     }
@@ -143,13 +177,20 @@ internal data class SnapTarget(
     val neighborCount: Int,
     val edgeCaptureEligible: Boolean = true,
 ) {
-    /** Non-overlapping outer radius for [config], strictly bounded by `< gapRadiusRatio * nearestGapPx`. */
-    fun outerRadiusPx(config: AssistSnapConfig, density: Float): Float {
-        if (!edgeCaptureEligible) return 0f
+    /** Non-overlapping exterior magnetic approach capture radius, strictly `< gapRadiusRatio * nearestGapPx`. */
+    fun captureRadiusPx(config: AssistSnapConfig, density: Float): Float =
+        boundedOuterRadiusPx(config.maxCaptureRadiusDp, config.gapRadiusRatio, density)
+
+    /** Non-overlapping click-time edge rescue & edge-halo radius, strictly `< gapRadiusRatio * nearestGapPx`. */
+    fun clickRadiusPx(config: AssistSnapConfig, density: Float): Float =
+        boundedOuterRadiusPx(config.maxClickRadiusDp, config.gapRadiusRatio, density)
+
+    private fun boundedOuterRadiusPx(maxRadiusDp: Float, gapRatio: Float, density: Float): Float {
+        if (!edgeCaptureEligible || maxRadiusDp <= 0f) return 0f
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-        val maxPx = config.maxOuterRadiusDp * safeDensity
+        val maxPx = maxRadiusDp * safeDensity
         return if (nearestGapPx.isFinite()) {
-            min(maxPx, nearestGapPx * config.gapRadiusRatio)
+            min(maxPx, nearestGapPx * gapRatio)
         } else {
             maxPx
         }
@@ -455,6 +496,7 @@ internal fun resolveSnapAim(
     allowEdgeCapture: Boolean,
     previous: SnapTarget? = null,
     config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
+    useClickRadius: Boolean = true,
 ): SnapAimResult {
     if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
         return SnapAimResult(null, false)
@@ -478,7 +520,11 @@ internal fun resolveSnapAim(
     var bestScore = Float.POSITIVE_INFINITY
 
     for (target in snapshot.smallTargets) {
-        val radius = target.outerRadiusPx(config, safeDensity)
+        val radius = if (useClickRadius) {
+            target.clickRadiusPx(config, safeDensity)
+        } else {
+            target.captureRadiusPx(config, safeDensity)
+        }
         if (radius <= 0f) continue
         val distance = target.rect.distanceTo(x, y)
         if (distance <= radius) {
@@ -618,8 +664,8 @@ internal class MutableSnapAssistState {
             stepX = dx * currentGain
             stepY = dy * currentGain
 
-            // Approach-only proportional magnetic steering (0 at 0% strength).
-            if (config.maxApproachSteer > 0f && speedWeight > 0.001f) {
+            // Approach-only proportional magnetic steering (controlled by strength & capture radius).
+            if (config.maxApproachSteer > 0f && config.maxCaptureRadiusDp > 0f && speedWeight > 0.001f) {
                 val stepLen = hypot(stepX, stepY)
                 if (stepLen > 1e-4f) {
                     val approachAim = resolveSnapAim(
@@ -630,6 +676,7 @@ internal class MutableSnapAssistState {
                         allowEdgeCapture = true,
                         previous = lockedTarget ?: highlightedTarget,
                         config = config,
+                        useClickRadius = false,
                     )
                     val target = approachAim.target
                     if (target != null && !approachAim.inside) {
@@ -643,7 +690,7 @@ internal class MutableSnapAssistState {
                             val dirWeight = smoothRamp(cosTheta, config.approachCosMin, config.approachCosFull)
                             if (dirWeight > 0.001f) {
                                 lockedTarget = target
-                                val radius = target.outerRadiusPx(config, density).coerceAtLeast(1f)
+                                val radius = target.captureRadiusPx(config, density).coerceAtLeast(1f)
                                 val dist = target.rect.distanceTo(x, y)
                                 val prox = (1f - dist / radius).coerceIn(0f, 1f)
                                 val steerRatio = config.maxApproachSteer *
@@ -675,9 +722,10 @@ internal class MutableSnapAssistState {
                 y = y + stepY,
                 density = density,
                 snapshot = snapshot,
-                allowEdgeCapture = speedDp <= config.speedCutoffDpPerSec,
+                allowEdgeCapture = config.clickEdgeSnap && speedDp <= config.speedCutoffDpPerSec,
                 previous = highlightedTarget ?: lockedTarget,
                 config = config,
+                useClickRadius = true,
             )
             highlightedTarget = postAim.target
             highlightedInside = postAim.inside
@@ -689,7 +737,7 @@ internal class MutableSnapAssistState {
         return stepX to stepY
     }
 
-    /** Refreshes the resting/hover highlight (e.g., on finger lift, strength change, or scan update). */
+    /** Refreshes the resting/hover highlight (e.g., on finger lift, slider change, or scan update). */
     fun updateHover(
         x: Float,
         y: Float,
@@ -708,9 +756,10 @@ internal class MutableSnapAssistState {
             y = y,
             density = density,
             snapshot = snapshot,
-            allowEdgeCapture = true,
+            allowEdgeCapture = config.clickEdgeSnap,
             previous = highlightedTarget,
             config = config,
+            useClickRadius = true,
         )
         highlightedTarget = aim.target
         highlightedInside = aim.inside
@@ -720,9 +769,9 @@ internal class MutableSnapAssistState {
     /**
      * Resolves the click dispatch coordinate at tap time:
      * - Already inside a target: preserves exact `(x, y)` and reports target for visual confirmation;
-     * - Near-miss in non-clickable whitespace within a target's safe [SnapTarget.outerRadiusPx]:
+     * - Near-miss in non-clickable whitespace within a target's safe [SnapTarget.clickRadiusPx]:
      *   snaps click point cleanly into the target interior (WYSIWYG with the highlight halo);
-     * - Otherwise (empty space or inside another clickable control): returns `(x, y)` untouched.
+     * - When click correction radius is 0 dp or pointer is outside any safe radius: returns `(x, y)` untouched.
      */
     fun resolveClickPoint(
         x: Float,
@@ -731,7 +780,7 @@ internal class MutableSnapAssistState {
         snapshot: SnapTargetSnapshot,
         config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
     ): ClickSnapOutcome {
-        if (!config.clickEdgeSnap || !x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
+        if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
         val aim = resolveSnapAim(
@@ -739,9 +788,10 @@ internal class MutableSnapAssistState {
             y = y,
             density = density,
             snapshot = snapshot,
-            allowEdgeCapture = true,
+            allowEdgeCapture = config.clickEdgeSnap,
             previous = highlightedTarget,
             config = config,
+            useClickRadius = true,
         )
         if (config.showHighlight) {
             highlightedTarget = aim.target

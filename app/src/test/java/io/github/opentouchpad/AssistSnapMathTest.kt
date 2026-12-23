@@ -18,31 +18,31 @@ class AssistSnapMathTest {
         )
 
     @Test
-    fun snapStrengthConfigClampsAndScalesMonotonicallyFromZeroToHundred() {
-        val zero = AssistSnapConfig.fromStrength(-15)
-        val low = AssistSnapConfig.fromStrength(30)
+    fun snapFourSlidersClampAndScaleIndependently() {
+        val zero = AssistSnapConfig.fromSettings(strengthPercent = -10, brakePercent = -5, captureRadiusDp = -2, clickRadiusDp = -1)
         val def = AssistSnapConfig.DEFAULT
-        val max = AssistSnapConfig.fromStrength(150)
+        val max = AssistSnapConfig.fromSettings(strengthPercent = 150, brakePercent = 120, captureRadiusDp = 50, clickRadiusDp = 40)
 
         assertEquals(0, zero.strengthPercent)
-        assertEquals(60, def.strengthPercent)
-        assertEquals(100, max.strengthPercent)
-
-        assertTrue(zero.showHighlight)
-        assertTrue(zero.clickEdgeSnap)
+        assertEquals(0, zero.brakePercent)
+        assertEquals(0, zero.captureRadiusDp)
+        assertEquals(0, zero.clickRadiusDp)
+        assertFalse(zero.clickEdgeSnap)
         assertEquals(0f, zero.maxInsideBrake, 0f)
         assertEquals(0f, zero.maxApproachSteer, 0f)
 
-        assertTrue(zero.maxInsideBrake < low.maxInsideBrake)
-        assertTrue(low.maxInsideBrake < def.maxInsideBrake)
-        assertTrue(def.maxInsideBrake < max.maxInsideBrake)
+        assertEquals(60, def.strengthPercent)
+        assertEquals(45, def.brakePercent)
+        assertEquals(12, def.captureRadiusDp)
+        assertEquals(12, def.clickRadiusDp)
+        assertTrue(def.clickEdgeSnap)
 
-        assertTrue(zero.maxApproachSteer < low.maxApproachSteer)
-        assertTrue(low.maxApproachSteer < def.maxApproachSteer)
-        assertTrue(def.maxApproachSteer < max.maxApproachSteer)
-
-        assertTrue(zero.maxOuterRadiusDp < def.maxOuterRadiusDp)
-        assertTrue(def.maxOuterRadiusDp < max.maxOuterRadiusDp)
+        assertEquals(100, max.strengthPercent)
+        assertEquals(80, max.brakePercent)
+        assertEquals(24, max.captureRadiusDp)
+        assertEquals(24, max.clickRadiusDp)
+        assertEquals(0.80f, max.maxInsideBrake, 0.0001f)
+        assertTrue(max.maxApproachSteer > def.maxApproachSteer)
         assertTrue(max.gapRadiusRatio < 0.50f)
     }
 
@@ -87,23 +87,22 @@ class AssistSnapMathTest {
     }
 
     @Test
-    fun buildSnapshotFiltersBackdropsPanelsContainersDuplicatesAndComputesConfigRadii() {
+    fun buildSnapshotFiltersBackdropsPanelsContainersDuplicatesAndComputesSeparateRadii() {
         val d = 2f
         val screenW = 800
         val screenH = 1600
         val panel = dpRect(60, 620, 280, 160, d)
-        val cfgDef = AssistSnapConfig.DEFAULT
-        val cfgMax = AssistSnapConfig.fromStrength(100)
+        val cfgSplit = AssistSnapConfig.fromSettings(strengthPercent = 80, brakePercent = 50, captureRadiusDp = 18, clickRadiusDp = 8)
 
         val raw = listOf(
-            SnapRect(0, 0, 800, 1500),         // backdrop >= 70% area
-            dpRect(10, 10, 2, 2, d),           // tiny < 4dp
-            dpRect(100, 650, 36, 36, d),       // occluded by touchpad panel
-            dpRect(40, 60, 36, 36, d),         // leafA
-            dpRect(41, 60, 36, 36, d),         // duplicate of leafA
-            dpRect(36, 56, 44, 44, d),         // tight wrapper around leafA (>= 45% child coverage -> pruned)
-            dpRect(10, 180, 350, 480, d),      // giant half-screen container (>= 48% screen -> excluded from highlight, kept in allClickables)
-            dpRect(366, 206, 30, 30, d),       // iconX 6dp from giant container
+            SnapRect(0, 0, 800, 1500),
+            dpRect(10, 10, 2, 2, d),
+            dpRect(100, 650, 36, 36, d),
+            dpRect(40, 60, 36, 36, d),
+            dpRect(41, 60, 36, 36, d),
+            dpRect(36, 56, 44, 44, d),
+            dpRect(10, 180, 350, 480, d),
+            dpRect(366, 206, 30, 30, d),
         )
 
         val snap = buildSnapTargetSnapshot(raw, d, screenW, screenH, panel)
@@ -111,10 +110,10 @@ class AssistSnapMathTest {
         val leafA = snap.smallTargets.first { it.rect == dpRect(40, 60, 36, 36, d) }
         val iconX = snap.smallTargets.first { it.rect == dpRect(366, 206, 30, 30, d) }
         assertTrue(snap.allClickables.any { it == dpRect(10, 180, 350, 480, d) })
-        assertEquals(6f * d * cfgDef.gapRadiusRatio, iconX.outerRadiusPx(cfgDef, d), 0.25f)
-        assertEquals(6f * d * cfgMax.gapRadiusRatio, iconX.outerRadiusPx(cfgMax, d), 0.25f)
-        assertEquals(cfgDef.maxOuterRadiusDp * d, leafA.outerRadiusPx(cfgDef, d), 0.25f)
-        assertEquals(cfgMax.maxOuterRadiusDp * d, leafA.outerRadiusPx(cfgMax, d), 0.25f)
+        assertEquals(6f * d * cfgSplit.gapRadiusRatio, iconX.captureRadiusPx(cfgSplit, d), 0.25f)
+        assertEquals(6f * d * cfgSplit.gapRadiusRatio, iconX.clickRadiusPx(cfgSplit, d), 0.25f)
+        assertEquals(18f * d, leafA.captureRadiusPx(cfgSplit, d), 0.25f)
+        assertEquals(8f * d, leafA.clickRadiusPx(cfgSplit, d), 0.25f)
 
         assertEquals(SnapTargetSnapshot.EMPTY, buildSnapTargetSnapshot(emptyList(), d, screenW, screenH))
         val onlyLarge = buildSnapTargetSnapshot(listOf(dpRect(10, 10, 350, 480, d)), d, screenW, screenH)
@@ -130,22 +129,21 @@ class AssistSnapMathTest {
     @Test
     fun multiWindowOcclusionListRowsLargeSquareFoldersPopupMenusAndImeKeysAreSupported() {
         val d = 2f
-        val screenW = 820 // 410dp phone width
+        val screenW = 820
         val screenH = 1800
 
-        // Node interactivity classifier
         assertTrue(isSnapInteractiveNode(true, false, false, false, false, false, false, true, "android.widget.Button", false))
         assertTrue(isSnapInteractiveNode(false, true, false, false, false, false, false, false, "android.view.View", false))
         assertTrue(isSnapInteractiveNode(false, false, true, false, false, false, false, true, "android.widget.CheckBox", false))
         assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, true, true, "android.view.View", true))
-        assertFalse("IME container with children must not match", isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", true))
-        assertTrue("ColorOS FolderIcon must match", isSnapInteractiveNode(false, false, false, false, false, false, false, false, "com.android.launcher3.folder.OplusFolderIcon", false))
-        assertTrue("Launcher focusable labeled square large folder must match", isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", false, isFocusable = true, inLauncherWindow = true))
-        assertFalse("Non-launcher focusable container must not match", isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", false, isFocusable = true, inLauncherWindow = false))
-        assertTrue("Non-text long-clickable tile must match", isSnapInteractiveNode(false, false, false, true, false, false, false, false, "android.widget.FrameLayout", false))
-        assertFalse("Selectable TextView must NOT match", isSnapInteractiveNode(false, false, false, true, false, false, true, true, "android.widget.TextView", false))
-        assertFalse("Editable EditText must NOT match", isSnapInteractiveNode(false, false, false, true, true, false, true, true, "android.widget.EditText", false))
-        assertFalse("Scrollable list must NOT match", isSnapInteractiveNode(false, false, false, true, false, true, false, false, "androidx.recyclerview.widget.RecyclerView", false))
+        assertFalse(isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", true))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "com.android.launcher3.folder.OplusFolderIcon", false))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", false, isFocusable = true, inLauncherWindow = true))
+        assertFalse(isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", false, isFocusable = true, inLauncherWindow = false))
+        assertTrue(isSnapInteractiveNode(false, false, false, true, false, false, false, false, "android.widget.FrameLayout", false))
+        assertFalse(isSnapInteractiveNode(false, false, false, true, false, false, true, true, "android.widget.TextView", false))
+        assertFalse(isSnapInteractiveNode(false, false, false, true, true, false, true, true, "android.widget.EditText", false))
+        assertFalse(isSnapInteractiveNode(false, false, false, true, false, true, false, false, "androidx.recyclerview.widget.RecyclerView", false))
         assertTrue(isLauncherPackageName("com.android.launcher"))
         assertTrue(isLauncherPackageName("com.miui.home"))
         assertFalse(isLauncherPackageName("com.example.chat"))
@@ -153,59 +151,42 @@ class AssistSnapMathTest {
         assertFalse(isFolderLikeClassName(null))
         assertFalse(isPlainTextClassName(null))
 
-        // Real-world coverage:
-        // KEEP: 2x1 wide icon, 2x2 large square folder, popup row, full-width settings/list row,
-        //       Play Store app row, YouTube CTA pill, Bilibili 2-col video card (with corner ⋮),
-        //       and YouTube video card (with corner mute/CC).
-        // PRUNE: Settings group wrapper covering >= 45% by child rows, and >= 48% half-screen backdrop.
         val wide2x1 = dpRect(10, 20, 176, 74, d)
         val squareFolder2x2 = dpRect(200, 20, 176, 176, d)
         val fullWidthListRow = dpRect(5, 205, 400, 54, d)
         val settingsRow2 = dpRect(5, 260, 400, 54, d)
-        val settingsGroupWrapper = dpRect(2, 202, 406, 115, d) // tightly wraps both rows (~93% child area -> pruned)
+        val settingsGroupWrapper = dpRect(2, 202, 406, 115, d)
         val biliCard = dpRect(6, 330, 195, 220, d)
-        val biliMoreDot = dpRect(172, 520, 24, 24, d) // corner ⋮ inside Bilibili card (1.3% area)
-        val ytVideoCard = dpRect(0, 565, 410, 230, d) // 25.6% screen area
+        val biliMoreDot = dpRect(172, 520, 24, 24, d)
+        val ytVideoCard = dpRect(0, 565, 410, 230, d)
         val ytMuteIcon = dpRect(362, 575, 38, 38, d)
-        val halfScreenBackdrop = dpRect(0, 0, 410, 520, d) // 57% screen -> excluded
+        val halfScreenBackdrop = dpRect(0, 0, 410, 520, d)
         val sizeSnap = buildSnapTargetSnapshot(
-            listOf(
-                wide2x1,
-                squareFolder2x2,
-                fullWidthListRow,
-                settingsRow2,
-                settingsGroupWrapper,
-                biliCard,
-                biliMoreDot,
-                ytVideoCard,
-                ytMuteIcon,
-                halfScreenBackdrop,
-            ),
+            listOf(wide2x1, squareFolder2x2, fullWidthListRow, settingsRow2, settingsGroupWrapper, biliCard, biliMoreDot, ytVideoCard, ytMuteIcon, halfScreenBackdrop),
             d,
             screenW,
             screenH,
         )
         val keptRects = sizeSnap.smallTargets.map { it.rect }.toSet()
-        assertTrue("2x1 wide icon must highlight", wide2x1 in keptRects)
-        assertTrue("2x2 large square folder must highlight", squareFolder2x2 in keptRects)
-        assertTrue("Full-width list/settings row must highlight", fullWidthListRow in keptRects)
-        assertFalse("Group wrapper tightly wrapping rows must be pruned", settingsGroupWrapper in keptRects)
-        assertTrue("Bilibili video card must highlight despite corner ⋮", biliCard in keptRects)
-        assertTrue("Bilibili corner ⋮ must keep leaf priority", biliMoreDot in keptRects)
-        assertTrue("YouTube video card must highlight despite corner mute", ytVideoCard in keptRects)
-        assertTrue("YouTube mute button must keep leaf priority", ytMuteIcon in keptRects)
-        assertFalse("Half-screen backdrop must stay excluded", halfScreenBackdrop in keptRects)
+        assertTrue(wide2x1 in keptRects)
+        assertTrue(squareFolder2x2 in keptRects)
+        assertTrue(fullWidthListRow in keptRects)
+        assertFalse(settingsGroupWrapper in keptRects)
+        assertTrue(biliCard in keptRects)
+        assertTrue(biliMoreDot in keptRects)
+        assertTrue(ytVideoCard in keptRects)
+        assertTrue(ytMuteIcon in keptRects)
+        assertFalse(halfScreenBackdrop in keptRects)
 
-        // Nested priority: hovering ⋮ picks ⋮, hovering Bilibili card body picks Bilibili card!
         assertEquals(biliMoreDot, resolveSnapAim(biliMoreDot.centerX, biliMoreDot.centerY, d, sizeSnap, false).target?.rect)
         assertEquals(biliCard, resolveSnapAim(biliCard.left + 40f * d, biliCard.top + 60f * d, d, sizeSnap, false).target?.rect)
-        // Giant video cards get crisp hover highlight WITHOUT outer edge-yanking & with very gentle sizeFactor
         val ytTarget = sizeSnap.smallTargets.first { it.rect == ytVideoCard }
         assertFalse(ytTarget.edgeCaptureEligible)
-        assertEquals(0f, ytTarget.outerRadiusPx(AssistSnapConfig.fromStrength(100), d), 0f)
+        val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
+        assertEquals(0f, ytTarget.captureRadiusPx(cfgMax, d), 0f)
+        assertEquals(0f, ytTarget.clickRadiusPx(cfgMax, d), 0f)
         assertTrue(ytTarget.sizeFactor <= 0.20f)
 
-        // Multi-window occlusion:
         val popupMenuBounds = dpRect(20, 100, 232, 160, d)
         val popupPhotos = dpRect(24, 108, 224, 46, d)
         val imeBounds = dpRect(0, 560, 410, 300, d)
@@ -239,10 +220,9 @@ class AssistSnapMathTest {
     }
 
     @Test
-    fun denseGridShrinksOuterRadiusAndAttenuatesDecelerationAcrossSliderRange() {
+    fun denseGridShrinksOuterRadiiAndFastSweepsPassThroughAtOneToOne() {
         val d = 2f
         val isolated = buildSnapTargetSnapshot(listOf(dpRect(100, 100, 36, 36, d)), d, 1000, 2000).smallTargets.single()
-
         val gridRects = ArrayList<SnapRect>(20)
         for (row in 0 until 4) {
             for (col in 0 until 5) {
@@ -252,243 +232,149 @@ class AssistSnapMathTest {
         val denseSnap = buildSnapTargetSnapshot(gridRects, d, 1000, 2000)
         assertEquals(20, denseSnap.smallTargets.size)
         val centerTile = denseSnap.smallTargets.first { it.rect == dpRect(20 + 2 * 44, 100 + 1 * 44, 36, 36, d) }
-
         assertTrue(centerTile.neighborCount >= 8)
         assertTrue(centerTile.densityFactor < isolated.densityFactor * 0.5f)
-        for (strength in listOf(0, 30, 60, 100)) {
-            val cfg = AssistSnapConfig.fromStrength(strength)
-            val r = centerTile.outerRadiusPx(cfg, d)
-            assertTrue("Adjacent outer radii must never overlap at $strength% (r=$r)", r * 2f < 8f * d)
+
+        val configs = listOf(
+            AssistSnapConfig.fromSettings(0, 0, 0, 0),
+            AssistSnapConfig.DEFAULT,
+            AssistSnapConfig.fromSettings(100, 80, 24, 24),
+        )
+        for (cfg in configs) {
+            assertTrue(centerTile.captureRadiusPx(cfg, d) * 2f < 8f * d)
+            assertTrue(centerTile.clickRadiusPx(cfg, d) * 2f < 8f * d)
         }
 
-        val touching = buildSnapTargetSnapshot(
-            listOf(dpRect(20, 20, 36, 36, d), dpRect(56, 20, 36, 36, d)),
-            d, 1000, 2000,
-        )
-        assertTrue(touching.smallTargets.all { it.outerRadiusPx(AssistSnapConfig.fromStrength(100), d) == 0f })
-    }
+        val touching = buildSnapTargetSnapshot(listOf(dpRect(20, 20, 36, 36, d), dpRect(56, 20, 36, 36, d)), d, 1000, 2000)
+        assertTrue(touching.smallTargets.all { it.captureRadiusPx(configs.last(), d) == 0f && it.clickRadiusPx(configs.last(), d) == 0f })
 
-    @Test
-    fun fastSweepsPassThroughAtOneToOneAcrossFullSliderRange() {
-        val d = 2f
         val target = dpRect(100, 100, 36, 36, d)
         val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
-
-        for (strength in listOf(0, 30, 60, 100)) {
-            val cfg = AssistSnapConfig.fromStrength(strength)
+        for (cfg in configs) {
             val state = MutableSnapAssistState()
-            val fastInside = state.adjustStep(
-                x = target.centerX,
-                y = target.centerY,
-                dx = 4f,
-                dy = 0f,
-                cursorSpeedDpPerSec = 320f,
-                ballisticsMultiplier = 1f,
-                dtSec = 1f / 120f,
-                density = d,
-                snapshot = snapshot,
-                dragging = false,
-                config = cfg,
-            )
-            assertEquals("Fast sweep inside must pass 1:1 at $strength%", 4f, fastInside.first, 0.001f)
+            val fastInside = state.adjustStep(target.centerX, target.centerY, 4f, 0f, 320f, 1f, 1f / 120f, d, snapshot, false, cfg)
+            assertEquals(4f, fastInside.first, 0.001f)
             assertEquals(0f, fastInside.second, 0.001f)
-            assertNull("Fast sweep must suppress highlight at $strength%", state.highlightedTarget)
+            assertNull(state.highlightedTarget)
             assertEquals(0f, state.lastApproachSteerPx, 0.001f)
 
-            val fastOutside = state.adjustStep(
-                x = target.left - 5f * d,
-                y = target.centerY,
-                dx = 6f,
-                dy = 0f,
-                cursorSpeedDpPerSec = 250f,
-                ballisticsMultiplier = 1f,
-                dtSec = 0.016f,
-                density = d,
-                snapshot = snapshot,
-                dragging = false,
-                config = cfg,
-            )
-            assertEquals("Fast outside sweep must not steer at $strength%", 6f, fastOutside.first, 0.001f)
+            val fastOutside = state.adjustStep(target.left - 5f * d, target.centerY, 6f, 0f, 250f, 1f, 0.016f, d, snapshot, false, cfg)
+            assertEquals(6f, fastOutside.first, 0.001f)
             assertEquals(0f, fastOutside.second, 0.001f)
             assertEquals(0f, state.lastApproachSteerPx, 0.001f)
         }
     }
 
     @Test
-    fun sliderStrengthScalesDecelerationAndApproachSteerWithoutPullbackOrParallelDeflection() {
+    fun separateBrakeStrengthCaptureAndClickRadiusSlidersActIndependently() {
         val d = 2f
         val target = dpRect(100, 100, 36, 36, d)
         val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
-        val cfg0 = AssistSnapConfig.fromStrength(0)
-        val cfg30 = AssistSnapConfig.fromStrength(30)
-        val cfg60 = AssistSnapConfig.fromStrength(60)
-        val cfg100 = AssistSnapConfig.fromStrength(100)
 
-        fun steadyInsideGain(cfg: AssistSnapConfig): Float {
+        // 1. Brake slider controls inside deceleration independently (0%, 45%, 80%).
+        fun steadyInsideGain(brake: Int): Float {
             val s = MutableSnapAssistState()
+            val cfg = AssistSnapConfig.fromSettings(strengthPercent = 60, brakePercent = brake, captureRadiusDp = 12, clickRadiusDp = 12)
             repeat(24) {
-                val step = s.adjustStep(
-                    x = target.centerX,
-                    y = target.centerY,
-                    dx = 2f,
-                    dy = 0f,
-                    cursorSpeedDpPerSec = 25f,
-                    ballisticsMultiplier = 1f,
-                    dtSec = 0.016f,
-                    density = d,
-                    snapshot = snapshot,
-                    dragging = false,
-                    config = cfg,
-                )
+                val step = s.adjustStep(target.centerX, target.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfg)
                 assertEquals(0f, step.second, 0.0001f)
             }
             return s.currentGain
         }
-        val g0 = steadyInsideGain(cfg0)
-        val g30 = steadyInsideGain(cfg30)
-        val g60 = steadyInsideGain(cfg60)
-        val g100 = steadyInsideGain(cfg100)
+        val g0 = steadyInsideGain(0)
+        val g45 = steadyInsideGain(45)
+        val g80 = steadyInsideGain(80)
         assertEquals(1f, g0, 0.001f)
-        assertTrue("Expected gain ordering 0% ($g0) > 30% ($g30) > 60% ($g60) > 100% ($g100)", g0 > g30 && g30 > g60 && g60 > g100)
-        assertTrue(g60 in 0.56f..0.60f)
-        assertTrue(g100 in 0.28f..0.33f)
+        assertTrue(g45 in 0.53f..0.57f)
+        assertTrue(g80 in 0.18f..0.23f)
 
-        fun approachOnce(cfg: AssistSnapConfig): Triple<Pair<Float, Float>, Float, SnapTarget?> {
-            val s = MutableSnapAssistState()
-            val step = s.adjustStep(
-                x = target.left - 5f * d,
-                y = target.centerY - 3f * d,
-                dx = 2f,
-                dy = 0f,
-                cursorSpeedDpPerSec = 25f,
-                ballisticsMultiplier = 1f,
-                dtSec = 0.016f,
-                density = d,
-                snapshot = snapshot,
-                dragging = false,
-                config = cfg,
-            )
-            return Triple(step, s.lastApproachSteerPx, s.highlightedTarget)
-        }
-        val (step0, steer0, hl0) = approachOnce(cfg0)
-        val (step30, steer30, _) = approachOnce(cfg30)
-        val (step60, steer60, hl60) = approachOnce(cfg60)
-        val (step100, steer100, hl100) = approachOnce(cfg100)
+        // 2. Capture radius (18dp) vs Click radius (6dp) act independently at 12dp outside target!
+        val wideCaptureShortClick = AssistSnapConfig.fromSettings(strengthPercent = 80, brakePercent = 45, captureRadiusDp = 18, clickRadiusDp = 6)
+        val stateA = MutableSnapAssistState()
+        val step12 = stateA.adjustStep(target.left - 12f * d, target.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, wideCaptureShortClick)
+        assertTrue("12dp is within 18dp capture radius -> must steer", stateA.lastApproachSteerPx > 0f && step12.first > 2f)
+        assertNull("12dp is outside 6dp click radius -> edge-capture halo must stay off", stateA.highlightedTarget)
+        val click12 = stateA.resolveClickPoint(target.left - 12f * d, target.centerY, d, snapshot, wideCaptureShortClick)
+        assertFalse("12dp is outside 6dp click radius -> must NOT warp click", click12.wasEdgeSnapped)
+        val click5 = stateA.resolveClickPoint(target.left - 5f * d, target.centerY, d, snapshot, wideCaptureShortClick)
+        assertTrue("5dp is inside 6dp click radius -> must rescue click", click5.wasEdgeSnapped)
 
-        assertEquals(2f, step0.first, 0.0001f)
-        assertEquals(0f, steer0, 0.0001f)
-        assertEquals(target, hl0?.rect)
-        assertTrue("30% steer ($steer30) > 0", steer30 > 0f)
-        assertTrue("60% steer ($steer60) > 30% ($steer30)", steer60 > steer30)
-        assertTrue("100% steer ($steer100) > 60% ($steer60)", steer100 > steer60)
-        assertTrue(step100.first > step60.first && step60.first > step30.first)
-        assertEquals(target, hl60?.rect)
-        assertEquals(target, hl100?.rect)
+        // 3. Zero capture radius + wide 16dp click radius: zero magnetic pull, full click rescue!
+        val zeroCaptureWideClick = AssistSnapConfig.fromSettings(strengthPercent = 100, brakePercent = 45, captureRadiusDp = 0, clickRadiusDp = 16)
+        val stateB = MutableSnapAssistState()
+        val stepNoCap = stateB.adjustStep(target.left - 8f * d, target.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, zeroCaptureWideClick)
+        assertEquals("0dp capture radius disables exterior steer", 2f, stepNoCap.first, 0.0001f)
+        assertEquals(0f, stateB.lastApproachSteerPx, 0.0001f)
+        assertEquals("8dp is inside 16dp click radius -> edge halo lights up", target, stateB.highlightedTarget?.rect)
+        assertTrue(stateB.resolveClickPoint(target.left - 8f * d, target.centerY, d, snapshot, zeroCaptureWideClick).wasEdgeSnapped)
 
-        // Moving AWAY or PARALLEL never pulls back even at 100% strength!
-        for (cfg in listOf(cfg0, cfg60, cfg100)) {
-            val s = MutableSnapAssistState()
-            val leave = s.adjustStep(
-                x = target.right + 3f * d,
-                y = target.centerY,
-                dx = 2f,
-                dy = 0f,
-                cursorSpeedDpPerSec = 25f,
-                ballisticsMultiplier = 1f,
-                dtSec = 0.016f,
-                density = d,
-                snapshot = snapshot,
-                dragging = false,
-                config = cfg,
-            )
-            assertEquals("Zero pullback on exit at ${cfg.strengthPercent}%", 2f, leave.first, 0.0001f)
-            assertEquals(0f, leave.second, 0.0001f)
-            assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
+        // 4. Zero click radius: never warps near-miss clicks, highlights inside target only.
+        val zeroClick = AssistSnapConfig.fromSettings(strengthPercent = 80, brakePercent = 45, captureRadiusDp = 14, clickRadiusDp = 0)
+        val stateC = MutableSnapAssistState()
+        assertFalse(stateC.resolveClickPoint(target.left - 3f * d, target.centerY, d, snapshot, zeroClick).wasEdgeSnapped)
+        assertNull(stateC.updateHover(target.left - 3f * d, target.centerY, d, snapshot, active = true, config = zeroClick).target)
+        assertEquals(target, stateC.updateHover(target.centerX, target.centerY, d, snapshot, active = true, config = zeroClick).target?.rect)
 
-            val parallel = s.adjustStep(
-                x = target.centerX,
-                y = target.bottom + 4f * d,
-                dx = 2f,
-                dy = 0f,
-                cursorSpeedDpPerSec = 25f,
-                ballisticsMultiplier = 1f,
-                dtSec = 0.016f,
-                density = d,
-                snapshot = snapshot,
-                dragging = false,
-                config = cfg,
-            )
-            assertEquals("Zero parallel deflection at ${cfg.strengthPercent}%", 2f, parallel.first, 0.0001f)
-            assertEquals(0f, parallel.second, 0.0001f)
-            assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
-        }
+        // 5. Moving AWAY or PARALLEL never pulls back even at max 100% strength & 24dp capture!
+        val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
+        val sLeave = MutableSnapAssistState()
+        val leave = sLeave.adjustStep(target.right + 3f * d, target.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
+        assertEquals(2f, leave.first, 0.0001f)
+        assertEquals(0f, sLeave.lastApproachSteerPx, 0.0001f)
+        val parallel = sLeave.adjustStep(target.centerX, target.bottom + 4f * d, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
+        assertEquals(2f, parallel.first, 0.0001f)
+        assertEquals(0f, sLeave.lastApproachSteerPx, 0.0001f)
     }
 
     @Test
-    fun exitReleaseNonStackingClickRescueAndLargeCardAntiHijackHoldEvenAtMaxStrength() {
+    fun exitReleaseNonStackingAndLargeSheetAntiHijackHoldEvenAtMaxSliders() {
         val d = 2f
-        val largeSheet = dpRect(10, 100, 380, 650, d) // 49.4% of 500x1000dp screen -> in allClickables only
-        val clearIcon = dpRect(396, 105, 34, 34, d) // 6dp right of largeSheet
-        val isolatedPlus = dpRect(450, 790, 34, 34, d) // > 60dp clear of both largeSheet and clearIcon
+        val largeSheet = dpRect(10, 100, 380, 650, d)
+        val clearIcon = dpRect(396, 105, 34, 34, d)
+        val isolatedPlus = dpRect(450, 790, 34, 34, d)
         val snapshot = buildSnapTargetSnapshot(listOf(largeSheet, clearIcon, isolatedPlus), d, 1000, 2000)
-        val cfg0 = AssistSnapConfig.fromStrength(0)
-        val cfg60 = AssistSnapConfig.fromStrength(60)
-        val cfg100 = AssistSnapConfig.fromStrength(100)
+        val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
+        val cfgDef = AssistSnapConfig.DEFAULT
 
-        // Even at 100% strength (70% brake), outward exit near rim releases to > 90% speed!
+        // Even at max 80% brake, outward exit near rim releases 90% -> > 88% speed!
         val exitState = MutableSnapAssistState()
         repeat(8) {
-            exitState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfg100)
+            exitState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
         }
         var exitDx = 0f
         repeat(8) {
-            exitDx = exitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfg100).first
+            exitDx = exitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax).first
         }
-        assertTrue("Exit intent near rim must release 100% braking (got ${exitDx / 2f}x)", exitDx / 2f > 0.88f)
+        assertTrue("Exit intent near rim must release 80% braking (got ${exitDx / 2f}x)", exitDx / 2f > 0.88f)
 
-        // Non-stacking with slow pointer ballistics (0.28x stays 1.0x extra; 0.85x floors at config target).
+        // Non-stacking with slow pointer ballistics (0.18x stays 1.0x extra; 0.85x floors at 45% brake = 0.55x).
         val lowState = MutableSnapAssistState()
         repeat(8) {
-            val step = lowState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.28f, 0.016f, d, snapshot, false, cfg100)
+            val step = lowState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.18f, 0.016f, d, snapshot, false, cfgMax)
             assertEquals(2f, step.first, 0.001f)
         }
         val midState = MutableSnapAssistState()
         repeat(20) {
-            midState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.85f, 0.016f, d, snapshot, false, cfg60)
+            midState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.85f, 0.016f, d, snapshot, false, cfgDef)
         }
-        assertTrue(0.85f * midState.currentGain in 0.56f..0.60f)
+        assertTrue(0.85f * midState.currentGain in 0.53f..0.57f)
 
-        // Click rescue scales smoothly with slider radius (0%: 6dp, 60%: 12dp, 100%: 16dp)
+        // Direct interior tap preserves exact coords
         val clickState = MutableSnapAssistState()
-        val miss5dpX = isolatedPlus.left - 5f * d
-        val miss9dpX = isolatedPlus.left - 9f * d
-        val miss14dpX = isolatedPlus.left - 14f * d
-        val y = isolatedPlus.centerY
-
-        assertTrue(clickState.resolveClickPoint(miss5dpX, y, d, snapshot, cfg0).wasEdgeSnapped)
-        assertFalse(clickState.resolveClickPoint(miss9dpX, y, d, snapshot, cfg0).wasEdgeSnapped)
-        assertTrue(clickState.resolveClickPoint(miss9dpX, y, d, snapshot, cfg60).wasEdgeSnapped)
-        assertFalse(clickState.resolveClickPoint(miss14dpX, y, d, snapshot, cfg60).wasEdgeSnapped)
-        val strong14 = clickState.resolveClickPoint(miss14dpX, y, d, snapshot, cfg100)
-        assertTrue(strong14.wasEdgeSnapped)
-        assertTrue(isolatedPlus.contains(strong14.x, strong14.y))
-
-        val direct = clickState.resolveClickPoint(isolatedPlus.left + 6f, isolatedPlus.top + 8f, d, snapshot, cfg100)
+        val direct = clickState.resolveClickPoint(isolatedPlus.left + 6f, isolatedPlus.top + 8f, d, snapshot, cfgMax)
         assertFalse(direct.wasEdgeSnapped)
         assertEquals(isolatedPlus, direct.snappedTarget?.rect)
 
-        // Inside large sheet near `X` MUST NOT hijack highlight, steer, or click even at 100%!
+        // Inside large sheet near `X` MUST NOT hijack highlight, steer, or click even at max sliders!
         val inCardX = largeSheet.right - 2f * d
-        for (cfg in listOf(cfg0, cfg60, cfg100)) {
-            val s = MutableSnapAssistState()
-            val step = s.adjustStep(inCardX, clearIcon.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfg)
-            assertEquals(2f, step.first, 0.0001f)
-            assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
-            assertNull(s.highlightedTarget)
-            val click = s.resolveClickPoint(inCardX, clearIcon.centerY, d, snapshot, cfg)
-            assertFalse(click.wasEdgeSnapped)
-            assertNull(click.snappedTarget)
-        }
+        val s = MutableSnapAssistState()
+        val step = s.adjustStep(inCardX, clearIcon.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
+        assertEquals(2f, step.first, 0.0001f)
+        assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
+        assertNull(s.highlightedTarget)
+        val click = s.resolveClickPoint(inCardX, clearIcon.centerY, d, snapshot, cfgMax)
+        assertFalse(click.wasEdgeSnapped)
+        assertNull(click.snappedTarget)
     }
 
     @Test
@@ -499,8 +385,8 @@ class AssistSnapMathTest {
         val snapshot = buildSnapTargetSnapshot(listOf(a, b), d, 1000, 2000)
         val state = MutableSnapAssistState()
         val cfgDef = AssistSnapConfig.DEFAULT
-        val cfgNoHl = AssistSnapConfig.fromStrength(60, showHighlight = false)
-        val cfgMax = AssistSnapConfig.fromStrength(100)
+        val cfgNoHl = AssistSnapConfig.fromSettings(showHighlight = false)
+        val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
 
         val hoverA = state.updateHover(a.right + 4f * d, a.centerY, d, snapshot, active = true, config = cfgDef)
         assertEquals(a, hoverA.target?.rect)

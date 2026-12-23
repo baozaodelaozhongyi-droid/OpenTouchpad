@@ -55,10 +55,31 @@ class Prefs internal constructor(
     }
 
     internal var assistSnapStrength: Int
-        get() = sp.safeGetInt(AssistSnapConfig.KEY, AssistSnapConfig.DEFAULT_STRENGTH)
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_STRENGTH, AssistSnapConfig.DEFAULT_STRENGTH)
             .coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH)
         set(value) = sp.edit()
-            .putInt(AssistSnapConfig.KEY, value.coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH))
+            .putInt(AssistSnapConfig.KEY_STRENGTH, value.coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH))
+            .apply()
+
+    internal var assistSnapBrake: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_BRAKE, AssistSnapConfig.DEFAULT_BRAKE)
+            .coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE)
+        set(value) = sp.edit()
+            .putInt(AssistSnapConfig.KEY_BRAKE, value.coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE))
+            .apply()
+
+    internal var assistSnapCaptureRadiusDp: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_CAPTURE_RADIUS, AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP)
+            .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
+        set(value) = sp.edit()
+            .putInt(AssistSnapConfig.KEY_CAPTURE_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
+            .apply()
+
+    internal var assistSnapClickRadiusDp: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_CLICK_RADIUS, AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP)
+            .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
+        set(value) = sp.edit()
+            .putInt(AssistSnapConfig.KEY_CLICK_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
             .apply()
 
     var dwellDelayMs: Int

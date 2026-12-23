@@ -20,26 +20,65 @@ class AssistanceSettingsTest {
             assertTrue(prefs.featureEnabled(key))
         }
         assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
-        prefs.assistSnapStrength = 0
-        assertEquals(0, prefs.assistSnapStrength)
-        prefs.assistSnapStrength = 100
-        assertEquals(100, prefs.assistSnapStrength)
+        assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
+        assertEquals(AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP, prefs.assistSnapCaptureRadiusDp)
+        assertEquals(AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP, prefs.assistSnapClickRadiusDp)
+
         prefs.assistSnapStrength = 140
         assertEquals(100, prefs.assistSnapStrength)
         prefs.assistSnapStrength = -25
         assertEquals(0, prefs.assistSnapStrength)
         prefs.assistSnapStrength = 85
-        assertEquals(85, prefs.exportPortableSnapshot()[AssistSnapConfig.KEY])
+
+        prefs.assistSnapBrake = 120
+        assertEquals(80, prefs.assistSnapBrake)
+        prefs.assistSnapBrake = -10
+        assertEquals(0, prefs.assistSnapBrake)
+        prefs.assistSnapBrake = 65
+
+        prefs.assistSnapCaptureRadiusDp = 99
+        assertEquals(24, prefs.assistSnapCaptureRadiusDp)
+        prefs.assistSnapCaptureRadiusDp = -5
+        assertEquals(0, prefs.assistSnapCaptureRadiusDp)
+        prefs.assistSnapCaptureRadiusDp = 18
+
+        prefs.assistSnapClickRadiusDp = 99
+        assertEquals(24, prefs.assistSnapClickRadiusDp)
+        prefs.assistSnapClickRadiusDp = -5
+        assertEquals(0, prefs.assistSnapClickRadiusDp)
+        prefs.assistSnapClickRadiusDp = 15
+
+        val exported = prefs.exportPortableSnapshot()
+        assertEquals(85, exported[AssistSnapConfig.KEY_STRENGTH])
+        assertEquals(65, exported[AssistSnapConfig.KEY_BRAKE])
+        assertEquals(18, exported[AssistSnapConfig.KEY_CAPTURE_RADIUS])
+        assertEquals(15, exported[AssistSnapConfig.KEY_CLICK_RADIUS])
+
         assertEquals(
-            mapOf(AssistSnapConfig.KEY to 75),
-            ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY to 75)),
+            mapOf(
+                AssistSnapConfig.KEY_STRENGTH to 75,
+                AssistSnapConfig.KEY_BRAKE to 80,
+                AssistSnapConfig.KEY_CAPTURE_RADIUS to 24,
+                AssistSnapConfig.KEY_CLICK_RADIUS to 0,
+            ),
+            ConfigBackupCodec.sanitizeEntries(
+                mapOf(
+                    AssistSnapConfig.KEY_STRENGTH to 75,
+                    AssistSnapConfig.KEY_BRAKE to 120,
+                    AssistSnapConfig.KEY_CAPTURE_RADIUS to 40,
+                    AssistSnapConfig.KEY_CLICK_RADIUS to -4,
+                ),
+            ),
         )
-        assertEquals(
-            mapOf(AssistSnapConfig.KEY to 100),
-            ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY to 250)),
-        )
-        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY to "invalid")).isEmpty())
-        assertEquals(PrefValueKind.INT, expectedPrefValueKind(AssistSnapConfig.KEY))
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_STRENGTH to "invalid")).isEmpty())
+        for (key in listOf(
+            AssistSnapConfig.KEY_STRENGTH,
+            AssistSnapConfig.KEY_BRAKE,
+            AssistSnapConfig.KEY_CAPTURE_RADIUS,
+            AssistSnapConfig.KEY_CLICK_RADIUS,
+        )) {
+            assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
+        }
 
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
         prefs.gestureTwoFingerEntryEnabled = true
