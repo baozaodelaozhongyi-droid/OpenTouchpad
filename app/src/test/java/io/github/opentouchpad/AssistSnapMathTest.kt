@@ -427,9 +427,9 @@ class AssistSnapMathTest {
     @Test
     fun exitReleaseNonStackingClickRescueAndLargeCardAntiHijackHoldEvenAtMaxStrength() {
         val d = 2f
-        val largeSheet = dpRect(10, 100, 430, 600, d) // >= 48% of 500x1000dp screen -> in allClickables only
-        val clearIcon = dpRect(446, 105, 34, 34, d)
-        val isolatedPlus = dpRect(446, 200, 34, 34, d) // 61dp vertical gap from clearIcon
+        val largeSheet = dpRect(10, 100, 380, 650, d) // 49.4% of 500x1000dp screen -> in allClickables only
+        val clearIcon = dpRect(396, 105, 34, 34, d) // 6dp right of largeSheet
+        val isolatedPlus = dpRect(450, 790, 34, 34, d) // > 60dp clear of both largeSheet and clearIcon
         val snapshot = buildSnapTargetSnapshot(listOf(largeSheet, clearIcon, isolatedPlus), d, 1000, 2000)
         val cfg0 = AssistSnapConfig.fromStrength(0)
         val cfg60 = AssistSnapConfig.fromStrength(60)

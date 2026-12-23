@@ -547,7 +547,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     } else if (remDist > 22f * d) {
                         min(remDist, 12f * d)
                     } else {
-                        min(remDist, 1.5f * d)
+                        min(remDist, 2.5f * d)
                     }
                     val stepFingerX = if (remDist > 0.01f) (remX / remDist) * (desiredCursorStep / sensitivity) else 0f
                     val stepFingerY = if (remDist > 0.01f) (remY / remDist) * (desiredCursorStep / sensitivity) else 0f
@@ -620,7 +620,8 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             touchRingEnabled = true
             cursorStartDeadzoneDp = 0
             padEdgeDeadZoneDp = 0
-            longPressMs = 1200
+            padDragLockGestureEnabled = false
+            longPressMs = 2000
             panelWidthDp = 220
             extraHeightDp = 0
         }

@@ -312,7 +312,7 @@ private fun isOccludedByHigherWindow(rect: SnapRect, occluders: List<SnapRect>):
  * 2. Keeps only small/medium leaf clickable targets (pruning clickable parent containers that
  *    wrap smaller clickable controls);
  * 3. Precomputes each target's nearest gap to sibling/neighboring clickables and local clutter count
- *    so switching [AssistSnapMode] tiers takes effect instantaneously without rescanning.
+ *    so adjusting the [AssistSnapConfig] strength slider takes effect instantaneously without rescanning.
  */
 internal fun buildSnapTargetSnapshot(
     rawClickables: List<SnapRect>,
@@ -513,8 +513,8 @@ internal fun computeSnapHighlightWindowBounds(
 }
 
 /**
- * Unified 3-tier pointer target assist engine (zero heap allocation in hot motion path):
- * - Respects [AssistSnapMode.LIGHT], [AssistSnapMode.BALANCED], and [AssistSnapMode.STRONG];
+ * Unified slider-driven pointer target assist engine (zero heap allocation in hot motion path):
+ * - Scales smoothly with [AssistSnapConfig] (`0%..100%` strength slider);
  * - Frame-rate-independent velocity gating, outward exit release, non-stacking gain guard,
  *   large-control anti-hijack, and dense-screen clutter attenuation across every tier.
  */
