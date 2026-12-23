@@ -61,6 +61,7 @@ object ConfigBackupCodec {
 
     private val VALID_BUTTON_COUNTS: Set<Int> = ButtonLayoutMode.entries.map { it.count }.toSet()
     private val VALID_THEME_MODE_IDS: Set<String> = ThemeMode.entries.map { it.id }.toSet()
+    private val VALID_ASSIST_SNAP_MODE_IDS: Set<String> = AssistSnapMode.entries.map { it.id }.toSet()
     private val VALID_BALL_SWIPE_TRACK_MODE_IDS: Set<String> = BallSwipeTrackMode.entries.map { it.id }.toSet()
     private val VALID_BALL_LONG_SWIPE_MODE_IDS: Set<String> = BallLongSwipeMode.entries.map { it.id }.toSet()
     private val VALID_BALL_RADIAL_MODE_IDS: Set<String> = BallRadialInteractionMode.entries.map { it.id }.toSet()
@@ -239,6 +240,7 @@ object ConfigBackupCodec {
     /** Explicit whitelist of every portable user setting key. */
     val PORTABLE_KEYS: Set<String> = buildSet {
         add("themeMode")
+        add(AssistSnapMode.KEY)
         add("sensitivity")
         add("ballSwipeTrackMode")
         add("ballLongSwipeMode")
@@ -531,6 +533,10 @@ object ConfigBackupCodec {
         if (key == "themeMode") {
             val s = raw as? String ?: return null
             return if (s in VALID_THEME_MODE_IDS) SanitizedValue(s) else null
+        }
+        if (key == AssistSnapMode.KEY) {
+            val s = raw as? String ?: return null
+            return if (s in VALID_ASSIST_SNAP_MODE_IDS) SanitizedValue(s) else null
         }
         if (key == TwoFingerOrientation.KEY) {
             val id = raw as? String ?: return null

@@ -19,6 +19,20 @@ class AssistanceSettingsTest {
             prefs.setFeatureEnabled(key, true)
             assertTrue(prefs.featureEnabled(key))
         }
+        assertEquals(AssistSnapMode.BALANCED, prefs.assistSnapMode)
+        for (mode in AssistSnapMode.entries) {
+            prefs.assistSnapMode = mode
+            assertEquals(mode, prefs.assistSnapMode)
+        }
+        prefs.assistSnapMode = AssistSnapMode.STRONG
+        assertEquals(AssistSnapMode.STRONG.id, prefs.exportPortableSnapshot()[AssistSnapMode.KEY])
+        assertEquals(
+            mapOf(AssistSnapMode.KEY to AssistSnapMode.LIGHT.id),
+            ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapMode.KEY to "light")),
+        )
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapMode.KEY to "invalid_tier")).isEmpty())
+        assertEquals(PrefValueKind.STRING, expectedPrefValueKind(AssistSnapMode.KEY))
+
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
         prefs.gestureTwoFingerEntryEnabled = true
         assertTrue(prefs.gestureTwoFingerEntryEnabled)

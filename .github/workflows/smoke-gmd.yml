@@ -500,6 +500,8 @@ jobs:
           done
           adb shell wm dismiss-keyguard || true
           adb shell input keyevent 82 || true
+          adb shell settings put global hide_error_dialogs 1 || true
+          adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
           adb shell settings put global window_animation_scale 1
           adb shell settings put global transition_animation_scale 1
           adb shell settings put global animator_duration_scale 1
@@ -510,8 +512,8 @@ jobs:
           # with automatic fallback to emulator host screenrecord if device codec is unavailable.
           REC_MODE="none"
           REC_PID=""
-          adb shell rm -f /sdcard/snap_highfreq_demo.mp4 || true
-          adb shell screenrecord --bit-rate 6000000 --time-limit 180 /sdcard/snap_highfreq_demo.mp4 >"$RUNNER_TEMP/screenrecord.log" 2>&1 &
+          adb shell rm -f /sdcard/snap_tiers_highfreq_demo.mp4 || true
+          adb shell screenrecord --bit-rate 6000000 --time-limit 180 /sdcard/snap_tiers_highfreq_demo.mp4 >"$RUNNER_TEMP/screenrecord.log" 2>&1 &
           REC_PID=$!
           sleep 1.5
           if adb shell pidof screenrecord >/dev/null 2>&1; then
@@ -520,7 +522,7 @@ jobs:
           else
             echo "Device screenrecord exited early; falling back to adb emu screenrecord"
             cat "$RUNNER_TEMP/screenrecord.log" || true
-            if adb emu screenrecord start "$PWD/snap-highfreq-demo.webm"; then
+            if adb emu screenrecord start "$PWD/snap-tiers-highfreq-demo.webm"; then
               REC_MODE="emu"
               echo "Recording started via adb emu screenrecord"
             fi
@@ -530,8 +532,8 @@ jobs:
           adb shell am instrument -w -r \
             -e class io.github.opentouchpad.e2e.DenseSnapAssistE2ETest \
             io.github.opentouchpad.test/androidx.test.runner.AndroidJUnitRunner \
-            2>&1 | tee snap-demo-test.log || TEST_STATUS=1
-          if ! grep -q "OK (" snap-demo-test.log || grep -q "FAILURES!!!" snap-demo-test.log; then
+            2>&1 | tee snap-tiers-demo-test.log || TEST_STATUS=1
+          if ! grep -q "OK (" snap-tiers-demo-test.log || grep -q "FAILURES!!!" snap-tiers-demo-test.log; then
             TEST_STATUS=1
           fi
 
@@ -543,30 +545,30 @@ jobs:
             done
             wait "$REC_PID" || true
             sleep 1
-            adb pull /sdcard/snap_highfreq_demo.mp4 snap-highfreq-demo.mp4
+            adb pull /sdcard/snap_tiers_highfreq_demo.mp4 snap-tiers-highfreq-demo.mp4
           elif [ "$REC_MODE" = "emu" ]; then
             adb emu screenrecord stop || true
             sleep 2
-            if [ -s snap-highfreq-demo.webm ] && command -v ffmpeg >/dev/null 2>&1; then
-              ffmpeg -y -i snap-highfreq-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart snap-highfreq-demo.mp4
+            if [ -s snap-tiers-highfreq-demo.webm ] && command -v ffmpeg >/dev/null 2>&1; then
+              ffmpeg -y -i snap-tiers-highfreq-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart snap-tiers-highfreq-demo.mp4
             fi
           fi
 
-          ls -lh snap-highfreq-demo.* || true
-          test -s snap-highfreq-demo.mp4
+          ls -lh snap-tiers-highfreq-demo.* || true
+          test -s snap-tiers-highfreq-demo.mp4
           if command -v ffprobe >/dev/null 2>&1; then
-            ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,avg_frame_rate -of default=noprint_wrappers=1 snap-highfreq-demo.mp4 | tee -a "$GITHUB_STEP_SUMMARY"
+            ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,avg_frame_rate -of default=noprint_wrappers=1 snap-tiers-highfreq-demo.mp4 | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           exit "$TEST_STATUS"
       - name: Upload high-frequency snap demo recording
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: snap-highfreq-recording
+          name: snap-tiers-highfreq-recording
           path: |
-            snap-highfreq-demo.mp4
-            snap-highfreq-demo.webm
-            snap-demo-test.log
+            snap-tiers-highfreq-demo.mp4
+            snap-tiers-highfreq-demo.webm
+            snap-tiers-demo-test.log
           retention-days: 30
           if-no-files-found: warn
 

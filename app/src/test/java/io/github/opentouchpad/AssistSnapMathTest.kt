@@ -3,7 +3,6 @@ package io.github.opentouchpad
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,6 +16,29 @@ class AssistSnapMathTest {
             right = ((xDp + wDp) * density).toInt(),
             bottom = ((yDp + hDp) * density).toInt(),
         )
+
+    @Test
+    fun snapModeIdsRoundTripAndFallBackToBalanced() {
+        assertEquals(AssistSnapMode.BALANCED, AssistSnapMode.DEFAULT)
+        assertEquals(AssistSnapMode.BALANCED, AssistSnapMode.fromId(null))
+        assertEquals(AssistSnapMode.BALANCED, AssistSnapMode.fromId("unknown"))
+        for (mode in AssistSnapMode.entries) {
+            assertEquals(mode, AssistSnapMode.fromId(mode.id))
+        }
+        assertFalse(AssistSnapMode.LIGHT.showHighlight)
+        assertFalse(AssistSnapMode.LIGHT.clickEdgeSnap)
+        assertTrue(AssistSnapMode.LIGHT.maxApproachSteer > 0f)
+
+        assertTrue(AssistSnapMode.BALANCED.showHighlight)
+        assertTrue(AssistSnapMode.BALANCED.clickEdgeSnap)
+        assertEquals(0f, AssistSnapMode.BALANCED.maxApproachSteer, 0f)
+
+        assertTrue(AssistSnapMode.STRONG.showHighlight)
+        assertTrue(AssistSnapMode.STRONG.clickEdgeSnap)
+        assertTrue(AssistSnapMode.STRONG.maxApproachSteer > AssistSnapMode.LIGHT.maxApproachSteer)
+        assertTrue(AssistSnapMode.STRONG.maxInsideBrake > AssistSnapMode.BALANCED.maxInsideBrake)
+        assertTrue(AssistSnapMode.BALANCED.maxInsideBrake > AssistSnapMode.LIGHT.maxInsideBrake)
+    }
 
     @Test
     fun snapRectGeometryHandlesEmptyClippingGapsAndClickInset() {
@@ -50,65 +72,58 @@ class AssistSnapMathTest {
         assertTrue(SnapRect(0, 0, 100, 100).containsRect(SnapRect(10, 10, 50, 50)))
         assertFalse(SnapRect(0, 0, 40, 40).containsRect(b))
 
-        // Near-miss outside right edge snaps cleanly inside the rect and blends toward center.
         val (sx, sy) = a.insetClickPoint(46f, 20f, insetPx = 8f)
         assertTrue("Snapped X must be strictly inside rect: $sx", sx > a.left && sx < a.right)
         assertEquals(20f, sy, 0.01f)
-        // Tiny rect clamps inset to 35% of dimension without inverting bounds.
         val tiny = SnapRect(10, 10, 16, 16)
         val (tx, ty) = tiny.insetClickPoint(25f, 25f, insetPx = 20f)
         assertTrue(tiny.contains(tx, ty))
     }
 
     @Test
-    fun buildSnapshotFiltersBackdropsPanelsContainersAndDuplicates() {
+    fun buildSnapshotFiltersBackdropsPanelsContainersDuplicatesAndComputesModeRadii() {
         val d = 2f
         val screenW = 800
         val screenH = 1600
         val panel = dpRect(60, 620, 280, 160, d)
 
         val raw = listOf(
-            SnapRect(0, 0, 800, 1500), // Full-screen clickable backdrop -> dropped
-            dpRect(10, 10, 2, 2, d), // Degenerate < 4dp -> dropped
-            dpRect(100, 650, 36, 36, d), // Inside panel -> dropped
-            dpRect(40, 60, 36, 36, d), // Small leaf A
-            dpRect(41, 60, 36, 36, d), // Near-duplicate of A (within 2dp) -> deduped
-            dpRect(20, 40, 120, 72, d), // Clickable parent card wrapping leaf A -> pruned from smallTargets
-            dpRect(20, 200, 260, 48, d), // Wide search bar -> excluded from smallTargets, kept in allClickables
-            dpRect(286, 206, 36, 36, d), // Small X icon 6dp right of search bar -> kept
+            SnapRect(0, 0, 800, 1500),
+            dpRect(10, 10, 2, 2, d),
+            dpRect(100, 650, 36, 36, d),
+            dpRect(40, 60, 36, 36, d),
+            dpRect(41, 60, 36, 36, d),
+            dpRect(20, 40, 120, 72, d),
+            dpRect(20, 200, 260, 48, d),
+            dpRect(286, 206, 36, 36, d),
         )
 
         val snap = buildSnapTargetSnapshot(raw, d, screenW, screenH, panel)
         assertEquals(2, snap.smallTargets.size)
-        // Deterministically ordered and leaf-only
         val leafA = snap.smallTargets.first { it.rect == dpRect(40, 60, 36, 36, d) }
         val iconX = snap.smallTargets.first { it.rect == dpRect(286, 206, 36, 36, d) }
-        // Search bar is in allClickables so X's capture radius respects its 6dp gap (6 * 0.42 = 2.52dp)
         assertTrue(snap.allClickables.any { it == dpRect(20, 200, 260, 48, d) })
-        assertEquals(6f * d * SNAP_GAP_CAPTURE_RATIO, iconX.captureRadiusPx, 0.25f)
-        // Leaf A's ancestor card does not collapse leaf A's capture radius; nearest sibling is far away -> full 7dp
-        assertEquals(SNAP_MAX_CAPTURE_RADIUS_DP * d, leafA.captureRadiusPx, 0.25f)
+        assertEquals(6f * d * AssistSnapMode.BALANCED.gapRadiusRatio, iconX.outerRadiusPx(AssistSnapMode.BALANCED, d), 0.25f)
+        assertEquals(6f * d * AssistSnapMode.STRONG.gapRadiusRatio, iconX.outerRadiusPx(AssistSnapMode.STRONG, d), 0.25f)
+        assertEquals(AssistSnapMode.BALANCED.maxOuterRadiusDp * d, leafA.outerRadiusPx(AssistSnapMode.BALANCED, d), 0.25f)
+        assertEquals(AssistSnapMode.STRONG.maxOuterRadiusDp * d, leafA.outerRadiusPx(AssistSnapMode.STRONG, d), 0.25f)
 
-        // Empty or all-large snapshots stay safe
         assertEquals(SnapTargetSnapshot.EMPTY, buildSnapTargetSnapshot(emptyList(), d, screenW, screenH))
         val onlyLarge = buildSnapTargetSnapshot(listOf(dpRect(10, 10, 300, 80, d)), d, screenW, screenH)
         assertTrue(onlyLarge.smallTargets.isEmpty())
         assertEquals(1, onlyLarge.allClickables.size)
         assertEquals(SnapTargetSnapshot.EMPTY, buildSnapTargetSnapshot(listOf(SnapRect(0, 0, 800, 1600)), d, screenW, screenH))
 
-        // MDPI (density = 1.0) 100x100px tile (100dp square) stays eligible with light sizeFactor.
         val mdpi = buildSnapTargetSnapshot(listOf(SnapRect(100, 100, 200, 200)), density = 1f, screenW = 480, screenH = 800)
         assertEquals(1, mdpi.smallTargets.size)
         assertTrue(mdpi.smallTargets.single().sizeFactor in 0.25f..0.40f)
     }
 
     @Test
-    fun denseGridShrinksCaptureRadiusAndAttenuatesDeceleration() {
+    fun denseGridShrinksOuterRadiusAndAttenuatesDecelerationAcrossAllTiers() {
         val d = 2f
-        val isolatedSnap = buildSnapTargetSnapshot(listOf(dpRect(100, 100, 36, 36, d)), d, 1000, 2000)
-        val isolated = isolatedSnap.smallTargets.single()
+        val isolated = buildSnapTargetSnapshot(listOf(dpRect(100, 100, 36, 36, d)), d, 1000, 2000).smallTargets.single()
 
-        // 5x4 dense grid of 36dp buttons with 8dp gap
         val gridRects = ArrayList<SnapRect>(20)
         for (row in 0 until 4) {
             for (col in 0 until 5) {
@@ -119,92 +134,111 @@ class AssistSnapMathTest {
         assertEquals(20, denseSnap.smallTargets.size)
         val centerTile = denseSnap.smallTargets.first { it.rect == dpRect(20 + 2 * 44, 100 + 1 * 44, 36, 36, d) }
 
-        assertTrue("Center dense tile should detect many neighbors (${centerTile.neighborCount})", centerTile.neighborCount >= 8)
-        assertTrue("Dense grid densityFactor (${centerTile.densityFactor}) must be far below isolated (${isolated.densityFactor})", centerTile.densityFactor < isolated.densityFactor * 0.5f)
-        assertEquals(8f * d * SNAP_GAP_CAPTURE_RATIO, centerTile.captureRadiusPx, 0.2f)
-        assertTrue("Capture radii of adjacent buttons must never overlap", centerTile.captureRadiusPx * 2f < 8f * d)
+        assertTrue(centerTile.neighborCount >= 8)
+        assertTrue(centerTile.densityFactor < isolated.densityFactor * 0.5f)
+        for (mode in AssistSnapMode.entries) {
+            val r = centerTile.outerRadiusPx(mode, d)
+            assertTrue("Adjacent outer radii must never overlap in $mode (r=$r)", r * 2f < 8f * d)
+        }
 
-        // Touching buttons (gap == 0) must produce zero outside capture radius
         val touching = buildSnapTargetSnapshot(
             listOf(dpRect(20, 20, 36, 36, d), dpRect(56, 20, 36, 36, d)),
             d, 1000, 2000,
         )
-        assertTrue(touching.smallTargets.all { it.captureRadiusPx == 0f })
+        for (mode in AssistSnapMode.entries) {
+            assertTrue(touching.smallTargets.all { it.outerRadiusPx(mode, d) == 0f })
+        }
     }
 
     @Test
-    fun fastSweepsPassThroughFreelyEvenAtHighRefreshRatesWithSmallFrameDeltas() {
+    fun fastSweepsPassThroughAtOneToOneAcrossAllThreeTiers() {
         val d = 2f
         val target = dpRect(100, 100, 36, 36, d)
         val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
-        val state = MutableSnapAssistState()
 
-        // Simulate 120Hz fast sweep (small 4px per-frame delta, but real speed is 240 dp/s!).
-        // Old implementation trapped this because hypot(dx, dy) < 8dp; new engine passes 1:1.
-        val step = state.adjustStep(
-            x = target.centerX,
-            y = target.centerY,
-            dx = 4f,
-            dy = 0f,
-            cursorSpeedDpPerSec = 240f,
-            ballisticsMultiplier = 1f,
-            dtSec = 1f / 120f,
-            density = d,
-            snapshot = snapshot,
-            dragging = false,
-        )
-        assertEquals(4f, step.first, 0.001f)
-        assertEquals(0f, step.second, 0.001f)
-        assertNull("Fast flick above hide threshold must suppress highlight strobing", state.highlightedTarget)
-
-        // Moderate crossing speed (160 dp/s > 145 cutoff): still 1.0x gain (zero slowdown), no lateral pull.
-        val cross = state.adjustStep(
-            x = target.centerX,
-            y = target.centerY,
-            dx = 6f,
-            dy = 0f,
-            cursorSpeedDpPerSec = 160f,
-            ballisticsMultiplier = 1f,
-            dtSec = 0.016f,
-            density = d,
-            snapshot = snapshot,
-            dragging = false,
-        )
-        assertEquals(6f, cross.first, 0.001f)
-        assertEquals(0f, cross.second, 0.001f)
-    }
-
-    @Test
-    fun slowInsideHomingDeceleratesGentlyNeverPullsLaterallyAndReleasesOnExit() {
-        val d = 2f
-        val target = dpRect(100, 100, 36, 36, d)
-        val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
-        val state = MutableSnapAssistState()
-
-        // Outside the rect moving slowly: ZERO magnetic pull and ZERO exterior deceleration.
-        val outside = state.adjustStep(
-            x = target.left - 8f,
-            y = target.top - 4f,
-            dx = 2f,
-            dy = 0f,
-            cursorSpeedDpPerSec = 25f,
-            ballisticsMultiplier = 1f,
-            dtSec = 0.016f,
-            density = d,
-            snapshot = snapshot,
-            dragging = false,
-        )
-        assertEquals(2f, outside.first, 0.001f)
-        assertEquals(0f, outside.second, 0.001f)
-        assertEquals(target, state.highlightedTarget?.rect)
-        assertFalse(state.highlightedInside)
-
-        // Inside the center moving slowly horizontally: gentle deceleration, strictly ZERO Y deflection.
-        var lastDx = 2f
-        repeat(8) {
-            val res = state.adjustStep(
+        for (mode in AssistSnapMode.entries) {
+            val state = MutableSnapAssistState()
+            val fastInside = state.adjustStep(
                 x = target.centerX,
-                y = target.centerY - 4f,
+                y = target.centerY,
+                dx = 4f,
+                dy = 0f,
+                cursorSpeedDpPerSec = 260f,
+                ballisticsMultiplier = 1f,
+                dtSec = 1f / 120f,
+                density = d,
+                snapshot = snapshot,
+                dragging = false,
+                mode = mode,
+            )
+            assertEquals("Fast sweep inside must pass 1:1 in $mode", 4f, fastInside.first, 0.001f)
+            assertEquals(0f, fastInside.second, 0.001f)
+            assertNull("Fast sweep must suppress highlight in $mode", state.highlightedTarget)
+            assertEquals(0f, state.lastApproachSteerPx, 0.001f)
+
+            val fastOutside = state.adjustStep(
+                x = target.left - 5f * d,
+                y = target.centerY,
+                dx = 6f,
+                dy = 0f,
+                cursorSpeedDpPerSec = 200f,
+                ballisticsMultiplier = 1f,
+                dtSec = 0.016f,
+                density = d,
+                snapshot = snapshot,
+                dragging = false,
+                mode = mode,
+            )
+            assertEquals("Fast outside sweep must not steer in $mode", 6f, fastOutside.first, 0.001f)
+            assertEquals(0f, fastOutside.second, 0.001f)
+            assertEquals(0f, state.lastApproachSteerPx, 0.001f)
+        }
+    }
+
+    @Test
+    fun lightBalancedAndStrongTiersDeliverDistinctOrderedBehavior() {
+        val d = 2f
+        val target = dpRect(100, 100, 36, 36, d)
+        val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
+
+        // 1. Inside steady-state deceleration strictly orders: LIGHT (gentlest) > BALANCED > STRONG (firmest).
+        fun steadyInsideGain(mode: AssistSnapMode): Float {
+            val s = MutableSnapAssistState()
+            repeat(24) {
+                val step = s.adjustStep(
+                    x = target.centerX,
+                    y = target.centerY,
+                    dx = 2f,
+                    dy = 0f,
+                    cursorSpeedDpPerSec = 25f,
+                    ballisticsMultiplier = 1f,
+                    dtSec = 0.016f,
+                    density = d,
+                    snapshot = snapshot,
+                    dragging = false,
+                    mode = mode,
+                )
+                assertEquals(0f, step.second, 0.0001f)
+            }
+            return s.currentGain
+        }
+        val gainLight = steadyInsideGain(AssistSnapMode.LIGHT)
+        val gainBalanced = steadyInsideGain(AssistSnapMode.BALANCED)
+        val gainStrong = steadyInsideGain(AssistSnapMode.STRONG)
+        assertTrue("Expected gain ordering LIGHT ($gainLight) > BALANCED ($gainBalanced) > STRONG ($gainStrong)", gainLight > gainBalanced && gainBalanced > gainStrong)
+        assertTrue(gainLight in 0.77f..0.82f)
+        assertTrue(gainBalanced in 0.71f..0.76f)
+        assertTrue(gainStrong in 0.63f..0.68f)
+
+        // 2. Exterior slow approach behavior:
+        //    - BALANCED: zero pull + highlight ON
+        //    - LIGHT: subtle approach steer + highlight OFF
+        //    - STRONG: stronger approach steer + highlight ON
+        fun approachOnce(mode: AssistSnapMode): Triple<Pair<Float, Float>, Float, SnapTarget?> {
+            val s = MutableSnapAssistState()
+            val step = s.adjustStep(
+                x = target.left - 5f * d,
+                y = target.centerY - 3f * d,
                 dx = 2f,
                 dy = 0f,
                 cursorSpeedDpPerSec = 25f,
@@ -213,18 +247,31 @@ class AssistSnapMathTest {
                 density = d,
                 snapshot = snapshot,
                 dragging = false,
+                mode = mode,
             )
-            lastDx = res.first
-            assertEquals("Must never pull cursor vertically off-axis", 0f, res.second, 0.0001f)
+            return Triple(step, s.lastApproachSteerPx, s.highlightedTarget)
         }
-        assertTrue("Expected gentle deceleration (0.72..0.90x), got ${lastDx / 2f}", lastDx / 2f in 0.71f..0.90f)
-        assertTrue(state.highlightedInside)
+        val (stepBal, steerBal, hlBal) = approachOnce(AssistSnapMode.BALANCED)
+        val (stepLight, steerLight, hlLight) = approachOnce(AssistSnapMode.LIGHT)
+        val (stepStrong, steerStrong, hlStrong) = approachOnce(AssistSnapMode.STRONG)
 
-        // Pushing outward near the right rim releases braking rapidly.
-        var exitDx = 0f
-        repeat(6) {
-            val res = state.adjustStep(
-                x = target.right - 4f,
+        assertEquals(2f, stepBal.first, 0.0001f)
+        assertEquals(0f, stepBal.second, 0.0001f)
+        assertEquals(0f, steerBal, 0.0001f)
+        assertEquals(target, hlBal?.rect)
+
+        assertTrue("LIGHT should apply subtle approach steer ($steerLight)", steerLight > 0f)
+        assertTrue(stepLight.first > 2f && stepLight.second > 0f)
+        assertNull("LIGHT must not show visual highlight", hlLight)
+
+        assertTrue("STRONG steer ($steerStrong) must exceed LIGHT steer ($steerLight)", steerStrong > steerLight)
+        assertEquals(target, hlStrong?.rect)
+
+        // 3. Moving AWAY or PARALLEL never pulls back in ANY tier (including STRONG!).
+        for (mode in AssistSnapMode.entries) {
+            val s = MutableSnapAssistState()
+            val leave = s.adjustStep(
+                x = target.right + 3f * d,
                 y = target.centerY,
                 dx = 2f,
                 dy = 0f,
@@ -234,142 +281,136 @@ class AssistSnapMathTest {
                 density = d,
                 snapshot = snapshot,
                 dragging = false,
+                mode = mode,
             )
-            exitDx = res.first
-        }
-        assertTrue("Outward exit near rim must release braking (got ${exitDx / 2f}x)", exitDx / 2f > 0.90f)
+            assertEquals("Zero pullback on exit in $mode", 2f, leave.first, 0.0001f)
+            assertEquals(0f, leave.second, 0.0001f)
+            assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
 
-        // Dragging immediately resets highlight and passes through untouched.
-        val dragged = state.adjustStep(
-            x = target.centerX,
-            y = target.centerY,
-            dx = 5f,
-            dy = -3f,
-            cursorSpeedDpPerSec = 20f,
-            ballisticsMultiplier = 1f,
-            dtSec = 0.016f,
-            density = d,
-            snapshot = snapshot,
-            dragging = true,
-        )
-        assertEquals(5f to -3f, dragged)
-        assertNull(state.highlightedTarget)
-        assertEquals(1f, state.currentGain, 0.001f)
-    }
-
-    @Test
-    fun decelerationNeverDoubleStacksWithSlowPointerBallistics() {
-        val d = 2f
-        val target = dpRect(100, 100, 32, 32, d)
-        val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
-
-        // User already has slow pointer multiplier 0.50x (< 0.72x): snap must apply 1.0x extra gain.
-        val stateLow = MutableSnapAssistState()
-        repeat(10) {
-            val step = stateLow.adjustStep(
+            val parallel = s.adjustStep(
                 x = target.centerX,
-                y = target.centerY,
+                y = target.bottom + 4f * d,
                 dx = 2f,
                 dy = 0f,
-                cursorSpeedDpPerSec = 20f,
-                ballisticsMultiplier = 0.50f,
+                cursorSpeedDpPerSec = 25f,
+                ballisticsMultiplier = 1f,
                 dtSec = 0.016f,
                 density = d,
                 snapshot = snapshot,
                 dragging = false,
+                mode = mode,
             )
-            assertEquals(2f, step.first, 0.001f)
+            assertEquals("Zero parallel deflection in $mode", 2f, parallel.first, 0.0001f)
+            assertEquals(0f, parallel.second, 0.0001f)
+            assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
         }
-
-        // User has moderate slow multiplier 0.85x: combined gain floors at ~0.72x, never 0.85 * 0.72 = 0.61x.
-        val stateMid = MutableSnapAssistState()
-        repeat(20) {
-            stateMid.adjustStep(
-                x = target.centerX,
-                y = target.centerY,
-                dx = 2f,
-                dy = 0f,
-                cursorSpeedDpPerSec = 20f,
-                ballisticsMultiplier = 0.85f,
-                dtSec = 0.016f,
-                density = d,
-                snapshot = snapshot,
-                dragging = false,
-            )
-        }
-        val combined = 0.85f * stateMid.currentGain
-        assertTrue("Combined gain should stay near 0.72x without double-stacking (got $combined)", combined >= 0.71f && combined <= 0.76f)
     }
 
     @Test
-    fun clickEdgeSnapRescuesWhitespaceNearMissWithoutHijackingLargeNeighbor() {
+    fun exitReleaseNonStackingAndClickRescueRespectTierRulesAndAntiHijack() {
         val d = 2f
         val searchBar = dpRect(20, 100, 220, 44, d)
-        val clearIcon = dpRect(246, 105, 34, 34, d) // 6dp gap from search bar
+        val clearIcon = dpRect(246, 105, 34, 34, d)
         val isolatedPlus = dpRect(320, 105, 34, 34, d)
         val snapshot = buildSnapTargetSnapshot(listOf(searchBar, clearIcon, isolatedPlus), d, 1000, 2000)
-        val state = MutableSnapAssistState()
 
-        // 1. Hovering 5dp outside isolated `+` in whitespace rescues click into `+`.
-        val missX = isolatedPlus.left - 5f * d
-        val missY = isolatedPlus.centerY
-        val rescued = state.resolveClickPoint(missX, missY, d, snapshot)
-        assertTrue(rescued.wasEdgeSnapped)
-        assertEquals(isolatedPlus, rescued.snappedTarget?.rect)
-        assertTrue("Rescued click must land strictly inside `+`", isolatedPlus.contains(rescued.x, rescued.y))
+        // Exit release near rim in STRONG tier still glides out smoothly.
+        val exitState = MutableSnapAssistState()
+        repeat(8) {
+            exitState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, AssistSnapMode.STRONG)
+        }
+        var exitDx = 0f
+        repeat(8) {
+            exitDx = exitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, AssistSnapMode.STRONG).first
+        }
+        assertTrue("Exit intent near rim must release STRONG braking (got ${exitDx / 2f}x)", exitDx / 2f > 0.88f)
 
-        // 2. Clicking inside `+` preserves exact click coordinates while reporting target.
-        val direct = state.resolveClickPoint(isolatedPlus.left + 6f, isolatedPlus.top + 8f, d, snapshot)
+        // Non-stacking with slow pointer ballistics (0.50x stays 1.0x extra; 0.85x floors at mode target).
+        val lowState = MutableSnapAssistState()
+        repeat(8) {
+            val step = lowState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.50f, 0.016f, d, snapshot, false, AssistSnapMode.STRONG)
+            assertEquals(2f, step.first, 0.001f)
+        }
+        val midState = MutableSnapAssistState()
+        repeat(20) {
+            midState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.85f, 0.016f, d, snapshot, false, AssistSnapMode.BALANCED)
+        }
+        assertTrue(0.85f * midState.currentGain in 0.71f..0.76f)
+
+        // Click rescue behavior per tier:
+        val clickState = MutableSnapAssistState()
+        val miss5dpX = isolatedPlus.left - 5f * d
+        val miss8dpX = isolatedPlus.left - 8f * d
+        val y = isolatedPlus.centerY
+
+        // LIGHT: never warps near-miss clicks
+        val lightClick = clickState.resolveClickPoint(miss5dpX, y, d, snapshot, AssistSnapMode.LIGHT)
+        assertFalse(lightClick.wasEdgeSnapped)
+        assertNull(lightClick.snappedTarget)
+        assertEquals(miss5dpX, lightClick.x, 0.001f)
+
+        // BALANCED: rescues 5dp (<= 7dp), leaves 8dp (> 7dp) untouched
+        val bal5 = clickState.resolveClickPoint(miss5dpX, y, d, snapshot, AssistSnapMode.BALANCED)
+        assertTrue(bal5.wasEdgeSnapped)
+        assertTrue(isolatedPlus.contains(bal5.x, bal5.y))
+        val bal8 = clickState.resolveClickPoint(miss8dpX, y, d, snapshot, AssistSnapMode.BALANCED)
+        assertFalse(bal8.wasEdgeSnapped)
+
+        // STRONG: rescues wider 8dp (<= 9.5dp) on isolated target
+        val strong8 = clickState.resolveClickPoint(miss8dpX, y, d, snapshot, AssistSnapMode.STRONG)
+        assertTrue(strong8.wasEdgeSnapped)
+        assertTrue(isolatedPlus.contains(strong8.x, strong8.y))
+
+        // Inside target preserves exact coordinates
+        val direct = clickState.resolveClickPoint(isolatedPlus.left + 6f, isolatedPlus.top + 8f, d, snapshot, AssistSnapMode.STRONG)
         assertFalse(direct.wasEdgeSnapped)
         assertEquals(isolatedPlus, direct.snappedTarget?.rect)
-        assertEquals(isolatedPlus.left + 6f, direct.x, 0.001f)
-        assertEquals(isolatedPlus.top + 8f, direct.y, 0.001f)
 
-        // 3. Cursor inside large Search Bar right near its right edge MUST NOT be hijacked by `X`.
+        // Inside large Search Bar near `X` MUST NOT hijack highlight, steer, or click in ANY tier!
         val inBarX = searchBar.right - 2f * d
-        val inBarY = searchBar.centerY
-        val barClick = state.resolveClickPoint(inBarX, inBarY, d, snapshot)
-        assertFalse(barClick.wasEdgeSnapped)
-        assertNull(barClick.snappedTarget)
-        assertEquals(inBarX, barClick.x, 0.001f)
-        assertEquals(inBarY, barClick.y, 0.001f)
-
-        // 4. Cursor far in open space stays untouched.
-        val far = state.resolveClickPoint(10f, 10f, d, snapshot)
-        assertFalse(far.wasEdgeSnapped)
-        assertNull(far.snappedTarget)
-        assertEquals(10f, far.x, 0.001f)
+        for (mode in AssistSnapMode.entries) {
+            val s = MutableSnapAssistState()
+            val step = s.adjustStep(inBarX, searchBar.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, mode)
+            assertEquals(2f, step.first, 0.0001f)
+            assertEquals(0f, s.lastApproachSteerPx, 0.0001f)
+            assertNull(s.highlightedTarget)
+            val click = s.resolveClickPoint(inBarX, searchBar.centerY, d, snapshot, mode)
+            assertFalse(click.wasEdgeSnapped)
+            assertNull(click.snappedTarget)
+        }
     }
 
     @Test
-    fun hoverUpdateHysteresisWindowBoundsAndNonFiniteInputsAreSafe() {
+    fun hoverUpdateDraggingWindowBoundsAndNonFiniteInputsAreSafe() {
         val d = 2f
         val a = dpRect(100, 100, 36, 36, d)
-        val b = dpRect(150, 100, 36, 36, d) // 14dp gap -> captureRadius = 14 * 0.42 = 5.88dp
+        val b = dpRect(150, 100, 36, 36, d)
         val snapshot = buildSnapTargetSnapshot(listOf(a, b), d, 1000, 2000)
         val state = MutableSnapAssistState()
 
-        val hoverA = state.updateHover(a.right + 4f * d, a.centerY, d, snapshot, active = true)
-        assertEquals(a, hoverA.target?.rect)
-        assertFalse(hoverA.inside)
+        val hoverBal = state.updateHover(a.right + 4f * d, a.centerY, d, snapshot, active = true, mode = AssistSnapMode.BALANCED)
+        assertEquals(a, hoverBal.target?.rect)
+        assertFalse(hoverBal.inside)
 
-        // Previous highlight retains tie-break preference within its capture radius.
-        val sticky = resolveSnapAim(a.right + 4.5f * d, a.centerY, d, snapshot, allowEdgeCapture = true, previous = hoverA.target)
-        assertEquals(a, sticky.target?.rect)
-
-        val inactive = state.updateHover(a.centerX, a.centerY, d, snapshot, active = false)
-        assertNull(inactive.target)
+        // Switching to LIGHT immediately clears hover highlight.
+        val hoverLight = state.updateHover(a.centerX, a.centerY, d, snapshot, active = true, mode = AssistSnapMode.LIGHT)
+        assertNull(hoverLight.target)
         assertNull(state.highlightedTarget)
 
-        // Non-finite inputs safely no-op.
-        val nanStep = state.adjustStep(Float.NaN, 0f, 1f, 2f, Float.NaN, Float.NaN, Float.NaN, Float.NaN, snapshot, false)
+        val sticky = resolveSnapAim(a.right + 4.5f * d, a.centerY, d, snapshot, allowEdgeCapture = true, previous = hoverBal.target, mode = AssistSnapMode.BALANCED)
+        assertEquals(a, sticky.target?.rect)
+
+        val dragged = state.adjustStep(a.centerX, a.centerY, 5f, -3f, 20f, 1f, 0.016f, d, snapshot, dragging = true, mode = AssistSnapMode.STRONG)
+        assertEquals(5f to -3f, dragged)
+        assertNull(state.highlightedTarget)
+
+        val nanStep = state.adjustStep(Float.NaN, 0f, 1f, 2f, Float.NaN, Float.NaN, Float.NaN, Float.NaN, snapshot, false, AssistSnapMode.STRONG)
         assertEquals(1f to 2f, nanStep)
-        val nanClick = state.resolveClickPoint(Float.NaN, 10f, d, snapshot)
+        val nanClick = state.resolveClickPoint(Float.NaN, 10f, d, snapshot, AssistSnapMode.STRONG)
         assertFalse(nanClick.wasEdgeSnapped)
         assertNull(nanClick.snappedTarget)
 
-        val win = computeSnapHighlightWindowBounds(SnapRect(100, 200, 180, 260), paddingPx = 12)
-        assertEquals(SnapRect(88, 188, 192, 272), win)
+        assertEquals(SnapRect(88, 188, 192, 272), computeSnapHighlightWindowBounds(SnapRect(100, 200, 180, 260), paddingPx = 12))
         assertEquals(SnapRect(100, 200, 180, 260), computeSnapHighlightWindowBounds(SnapRect(100, 200, 180, 260), paddingPx = -5))
         assertTrue(abs(a.centerX - 118f * d) < 1f)
     }

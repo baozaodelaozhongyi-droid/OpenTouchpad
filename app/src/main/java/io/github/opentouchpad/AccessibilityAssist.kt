@@ -67,6 +67,7 @@ internal class AccessibilityAssist(
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
     @Volatile private var scanResult = TargetScanResult.EMPTY
     private val snapState = MutableSnapAssistState()
+    private var snapMode: AssistSnapMode = AssistSnapMode.DEFAULT
     private var lastNotifiedHighlightRect: SnapRect? = null
     private var lastNotifiedEdgeCapture: Boolean = false
     private var scanExecutor: ExecutorService? = null
@@ -117,6 +118,8 @@ internal class AccessibilityAssist(
     fun enabled(key: String) = key in featureKeys
 
     internal fun snapTargetCountForTest(): Int = scanResult.snapSnapshot.smallTargets.size
+    internal fun lastSnapSteerForTest(): Float = snapState.lastApproachSteerPx
+    internal fun currentSnapModeForTest(): AssistSnapMode = snapMode
 
     private fun needsTargetScan(): Boolean =
         enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")
@@ -125,6 +128,7 @@ internal class AccessibilityAssist(
         if (disposed) return
         featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
+        snapMode = prefs.assistSnapMode
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -144,8 +148,10 @@ internal class AccessibilityAssist(
         resetDwell()
         targetsDirty = true
         targetBounds = null
-        if (!enabled("snap")) {
+        if (!enabled("snap") || !snapMode.showHighlight) {
             clearSnapHighlight()
+        } else if (active() && !blocked) {
+            updateSnapHover()
         }
         if (!needsTargetScan()) {
             clearTargets()
@@ -186,12 +192,12 @@ internal class AccessibilityAssist(
     }
 
     private fun updateSnapHover() {
-        if (!enabled("snap") || blocked || !active()) {
+        if (!enabled("snap") || !snapMode.showHighlight || blocked || !active()) {
             clearSnapHighlight()
             return
         }
         val (x, y) = position()
-        val aim = snapState.updateHover(x, y, density, scanResult.snapSnapshot, active = true)
+        val aim = snapState.updateHover(x, y, density, scanResult.snapSnapshot, active = true, mode = snapMode)
         notifySnapHighlight(aim.target, edgeCapture = aim.target != null && !aim.inside)
     }
 
@@ -423,6 +429,7 @@ internal class AccessibilityAssist(
             density = density,
             snapshot = scanResult.snapSnapshot,
             dragging = false,
+            mode = snapMode,
         )
         notifySnapHighlight(
             snapState.highlightedTarget,
@@ -436,7 +443,7 @@ internal class AccessibilityAssist(
         if (!enabled("snap") || blocked || !active()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
-        val outcome = snapState.resolveClickPoint(x, y, density, scanResult.snapSnapshot)
+        val outcome = snapState.resolveClickPoint(x, y, density, scanResult.snapSnapshot, mode = snapMode)
         notifySnapHighlight(
             outcome.snappedTarget,
             edgeCapture = outcome.snappedTarget != null && outcome.wasEdgeSnapped,

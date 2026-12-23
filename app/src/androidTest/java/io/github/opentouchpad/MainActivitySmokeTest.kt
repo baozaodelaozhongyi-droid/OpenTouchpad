@@ -217,6 +217,13 @@ class MainActivitySmokeTest {
             clickTag(scenario, "card_header_accessibility_assist")
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertTrue(prefs.featureEnabled("snap"))
+            assertEquals(AssistSnapMode.BALANCED, prefs.assistSnapMode)
+            clickTag(scenario, "assist_snap_mode_light")
+            assertEquals(AssistSnapMode.LIGHT, prefs.assistSnapMode)
+            clickTag(scenario, "assist_snap_mode_strong")
+            assertEquals(AssistSnapMode.STRONG, prefs.assistSnapMode)
+            clickTag(scenario, "assist_snap_mode_balanced")
+            assertEquals(AssistSnapMode.BALANCED, prefs.assistSnapMode)
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 

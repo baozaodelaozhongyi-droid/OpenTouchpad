@@ -15,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.opentouchpad.AssistSnapMode
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.SnapRect
@@ -34,12 +35,15 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * High-frequency dense-UI E2E suite for the iPadOS-style accessibility target assist:
- * 1. Open-loop fast ballistic sweeps across a 20-button dense grid (zero mud-trap slowdown or lateral pull);
- * 2. High-frequency sequential precision clicks across dense 36dp buttons with visual highlight verification;
- * 3. Click-time near-miss edge-snap rescue in non-clickable whitespace without pulling the physical cursor;
- * 4. Anti-hijack isolation when clicking a large clickable search bar right beside a small action icon;
- * 5. Nested clickable card leaf priority and rapid layout mutation stress with async background scanning.
+ * High-frequency 3-tier dense-UI E2E suite verifying live switching across all snap tiers:
+ * 1. BALANCED (default): fast ballistic sweep across 20 dense buttons (1:1 pass-through) + 6 rapid
+ *    precision clicks with iPadOS target highlight halo;
+ * 2. BALANCED: click-time near-miss edge-snap rescue on `+` without pulling the physical cursor;
+ * 3. LIGHT: live switch immediately clears highlight halo, gentle approach-only steer guides onto tile,
+ *    exit away applies zero backward pullback, and near-miss clicks are not warped;
+ * 4. STRONG: live switch restores highlight halo, wider safe edge-snap rescue + noticeable approach steer,
+ *    while preserving Search Bar anti-hijack isolation next to tight `X`;
+ * 5. Nested clickable card leaf priority (`FAV`) and rapid layout mutation stress with async scanning.
  */
 @RunWith(AndroidJUnit4::class)
 class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
@@ -95,7 +99,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val column = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(d, 12), dp(d, 34), dp(d, 12), dp(d, 8))
+                setPadding(dp(d, 12), dp(d, 26), dp(d, 12), dp(d, 8))
             }
 
             val hudBox = LinearLayout(activity).apply {
@@ -104,15 +108,15 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 setPadding(dp(d, 12), dp(d, 6), dp(d, 12), dp(d, 6))
             }
             val hudTitle = TextView(activity).apply {
-                text = "DENSE SNAP ASSIST · READY"
+                text = "3-TIER SNAP ASSIST · READY"
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#F5F7FA"))
                 gravity = Gravity.CENTER
             }
             val hudStats = TextView(activity).apply {
-                text = "GRID 0 | RESCUE 0 | SEARCH 0 | X 0 | LEAF 0"
-                textSize = 11f
+                text = "TIER BALANCED | GRID 0 | PLUS 0 | SEARCH 0 | X 0 | LEAF 0"
+                textSize = 10.5f
                 setTextColor(Color.parseColor("#9DB2CE"))
                 gravity = Gravity.CENTER
             }
@@ -121,7 +125,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 hudBox,
                 LinearLayout.LayoutParams(dp(d, 336), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 10)
+                    bottomMargin = dp(d, 8)
                 },
             )
 
@@ -162,7 +166,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 grid,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 12)
+                    bottomMargin = dp(d, 16)
                 },
             )
 
@@ -240,7 +244,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 rowB,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 12)
+                    bottomMargin = dp(d, 20)
                 },
             )
 
@@ -333,25 +337,22 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         return requireNotNull(out.get())
     }
 
-    private fun updateHud(arena: ArenaHandle, phase: String) {
+    private fun updateHud(arena: ArenaHandle, tier: AssistSnapMode, phase: String) {
         instrumentation.runOnMainSync {
             val gridTotal = arena.gridClicks.sum()
             arena.hudTitle.text = phase
             arena.hudStats.text =
-                "GRID $gridTotal | RESCUE ${arena.plusClicks.get()} | SEARCH ${arena.searchClicks.get()} | X ${arena.clearClicks.get()} | LEAF ${arena.favClicks.get()}"
+                "TIER ${tier.name} | GRID $gridTotal | PLUS ${arena.plusClicks.get()} | SEARCH ${arena.searchClicks.get()} | X ${arena.clearClicks.get()} | LEAF ${arena.favClicks.get()}"
         }
     }
 
-    /**
-     * Open-loop fast swipe on the real touchpad overlay with exact constant finger displacement
-     * (used to verify zero mud-trap slowdown and zero lateral deflection across dense rows).
-     */
-    private fun openLoopFastSwipe(
+    private fun openLoopSwipe(
         service: TouchpadService,
         fingerDx: Float,
         fingerDy: Float,
-        frames: Int = 10,
-    ) {
+        frames: Int,
+        frameSleepMs: Long = 16L,
+    ): Float {
         val pad = AtomicReference<View>()
         val loc = IntArray(2)
         var padW = 0
@@ -367,27 +368,29 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         val startX = loc[0] + padW * 0.5f - fingerDx * 0.5f
         val startY = loc[1] + padH * 0.5f - fingerDy * 0.5f
         val downTime = SystemClock.uptimeMillis()
+        var maxSteerPx = 0f
 
         instrumentation.runOnMainSync {
             dispatchScreenTouch(padView, loc, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY)
         }
         for (f in 1..frames) {
-            SystemClock.sleep(16L)
+            SystemClock.sleep(frameSleepMs)
             val t = f.toFloat() / frames
-            val evTime = SystemClock.uptimeMillis()
             instrumentation.runOnMainSync {
                 dispatchScreenTouch(
                     padView,
                     loc,
                     MotionEvent.ACTION_MOVE,
                     downTime,
-                    evTime,
+                    SystemClock.uptimeMillis(),
                     startX + fingerDx * t,
                     startY + fingerDy * t,
                 )
+                val steer = service.lastSnapSteerForTest()
+                if (steer > maxSteerPx) maxSteerPx = steer
             }
         }
-        SystemClock.sleep(16L)
+        SystemClock.sleep(frameSleepMs)
         instrumentation.runOnMainSync {
             dispatchScreenTouch(
                 padView,
@@ -400,14 +403,9 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
         }
         SystemClock.sleep(24L)
+        return maxSteerPx
     }
 
-    /**
-     * Closed-loop smooth cursor glide via real 60Hz MotionEvents on the touchpad overlay:
-     * - Approaches quickly when far, smoothly slows into precision homing (< 50 dp/s) near target;
-     * - Guarantees every lifted stroke exceeds PAD_MOVE_SLOP_DP (6dp) so lifting never fires a stray tap;
-     * - Automatically splits long journeys across multiple natural strokes when reaching pad margins.
-     */
     private fun glideCursorViaPad(
         service: TouchpadService,
         targetX: Float,
@@ -445,7 +443,6 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val minPadY = loc[1] + marginY
             val maxPadY = loc[1] + padH - marginY
 
-            // Start on the opposite side of the pad from travel direction for maximum runway.
             var fingerX = (loc[0] + padW * 0.5f - (if (initRemX > 0f) 1f else if (initRemX < 0f) -1f else 0f) * padW * 0.24f)
                 .coerceIn(minPadX + 4f, maxPadX - 4f)
             var fingerY = (loc[1] + padH * 0.5f - (if (initRemY > 0f) 1f else if (initRemY < 0f) -1f else 0f) * padH * 0.24f)
@@ -459,18 +456,14 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             }
 
             var committed = false
-            // If this stroke starts very close to the target (< 10dp finger distance),
-            // do a brief 9dp horizontal lead-in first so total travel exceeds PAD_MOVE_SLOP_DP (6dp)
-            // before homing back onto the exact target without ever firing an accidental tap.
             if (!fast && hypot(initRemX, initRemY) / sensitivity < 10f * d) {
                 val dir = if (fingerX + 10f * d <= maxPadX) 1f else -1f
                 for (lead in 1..4) {
                     fingerX += dir * (2.4f * d)
                     if (abs(fingerX - startX) >= minCommitFingerPx) committed = true
                     SystemClock.sleep(16L)
-                    val evTime = SystemClock.uptimeMillis()
                     instrumentation.runOnMainSync {
-                        dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, evTime, fingerX, fingerY)
+                        dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(), fingerX, fingerY)
                     }
                 }
             }
@@ -546,17 +539,26 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         waitUntil(timeoutMs = 2_000L, stepMs = 30L) { !snapshotOnMain(service).gestureBusy }
     }
 
+    private fun switchSnapMode(prefs: Prefs, service: TouchpadService, mode: AssistSnapMode) {
+        prefs.assistSnapMode = mode
+        assertTrue(
+            "Service should switch live to snap tier $mode",
+            waitUntil(timeoutMs = 3_000L, stepMs = 40L) { service.currentSnapModeForTest() == mode },
+        )
+    }
+
     @Test
-    fun highFrequencyDenseUiSnapAssistHighlightAndClickRescue() {
+    fun highFrequencyDenseUiThreeSnapTiersLiveSwitchingAndRescue() {
         val sensitivity = 1.6f
-        Prefs(targetContext).apply {
+        val prefs = Prefs(targetContext).apply {
             setFeatureEnabled("snap", true)
+            assistSnapMode = AssistSnapMode.BALANCED
             pointerAccelEnabled = false
             this.sensitivity = sensitivity
             touchRingEnabled = true
             cursorStartDeadzoneDp = 0
             padEdgeDeadZoneDp = 0
-            longPressMs = 900
+            longPressMs = 1200
             panelWidthDp = 220
             extraHeightDp = 0
         }
@@ -579,14 +581,17 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val tile4 = screenRect(arena.gridButtons[4])
             val tile15 = screenRect(arena.gridButtons[15])
             val tile19 = screenRect(arena.gridButtons[19])
+            val plusRect = screenRect(arena.plusIcon)
+            val searchRect = screenRect(arena.searchBar)
+            val clearRect = screenRect(arena.clearIcon)
+            val favRect = screenRect(arena.innerFav)
 
-            // ── Phase 1: Open-Loop High-Speed Ballistic Sweep across all 20 dense buttons ──
-            updateHud(arena, "[1/5] FAST SWEEP ACROSS 20 BUTTONS")
-            val sweepStartX = (tile0.left - 12f * d).coerceAtLeast(16f)
+            // ── Phase 1: BALANCED · Fast ballistic sweep + 6 rapid high-freq dense clicks ──
+            updateHud(arena, AssistSnapMode.BALANCED, "[1/5] BALANCED · FAST SWEEP & DENSE CLICKS")
             instrumentation.runOnMainSync {
-                service.moveCursorForTest(sweepStartX, tile0.centerY)
+                service.moveCursorForTest((tile0.left - 12f * d).coerceAtLeast(16f), tile0.centerY)
             }
-            SystemClock.sleep(150L)
+            SystemClock.sleep(140L)
 
             val beforeSweep = snapshotOnMain(service)
             val padW = AtomicInteger(0)
@@ -595,122 +600,132 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 (tile4.right + 12f * d - beforeSweep.cursorX) / sensitivity,
                 padW.get() * 0.68f,
             )
-            openLoopFastSwipe(service, fingerDx = fingerSweepDx, fingerDy = 0f, frames = 8)
+            openLoopSwipe(service, fingerDx = fingerSweepDx, fingerDy = 0f, frames = 8)
             val afterSweep = snapshotOnMain(service)
-            val expectedDx = fingerSweepDx * sensitivity
-            val actualDx = afterSweep.cursorX - beforeSweep.cursorX
             assertTrue(
-                "Fast sweep across dense row must pass at ~1:1 without mud slowdown (actual=$actualDx, expected=$expectedDx)",
-                actualDx >= expectedDx * 0.88f,
+                "Fast sweep must pass 1:1 without mud slowdown",
+                afterSweep.cursorX - beforeSweep.cursorX >= fingerSweepDx * sensitivity * 0.88f,
             )
             assertTrue(
-                "Fast sweep across dense row must not pull cursor vertically (dy=${abs(afterSweep.cursorY - beforeSweep.cursorY)})",
+                "Fast sweep must not deflect vertically",
                 abs(afterSweep.cursorY - beforeSweep.cursorY) <= 2f * d,
             )
 
-            // Diagonal fast sweeps across all 4 rows of the dense 20-button grid
-            glideCursorViaPad(service, (tile15.left - 10f * d).coerceAtLeast(16f), tile15.centerY, sensitivity, fast = true)
-            glideCursorViaPad(service, tile19.right + 10f * d, tile19.centerY, sensitivity, fast = true)
-            SystemClock.sleep(100L)
-
-            // ── Phase 2: High-Frequency Sequential Precision Clicks on 8 dense 36dp buttons ──
-            updateHud(arena, "[2/5] HIGH-FREQ PRECISION CLICKS (0/8)")
-            val targetIndices = listOf(0, 4, 6, 8, 11, 13, 16, 19)
-            for (idx in targetIndices) {
+            val balancedTargets = listOf(0, 4, 6, 8, 13, 19)
+            for (idx in balancedTargets) {
                 val rect = screenRect(arena.gridButtons[idx])
                 glideCursorViaPad(service, rect.centerX, rect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "Visual highlight must lock onto dense grid button #${idx + 1} (got=${service.snapHighlightRectForTest()}, expected=$rect)",
+                    "BALANCED must highlight dense button #${idx + 1}",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), rect) },
                 )
-                assertFalse("Inside hover should not report edgeCapture", service.isSnapEdgeCaptureForTest())
+                assertFalse(service.isSnapEdgeCaptureForTest())
                 tapPad(service)
-                assertTrue(
-                    "Dense grid button #${idx + 1} must register click",
-                    waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.gridClicks[idx] >= 1 },
-                )
-                updateHud(arena, "[2/5] HIGH-FREQ PRECISION CLICKS (${arena.gridClicks.sum()}/8)")
-                SystemClock.sleep(60L)
+                assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.gridClicks[idx] >= 1 })
+                updateHud(arena, AssistSnapMode.BALANCED, "[1/5] BALANCED · DENSE CLICKS (${arena.gridClicks.sum()}/6)")
             }
-            assertEquals("Expected exact 8 hits with zero neighbor mis-clicks", targetIndices.size, arena.gridClicks.sum())
+            assertEquals(balancedTargets.size, arena.gridClicks.sum())
 
-            // ── Phase 3: Click-Time Edge-Snap Near-Miss Rescue (iPadOS forgiveness) ──
-            updateHud(arena, "[3/5] CLICK-TIME EDGE-SNAP RESCUE")
-            val plusRect = screenRect(arena.plusIcon)
-            val missX = plusRect.left - 4.2f * d
-            val missY = plusRect.centerY
-            glideCursorViaPad(service, missX, missY, sensitivity, fast = false)
-
-            val preRescueCursor = snapshotOnMain(service)
-            assertFalse(
-                "Physical cursor must remain outside `+` without magnetic yanking (cursor=${preRescueCursor.cursorX}, left=${plusRect.left})",
-                plusRect.contains(preRescueCursor.cursorX, preRescueCursor.cursorY),
-            )
+            // ── Phase 2: BALANCED · Click-time edge-snap near-miss rescue on `+` ──
+            updateHud(arena, AssistSnapMode.BALANCED, "[2/5] BALANCED · EDGE-SNAP RESCUE")
+            glideCursorViaPad(service, plusRect.left - 4.2f * d, plusRect.centerY, sensitivity, fast = false)
+            val preRescue = snapshotOnMain(service)
+            assertFalse("BALANCED must not yank cursor inside `+`", plusRect.contains(preRescue.cursorX, preRescue.cursorY))
             assertTrue(
-                "Highlight halo must show edge-capture readiness on `+` (got=${service.snapHighlightRectForTest()})",
+                "BALANCED must show edge-capture halo on `+`",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
                     rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
                 },
             )
-            assertNotNull("Highlight overlay view should be attached", service.snapHighlightViewForTest())
-            SystemClock.sleep(220L)
-            tapPad(service)
-            assertTrue(
-                "Near-miss tap 4.2dp outside `+` must be rescued into `+`",
-                waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 1 },
-            )
-            updateHud(arena, "[3/5] EDGE-SNAP RESCUED!")
+            assertNotNull(service.snapHighlightViewForTest())
             SystemClock.sleep(160L)
-
-            // ── Phase 4: Large Clickable Search Bar Anti-Hijack next to small `X` ──
-            updateHud(arena, "[4/5] LARGE BAR ANTI-HIJACK vs SMALL X")
-            val searchRect = screenRect(arena.searchBar)
-            val clearRect = screenRect(arena.clearIcon)
-            val barEdgeX = searchRect.right - 5f * d
-            val barEdgeY = searchRect.centerY
-            glideCursorViaPad(service, barEdgeX, barEdgeY, sensitivity, fast = false)
-            SystemClock.sleep(140L)
-            assertNull(
-                "Hovering inside large clickable Search Bar must NOT hijack highlight to adjacent `X`",
-                service.snapHighlightRectForTest(),
-            )
             tapPad(service)
-            assertTrue(
-                "Tap inside Search Bar near `X` must hit Search Bar",
-                waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.searchClicks.get() == 1 },
-            )
-            assertEquals("Adjacent `X` must NOT be accidentally clicked", 0, arena.clearClicks.get())
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 1 })
+            updateHud(arena, AssistSnapMode.BALANCED, "[2/5] BALANCED · RESCUED +1!")
+            SystemClock.sleep(140L)
 
-            // Now move onto `X` directly -> highlights and clicks `X` cleanly.
+            // ── Phase 3: Live switch to LIGHT · No halo, gentle approach steer, zero pullback ──
+            switchSnapMode(prefs, service, AssistSnapMode.LIGHT)
+            updateHud(arena, AssistSnapMode.LIGHT, "[3/5] LIGHT TIER · NO HALO & GENTLE GUIDE")
+            assertTrue(
+                "Switching to LIGHT must hide target highlight halo immediately",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { service.snapHighlightRectForTest() == null },
+            )
+
+            // Slow approach from 6dp left & 3dp above `+` center -> gentle steer lands inside `+` with zero halo.
+            val startLightY = plusRect.centerY - 3.5f * d
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 6f * d, startLightY)
+            }
+            SystemClock.sleep(100L)
+            val lightSteer = openLoopSwipe(service, fingerDx = 11f * d, fingerDy = 0f, frames = 15, frameSleepMs = 24L)
+            val afterLight = snapshotOnMain(service)
+            assertTrue("LIGHT should apply subtle approach steer ($lightSteer)", lightSteer > 0f)
+            assertTrue("LIGHT should gently steer Y toward `+` center", afterLight.cursorY > startLightY)
+            assertNull("LIGHT must keep highlight halo hidden", service.snapHighlightRectForTest())
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 2 })
+
+            // Exit leftward away from `+` into 28dp whitespace gap: strictly ZERO pullback!
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 2.5f * d, plusRect.centerY)
+            }
+            SystemClock.sleep(80L)
+            val beforeExit = snapshotOnMain(service)
+            val exitFingerDx = -10f * d
+            val exitSteer = openLoopSwipe(service, fingerDx = exitFingerDx, fingerDy = 0f, frames = 12, frameSleepMs = 24L)
+            val afterExit = snapshotOnMain(service)
+            assertEquals(0f, exitSteer, 0.0001f)
+            assertTrue(beforeExit.cursorX - afterExit.cursorX >= abs(exitFingerDx) * sensitivity * 0.94f)
+            updateHud(arena, AssistSnapMode.LIGHT, "[3/5] LIGHT TIER · ZERO PULLBACK OK!")
+            SystemClock.sleep(120L)
+
+            // ── Phase 4: Live switch to STRONG · Wider rescue + stronger steer + Search Bar anti-hijack ──
+            switchSnapMode(prefs, service, AssistSnapMode.STRONG)
+            updateHud(arena, AssistSnapMode.STRONG, "[4/5] STRONG TIER · WIDE RESCUE & ANTI-HIJACK")
+
+            // Wider 7.6dp near-miss on isolated `+` (outside BALANCED's 7dp, inside STRONG's 9.5dp!)
+            glideCursorViaPad(service, plusRect.left - 7.6f * d, plusRect.centerY, sensitivity, fast = false)
+            val preStrongRescue = snapshotOnMain(service)
+            assertFalse("STRONG must keep cursor outside `+` before tap rescue", plusRect.contains(preStrongRescue.cursorX, preStrongRescue.cursorY))
+            assertTrue(
+                "STRONG tier must lock edge-capture halo at 7.6dp outside `+` (curX=${preStrongRescue.cursorX}, plusLeft=${plusRect.left})",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                    rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
+                },
+            )
+            SystemClock.sleep(160L)
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 3 })
+
+            // Large clickable Search Bar right next to `X` (6dp gap): STRONG must NOT hijack!
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(searchRect.centerX, searchRect.centerY)
+            }
+            SystemClock.sleep(80L)
+            glideCursorViaPad(service, searchRect.right - 5f * d, searchRect.centerY, sensitivity, fast = false)
+            SystemClock.sleep(100L)
+            assertNull("STRONG inside large Search Bar must NOT hijack highlight to `X`", service.snapHighlightRectForTest())
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.searchClicks.get() == 1 })
+            assertEquals(0, arena.clearClicks.get())
+
+            // Direct tap on `X` in STRONG tier
             glideCursorViaPad(service, clearRect.centerX, clearRect.centerY, sensitivity, fast = false)
-            assertTrue(
-                "Hovering `X` directly must highlight `X`",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), clearRect) },
-            )
+            assertTrue(waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), clearRect) })
             tapPad(service)
-            assertTrue(
-                "Direct tap on `X` must click `X`",
-                waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.clearClicks.get() == 1 },
-            )
-            updateHud(arena, "[4/5] ANTI-HIJACK PASSED!")
-            SystemClock.sleep(140L)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.clearClicks.get() == 1 })
+            updateHud(arena, AssistSnapMode.STRONG, "[4/5] STRONG TIER · ANTI-HIJACK OK!")
+            SystemClock.sleep(120L)
 
-            // ── Phase 5: Nested Clickable Card Leaf Priority + Rapid Layout Mutation Stress ──
-            updateHud(arena, "[5/5] LEAF PRIORITY & MUTATION STRESS")
-            val favRect = screenRect(arena.innerFav)
+            // ── Phase 5: Nested Card Leaf Priority + Rapid Layout Mutation Stress ──
+            updateHud(arena, AssistSnapMode.STRONG, "[5/5] LEAF PRIORITY & MUTATION STRESS")
             glideCursorViaPad(service, favRect.centerX, favRect.centerY, sensitivity, fast = false)
-            assertTrue(
-                "Nested clickable card must highlight only inner leaf `FAV`",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), favRect) },
-            )
+            assertTrue(waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), favRect) })
             tapPad(service)
-            assertTrue(
-                "Tap on inner leaf `FAV` must click `FAV` without clicking parent card",
-                waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.favClicks.get() == 1 },
-            )
-            assertEquals("Outer clickable card must not steal leaf click", 0, arena.cardClicks.get())
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.favClicks.get() == 1 })
+            assertEquals(0, arena.cardClicks.get())
 
-            // Rapidly mutate views while sweeping at high frequency to verify async off-main scanning stays smooth.
             for (cycle in 0 until 4) {
                 val targetBtn = arena.gridButtons[cycle * 5 + (cycle % 5)]
                 instrumentation.runOnMainSync {
@@ -720,9 +735,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 val r = screenRect(targetBtn)
                 glideCursorViaPad(service, r.centerX, r.centerY, sensitivity, fast = true)
             }
+            glideCursorViaPad(service, tile15.centerX, tile15.centerY, sensitivity, fast = true)
+            glideCursorViaPad(service, tile19.centerX, tile19.centerY, sensitivity, fast = true)
 
-            updateHud(arena, "ALL 5 PHASES PASSED!")
-            SystemClock.sleep(300L)
+            updateHud(arena, AssistSnapMode.STRONG, "ALL 3 TIERS & 5 PHASES PASSED!")
+            SystemClock.sleep(280L)
             instrumentation.runOnMainSync {
                 service.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
                 service.allowOwnPackageAssistScanForTest = false

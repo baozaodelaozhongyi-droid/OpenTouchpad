@@ -6,6 +6,82 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
+ * Selectable tiers for accessibility target snap & deceleration:
+ * - [LIGHT]: Pure physical assist (no overlay highlight, no click-point warping); ballistic fast
+ *   pass-through, gentle inside deceleration with exit release, and very subtle approach-only steer.
+ * - [BALANCED] (default): iPadOS-style zero-pull motion with gentle inside deceleration,
+ *   rounded target highlight halo, and click-time near-miss edge rescue in non-clickable whitespace.
+ * - [STRONG]: Combines target highlight & wider safe click-edge rescue with noticeable low-speed
+ *   approach-only magnetic guidance and firmer inside steadying — while preserving fast pass-through,
+ *   zero backward pullback, large-control anti-hijack, and dense-screen damping.
+ */
+internal enum class AssistSnapMode(
+    val id: String,
+    val showHighlight: Boolean,
+    val clickEdgeSnap: Boolean,
+    val maxInsideBrake: Float,
+    val maxApproachSteer: Float,
+    val approachCosMin: Float,
+    val approachCosFull: Float,
+    val maxOuterRadiusDp: Float,
+    val gapRadiusRatio: Float,
+    val speedFullDpPerSec: Float,
+    val speedCutoffDpPerSec: Float,
+    val highlightHideSpeedDpPerSec: Float,
+) {
+    LIGHT(
+        id = "light",
+        showHighlight = false,
+        clickEdgeSnap = false,
+        maxInsideBrake = 0.22f,
+        maxApproachSteer = 0.18f,
+        approachCosMin = 0.55f,
+        approachCosFull = 0.90f,
+        maxOuterRadiusDp = 7.5f,
+        gapRadiusRatio = 0.42f,
+        speedFullDpPerSec = 50f,
+        speedCutoffDpPerSec = 135f,
+        highlightHideSpeedDpPerSec = 0f,
+    ),
+    BALANCED(
+        id = "balanced",
+        showHighlight = true,
+        clickEdgeSnap = true,
+        maxInsideBrake = 0.28f,
+        maxApproachSteer = 0f,
+        approachCosMin = 1f,
+        approachCosFull = 1f,
+        maxOuterRadiusDp = 7.0f,
+        gapRadiusRatio = 0.42f,
+        speedFullDpPerSec = 55f,
+        speedCutoffDpPerSec = 145f,
+        highlightHideSpeedDpPerSec = 220f,
+    ),
+    STRONG(
+        id = "strong",
+        showHighlight = true,
+        clickEdgeSnap = true,
+        maxInsideBrake = 0.36f,
+        maxApproachSteer = 0.32f,
+        approachCosMin = 0.45f,
+        approachCosFull = 0.85f,
+        maxOuterRadiusDp = 9.5f,
+        gapRadiusRatio = 0.45f,
+        speedFullDpPerSec = 65f,
+        speedCutoffDpPerSec = 175f,
+        highlightHideSpeedDpPerSec = 250f,
+    );
+
+    companion object {
+        const val KEY = "assistSnapMode"
+        val DEFAULT = BALANCED
+
+        fun fromId(id: String?): AssistSnapMode =
+            entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/**
  * Pure-JVM screen-space integer rectangle for accessibility target snapping.
  * Decouples geometry and snap math from `android.graphics.Rect`.
  */
@@ -81,21 +157,32 @@ internal data class SnapRect(
 
 /**
  * Processed small/medium clickable control with precomputed size weight,
- * local clutter damping, and non-overlapping edge-capture radius.
+ * local clutter damping, and nearest non-ancestor clickable gap for mode-adaptive outer radii.
  */
 internal data class SnapTarget(
     val rect: SnapRect,
     val sizeFactor: Float,
     val densityFactor: Float,
-    val captureRadiusPx: Float,
+    val nearestGapPx: Float,
     val neighborCount: Int,
-)
+) {
+    /** Non-overlapping outer radius for [mode], strictly bounded by `< gapRadiusRatio * nearestGapPx`. */
+    fun outerRadiusPx(mode: AssistSnapMode, density: Float): Float {
+        val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+        val maxPx = mode.maxOuterRadiusDp * safeDensity
+        return if (nearestGapPx.isFinite()) {
+            min(maxPx, nearestGapPx * mode.gapRadiusRatio)
+        } else {
+            maxPx
+        }
+    }
+}
 
 /**
- * Immutable snapshot built off the main thread and read lock-free on every touch step.
+ * Immutable mode-agnostic snapshot built off the main thread and read lock-free on every touch step.
  * [smallTargets] is sorted deterministically by area ascending (leaf controls only).
- * [allClickables] retains non-backdrop clickable controls so edge capture never steals
- * clicks intended for an adjacent large clickable control (e.g., search bar or card).
+ * [allClickables] retains non-backdrop clickable controls so edge capture / approach steer never
+ * steals focus or clicks from an adjacent large clickable control (e.g., search bar or card).
  */
 internal data class SnapTargetSnapshot(
     val smallTargets: List<SnapTarget>,
@@ -122,13 +209,7 @@ internal const val SNAP_MIN_TARGET_DIM_DP = 4f
 internal const val SNAP_MAX_SMALL_MIN_DIM_DP = 104f
 internal const val SNAP_MAX_SMALL_MAX_DIM_DP = 168f
 internal const val SNAP_MAX_SMALL_AREA_DP2 = 10_800f
-internal const val SNAP_MAX_CAPTURE_RADIUS_DP = 7f
-internal const val SNAP_GAP_CAPTURE_RATIO = 0.42f
 internal const val SNAP_NEIGHBOR_GAP_DP = 56f
-internal const val SNAP_MAX_INSIDE_BRAKE = 0.28f
-internal const val SNAP_SPEED_FULL_DP_PER_SEC = 55f
-internal const val SNAP_SPEED_CUTOFF_DP_PER_SEC = 145f
-internal const val SNAP_HIGHLIGHT_HIDE_SPEED_DP_PER_SEC = 220f
 internal const val SNAP_CLICK_INSET_DP = 4f
 private const val SNAP_CLICK_CENTER_BLEND = 0.30f
 private const val SNAP_DEDUP_TOLERANCE_DP = 2f
@@ -143,9 +224,8 @@ private const val SNAP_GAIN_RELEASE_TAU_SEC = 0.022f
  *    and touchpad-panel-occluded controls;
  * 2. Keeps only small/medium leaf clickable targets (pruning clickable parent containers that
  *    wrap smaller clickable controls);
- * 3. Clamps each target's outside capture radius to `< 42%` of its gap to the nearest sibling
- *    or neighboring large control so adjacent capture halos never overlap or fight;
- * 4. Computes [SnapTarget.densityFactor] so dense grids/toolbars gently attenuate braking.
+ * 3. Precomputes each target's nearest gap to sibling/neighboring clickables and local clutter count
+ *    so switching [AssistSnapMode] tiers takes effect instantaneously without rescanning.
  */
 internal fun buildSnapTargetSnapshot(
     rawClickables: List<SnapRect>,
@@ -194,7 +274,6 @@ internal fun buildSnapTargetSnapshot(
         if (!duplicate) uniqueClickables.add(candidate)
     }
 
-    // Keep only leaf small/medium clickable targets (area ascending ensures inner leaves are added first).
     val leafSmallRects = ArrayList<SnapRect>(uniqueClickables.size)
     for (rect in uniqueClickables) {
         val wDp = rect.width / safeDensity
@@ -221,7 +300,6 @@ internal fun buildSnapTargetSnapshot(
         return SnapTargetSnapshot(emptyList(), uniqueClickables)
     }
 
-    val maxCapturePx = SNAP_MAX_CAPTURE_RADIUS_DP * safeDensity
     val neighborGapPx = SNAP_NEIGHBOR_GAP_DP * safeDensity
     val targets = ArrayList<SnapTarget>(leafSmallRects.size)
 
@@ -230,8 +308,6 @@ internal fun buildSnapTargetSnapshot(
         var nearestGap = Float.POSITIVE_INFINITY
         for (other in uniqueClickables) {
             if (other == rect) continue
-            // Ancestor containers wrapping this leaf (e.g. clickable card around a star icon)
-            // are not sibling competitors for its gap calculation.
             if (other.containsRect(rect, containTolPx)) continue
             val gap = rect.gapTo(other)
             if (gap < nearestGap) nearestGap = gap
@@ -246,17 +322,12 @@ internal fun buildSnapTargetSnapshot(
         val minDimDp = min(rect.width, rect.height) / safeDensity
         val sizeFactor = 1f - 0.72f * smoothRamp(minDimDp, 40f, SNAP_MAX_SMALL_MIN_DIM_DP)
         val densityFactor = 1f - 0.72f * smoothRamp(neighbors.toFloat(), 2f, 9f)
-        val captureRadiusPx = if (nearestGap.isFinite()) {
-            min(maxCapturePx, nearestGap * SNAP_GAP_CAPTURE_RATIO)
-        } else {
-            maxCapturePx
-        }
         targets.add(
             SnapTarget(
                 rect = rect,
                 sizeFactor = sizeFactor,
                 densityFactor = densityFactor,
-                captureRadiusPx = captureRadiusPx,
+                nearestGapPx = nearestGap,
                 neighborCount = neighbors,
             ),
         )
@@ -266,12 +337,12 @@ internal fun buildSnapTargetSnapshot(
 }
 
 /**
- * Resolves the highlighted / active target at screen coordinate `(x, y)` without pulling the cursor:
+ * Resolves the active/highlighted target at screen coordinate `(x, y)` for [mode]:
  * - Always prefers the smallest leaf [SnapTarget] strictly containing `(x, y)`;
  * - If `(x, y)` lies inside any other clickable control (e.g., a large search bar or clickable card),
  *   never steals focus/clicks to a neighboring small icon;
  * - In non-clickable whitespace (when [allowEdgeCapture] is true), selects the closest [SnapTarget]
- *   within its non-overlapping [SnapTarget.captureRadiusPx], with mild hysteresis for [previous].
+ *   within its non-overlapping [SnapTarget.outerRadiusPx], with mild hysteresis for [previous].
  */
 internal fun resolveSnapAim(
     x: Float,
@@ -280,6 +351,7 @@ internal fun resolveSnapAim(
     snapshot: SnapTargetSnapshot,
     allowEdgeCapture: Boolean,
     previous: SnapTarget? = null,
+    mode: AssistSnapMode = AssistSnapMode.DEFAULT,
 ): SnapAimResult {
     if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
         return SnapAimResult(null, false)
@@ -303,7 +375,7 @@ internal fun resolveSnapAim(
     var bestScore = Float.POSITIVE_INFINITY
 
     for (target in snapshot.smallTargets) {
-        val radius = target.captureRadiusPx
+        val radius = target.outerRadiusPx(mode, safeDensity)
         if (radius <= 0f) continue
         val distance = target.rect.distanceTo(x, y)
         if (distance <= radius) {
@@ -338,24 +410,29 @@ internal fun computeSnapHighlightWindowBounds(
 }
 
 /**
- * Stateful iPadOS-style pointer assist engine (zero heap allocation in hot motion path):
- * - Zero exterior magnetic pulling: physical cursor direction always stays 100% faithful to finger motion;
- * - Velocity-gated gentle inside deceleration (frame-rate independent dp/s) with outward exit release;
- * - Non-stacking gain guard against user-configured slow pointer ballistics;
- * - WYSIWYG target highlight state + click-time near-miss edge rescue.
+ * Unified 3-tier pointer target assist engine (zero heap allocation in hot motion path):
+ * - Respects [AssistSnapMode.LIGHT], [AssistSnapMode.BALANCED], and [AssistSnapMode.STRONG];
+ * - Frame-rate-independent velocity gating, outward exit release, non-stacking gain guard,
+ *   large-control anti-hijack, and dense-screen clutter attenuation across every tier.
  */
 internal class MutableSnapAssistState {
     var highlightedTarget: SnapTarget? = null
         private set
     var highlightedInside: Boolean = false
         private set
+    var lockedTarget: SnapTarget? = null
+        private set
     var currentGain: Float = 1f
+        private set
+    var lastApproachSteerPx: Float = 0f
         private set
 
     fun reset() {
         highlightedTarget = null
         highlightedInside = false
+        lockedTarget = null
         currentGain = 1f
+        lastApproachSteerPx = 0f
     }
 
     fun adjustStep(
@@ -369,7 +446,9 @@ internal class MutableSnapAssistState {
         density: Float,
         snapshot: SnapTargetSnapshot,
         dragging: Boolean,
+        mode: AssistSnapMode = AssistSnapMode.DEFAULT,
     ): Pair<Float, Float> {
+        lastApproachSteerPx = 0f
         if (!x.isFinite() || !y.isFinite() || !dx.isFinite() || !dy.isFinite()) {
             reset()
             return dx to dy
@@ -380,81 +459,143 @@ internal class MutableSnapAssistState {
         }
         val speedDp = if (cursorSpeedDpPerSec.isFinite()) cursorSpeedDpPerSec.coerceAtLeast(0f) else 0f
         val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.1f) else 0.016f
+        val speedWeight = 1f - smoothRamp(speedDp, mode.speedFullDpPerSec, mode.speedCutoffDpPerSec)
 
-        if (speedDp > SNAP_HIGHLIGHT_HIDE_SPEED_DP_PER_SEC) {
+        if (mode.showHighlight && speedDp > mode.highlightHideSpeedDpPerSec) {
             highlightedTarget = null
             highlightedInside = false
-            val alpha = computeVrrEmaAlpha(safeDt, SNAP_GAIN_RELEASE_TAU_SEC)
-            currentGain += (1f - currentGain) * alpha
-            if (currentGain > 0.995f) currentGain = 1f
+            lockedTarget = null
+            releaseGain(safeDt)
             return (dx * currentGain) to (dy * currentGain)
         }
 
-        val speedWeight = 1f - smoothRamp(speedDp, SNAP_SPEED_FULL_DP_PER_SEC, SNAP_SPEED_CUTOFF_DP_PER_SEC)
-        val preAim = resolveSnapAim(
+        // 1. Inside a small leaf target: gentle velocity-gated deceleration + outward exit release.
+        val insideAim = resolveSnapAim(
             x = x,
             y = y,
             density = density,
             snapshot = snapshot,
             allowEdgeCapture = false,
-            previous = highlightedTarget,
+            previous = lockedTarget ?: highlightedTarget,
+            mode = mode,
         )
 
-        val desiredGain = if (preAim.target != null && preAim.inside && speedWeight > 0.001f) {
-            val rect = preAim.target.rect
-            val exitFactor = computeExitReleaseFactor(x, y, dx, dy, rect)
-            val brake = SNAP_MAX_INSIDE_BRAKE *
-                preAim.target.sizeFactor *
-                preAim.target.densityFactor *
-                speedWeight *
-                exitFactor
-            val rawTargetGain = (1f - brake).coerceIn(1f - SNAP_MAX_INSIDE_BRAKE, 1f)
-            val safeBallistics = if (ballisticsMultiplier.isFinite() && ballisticsMultiplier > 0.05f) {
-                ballisticsMultiplier
+        var stepX: Float
+        var stepY: Float
+        if (insideAim.target != null && insideAim.inside) {
+            lockedTarget = insideAim.target
+            val desiredGain = if (speedWeight > 0.001f) {
+                val exitFactor = computeExitReleaseFactor(x, y, dx, dy, insideAim.target.rect)
+                val brake = mode.maxInsideBrake *
+                    insideAim.target.sizeFactor *
+                    insideAim.target.densityFactor *
+                    speedWeight *
+                    exitFactor
+                val rawTargetGain = (1f - brake).coerceIn(1f - mode.maxInsideBrake, 1f)
+                val safeBallistics = if (ballisticsMultiplier.isFinite() && ballisticsMultiplier > 0.05f) {
+                    ballisticsMultiplier
+                } else {
+                    1f
+                }
+                if (safeBallistics < 1f) {
+                    val floorCombined = min(rawTargetGain, safeBallistics)
+                    (floorCombined / safeBallistics).coerceIn(rawTargetGain, 1f)
+                } else {
+                    rawTargetGain
+                }
             } else {
                 1f
             }
-            if (safeBallistics < 1f) {
-                val floorCombined = min(rawTargetGain, safeBallistics)
-                (floorCombined / safeBallistics).coerceIn(rawTargetGain, 1f)
-            } else {
-                rawTargetGain
-            }
+            stepGain(desiredGain, safeDt)
+            stepX = dx * currentGain
+            stepY = dy * currentGain
         } else {
-            1f
+            // 2. Outside small targets: release any inside braking immediately.
+            releaseGain(safeDt)
+            stepX = dx * currentGain
+            stepY = dy * currentGain
+
+            // Optional approach-only proportional steer (LIGHT / STRONG tiers only; BALANCED is strictly 0).
+            if (mode.maxApproachSteer > 0f && speedWeight > 0.001f) {
+                val stepLen = hypot(stepX, stepY)
+                if (stepLen > 1e-4f) {
+                    val approachAim = resolveSnapAim(
+                        x = x,
+                        y = y,
+                        density = density,
+                        snapshot = snapshot,
+                        allowEdgeCapture = true,
+                        previous = lockedTarget ?: highlightedTarget,
+                        mode = mode,
+                    )
+                    val target = approachAim.target
+                    if (target != null && !approachAim.inside) {
+                        val toCenterX = target.rect.centerX - x
+                        val toCenterY = target.rect.centerY - y
+                        val toCenterDist = hypot(toCenterX, toCenterY)
+                        if (toCenterDist > 1e-3f) {
+                            val ux = toCenterX / toCenterDist
+                            val uy = toCenterY / toCenterDist
+                            val cosTheta = (stepX / stepLen) * ux + (stepY / stepLen) * uy
+                            val dirWeight = smoothRamp(cosTheta, mode.approachCosMin, mode.approachCosFull)
+                            if (dirWeight > 0.001f) {
+                                lockedTarget = target
+                                val radius = target.outerRadiusPx(mode, density).coerceAtLeast(1f)
+                                val dist = target.rect.distanceTo(x, y)
+                                val prox = (1f - dist / radius).coerceIn(0f, 1f)
+                                val steerRatio = mode.maxApproachSteer *
+                                    target.sizeFactor *
+                                    target.densityFactor *
+                                    speedWeight *
+                                    dirWeight *
+                                    (0.40f + 0.60f * prox)
+                                val pullMag = min(stepLen * steerRatio, toCenterDist * 0.35f)
+                                lastApproachSteerPx = pullMag
+                                stepX += ux * pullMag
+                                stepY += uy * pullMag
+                            } else if (cosTheta <= 0f) {
+                                lockedTarget = null
+                            }
+                        }
+                    } else {
+                        lockedTarget = null
+                    }
+                }
+            } else {
+                lockedTarget = null
+            }
         }
 
-        val tau = if (desiredGain >= currentGain) SNAP_GAIN_RELEASE_TAU_SEC else SNAP_GAIN_ENGAGE_TAU_SEC
-        val alpha = computeVrrEmaAlpha(safeDt, tau)
-        currentGain += (desiredGain - currentGain) * alpha
-        if (desiredGain == 1f && currentGain > 0.995f) currentGain = 1f
-
-        val stepX = dx * currentGain
-        val stepY = dy * currentGain
-
-        val postAim = resolveSnapAim(
-            x = x + stepX,
-            y = y + stepY,
-            density = density,
-            snapshot = snapshot,
-            allowEdgeCapture = speedDp <= SNAP_SPEED_CUTOFF_DP_PER_SEC,
-            previous = highlightedTarget,
-        )
-        highlightedTarget = postAim.target
-        highlightedInside = postAim.inside
+        if (mode.showHighlight) {
+            val postAim = resolveSnapAim(
+                x = x + stepX,
+                y = y + stepY,
+                density = density,
+                snapshot = snapshot,
+                allowEdgeCapture = speedDp <= mode.speedCutoffDpPerSec,
+                previous = highlightedTarget ?: lockedTarget,
+                mode = mode,
+            )
+            highlightedTarget = postAim.target
+            highlightedInside = postAim.inside
+        } else {
+            highlightedTarget = null
+            highlightedInside = false
+        }
 
         return stepX to stepY
     }
 
-    /** Refreshes the resting/hover highlight (e.g., on finger lift or after background target scan). */
+    /** Refreshes the resting/hover highlight (e.g., on finger lift, mode switch, or after background scan). */
     fun updateHover(
         x: Float,
         y: Float,
         density: Float,
         snapshot: SnapTargetSnapshot,
         active: Boolean,
+        mode: AssistSnapMode = AssistSnapMode.DEFAULT,
     ): SnapAimResult {
-        if (!active || snapshot.smallTargets.isEmpty()) {
+        if (!active || !mode.showHighlight || snapshot.smallTargets.isEmpty()) {
             highlightedTarget = null
             highlightedInside = false
             return SnapAimResult(null, false)
@@ -466,6 +607,7 @@ internal class MutableSnapAssistState {
             snapshot = snapshot,
             allowEdgeCapture = true,
             previous = highlightedTarget,
+            mode = mode,
         )
         highlightedTarget = aim.target
         highlightedInside = aim.inside
@@ -474,8 +616,9 @@ internal class MutableSnapAssistState {
 
     /**
      * Resolves the click dispatch coordinate at tap time:
+     * - When [AssistSnapMode.clickEdgeSnap] is false ([AssistSnapMode.LIGHT]): returns exact `(x, y)` untouched;
      * - Already inside a target: preserves exact `(x, y)` and reports target for visual confirmation;
-     * - Near-miss in non-clickable whitespace within a target's safe [SnapTarget.captureRadiusPx]:
+     * - Near-miss in non-clickable whitespace within a target's safe [SnapTarget.outerRadiusPx]:
      *   snaps click point cleanly into the target interior (WYSIWYG with the highlight halo);
      * - Otherwise (empty space or inside another clickable control): returns `(x, y)` untouched.
      */
@@ -484,8 +627,9 @@ internal class MutableSnapAssistState {
         y: Float,
         density: Float,
         snapshot: SnapTargetSnapshot,
+        mode: AssistSnapMode = AssistSnapMode.DEFAULT,
     ): ClickSnapOutcome {
-        if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
+        if (!mode.clickEdgeSnap || !x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
         val aim = resolveSnapAim(
@@ -495,9 +639,12 @@ internal class MutableSnapAssistState {
             snapshot = snapshot,
             allowEdgeCapture = true,
             previous = highlightedTarget,
+            mode = mode,
         )
-        highlightedTarget = aim.target
-        highlightedInside = aim.inside
+        if (mode.showHighlight) {
+            highlightedTarget = aim.target
+            highlightedInside = aim.inside
+        }
         val target = aim.target ?: return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         if (aim.inside) {
             return ClickSnapOutcome(x, y, target, wasEdgeSnapped = false)
@@ -505,6 +652,17 @@ internal class MutableSnapAssistState {
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
         val (sx, sy) = target.rect.insetClickPoint(x, y, SNAP_CLICK_INSET_DP * safeDensity)
         return ClickSnapOutcome(sx, sy, target, wasEdgeSnapped = true)
+    }
+
+    private fun releaseGain(dtSec: Float) {
+        stepGain(1f, dtSec)
+        if (currentGain > 0.995f) currentGain = 1f
+    }
+
+    private fun stepGain(desiredGain: Float, dtSec: Float) {
+        val tau = if (desiredGain >= currentGain) SNAP_GAIN_RELEASE_TAU_SEC else SNAP_GAIN_ENGAGE_TAU_SEC
+        val alpha = computeVrrEmaAlpha(dtSec, tau)
+        currentGain += (desiredGain - currentGain) * alpha
     }
 
     private fun computeExitReleaseFactor(

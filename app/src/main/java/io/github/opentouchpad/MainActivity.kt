@@ -713,6 +713,7 @@ class MainActivity : Activity() {
             controllers = scope.bindings.cardControllers,
         ) {
                 val rows = mutableListOf<View>()
+                var snapModeRow: View? = null
                 val features = listOf(
                     Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
                     Triple("dwell", R.string.assist_dwell, R.string.assist_dwell_hint),
@@ -741,7 +742,51 @@ class MainActivity : Activity() {
                             }
                             key == "recovery" && enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
                                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE_ASSIST_RECOVERY)
-                            else -> prefs.setFeatureEnabled(key, enabled)
+                            else -> {
+                                prefs.setFeatureEnabled(key, enabled)
+                                if (key == "snap") {
+                                    snapModeRow?.visibility = if (enabled) View.VISIBLE else View.GONE
+                                }
+                            }
+                        }
+                    }
+                    if (key == "snap") {
+                        rows += segmentedOptionRow(
+                            scope = scope,
+                            title = getString(R.string.set_assist_snap_mode),
+                            options = listOf(
+                                SegmentedOption(
+                                    value = AssistSnapMode.LIGHT,
+                                    label = getString(R.string.assist_snap_mode_light),
+                                    viewTag = "assist_snap_mode_${AssistSnapMode.LIGHT.id}",
+                                ),
+                                SegmentedOption(
+                                    value = AssistSnapMode.BALANCED,
+                                    label = getString(R.string.assist_snap_mode_balanced),
+                                    viewTag = "assist_snap_mode_${AssistSnapMode.BALANCED.id}",
+                                ),
+                                SegmentedOption(
+                                    value = AssistSnapMode.STRONG,
+                                    label = getString(R.string.assist_snap_mode_strong),
+                                    viewTag = "assist_snap_mode_${AssistSnapMode.STRONG.id}",
+                                ),
+                            ),
+                            getSelected = { prefs.assistSnapMode },
+                            describeSelection = { mode ->
+                                getString(
+                                    when (mode) {
+                                        AssistSnapMode.LIGHT -> R.string.assist_snap_mode_light_desc
+                                        AssistSnapMode.BALANCED -> R.string.assist_snap_mode_balanced_desc
+                                        AssistSnapMode.STRONG -> R.string.assist_snap_mode_strong_desc
+                                    },
+                                )
+                            },
+                            itemHeightDp = 44,
+                            textSizeSp = 13.5f,
+                            singleLine = false,
+                            onSelected = { prefs.assistSnapMode = it },
+                        ).also { snapModeRow = it }.apply {
+                            visibility = if (prefs.featureEnabled("snap")) View.VISIBLE else View.GONE
                         }
                     }
                 }

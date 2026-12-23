@@ -54,6 +54,10 @@ class Prefs internal constructor(
         sp.edit().putBoolean("assist_$key", enabled).apply()
     }
 
+    internal var assistSnapMode: AssistSnapMode
+        get() = AssistSnapMode.fromId(sp.safeGetString(AssistSnapMode.KEY, null))
+        set(value) = sp.edit().putString(AssistSnapMode.KEY, value.id).apply()
+
     var dwellDelayMs: Int
         get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
