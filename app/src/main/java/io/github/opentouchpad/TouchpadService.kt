@@ -3533,7 +3533,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun isSnapEdgeCaptureForTest(): Boolean = snapTargetOverlay.isEdgeCaptureForTest
     internal fun snapTargetCountForTest(): Int = assist?.snapTargetCountForTest() ?: 0
     internal fun lastSnapSteerForTest(): Float = assist?.lastSnapSteerForTest() ?: 0f
-    internal fun currentSnapModeForTest(): AssistSnapMode = assist?.currentSnapModeForTest() ?: AssistSnapMode.DEFAULT
+    internal fun currentSnapStrengthForTest(): Int = assist?.currentSnapStrengthForTest() ?: AssistSnapConfig.DEFAULT_STRENGTH
     internal fun refreshAssistTargetsForTest() {
         assist?.invalidateTargets(immediate = true)
     }

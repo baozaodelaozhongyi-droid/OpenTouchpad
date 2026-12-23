@@ -217,13 +217,22 @@ class MainActivitySmokeTest {
             clickTag(scenario, "card_header_accessibility_assist")
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertTrue(prefs.featureEnabled("snap"))
-            assertEquals(AssistSnapMode.BALANCED, prefs.assistSnapMode)
-            clickTag(scenario, "assist_snap_mode_light")
-            assertEquals(AssistSnapMode.LIGHT, prefs.assistSnapMode)
-            clickTag(scenario, "assist_snap_mode_strong")
-            assertEquals(AssistSnapMode.STRONG, prefs.assistSnapMode)
-            clickTag(scenario, "assist_snap_mode_balanced")
-            assertEquals(AssistSnapMode.BALANCED, prefs.assistSnapMode)
+            assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
+            scenario.onActivity { activity ->
+                val seek = activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist")
+                    ?.let { root ->
+                        fun find(v: View): android.widget.SeekBar? {
+                            if (v is android.widget.SeekBar && v.contentDescription == activity.getString(R.string.set_assist_snap_strength)) return v
+                            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+                            return null
+                        }
+                        find(root)
+                    }
+                val bar = requireNotNull(seek)
+                bar.progress = 90
+            }
+            waitForIdle()
+            assertEquals(90, prefs.assistSnapStrength)
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 

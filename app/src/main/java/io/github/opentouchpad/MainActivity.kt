@@ -751,41 +751,16 @@ class MainActivity : Activity() {
                         }
                     }
                     if (key == "snap") {
-                        rows += segmentedOptionRow(
+                        rows += slider(
                             scope = scope,
-                            title = getString(R.string.set_assist_snap_mode),
-                            options = listOf(
-                                SegmentedOption(
-                                    value = AssistSnapMode.LIGHT,
-                                    label = getString(R.string.assist_snap_mode_light),
-                                    viewTag = "assist_snap_mode_${AssistSnapMode.LIGHT.id}",
-                                ),
-                                SegmentedOption(
-                                    value = AssistSnapMode.BALANCED,
-                                    label = getString(R.string.assist_snap_mode_balanced),
-                                    viewTag = "assist_snap_mode_${AssistSnapMode.BALANCED.id}",
-                                ),
-                                SegmentedOption(
-                                    value = AssistSnapMode.STRONG,
-                                    label = getString(R.string.assist_snap_mode_strong),
-                                    viewTag = "assist_snap_mode_${AssistSnapMode.STRONG.id}",
-                                ),
-                            ),
-                            getSelected = { prefs.assistSnapMode },
-                            describeSelection = { mode ->
-                                getString(
-                                    when (mode) {
-                                        AssistSnapMode.LIGHT -> R.string.assist_snap_mode_light_desc
-                                        AssistSnapMode.BALANCED -> R.string.assist_snap_mode_balanced_desc
-                                        AssistSnapMode.STRONG -> R.string.assist_snap_mode_strong_desc
-                                    },
-                                )
-                            },
-                            itemHeightDp = 44,
-                            textSizeSp = 13.5f,
-                            singleLine = false,
-                            onSelected = { prefs.assistSnapMode = it },
-                        ).also { snapModeRow = it }.apply {
+                            title = getString(R.string.set_assist_snap_strength),
+                            min = AssistSnapConfig.MIN_STRENGTH,
+                            max = AssistSnapConfig.MAX_STRENGTH,
+                            value = prefs.assistSnapStrength,
+                            unit = "%",
+                            offLabel = getString(R.string.assist_snap_strength_zero),
+                            hint = getString(R.string.set_assist_snap_strength_hint),
+                        ) { prefs.assistSnapStrength = it }.also { snapModeRow = it }.apply {
                             visibility = if (prefs.featureEnabled("snap")) View.VISIBLE else View.GONE
                         }
                     }

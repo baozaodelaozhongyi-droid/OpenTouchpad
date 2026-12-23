@@ -554,14 +554,10 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, popup menus, folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Pick a snap tier below. Depends on accessibility nodes.</string>
-    <string name="set_assist_snap_mode">Snap tier</string>
-    <string name="assist_snap_mode_light">Light</string>
-    <string name="assist_snap_mode_balanced">Balanced</string>
-    <string name="assist_snap_mode_strong">Strong</string>
-    <string name="assist_snap_mode_light_desc">No highlight overlay or click offset: pure low-speed inside deceleration with gentle approach-only steering, effortless exit release, and 1:1 fast sweeps.</string>
-    <string name="assist_snap_mode_balanced_desc">Recommended: rounded target highlight halo, safe click-time edge rescue, crisp inside deceleration, and gentle approach-only steering with instant exit release.</string>
-    <string name="assist_snap_mode_strong_desc">Target highlight + wider safe edge rescue + strong low-speed approach magnetic pull and firm steadying, while keeping fast pass-through, zero pullback, and dense-screen damping.</string>
+    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, popup menus, large folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Adjust snap strength below. Depends on accessibility nodes.</string>
+    <string name="set_assist_snap_strength">Snap strength</string>
+    <string name="set_assist_snap_strength_hint">0% keeps rounded target highlight and light edge-click rescue with zero pointer drag. Higher values strengthen inside steadying, low-speed approach magnetism, and safe edge capture while keeping 1:1 fast sweeps and instant exit release.</string>
+    <string name="assist_snap_strength_zero">0% (Highlight only)</string>
     <string name="assist_dwell">Dwell click</string>
     <string name="assist_dwell_hint">Keep a finger on the pad to click after resting. Small movements within the target keep the timer running. Move away to rearm. Replaces tap and long-press recognition while enabled.</string>
     <string name="assist_dwell_delay">Dwell delay</string>

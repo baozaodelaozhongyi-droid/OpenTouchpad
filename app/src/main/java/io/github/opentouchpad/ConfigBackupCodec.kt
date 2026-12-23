@@ -61,7 +61,6 @@ object ConfigBackupCodec {
 
     private val VALID_BUTTON_COUNTS: Set<Int> = ButtonLayoutMode.entries.map { it.count }.toSet()
     private val VALID_THEME_MODE_IDS: Set<String> = ThemeMode.entries.map { it.id }.toSet()
-    private val VALID_ASSIST_SNAP_MODE_IDS: Set<String> = AssistSnapMode.entries.map { it.id }.toSet()
     private val VALID_BALL_SWIPE_TRACK_MODE_IDS: Set<String> = BallSwipeTrackMode.entries.map { it.id }.toSet()
     private val VALID_BALL_LONG_SWIPE_MODE_IDS: Set<String> = BallLongSwipeMode.entries.map { it.id }.toSet()
     private val VALID_BALL_RADIAL_MODE_IDS: Set<String> = BallRadialInteractionMode.entries.map { it.id }.toSet()
@@ -187,6 +186,7 @@ object ConfigBackupCodec {
 
     private val BOUNDED_INT_KEYS: Map<String, IntRange> = buildMap {
         put("assistDwellDelay", 500..4000)
+        put(AssistSnapConfig.KEY, AssistSnapConfig.MIN_STRENGTH..AssistSnapConfig.MAX_STRENGTH)
         for (slot in 0..3) put("assistKey_$slot", 0..Int.MAX_VALUE)
         put("settingsBgScrimPercent", SETTINGS_BG_SCRIM_MIN_PERCENT..SETTINGS_BG_SCRIM_MAX_PERCENT)
         put("touchpadBgFocusXPercent", 0..100)
@@ -240,7 +240,6 @@ object ConfigBackupCodec {
     /** Explicit whitelist of every portable user setting key. */
     val PORTABLE_KEYS: Set<String> = buildSet {
         add("themeMode")
-        add(AssistSnapMode.KEY)
         add("sensitivity")
         add("ballSwipeTrackMode")
         add("ballLongSwipeMode")
@@ -533,10 +532,6 @@ object ConfigBackupCodec {
         if (key == "themeMode") {
             val s = raw as? String ?: return null
             return if (s in VALID_THEME_MODE_IDS) SanitizedValue(s) else null
-        }
-        if (key == AssistSnapMode.KEY) {
-            val s = raw as? String ?: return null
-            return if (s in VALID_ASSIST_SNAP_MODE_IDS) SanitizedValue(s) else null
         }
         if (key == TwoFingerOrientation.KEY) {
             val id = raw as? String ?: return null

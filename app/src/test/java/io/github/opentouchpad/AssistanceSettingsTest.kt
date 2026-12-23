@@ -19,19 +19,27 @@ class AssistanceSettingsTest {
             prefs.setFeatureEnabled(key, true)
             assertTrue(prefs.featureEnabled(key))
         }
-        assertEquals(AssistSnapMode.BALANCED, prefs.assistSnapMode)
-        for (mode in AssistSnapMode.entries) {
-            prefs.assistSnapMode = mode
-            assertEquals(mode, prefs.assistSnapMode)
-        }
-        prefs.assistSnapMode = AssistSnapMode.STRONG
-        assertEquals(AssistSnapMode.STRONG.id, prefs.exportPortableSnapshot()[AssistSnapMode.KEY])
+        assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = 0
+        assertEquals(0, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = 100
+        assertEquals(100, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = 140
+        assertEquals(100, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = -25
+        assertEquals(0, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = 85
+        assertEquals(85, prefs.exportPortableSnapshot()[AssistSnapConfig.KEY])
         assertEquals(
-            mapOf(AssistSnapMode.KEY to AssistSnapMode.LIGHT.id),
-            ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapMode.KEY to "light")),
+            mapOf(AssistSnapConfig.KEY to 75),
+            ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY to 75)),
         )
-        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapMode.KEY to "invalid_tier")).isEmpty())
-        assertEquals(PrefValueKind.STRING, expectedPrefValueKind(AssistSnapMode.KEY))
+        assertEquals(
+            mapOf(AssistSnapConfig.KEY to 100),
+            ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY to 250)),
+        )
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY to "invalid")).isEmpty())
+        assertEquals(PrefValueKind.INT, expectedPrefValueKind(AssistSnapConfig.KEY))
 
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
         prefs.gestureTwoFingerEntryEnabled = true
