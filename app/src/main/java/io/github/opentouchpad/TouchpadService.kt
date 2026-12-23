@@ -350,7 +350,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             layoutBatcher.scheduleFlush()
         },
         onClearLayoutDirty = { layoutBatcher.clearRingDirty() },
+        onWindowMutated = { lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis() },
     )
+
+    private var lastOwnOverlayWindowMutationMs: Long = 0L
 
     private val snapTargetOverlay: SnapTargetOverlayController = SnapTargetOverlayController(
         context = this,
@@ -358,7 +361,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         windowManagerProvider = { if (::wm.isInitialized) wm else null },
         dpToPx = { dp(it) },
         resolveAccentColor = { resolveTouchRingColor() },
-        onWindowAttached = { raiseCursorAboveOverlays() },
+        onWindowAttached = {
+            lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
+            raiseCursorAboveOverlays()
+        },
+        onWindowRemoved = { lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis() },
     )
 
     private val panelSnapLocation = IntArray(2)
@@ -1559,9 +1566,18 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (powerThermal.isScreenOff) return
         if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
+            val isWindowLifecycleChange = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                SystemClock.uptimeMillis() - lastOwnOverlayWindowMutationMs > 250L &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+                    (event.windowChanges and (
+                        AccessibilityEvent.WINDOWS_CHANGE_ADDED or
+                            AccessibilityEvent.WINDOWS_CHANGE_REMOVED or
+                            AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
+                            AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
+                        )) != 0)
             val clearHighlight = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                isWindowLifecycleChange
             assist?.invalidateTargets(clearHighlight = clearHighlight)
         }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return

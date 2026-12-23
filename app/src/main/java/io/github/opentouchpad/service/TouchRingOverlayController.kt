@@ -105,6 +105,7 @@ internal class TouchRingOverlayController(
     private val isConservePower: () -> Boolean,
     private val onMarkLayoutDirty: () -> Unit,
     private val onClearLayoutDirty: () -> Unit,
+    private val onWindowMutated: () -> Unit = {},
 ) {
     companion object {
         /** 反馈光环最大扩散半径（dp）：适配旋转光弧与四散三角粒子比例。 */
@@ -195,6 +196,7 @@ internal class TouchRingOverlayController(
             y = -size
         }
         if (runCatching { wm.addView(v, lp) }.isFailure) return null
+        onWindowMutated()
         touchRingNeedsRaise = false
         touchRing = v
         touchRingParams = lp
@@ -320,6 +322,7 @@ internal class TouchRingOverlayController(
             v.clear()
             if (wm != null) {
                 runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
+                onWindowMutated()
             }
         }
         touchRing = null

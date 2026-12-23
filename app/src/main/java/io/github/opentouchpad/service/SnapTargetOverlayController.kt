@@ -25,6 +25,7 @@ internal class SnapTargetOverlayController(
     private val dpToPx: (Int) -> Int,
     private val resolveAccentColor: () -> Int,
     private val onWindowAttached: () -> Unit,
+    private val onWindowRemoved: () -> Unit = {},
 ) {
     companion object {
         private const val HIGHLIGHT_PADDING_DP = 6
@@ -165,6 +166,7 @@ internal class SnapTargetOverlayController(
             v.clear()
             if (wm != null) {
                 runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
+                onWindowRemoved()
             }
         }
         highlightView = null

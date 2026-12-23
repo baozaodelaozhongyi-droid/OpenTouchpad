@@ -174,6 +174,7 @@ internal class AccessibilityAssist(
         targetsDirty = true
         targetBounds = null
         if (clearHighlight) {
+            scanResult = TargetScanResult.EMPTY
             clearSnapHighlight()
         }
         if (disposed || !active() || !needsTargetScan()) return

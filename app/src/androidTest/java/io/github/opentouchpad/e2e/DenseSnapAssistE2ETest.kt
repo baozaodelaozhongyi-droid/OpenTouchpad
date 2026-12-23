@@ -894,6 +894,9 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             } finally {
                 instrumentation.runOnMainSync {
                     popupRef.getAndSet(null)?.dismiss()
+                }
+                SystemClock.sleep(220L)
+                instrumentation.runOnMainSync {
                     service.refreshAssistTargetsForTest()
                 }
                 SystemClock.sleep(160L)
