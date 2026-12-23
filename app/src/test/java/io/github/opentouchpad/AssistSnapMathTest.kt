@@ -226,9 +226,9 @@ class AssistSnapMathTest {
         val gainBalanced = steadyInsideGain(AssistSnapMode.BALANCED)
         val gainStrong = steadyInsideGain(AssistSnapMode.STRONG)
         assertTrue("Expected gain ordering LIGHT ($gainLight) > BALANCED ($gainBalanced) > STRONG ($gainStrong)", gainLight > gainBalanced && gainBalanced > gainStrong)
-        assertTrue(gainLight in 0.77f..0.82f)
-        assertTrue(gainBalanced in 0.71f..0.76f)
-        assertTrue(gainStrong in 0.63f..0.68f)
+        assertTrue(gainLight in 0.70f..0.75f)
+        assertTrue(gainBalanced in 0.62f..0.67f)
+        assertTrue(gainStrong in 0.52f..0.57f)
 
         // 2. Exterior slow approach behavior:
         //    - BALANCED: zero pull + highlight ON
@@ -335,31 +335,31 @@ class AssistSnapMathTest {
         repeat(20) {
             midState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.85f, 0.016f, d, snapshot, false, AssistSnapMode.BALANCED)
         }
-        assertTrue(0.85f * midState.currentGain in 0.71f..0.76f)
+        assertTrue(0.85f * midState.currentGain in 0.62f..0.67f)
 
         // Click rescue behavior per tier:
         val clickState = MutableSnapAssistState()
-        val miss5dpX = isolatedPlus.left - 5f * d
-        val miss8dpX = isolatedPlus.left - 8f * d
+        val miss6dpX = isolatedPlus.left - 6f * d
+        val miss10dpX = isolatedPlus.left - 10f * d
         val y = isolatedPlus.centerY
 
         // LIGHT: never warps near-miss clicks
-        val lightClick = clickState.resolveClickPoint(miss5dpX, y, d, snapshot, AssistSnapMode.LIGHT)
+        val lightClick = clickState.resolveClickPoint(miss6dpX, y, d, snapshot, AssistSnapMode.LIGHT)
         assertFalse(lightClick.wasEdgeSnapped)
         assertNull(lightClick.snappedTarget)
-        assertEquals(miss5dpX, lightClick.x, 0.001f)
+        assertEquals(miss6dpX, lightClick.x, 0.001f)
 
-        // BALANCED: rescues 5dp (<= 7dp), leaves 8dp (> 7dp) untouched
-        val bal5 = clickState.resolveClickPoint(miss5dpX, y, d, snapshot, AssistSnapMode.BALANCED)
-        assertTrue(bal5.wasEdgeSnapped)
-        assertTrue(isolatedPlus.contains(bal5.x, bal5.y))
-        val bal8 = clickState.resolveClickPoint(miss8dpX, y, d, snapshot, AssistSnapMode.BALANCED)
-        assertFalse(bal8.wasEdgeSnapped)
+        // BALANCED: rescues 6dp (<= 8.5dp), leaves 10dp (> 8.5dp) untouched
+        val bal6 = clickState.resolveClickPoint(miss6dpX, y, d, snapshot, AssistSnapMode.BALANCED)
+        assertTrue(bal6.wasEdgeSnapped)
+        assertTrue(isolatedPlus.contains(bal6.x, bal6.y))
+        val bal10 = clickState.resolveClickPoint(miss10dpX, y, d, snapshot, AssistSnapMode.BALANCED)
+        assertFalse(bal10.wasEdgeSnapped)
 
-        // STRONG: rescues wider 8dp (<= 9.5dp) on isolated target
-        val strong8 = clickState.resolveClickPoint(miss8dpX, y, d, snapshot, AssistSnapMode.STRONG)
-        assertTrue(strong8.wasEdgeSnapped)
-        assertTrue(isolatedPlus.contains(strong8.x, strong8.y))
+        // STRONG: rescues wider 10dp (<= 12dp) on isolated target
+        val strong10 = clickState.resolveClickPoint(miss10dpX, y, d, snapshot, AssistSnapMode.STRONG)
+        assertTrue(strong10.wasEdgeSnapped)
+        assertTrue(isolatedPlus.contains(strong10.x, strong10.y))
 
         // Inside target preserves exact coordinates
         val direct = clickState.resolveClickPoint(isolatedPlus.left + 6f, isolatedPlus.top + 8f, d, snapshot, AssistSnapMode.STRONG)

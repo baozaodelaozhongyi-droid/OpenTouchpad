@@ -166,7 +166,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 grid,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 16)
+                    bottomMargin = dp(d, 19)
                 },
             )
 
@@ -244,7 +244,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 rowB,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 20)
+                    bottomMargin = dp(d, 23)
                 },
             )
 
@@ -684,12 +684,12 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             switchSnapMode(prefs, service, AssistSnapMode.STRONG)
             updateHud(arena, AssistSnapMode.STRONG, "[4/5] STRONG TIER · WIDE RESCUE & ANTI-HIJACK")
 
-            // Wider 7.6dp near-miss on isolated `+` (outside BALANCED's 7dp, inside STRONG's 9.5dp!)
-            glideCursorViaPad(service, plusRect.left - 7.6f * d, plusRect.centerY, sensitivity, fast = false)
+            // Wider 9.6dp near-miss on isolated `+` (outside BALANCED's 8.5dp, inside STRONG's 12dp!)
+            glideCursorViaPad(service, plusRect.left - 9.6f * d, plusRect.centerY, sensitivity, fast = false)
             val preStrongRescue = snapshotOnMain(service)
             assertFalse("STRONG must keep cursor outside `+` before tap rescue", plusRect.contains(preStrongRescue.cursorX, preStrongRescue.cursorY))
             assertTrue(
-                "STRONG tier must lock edge-capture halo at 7.6dp outside `+` (curX=${preStrongRescue.cursorX}, plusLeft=${plusRect.left})",
+                "STRONG tier must lock edge-capture halo at 9.6dp outside `+` (curX=${preStrongRescue.cursorX}, plusLeft=${plusRect.left})",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
                     rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
                 },

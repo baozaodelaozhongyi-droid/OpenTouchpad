@@ -33,43 +33,43 @@ internal enum class AssistSnapMode(
         id = "light",
         showHighlight = false,
         clickEdgeSnap = false,
-        maxInsideBrake = 0.22f,
-        maxApproachSteer = 0.18f,
-        approachCosMin = 0.55f,
-        approachCosFull = 0.90f,
-        maxOuterRadiusDp = 7.5f,
-        gapRadiusRatio = 0.42f,
-        speedFullDpPerSec = 50f,
-        speedCutoffDpPerSec = 135f,
+        maxInsideBrake = 0.28f,
+        maxApproachSteer = 0.24f,
+        approachCosMin = 0.50f,
+        approachCosFull = 0.86f,
+        maxOuterRadiusDp = 8.5f,
+        gapRadiusRatio = 0.44f,
+        speedFullDpPerSec = 65f,
+        speedCutoffDpPerSec = 160f,
         highlightHideSpeedDpPerSec = 0f,
     ),
     BALANCED(
         id = "balanced",
         showHighlight = true,
         clickEdgeSnap = true,
-        maxInsideBrake = 0.28f,
+        maxInsideBrake = 0.36f,
         maxApproachSteer = 0f,
         approachCosMin = 1f,
         approachCosFull = 1f,
-        maxOuterRadiusDp = 7.0f,
-        gapRadiusRatio = 0.42f,
-        speedFullDpPerSec = 55f,
-        speedCutoffDpPerSec = 145f,
-        highlightHideSpeedDpPerSec = 220f,
+        maxOuterRadiusDp = 8.5f,
+        gapRadiusRatio = 0.45f,
+        speedFullDpPerSec = 70f,
+        speedCutoffDpPerSec = 175f,
+        highlightHideSpeedDpPerSec = 235f,
     ),
     STRONG(
         id = "strong",
         showHighlight = true,
         clickEdgeSnap = true,
-        maxInsideBrake = 0.36f,
-        maxApproachSteer = 0.32f,
-        approachCosMin = 0.45f,
-        approachCosFull = 0.85f,
-        maxOuterRadiusDp = 9.5f,
-        gapRadiusRatio = 0.45f,
-        speedFullDpPerSec = 65f,
-        speedCutoffDpPerSec = 175f,
-        highlightHideSpeedDpPerSec = 250f,
+        maxInsideBrake = 0.46f,
+        maxApproachSteer = 0.45f,
+        approachCosMin = 0.40f,
+        approachCosFull = 0.80f,
+        maxOuterRadiusDp = 12.0f,
+        gapRadiusRatio = 0.47f,
+        speedFullDpPerSec = 80f,
+        speedCutoffDpPerSec = 195f,
+        highlightHideSpeedDpPerSec = 255f,
     );
 
     companion object {
@@ -215,7 +215,7 @@ private const val SNAP_CLICK_CENTER_BLEND = 0.30f
 private const val SNAP_DEDUP_TOLERANCE_DP = 2f
 private const val SNAP_CONTAIN_TOLERANCE_DP = 2f
 private const val SNAP_HYSTERESIS_BIAS_DP = 1.2f
-private const val SNAP_GAIN_ENGAGE_TAU_SEC = 0.045f
+private const val SNAP_GAIN_ENGAGE_TAU_SEC = 0.032f
 private const val SNAP_GAIN_RELEASE_TAU_SEC = 0.022f
 
 /**
@@ -320,8 +320,8 @@ internal fun buildSnapTargetSnapshot(
         }
 
         val minDimDp = min(rect.width, rect.height) / safeDensity
-        val sizeFactor = 1f - 0.72f * smoothRamp(minDimDp, 40f, SNAP_MAX_SMALL_MIN_DIM_DP)
-        val densityFactor = 1f - 0.72f * smoothRamp(neighbors.toFloat(), 2f, 9f)
+        val sizeFactor = 1f - 0.62f * smoothRamp(minDimDp, 48f, SNAP_MAX_SMALL_MIN_DIM_DP)
+        val densityFactor = 1f - 0.62f * smoothRamp(neighbors.toFloat(), 3f, 10f)
         targets.add(
             SnapTarget(
                 rect = rect,
@@ -548,8 +548,8 @@ internal class MutableSnapAssistState {
                                     target.densityFactor *
                                     speedWeight *
                                     dirWeight *
-                                    (0.40f + 0.60f * prox)
-                                val pullMag = min(stepLen * steerRatio, toCenterDist * 0.35f)
+                                    (0.50f + 0.50f * prox)
+                                val pullMag = min(stepLen * steerRatio, toCenterDist * 0.45f)
                                 lastApproachSteerPx = pullMag
                                 stepX += ux * pullMag
                                 stepY += uy * pullMag
