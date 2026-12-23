@@ -31,11 +31,11 @@ class AssistSnapMathTest {
 
         assertTrue(AssistSnapMode.BALANCED.showHighlight)
         assertTrue(AssistSnapMode.BALANCED.clickEdgeSnap)
-        assertEquals(0f, AssistSnapMode.BALANCED.maxApproachSteer, 0f)
+        assertTrue(AssistSnapMode.BALANCED.maxApproachSteer > AssistSnapMode.LIGHT.maxApproachSteer)
 
         assertTrue(AssistSnapMode.STRONG.showHighlight)
         assertTrue(AssistSnapMode.STRONG.clickEdgeSnap)
-        assertTrue(AssistSnapMode.STRONG.maxApproachSteer > AssistSnapMode.LIGHT.maxApproachSteer)
+        assertTrue(AssistSnapMode.STRONG.maxApproachSteer > AssistSnapMode.BALANCED.maxApproachSteer)
         assertTrue(AssistSnapMode.STRONG.maxInsideBrake > AssistSnapMode.BALANCED.maxInsideBrake)
         assertTrue(AssistSnapMode.BALANCED.maxInsideBrake > AssistSnapMode.LIGHT.maxInsideBrake)
     }
@@ -116,7 +116,85 @@ class AssistSnapMathTest {
 
         val mdpi = buildSnapTargetSnapshot(listOf(SnapRect(100, 100, 200, 200)), density = 1f, screenW = 480, screenH = 800)
         assertEquals(1, mdpi.smallTargets.size)
-        assertTrue(mdpi.smallTargets.single().sizeFactor in 0.25f..0.40f)
+        assertTrue("Expected gentle sizeFactor for 100dp square, got ${mdpi.smallTargets.single().sizeFactor}", mdpi.smallTargets.single().sizeFactor in 0.65f..0.82f)
+    }
+
+    @Test
+    fun multiWindowOcclusionPopupMenusWideIconsFoldersAndImeKeysAreHandled() {
+        val d = 2f
+        val screenW = 820 // 410dp phone width
+        val screenH = 1800
+
+        // Node interactivity classifier: standard click, ACTION_CLICK, checkable, IME leaf keys,
+        // OEM launcher folder containers, and non-text long-clickable tiles vs selectable text/scrollviews.
+        assertTrue(isSnapInteractiveNode(true, false, false, false, false, false, false, true, "android.widget.Button", false))
+        assertTrue(isSnapInteractiveNode(false, true, false, false, false, false, false, false, "android.view.View", false))
+        assertTrue(isSnapInteractiveNode(false, false, true, false, false, false, false, true, "android.widget.CheckBox", false))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, true, true, "android.view.View", true))
+        assertFalse("IME container with children must not match label-only fallback", isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", true))
+        assertTrue("ColorOS FolderIcon must match even without isClickable", isSnapInteractiveNode(false, false, false, false, false, false, false, false, "com.android.launcher3.folder.OplusFolderIcon", false))
+        assertTrue("Non-text long-clickable tile/folder must match", isSnapInteractiveNode(false, false, false, true, false, false, false, false, "android.widget.FrameLayout", false))
+        assertFalse("Selectable TextView must NOT match long-clickable fallback", isSnapInteractiveNode(false, false, false, true, false, false, true, true, "android.widget.TextView", false))
+        assertFalse("Editable EditText must NOT match long-clickable fallback", isSnapInteractiveNode(false, false, false, true, true, false, true, true, "android.widget.EditText", false))
+        assertFalse("Scrollable list must NOT match fallback", isSnapInteractiveNode(false, false, false, true, false, true, false, false, "androidx.recyclerview.widget.RecyclerView", false))
+        assertFalse(isFolderLikeClassName(null))
+        assertFalse(isPlainTextClassName(null))
+
+        // Size rules: keep 2x1 wide icon (176x74dp), 2x2 large icon (124x124dp), popup row (224x48dp),
+        // while rejecting full-width bar (>= 72% screenW = 295dp) and giant card (> 22,000 dp^2).
+        val wide2x1 = dpRect(20, 80, 176, 74, d)
+        val big2x2 = dpRect(220, 80, 124, 124, d)
+        val popupRow = dpRect(20, 260, 224, 48, d)
+        val fullWidthBar = dpRect(20, 340, 320, 44, d) // 78% of 410dp
+        val giantCard = dpRect(20, 420, 220, 130, d) // 28,600 dp^2
+        val sizeSnap = buildSnapTargetSnapshot(
+            listOf(wide2x1, big2x2, popupRow, fullWidthBar, giantCard),
+            d,
+            screenW,
+            screenH,
+        )
+        val keptRects = sizeSnap.smallTargets.map { it.rect }.toSet()
+        assertTrue("2x1 wide icon must be highlighted", wide2x1 in keptRects)
+        assertTrue("2x2 large icon must be highlighted", big2x2 in keptRects)
+        assertTrue("Compact popup menu row must be highlighted", popupRow in keptRects)
+        assertFalse("Full-width bar must stay excluded", fullWidthBar in keptRects)
+        assertFalse("Giant card must stay excluded", giantCard in keptRects)
+
+        // Multi-window occlusion:
+        // Top layer 0: transparent empty overlay (occludesLowerWindows = false) must NOT blind lower windows;
+        // Layer 1: PopupMenu (232x160dp) over top-left app buttons;
+        // Layer 2: IME keyboard at bottom covering lower app buttons;
+        // Layer 3: Base Activity with top-right uncovered button + occluded buttons under popup & keyboard.
+        val popupMenuBounds = dpRect(20, 100, 232, 160, d)
+        val popupPhotos = dpRect(24, 108, 224, 46, d)
+        val imeBounds = dpRect(0, 560, 410, 300, d)
+        val imeKeyQ = dpRect(8, 580, 36, 48, d)
+        val appHiddenByPopup = dpRect(40, 120, 40, 40, d)
+        val appUncoveredTopRight = dpRect(320, 40, 44, 44, d)
+        val appHiddenByIme = dpRect(80, 620, 44, 44, d)
+
+        val merged = buildSnapTargetSnapshotFromWindows(
+            windowsTopToBottom = listOf(
+                SnapWindowLayer(SnapRect(0, 0, screenW, screenH), emptyList(), occludesLowerWindows = false),
+                SnapWindowLayer(popupMenuBounds, listOf(popupPhotos), occludesLowerWindows = true),
+                SnapWindowLayer(imeBounds, listOf(imeKeyQ), occludesLowerWindows = true),
+                SnapWindowLayer(
+                    SnapRect(0, 0, screenW, screenH),
+                    listOf(appHiddenByPopup, appUncoveredTopRight, appHiddenByIme),
+                    occludesLowerWindows = true,
+                ),
+            ),
+            density = d,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        val mergedRects = merged.smallTargets.map { it.rect }.toSet()
+        assertTrue("Popup menu item must be present", popupPhotos in mergedRects)
+        assertTrue("IME key must be present", imeKeyQ in mergedRects)
+        assertTrue("Uncovered app button must survive", appUncoveredTopRight in mergedRects)
+        assertFalse("App button under PopupMenu must be occluded", appHiddenByPopup in mergedRects)
+        assertFalse("App button under IME keyboard must be occluded", appHiddenByIme in mergedRects)
+        assertEquals(SnapTargetSnapshot.EMPTY, buildSnapTargetSnapshotFromWindows(emptyList(), d, screenW, screenH))
     }
 
     @Test
@@ -163,7 +241,7 @@ class AssistSnapMathTest {
                 y = target.centerY,
                 dx = 4f,
                 dy = 0f,
-                cursorSpeedDpPerSec = 260f,
+                cursorSpeedDpPerSec = 290f,
                 ballisticsMultiplier = 1f,
                 dtSec = 1f / 120f,
                 density = d,
@@ -181,7 +259,7 @@ class AssistSnapMathTest {
                 y = target.centerY,
                 dx = 6f,
                 dy = 0f,
-                cursorSpeedDpPerSec = 200f,
+                cursorSpeedDpPerSec = 230f,
                 ballisticsMultiplier = 1f,
                 dtSec = 0.016f,
                 density = d,
@@ -226,14 +304,14 @@ class AssistSnapMathTest {
         val gainBalanced = steadyInsideGain(AssistSnapMode.BALANCED)
         val gainStrong = steadyInsideGain(AssistSnapMode.STRONG)
         assertTrue("Expected gain ordering LIGHT ($gainLight) > BALANCED ($gainBalanced) > STRONG ($gainStrong)", gainLight > gainBalanced && gainBalanced > gainStrong)
-        assertTrue(gainLight in 0.70f..0.75f)
-        assertTrue(gainBalanced in 0.62f..0.67f)
-        assertTrue(gainStrong in 0.52f..0.57f)
+        assertTrue(gainLight in 0.66f..0.71f)
+        assertTrue(gainBalanced in 0.54f..0.59f)
+        assertTrue(gainStrong in 0.42f..0.47f)
 
         // 2. Exterior slow approach behavior:
-        //    - BALANCED: zero pull + highlight ON
-        //    - LIGHT: subtle approach steer + highlight OFF
-        //    - STRONG: stronger approach steer + highlight ON
+        //    - LIGHT: gentle approach steer + highlight OFF
+        //    - BALANCED: medium approach steer + highlight ON
+        //    - STRONG: strong approach steer + highlight ON
         fun approachOnce(mode: AssistSnapMode): Triple<Pair<Float, Float>, Float, SnapTarget?> {
             val s = MutableSnapAssistState()
             val step = s.adjustStep(
@@ -251,20 +329,19 @@ class AssistSnapMathTest {
             )
             return Triple(step, s.lastApproachSteerPx, s.highlightedTarget)
         }
-        val (stepBal, steerBal, hlBal) = approachOnce(AssistSnapMode.BALANCED)
         val (stepLight, steerLight, hlLight) = approachOnce(AssistSnapMode.LIGHT)
+        val (stepBal, steerBal, hlBal) = approachOnce(AssistSnapMode.BALANCED)
         val (stepStrong, steerStrong, hlStrong) = approachOnce(AssistSnapMode.STRONG)
 
-        assertEquals(2f, stepBal.first, 0.0001f)
-        assertEquals(0f, stepBal.second, 0.0001f)
-        assertEquals(0f, steerBal, 0.0001f)
-        assertEquals(target, hlBal?.rect)
-
-        assertTrue("LIGHT should apply subtle approach steer ($steerLight)", steerLight > 0f)
+        assertTrue("LIGHT should apply gentle approach steer ($steerLight)", steerLight > 0f)
         assertTrue(stepLight.first > 2f && stepLight.second > 0f)
         assertNull("LIGHT must not show visual highlight", hlLight)
 
-        assertTrue("STRONG steer ($steerStrong) must exceed LIGHT steer ($steerLight)", steerStrong > steerLight)
+        assertTrue("BALANCED steer ($steerBal) must exceed LIGHT steer ($steerLight)", steerBal > steerLight)
+        assertTrue(stepBal.first > stepLight.first && stepBal.second > 0f)
+        assertEquals(target, hlBal?.rect)
+
+        assertTrue("STRONG steer ($steerStrong) must exceed BALANCED steer ($steerBal)", steerStrong > steerBal)
         assertEquals(target, hlStrong?.rect)
 
         // 3. Moving AWAY or PARALLEL never pulls back in ANY tier (including STRONG!).
@@ -309,9 +386,9 @@ class AssistSnapMathTest {
     @Test
     fun exitReleaseNonStackingAndClickRescueRespectTierRulesAndAntiHijack() {
         val d = 2f
-        val searchBar = dpRect(20, 100, 220, 44, d)
-        val clearIcon = dpRect(246, 105, 34, 34, d)
-        val isolatedPlus = dpRect(320, 105, 34, 34, d)
+        val searchBar = dpRect(20, 100, 260, 44, d)
+        val clearIcon = dpRect(286, 105, 34, 34, d)
+        val isolatedPlus = dpRect(360, 105, 34, 34, d)
         val snapshot = buildSnapTargetSnapshot(listOf(searchBar, clearIcon, isolatedPlus), d, 1000, 2000)
 
         // Exit release near rim in STRONG tier still glides out smoothly.
@@ -325,41 +402,41 @@ class AssistSnapMathTest {
         }
         assertTrue("Exit intent near rim must release STRONG braking (got ${exitDx / 2f}x)", exitDx / 2f > 0.88f)
 
-        // Non-stacking with slow pointer ballistics (0.50x stays 1.0x extra; 0.85x floors at mode target).
+        // Non-stacking with slow pointer ballistics (0.40x stays 1.0x extra; 0.85x floors at mode target).
         val lowState = MutableSnapAssistState()
         repeat(8) {
-            val step = lowState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.50f, 0.016f, d, snapshot, false, AssistSnapMode.STRONG)
+            val step = lowState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.40f, 0.016f, d, snapshot, false, AssistSnapMode.STRONG)
             assertEquals(2f, step.first, 0.001f)
         }
         val midState = MutableSnapAssistState()
         repeat(20) {
             midState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 20f, 0.85f, 0.016f, d, snapshot, false, AssistSnapMode.BALANCED)
         }
-        assertTrue(0.85f * midState.currentGain in 0.62f..0.67f)
+        assertTrue(0.85f * midState.currentGain in 0.54f..0.59f)
 
         // Click rescue behavior per tier:
         val clickState = MutableSnapAssistState()
-        val miss6dpX = isolatedPlus.left - 6f * d
-        val miss10dpX = isolatedPlus.left - 10f * d
+        val miss8dpX = isolatedPlus.left - 8f * d
+        val miss12dpX = isolatedPlus.left - 12f * d
         val y = isolatedPlus.centerY
 
         // LIGHT: never warps near-miss clicks
-        val lightClick = clickState.resolveClickPoint(miss6dpX, y, d, snapshot, AssistSnapMode.LIGHT)
+        val lightClick = clickState.resolveClickPoint(miss8dpX, y, d, snapshot, AssistSnapMode.LIGHT)
         assertFalse(lightClick.wasEdgeSnapped)
         assertNull(lightClick.snappedTarget)
-        assertEquals(miss6dpX, lightClick.x, 0.001f)
+        assertEquals(miss8dpX, lightClick.x, 0.001f)
 
-        // BALANCED: rescues 6dp (<= 8.5dp), leaves 10dp (> 8.5dp) untouched
-        val bal6 = clickState.resolveClickPoint(miss6dpX, y, d, snapshot, AssistSnapMode.BALANCED)
-        assertTrue(bal6.wasEdgeSnapped)
-        assertTrue(isolatedPlus.contains(bal6.x, bal6.y))
-        val bal10 = clickState.resolveClickPoint(miss10dpX, y, d, snapshot, AssistSnapMode.BALANCED)
-        assertFalse(bal10.wasEdgeSnapped)
+        // BALANCED: rescues 8dp (<= 10.5dp), leaves 12dp (> 10.5dp) untouched
+        val bal8 = clickState.resolveClickPoint(miss8dpX, y, d, snapshot, AssistSnapMode.BALANCED)
+        assertTrue(bal8.wasEdgeSnapped)
+        assertTrue(isolatedPlus.contains(bal8.x, bal8.y))
+        val bal12 = clickState.resolveClickPoint(miss12dpX, y, d, snapshot, AssistSnapMode.BALANCED)
+        assertFalse(bal12.wasEdgeSnapped)
 
-        // STRONG: rescues wider 10dp (<= 12dp) on isolated target
-        val strong10 = clickState.resolveClickPoint(miss10dpX, y, d, snapshot, AssistSnapMode.STRONG)
-        assertTrue(strong10.wasEdgeSnapped)
-        assertTrue(isolatedPlus.contains(strong10.x, strong10.y))
+        // STRONG: rescues wider 12dp (<= 14dp) on isolated target
+        val strong12 = clickState.resolveClickPoint(miss12dpX, y, d, snapshot, AssistSnapMode.STRONG)
+        assertTrue(strong12.wasEdgeSnapped)
+        assertTrue(isolatedPlus.contains(strong12.x, strong12.y))
 
         // Inside target preserves exact coordinates
         val direct = clickState.resolveClickPoint(isolatedPlus.left + 6f, isolatedPlus.top + 8f, d, snapshot, AssistSnapMode.STRONG)

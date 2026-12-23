@@ -554,14 +554,14 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Velocity- and density-aware assist for small clickable controls. Fast sweeps and crowded screens pass through smoothly. Pick a snap tier below. Depends on the screen exposing accessibility nodes.</string>
+    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, popup menus, folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Pick a snap tier below. Depends on accessibility nodes.</string>
     <string name="set_assist_snap_mode">Snap tier</string>
     <string name="assist_snap_mode_light">Light</string>
     <string name="assist_snap_mode_balanced">Balanced</string>
     <string name="assist_snap_mode_strong">Strong</string>
-    <string name="assist_snap_mode_light_desc">No highlight overlay or click offset: pure low-speed inside deceleration with subtle approach-only steering, effortless exit release, and 1:1 fast sweeps.</string>
-    <string name="assist_snap_mode_balanced_desc">Recommended (iPadOS-style): zero exterior cursor pull, gentle inside deceleration, rounded target highlight halo, and click-time near-miss edge rescue.</string>
-    <string name="assist_snap_mode_strong_desc">Target highlight + wider safe edge rescue + noticeable low-speed approach steering and firmer steadying, while keeping fast pass-through, zero pullback, and dense-screen damping.</string>
+    <string name="assist_snap_mode_light_desc">No highlight overlay or click offset: pure low-speed inside deceleration with gentle approach-only steering, effortless exit release, and 1:1 fast sweeps.</string>
+    <string name="assist_snap_mode_balanced_desc">Recommended: rounded target highlight halo, safe click-time edge rescue, crisp inside deceleration, and gentle approach-only steering with instant exit release.</string>
+    <string name="assist_snap_mode_strong_desc">Target highlight + wider safe edge rescue + strong low-speed approach magnetic pull and firm steadying, while keeping fast pass-through, zero pullback, and dense-screen damping.</string>
     <string name="assist_dwell">Dwell click</string>
     <string name="assist_dwell_hint">Keep a finger on the pad to click after resting. Small movements within the target keep the timer running. Move away to rearm. Replaces tap and long-press recognition while enabled.</string>
     <string name="assist_dwell_delay">Dwell delay</string>

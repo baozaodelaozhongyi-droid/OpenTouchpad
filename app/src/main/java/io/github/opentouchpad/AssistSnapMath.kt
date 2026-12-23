@@ -8,12 +8,12 @@ import kotlin.math.min
 /**
  * Selectable tiers for accessibility target snap & deceleration:
  * - [LIGHT]: Pure physical assist (no overlay highlight, no click-point warping); ballistic fast
- *   pass-through, gentle inside deceleration with exit release, and very subtle approach-only steer.
- * - [BALANCED] (default): iPadOS-style zero-pull motion with gentle inside deceleration,
- *   rounded target highlight halo, and click-time near-miss edge rescue in non-clickable whitespace.
- * - [STRONG]: Combines target highlight & wider safe click-edge rescue with noticeable low-speed
- *   approach-only magnetic guidance and firmer inside steadying — while preserving fast pass-through,
- *   zero backward pullback, large-control anti-hijack, and dense-screen damping.
+ *   pass-through, gentle inside deceleration with exit release, and subtle approach-only steer.
+ * - [BALANCED] (default): Rounded target highlight halo, safe click-time edge rescue, crisp inside
+ *   deceleration, and gentle approach-only guidance (zero pullback on exit or parallel motion).
+ * - [STRONG]: Highlight halo + wider safe click-edge rescue + strong low-speed approach-only
+ *   magnetic guidance and firm inside steadying — while preserving fast pass-through,
+ *   effortless exit release, large-control anti-hijack, and dense-screen damping.
  */
 internal enum class AssistSnapMode(
     val id: String,
@@ -33,43 +33,43 @@ internal enum class AssistSnapMode(
         id = "light",
         showHighlight = false,
         clickEdgeSnap = false,
-        maxInsideBrake = 0.28f,
+        maxInsideBrake = 0.32f,
         maxApproachSteer = 0.24f,
         approachCosMin = 0.50f,
         approachCosFull = 0.86f,
-        maxOuterRadiusDp = 8.5f,
-        gapRadiusRatio = 0.44f,
-        speedFullDpPerSec = 65f,
-        speedCutoffDpPerSec = 160f,
+        maxOuterRadiusDp = 9.0f,
+        gapRadiusRatio = 0.45f,
+        speedFullDpPerSec = 75f,
+        speedCutoffDpPerSec = 175f,
         highlightHideSpeedDpPerSec = 0f,
     ),
     BALANCED(
         id = "balanced",
         showHighlight = true,
         clickEdgeSnap = true,
-        maxInsideBrake = 0.36f,
-        maxApproachSteer = 0f,
-        approachCosMin = 1f,
-        approachCosFull = 1f,
-        maxOuterRadiusDp = 8.5f,
-        gapRadiusRatio = 0.45f,
-        speedFullDpPerSec = 70f,
-        speedCutoffDpPerSec = 175f,
-        highlightHideSpeedDpPerSec = 235f,
+        maxInsideBrake = 0.44f,
+        maxApproachSteer = 0.34f,
+        approachCosMin = 0.48f,
+        approachCosFull = 0.84f,
+        maxOuterRadiusDp = 10.5f,
+        gapRadiusRatio = 0.46f,
+        speedFullDpPerSec = 85f,
+        speedCutoffDpPerSec = 190f,
+        highlightHideSpeedDpPerSec = 250f,
     ),
     STRONG(
         id = "strong",
         showHighlight = true,
         clickEdgeSnap = true,
-        maxInsideBrake = 0.46f,
-        maxApproachSteer = 0.45f,
-        approachCosMin = 0.40f,
-        approachCosFull = 0.80f,
-        maxOuterRadiusDp = 12.0f,
-        gapRadiusRatio = 0.47f,
-        speedFullDpPerSec = 80f,
-        speedCutoffDpPerSec = 195f,
-        highlightHideSpeedDpPerSec = 255f,
+        maxInsideBrake = 0.56f,
+        maxApproachSteer = 0.62f,
+        approachCosMin = 0.35f,
+        approachCosFull = 0.75f,
+        maxOuterRadiusDp = 14.0f,
+        gapRadiusRatio = 0.48f,
+        speedFullDpPerSec = 95f,
+        speedCutoffDpPerSec = 215f,
+        highlightHideSpeedDpPerSec = 275f,
     );
 
     companion object {
@@ -205,18 +205,117 @@ internal data class ClickSnapOutcome(
     val wasEdgeSnapped: Boolean,
 )
 
+/**
+ * One interactive window's clickable bounds ordered top-to-bottom by window z-layer.
+ * When [occludesLowerWindows] is true, controls from lower windows covered by [windowBounds]
+ * are discarded so popups, dialogs, and IME keyboards never allow snap-through to hidden views.
+ */
+internal data class SnapWindowLayer(
+    val windowBounds: SnapRect,
+    val rawClickables: List<SnapRect>,
+    val occludesLowerWindows: Boolean = rawClickables.isNotEmpty(),
+)
+
 internal const val SNAP_MIN_TARGET_DIM_DP = 4f
-internal const val SNAP_MAX_SMALL_MIN_DIM_DP = 104f
-internal const val SNAP_MAX_SMALL_MAX_DIM_DP = 168f
-internal const val SNAP_MAX_SMALL_AREA_DP2 = 10_800f
+internal const val SNAP_MAX_SMALL_MIN_DIM_DP = 148f
+internal const val SNAP_MAX_SMALL_MAX_DIM_DP = 250f
+internal const val SNAP_MAX_SMALL_AREA_DP2 = 22_000f
+internal const val SNAP_MAX_WIDTH_SCREEN_PERCENT = 72L
 internal const val SNAP_NEIGHBOR_GAP_DP = 56f
 internal const val SNAP_CLICK_INSET_DP = 4f
 private const val SNAP_CLICK_CENTER_BLEND = 0.30f
 private const val SNAP_DEDUP_TOLERANCE_DP = 2f
 private const val SNAP_CONTAIN_TOLERANCE_DP = 2f
 private const val SNAP_HYSTERESIS_BIAS_DP = 1.2f
-private const val SNAP_GAIN_ENGAGE_TAU_SEC = 0.032f
-private const val SNAP_GAIN_RELEASE_TAU_SEC = 0.022f
+private const val SNAP_GAIN_ENGAGE_TAU_SEC = 0.026f
+private const val SNAP_GAIN_RELEASE_TAU_SEC = 0.020f
+
+internal fun isFolderLikeClassName(className: String?): Boolean =
+    !className.isNullOrBlank() && className.contains("folder", ignoreCase = true)
+
+internal fun isPlainTextClassName(className: String?): Boolean {
+    if (className.isNullOrBlank()) return false
+    val simple = className.substringAfterLast('.')
+    return simple == "TextView" ||
+        simple == "EditText" ||
+        simple == "AppCompatTextView" ||
+        simple == "AppCompatEditText" ||
+        simple == "MaterialTextView"
+}
+
+/**
+ * Pure-JVM predicate determining whether an accessibility node represents an interactive target:
+ * - Standard clickable / `ACTION_CLICK` / checkable controls;
+ * - Labeled leaf keys inside an IME soft-keyboard window;
+ * - OEM launcher folder containers (`FolderIcon` / `OplusFolderIcon`) and non-text long-clickable
+ *   interactive tiles that handle taps via custom touch listeners without setting `isClickable`.
+ */
+internal fun isSnapInteractiveNode(
+    isClickable: Boolean,
+    hasClickAction: Boolean,
+    isCheckable: Boolean,
+    isLongClickable: Boolean,
+    isEditable: Boolean,
+    isScrollable: Boolean,
+    hasLabel: Boolean,
+    isLeaf: Boolean,
+    className: String?,
+    inImeWindow: Boolean,
+): Boolean {
+    if (isClickable || hasClickAction || isCheckable) return true
+    if (isScrollable) return false
+    if (inImeWindow && isLeaf && hasLabel) return true
+    if (isFolderLikeClassName(className)) return true
+    if (isLongClickable && !isEditable && !isPlainTextClassName(className)) return true
+    return false
+}
+
+/**
+ * Merges multi-window scan layers ordered from highest z-layer (topmost) to lowest,
+ * occluding lower-window controls covered by higher interactive windows (popups, dialogs, IME).
+ */
+internal fun buildSnapTargetSnapshotFromWindows(
+    windowsTopToBottom: List<SnapWindowLayer>,
+    density: Float,
+    screenW: Int = 0,
+    screenH: Int = 0,
+    panelRect: SnapRect? = null,
+): SnapTargetSnapshot {
+    if (windowsTopToBottom.isEmpty()) return SnapTargetSnapshot.EMPTY
+    val merged = ArrayList<SnapRect>(64)
+    val occluders = ArrayList<SnapRect>(windowsTopToBottom.size)
+    for (layer in windowsTopToBottom) {
+        val clippedWin = layer.windowBounds.clippedTo(screenW, screenH)
+        for (raw in layer.rawClickables) {
+            val rect = raw.clippedTo(screenW, screenH)
+            if (rect.isEmpty) continue
+            if (isOccludedByHigherWindow(rect, occluders)) continue
+            merged.add(rect)
+        }
+        if (layer.occludesLowerWindows && !clippedWin.isEmpty) {
+            occluders.add(clippedWin)
+        }
+    }
+    return buildSnapTargetSnapshot(
+        rawClickables = merged,
+        density = density,
+        screenW = screenW,
+        screenH = screenH,
+        panelRect = panelRect,
+    )
+}
+
+private fun isOccludedByHigherWindow(rect: SnapRect, occluders: List<SnapRect>): Boolean {
+    if (occluders.isEmpty() || rect.isEmpty) return false
+    val cx = rect.centerX
+    val cy = rect.centerY
+    for (occ in occluders) {
+        if (occ.contains(cx, cy) || rect.overlapArea(occ) * 100L >= rect.area * 50L) {
+            return true
+        }
+    }
+    return false
+}
 
 /**
  * Filters raw clickable node rectangles into a deterministic, leaf-only, density-aware snapshot:
@@ -280,7 +379,9 @@ internal fun buildSnapTargetSnapshot(
         val hDp = rect.height / safeDensity
         val minDp = min(wDp, hDp)
         val maxDp = max(wDp, hDp)
-        if (minDp > SNAP_MAX_SMALL_MIN_DIM_DP ||
+        val spansAlmostFullWidth = screenW > 0 && rect.width * 100L >= screenW * SNAP_MAX_WIDTH_SCREEN_PERCENT
+        if (spansAlmostFullWidth ||
+            minDp > SNAP_MAX_SMALL_MIN_DIM_DP ||
             maxDp > SNAP_MAX_SMALL_MAX_DIM_DP ||
             wDp * hDp > SNAP_MAX_SMALL_AREA_DP2
         ) {
@@ -319,9 +420,14 @@ internal fun buildSnapTargetSnapshot(
             if (rect.gapTo(leafSmallRects[j]) <= neighborGapPx) neighbors++
         }
 
-        val minDimDp = min(rect.width, rect.height) / safeDensity
-        val sizeFactor = 1f - 0.62f * smoothRamp(minDimDp, 48f, SNAP_MAX_SMALL_MIN_DIM_DP)
-        val densityFactor = 1f - 0.62f * smoothRamp(neighbors.toFloat(), 3f, 10f)
+        val wDp = rect.width / safeDensity
+        val hDp = rect.height / safeDensity
+        val minDimDp = min(wDp, hDp)
+        val areaDp2 = wDp * hDp
+        val dimRamp = smoothRamp(minDimDp, 56f, SNAP_MAX_SMALL_MIN_DIM_DP)
+        val areaRamp = smoothRamp(areaDp2, 3_600f, SNAP_MAX_SMALL_AREA_DP2)
+        val sizeFactor = 1f - 0.58f * max(dimRamp, areaRamp * 0.85f)
+        val densityFactor = 1f - 0.58f * smoothRamp(neighbors.toFloat(), 3f, 10f)
         targets.add(
             SnapTarget(
                 rect = rect,
@@ -548,8 +654,8 @@ internal class MutableSnapAssistState {
                                     target.densityFactor *
                                     speedWeight *
                                     dirWeight *
-                                    (0.50f + 0.50f * prox)
-                                val pullMag = min(stepLen * steerRatio, toCenterDist * 0.45f)
+                                    (0.55f + 0.45f * prox)
+                                val pullMag = min(stepLen * steerRatio, toCenterDist * 0.50f)
                                 lastApproachSteerPx = pullMag
                                 stepX += ux * pullMag
                                 stepY += uy * pullMag
@@ -683,6 +789,6 @@ internal class MutableSnapAssistState {
         val relNorm = hypot(relX, relY).coerceAtLeast(1e-4f)
         val outwardDot = (dx * relX + dy * relY) / (stepLen * relNorm)
         val exitIntent = smoothRamp(outwardDot, 0.10f, 0.65f) * smoothRamp(radial, 0.35f, 0.85f)
-        return 1f - 0.85f * exitIntent
+        return 1f - 0.88f * exitIntent
     }
 }

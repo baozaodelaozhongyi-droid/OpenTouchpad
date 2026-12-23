@@ -1,8 +1,10 @@
 package io.github.opentouchpad.e2e
 
+import android.annotation.SuppressLint
 import android.content.ComponentCallbacks2
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.Gravity
@@ -12,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -49,6 +52,7 @@ import org.junit.runner.RunWith
 class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
 
     private class ArenaHandle(
+        val root: FrameLayout,
         val hudTitle: TextView,
         val hudStats: TextView,
         val gridButtons: List<TextView>,
@@ -57,12 +61,18 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         val searchClicks: AtomicInteger,
         val clearIcon: TextView,
         val clearClicks: AtomicInteger,
+        val wideIcon2x1: TextView,
+        val wideIconClicks: AtomicInteger,
+        val folderTile: FrameLayout,
+        val folderLabel: TextView,
+        val folderClicks: AtomicInteger,
         val plusIcon: TextView,
         val plusClicks: AtomicInteger,
         val outerCard: FrameLayout,
         val cardClicks: AtomicInteger,
         val innerFav: TextView,
         val favClicks: AtomicInteger,
+        val popupClicks: AtomicInteger,
         val density: Float,
     )
 
@@ -84,6 +94,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             setStroke(strokePx, stroke)
         }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun mountDenseArena(scenario: ActivityScenario<MainActivity>): ArenaHandle {
         val ref = AtomicReference<ArenaHandle>()
         scenario.onActivity { activity ->
@@ -99,24 +110,24 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val column = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(d, 12), dp(d, 26), dp(d, 12), dp(d, 8))
+                setPadding(dp(d, 12), dp(d, 20), dp(d, 12), dp(d, 8))
             }
 
             val hudBox = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 background = pillDrawable(Color.parseColor("#1E2430"), Color.parseColor("#384357"), dp(d, 12).toFloat(), dp(d, 1))
-                setPadding(dp(d, 12), dp(d, 6), dp(d, 12), dp(d, 6))
+                setPadding(dp(d, 12), dp(d, 5), dp(d, 12), dp(d, 5))
             }
             val hudTitle = TextView(activity).apply {
                 text = "3-TIER SNAP ASSIST · READY"
-                textSize = 12f
+                textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#F5F7FA"))
                 gravity = Gravity.CENTER
             }
             val hudStats = TextView(activity).apply {
-                text = "TIER BALANCED | GRID 0 | PLUS 0 | SEARCH 0 | X 0 | LEAF 0"
-                textSize = 10.5f
+                text = "TIER BALANCED | GRID 0 | 2x1 0 | FLD 0 | POP 0 | + 0 | X 0"
+                textSize = 10f
                 setTextColor(Color.parseColor("#9DB2CE"))
                 gravity = Gravity.CENTER
             }
@@ -125,34 +136,34 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 hudBox,
                 LinearLayout.LayoutParams(dp(d, 336), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 8)
+                    bottomMargin = dp(d, 6)
                 },
             )
 
-            // Zone A: Dense 5x4 small clickable button grid (20 targets, 36dp x 36dp, 8dp gap).
+            // Zone A: Dense 5x4 small clickable button grid (20 targets, 34dp x 34dp, 6dp gap).
             val grid = GridLayout(activity).apply {
                 columnCount = 5
                 rowCount = 4
             }
             val gridButtons = ArrayList<TextView>(20)
             val gridClicks = IntArray(20)
-            val tileSize = dp(d, 36)
-            val halfGap = dp(d, 4)
+            val tileSize = dp(d, 34)
+            val halfGap = dp(d, 3)
             for (i in 0 until 20) {
                 val btn = TextView(activity).apply {
                     text = "${i + 1}"
-                    textSize = 12f
+                    textSize = 11.5f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     setTextColor(Color.parseColor("#E8EEF7"))
-                    background = pillDrawable(Color.parseColor("#242C3B"), Color.parseColor("#47556F"), dp(d, 10).toFloat(), dp(d, 1))
+                    background = pillDrawable(Color.parseColor("#242C3B"), Color.parseColor("#47556F"), dp(d, 9).toFloat(), dp(d, 1))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
                         val c = ++gridClicks[i]
                         text = "OK$c"
                         setTextColor(Color.parseColor("#081B12"))
-                        background = pillDrawable(Color.parseColor("#34D399"), Color.parseColor("#A7F3D0"), dp(d, 10).toFloat(), dp(d, 2))
+                        background = pillDrawable(Color.parseColor("#34D399"), Color.parseColor("#A7F3D0"), dp(d, 9).toFloat(), dp(d, 2))
                     }
                 }
                 val lp = GridLayout.LayoutParams().apply {
@@ -166,22 +177,25 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             column.addView(
                 grid,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 19)
+                    bottomMargin = dp(d, 14)
                 },
             )
 
-            // Zone B: Large Search Bar next to tight `X` (6dp gap) + isolated `+` in whitespace (28dp away).
-            val rowB = LinearLayout(activity).apply {
+            // Zone B1: Wide Search Bar (264dp, > 250dp limit) next to tight `X` (6dp gap) for anti-hijack.
+            val rowSearch = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             val searchClicks = AtomicInteger(0)
             val clearClicks = AtomicInteger(0)
+            val wideIconClicks = AtomicInteger(0)
+            val folderClicks = AtomicInteger(0)
             val plusClicks = AtomicInteger(0)
+            val popupClicks = AtomicInteger(0)
 
             val searchBar = TextView(activity).apply {
-                text = "SEARCH BAR"
-                textSize = 12f
+                text = "SEARCH BAR (264dp)"
+                textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
                 setPadding(dp(d, 14), 0, dp(d, 10), 0)
@@ -212,6 +226,72 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     background = pillDrawable(Color.parseColor("#F472B6"), Color.parseColor("#FBCFE8"), dp(d, 10).toFloat(), dp(d, 2))
                 }
             }
+            rowSearch.addView(searchBar, LinearLayout.LayoutParams(dp(d, 264), dp(d, 38)))
+            rowSearch.addView(
+                clearIcon,
+                LinearLayout.LayoutParams(dp(d, 34), dp(d, 34)).apply {
+                    marginStart = dp(d, 6)
+                },
+            )
+            column.addView(
+                rowSearch,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(d, 20)
+                },
+            )
+
+            // Zone B2: 2x1 wide launcher icon (166x54dp) + ColorOS-style 1x1 Folder (isClickable=false, isLongClickable=true)
+            // + isolated `+` (32dp horizontal gap, 30dp+ vertical gaps -> full 14dp STRONG capture halo).
+            val rowDesktop = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val wideIcon2x1 = TextView(activity).apply {
+                text = "2x1 ICON"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#DCFCE7"))
+                background = pillDrawable(Color.parseColor("#1B3829"), Color.parseColor("#3E7B5A"), dp(d, 18).toFloat(), dp(d, 1))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    val c = wideIconClicks.incrementAndGet()
+                    text = "2x1 OK$c"
+                    setTextColor(Color.parseColor("#062013"))
+                    background = pillDrawable(Color.parseColor("#4ADE80"), Color.parseColor("#BBF7D0"), dp(d, 18).toFloat(), dp(d, 2))
+                }
+            }
+            val folderLabel = TextView(activity).apply {
+                text = "FLD"
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#E0F2FE"))
+                isClickable = false
+                isFocusable = false
+            }
+            val folderTile = FrameLayout(activity).apply {
+                background = pillDrawable(Color.parseColor("#1B2D3E"), Color.parseColor("#4E7CA6"), dp(d, 12).toFloat(), dp(d, 1))
+                contentDescription = "Folder"
+                addView(
+                    folderLabel,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                )
+                setOnTouchListener { v, ev ->
+                    if (ev.action == MotionEvent.ACTION_UP) {
+                        val c = folderClicks.incrementAndGet()
+                        folderLabel.text = "FL$c"
+                        folderLabel.setTextColor(Color.parseColor("#081B2B"))
+                        v.background = pillDrawable(Color.parseColor("#38BDF8"), Color.parseColor("#BAE6FD"), dp(d, 12).toFloat(), dp(d, 2))
+                    }
+                    true
+                }
+                // Matches OEM launcher FolderIcon: handles tap via custom onTouchEvent with isClickable=false, isLongClickable=true.
+                isClickable = false
+                isLongClickable = true
+                isFocusable = true
+            }
             val plusIcon = TextView(activity).apply {
                 text = "+"
                 textSize = 15f
@@ -228,23 +308,23 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     background = pillDrawable(Color.parseColor("#FBBF24"), Color.parseColor("#FDE68A"), dp(d, 10).toFloat(), dp(d, 2))
                 }
             }
-            rowB.addView(searchBar, LinearLayout.LayoutParams(dp(d, 188), dp(d, 40)))
-            rowB.addView(
-                clearIcon,
-                LinearLayout.LayoutParams(dp(d, 34), dp(d, 34)).apply {
-                    marginStart = dp(d, 6)
+            rowDesktop.addView(wideIcon2x1, LinearLayout.LayoutParams(dp(d, 166), dp(d, 54)))
+            rowDesktop.addView(
+                folderTile,
+                LinearLayout.LayoutParams(dp(d, 48), dp(d, 48)).apply {
+                    marginStart = dp(d, 14)
                 },
             )
-            rowB.addView(
+            rowDesktop.addView(
                 plusIcon,
                 LinearLayout.LayoutParams(dp(d, 34), dp(d, 34)).apply {
-                    marginStart = dp(d, 28)
+                    marginStart = dp(d, 32)
                 },
             )
             column.addView(
-                rowB,
+                rowDesktop,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(d, 23)
+                    bottomMargin = dp(d, 22)
                 },
             )
 
@@ -304,6 +384,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
             ref.set(
                 ArenaHandle(
+                    root = root,
                     hudTitle = hudTitle,
                     hudStats = hudStats,
                     gridButtons = gridButtons,
@@ -312,12 +393,18 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     searchClicks = searchClicks,
                     clearIcon = clearIcon,
                     clearClicks = clearClicks,
+                    wideIcon2x1 = wideIcon2x1,
+                    wideIconClicks = wideIconClicks,
+                    folderTile = folderTile,
+                    folderLabel = folderLabel,
+                    folderClicks = folderClicks,
                     plusIcon = plusIcon,
                     plusClicks = plusClicks,
                     outerCard = outerCard,
                     cardClicks = cardClicks,
                     innerFav = innerFav,
                     favClicks = favClicks,
+                    popupClicks = popupClicks,
                     density = d,
                 ),
             )
@@ -342,7 +429,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val gridTotal = arena.gridClicks.sum()
             arena.hudTitle.text = phase
             arena.hudStats.text =
-                "TIER ${tier.name} | GRID $gridTotal | PLUS ${arena.plusClicks.get()} | SEARCH ${arena.searchClicks.get()} | X ${arena.clearClicks.get()} | LEAF ${arena.favClicks.get()}"
+                "TIER ${tier.name} | GRID $gridTotal | 2x1 ${arena.wideIconClicks.get()} | FLD ${arena.folderClicks.get()} | POP ${arena.popupClicks.get()} | + ${arena.plusClicks.get()} | X ${arena.clearClicks.get()}"
         }
     }
 
@@ -581,12 +668,14 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val tile4 = screenRect(arena.gridButtons[4])
             val tile15 = screenRect(arena.gridButtons[15])
             val tile19 = screenRect(arena.gridButtons[19])
+            val wide2x1Rect = screenRect(arena.wideIcon2x1)
+            val folderRect = screenRect(arena.folderTile)
             val plusRect = screenRect(arena.plusIcon)
             val searchRect = screenRect(arena.searchBar)
             val clearRect = screenRect(arena.clearIcon)
             val favRect = screenRect(arena.innerFav)
 
-            // ── Phase 1: BALANCED · Fast ballistic sweep + 6 rapid high-freq dense clicks ──
+            // ── Phase 1: BALANCED · Fast ballistic sweep + 6 rapid dense clicks + 2x1 icon + Folder ──
             updateHud(arena, AssistSnapMode.BALANCED, "[1/5] BALANCED · FAST SWEEP & DENSE CLICKS")
             instrumentation.runOnMainSync {
                 service.moveCursorForTest((tile0.left - 12f * d).coerceAtLeast(16f), tile0.centerY)
@@ -611,7 +700,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 abs(afterSweep.cursorY - beforeSweep.cursorY) <= 2f * d,
             )
 
-            val balancedTargets = listOf(0, 4, 6, 8, 13, 19)
+            val balancedTargets = listOf(0, 4, 6, 13, 19)
             for (idx in balancedTargets) {
                 val rect = screenRect(arena.gridButtons[idx])
                 glideCursorViaPad(service, rect.centerX, rect.centerY, sensitivity, fast = false)
@@ -622,15 +711,34 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 assertFalse(service.isSnapEdgeCaptureForTest())
                 tapPad(service)
                 assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.gridClicks[idx] >= 1 })
-                updateHud(arena, AssistSnapMode.BALANCED, "[1/5] BALANCED · DENSE CLICKS (${arena.gridClicks.sum()}/6)")
+                updateHud(arena, AssistSnapMode.BALANCED, "[1/5] BALANCED · DENSE CLICKS (${arena.gridClicks.sum()}/5)")
             }
             assertEquals(balancedTargets.size, arena.gridClicks.sum())
 
+            // Verify 2x1 wide launcher icon (166x54dp) & non-clickable FolderIcon (isClickable=false, isLongClickable=true)
+            updateHud(arena, AssistSnapMode.BALANCED, "[1/5] BALANCED · 2x1 ICON & FOLDER")
+            glideCursorViaPad(service, wide2x1Rect.centerX, wide2x1Rect.centerY, sensitivity, fast = false)
+            assertTrue(
+                "BALANCED must highlight 2x1 wide icon",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), wide2x1Rect) },
+            )
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.wideIconClicks.get() == 1 })
+
+            glideCursorViaPad(service, folderRect.centerX, folderRect.centerY, sensitivity, fast = false)
+            assertTrue(
+                "BALANCED must highlight ColorOS-style Folder container (isClickable=false, isLongClickable=true)",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), folderRect) },
+            )
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.folderClicks.get() == 1 })
+            updateHud(arena, AssistSnapMode.BALANCED, "[1/5] 2x1 ICON & FOLDER OK!")
+
             // ── Phase 2: BALANCED · Click-time edge-snap near-miss rescue on `+` ──
             updateHud(arena, AssistSnapMode.BALANCED, "[2/5] BALANCED · EDGE-SNAP RESCUE")
-            glideCursorViaPad(service, plusRect.left - 4.2f * d, plusRect.centerY, sensitivity, fast = false)
+            glideCursorViaPad(service, plusRect.left - 5.5f * d, plusRect.centerY, sensitivity, fast = false)
             val preRescue = snapshotOnMain(service)
-            assertFalse("BALANCED must not yank cursor inside `+`", plusRect.contains(preRescue.cursorX, preRescue.cursorY))
+            assertFalse("BALANCED must keep cursor outside `+` before tap rescue", plusRect.contains(preRescue.cursorX, preRescue.cursorY))
             assertTrue(
                 "BALANCED must show edge-capture halo on `+`",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
@@ -638,11 +746,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 },
             )
             assertNotNull(service.snapHighlightViewForTest())
-            SystemClock.sleep(160L)
+            SystemClock.sleep(140L)
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 1 })
             updateHud(arena, AssistSnapMode.BALANCED, "[2/5] BALANCED · RESCUED +1!")
-            SystemClock.sleep(140L)
+            SystemClock.sleep(120L)
 
             // ── Phase 3: Live switch to LIGHT · No halo, gentle approach steer, zero pullback ──
             switchSnapMode(prefs, service, AssistSnapMode.LIGHT)
@@ -652,7 +760,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) { service.snapHighlightRectForTest() == null },
             )
 
-            // Slow approach from 6dp left & 3dp above `+` center -> gentle steer lands inside `+` with zero halo.
+            // Slow approach from 6dp left & 3.5dp above `+` center -> gentle steer lands inside `+` with zero halo.
             val startLightY = plusRect.centerY - 3.5f * d
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(plusRect.left - 6f * d, startLightY)
@@ -660,13 +768,13 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             SystemClock.sleep(100L)
             val lightSteer = openLoopSwipe(service, fingerDx = 11f * d, fingerDy = 0f, frames = 15, frameSleepMs = 24L)
             val afterLight = snapshotOnMain(service)
-            assertTrue("LIGHT should apply subtle approach steer ($lightSteer)", lightSteer > 0f)
+            assertTrue("LIGHT should apply gentle approach steer ($lightSteer)", lightSteer > 0f)
             assertTrue("LIGHT should gently steer Y toward `+` center", afterLight.cursorY > startLightY)
             assertNull("LIGHT must keep highlight halo hidden", service.snapHighlightRectForTest())
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 2 })
 
-            // Exit leftward away from `+` into 28dp whitespace gap: strictly ZERO pullback!
+            // Exit leftward away from `+` into 32dp whitespace gap: strictly ZERO pullback!
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(plusRect.left - 2.5f * d, plusRect.centerY)
             }
@@ -678,27 +786,27 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             assertEquals(0f, exitSteer, 0.0001f)
             assertTrue(beforeExit.cursorX - afterExit.cursorX >= abs(exitFingerDx) * sensitivity * 0.94f)
             updateHud(arena, AssistSnapMode.LIGHT, "[3/5] LIGHT TIER · ZERO PULLBACK OK!")
-            SystemClock.sleep(120L)
+            SystemClock.sleep(100L)
 
-            // ── Phase 4: Live switch to STRONG · Wider rescue + stronger steer + Search Bar anti-hijack ──
+            // ── Phase 4: Live switch to STRONG · Wider 11.4dp rescue + Search Bar anti-hijack ──
             switchSnapMode(prefs, service, AssistSnapMode.STRONG)
             updateHud(arena, AssistSnapMode.STRONG, "[4/5] STRONG TIER · WIDE RESCUE & ANTI-HIJACK")
 
-            // Wider 9.6dp near-miss on isolated `+` (outside BALANCED's 8.5dp, inside STRONG's 12dp!)
-            glideCursorViaPad(service, plusRect.left - 9.6f * d, plusRect.centerY, sensitivity, fast = false)
+            // Wider 11.4dp near-miss on isolated `+` (outside BALANCED's 10.5dp, inside STRONG's 14dp!)
+            glideCursorViaPad(service, plusRect.left - 11.4f * d, plusRect.centerY, sensitivity, fast = false)
             val preStrongRescue = snapshotOnMain(service)
             assertFalse("STRONG must keep cursor outside `+` before tap rescue", plusRect.contains(preStrongRescue.cursorX, preStrongRescue.cursorY))
             assertTrue(
-                "STRONG tier must lock edge-capture halo at 9.6dp outside `+` (curX=${preStrongRescue.cursorX}, plusLeft=${plusRect.left})",
+                "STRONG tier must lock edge-capture halo at 11.4dp outside `+` (curX=${preStrongRescue.cursorX}, plusLeft=${plusRect.left})",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
                     rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
                 },
             )
-            SystemClock.sleep(160L)
+            SystemClock.sleep(140L)
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 3 })
 
-            // Large clickable Search Bar right next to `X` (6dp gap): STRONG must NOT hijack!
+            // Large clickable Search Bar (264dp) right next to `X` (6dp gap): STRONG must NOT hijack!
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(searchRect.centerX, searchRect.centerY)
             }
@@ -716,10 +824,81 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.clearClicks.get() == 1 })
             updateHud(arena, AssistSnapMode.STRONG, "[4/5] STRONG TIER · ANTI-HIJACK OK!")
-            SystemClock.sleep(120L)
+            SystemClock.sleep(100L)
 
-            // ── Phase 5: Nested Card Leaf Priority + Rapid Layout Mutation Stress ──
-            updateHud(arena, AssistSnapMode.STRONG, "[5/5] LEAF PRIORITY & MUTATION STRESS")
+            // ── Phase 5: Multi-Window PopupMenu (220dp rows) + Leaf Priority + Mutation Stress ──
+            updateHud(arena, AssistSnapMode.STRONG, "[5/5] POPUP MENU · LEAF PRIORITY · STRESS")
+            val popupRef = AtomicReference<PopupWindow?>()
+            val photosRowRef = AtomicReference<TextView?>()
+            try {
+                scenario.onActivity { activity ->
+                    val menuCard = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = pillDrawable(Color.parseColor("#FFFFFF"), Color.parseColor("#CBD5E1"), dp(d, 14).toFloat(), dp(d, 1))
+                        setPadding(dp(d, 6), dp(d, 6), dp(d, 6), dp(d, 6))
+                        elevation = dp(d, 8).toFloat()
+                    }
+                    val labels = listOf("Photos", "Camera", "Files")
+                    labels.forEachIndexed { i, title ->
+                        val row = TextView(activity).apply {
+                            text = title
+                            textSize = 13f
+                            typeface = Typeface.DEFAULT_BOLD
+                            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                            setPadding(dp(d, 14), 0, dp(d, 14), 0)
+                            setTextColor(Color.parseColor("#0F172A"))
+                            background = pillDrawable(Color.parseColor("#F8FAFC"), Color.parseColor("#E2E8F0"), dp(d, 10).toFloat(), dp(d, 1))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                val c = arena.popupClicks.incrementAndGet()
+                                text = "$title OK$c"
+                                background = pillDrawable(Color.parseColor("#86EFAC"), Color.parseColor("#22C55E"), dp(d, 10).toFloat(), dp(d, 2))
+                            }
+                        }
+                        menuCard.addView(
+                            row,
+                            LinearLayout.LayoutParams(dp(d, 220), dp(d, 44)).apply {
+                                if (i > 0) topMargin = dp(d, 4)
+                            },
+                        )
+                        if (i == 0) photosRowRef.set(row)
+                    }
+                    val popup = PopupWindow(
+                        menuCard,
+                        dp(d, 232),
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        false,
+                    ).apply {
+                        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                        isTouchable = true
+                        isOutsideTouchable = false
+                        showAtLocation(arena.root, Gravity.TOP or Gravity.START, tile0.left, tile0.top)
+                    }
+                    popupRef.set(popup)
+                }
+                instrumentation.waitForIdleSync()
+                SystemClock.sleep(250L)
+                instrumentation.runOnMainSync { service.refreshAssistTargetsForTest() }
+                SystemClock.sleep(200L)
+                val photosRect = screenRect(requireNotNull(photosRowRef.get()))
+                glideCursorViaPad(service, photosRect.centerX, photosRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "Multi-window scanner must highlight 220dp PopupWindow row `Photos`",
+                    waitUntil(timeoutMs = 3_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), photosRect, tolPx = 6) },
+                )
+                tapPad(service)
+                assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.popupClicks.get() == 1 })
+                updateHud(arena, AssistSnapMode.STRONG, "[5/5] POPUP MENU RESCUED · LEAF TEST")
+                SystemClock.sleep(140L)
+            } finally {
+                instrumentation.runOnMainSync {
+                    popupRef.getAndSet(null)?.dismiss()
+                    service.refreshAssistTargetsForTest()
+                }
+                SystemClock.sleep(160L)
+            }
+
             glideCursorViaPad(service, favRect.centerX, favRect.centerY, sensitivity, fast = false)
             assertTrue(waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), favRect) })
             tapPad(service)
@@ -738,7 +917,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             glideCursorViaPad(service, tile15.centerX, tile15.centerY, sensitivity, fast = true)
             glideCursorViaPad(service, tile19.centerX, tile19.centerY, sensitivity, fast = true)
 
-            updateHud(arena, AssistSnapMode.STRONG, "ALL 3 TIERS & 5 PHASES PASSED!")
+            updateHud(arena, AssistSnapMode.STRONG, "ALL 3 TIERS & MULTI-WINDOW PASSED!")
             SystemClock.sleep(280L)
             instrumentation.runOnMainSync {
                 service.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
