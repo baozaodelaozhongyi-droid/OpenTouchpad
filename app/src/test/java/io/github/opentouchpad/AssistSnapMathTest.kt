@@ -1096,20 +1096,38 @@ class AssistSnapMathTest {
         assertTrue("Vertical approach to left end of wide pill must pull straight upward (step=$pillStep)", pillState.lastApproachSteerPx > 1f * d && pillStep.second < -4f * d)
         assertEquals("Vertical approach to wide pill must not drift sideways", 0f, pillStep.first, 0.01f)
 
-        // 4. Inside-target orthogonal lateral magnetic centering when snapToCenter=false:
-        //    curves off-center horizontal entry toward vertical centerline without diluting deceleration,
-        //    while staying strictly 0 when strength=0 or moving outward.
+        // 4. Inside-target length-preserving directional bend when snapToCenter=false:
+        //    rotates off-center horizontal entry toward vertical centerline while preserving exact braked speed,
+        //    and stays strictly 0 when strength=0 or moving outward.
         val latState = MutableSnapAssistState()
         val offY = icon.top + 6f * d
         val (latDx, latDy) = latState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
-        assertTrue("Off-center horizontal entry must curve gently toward vertical centerline (dy=$latDy)", latDy > 0.15f * d)
-        assertTrue("Lateral centering must never speed up forward motion beyond raw dx", latDx < 3f * d)
+        assertTrue("Off-center horizontal entry must bend gently toward vertical centerline (dy=$latDy)", latDy > 0.15f * d)
+        assertEquals("Inside directional bend must preserve exact braked step length", 3f * d * latState.currentGain, hypot(latDx, latDy), 0.01f)
         val zeroStrengthState = MutableSnapAssistState()
         val (_, zeroLatDy) = zeroStrengthState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef.copy(strengthPercent = 0))
         assertEquals(0f, zeroLatDy, 0.0001f)
         val exitLatState = MutableSnapAssistState()
         val (_, exitLatDy) = exitLatState.adjustStep(icon.right - 4f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
         assertEquals(0f, exitLatDy, 0.0001f)
+
+        // 4b. Exterior rotational direction bend turns a grazing near-miss (7dp above top edge) into a clean hit
+        //     at default 60% strength, while 0% strength stays unbent and misses.
+        fun runGrazingApproach(cfg: AssistSnapConfig): Boolean {
+            val s = MutableSnapAssistState()
+            s.beginTouch()
+            var gx = icon.left - 16f * d
+            var gy = icon.top - 7f * d
+            repeat(30) {
+                if (icon.contains(gx, gy)) return true
+                val (sx, sy) = s.adjustStep(gx, gy, 1.5f * d, 0f, 150f, 1f, 1f / 120f, d, iconSnap, false, cfg)
+                gx += sx
+                gy += sy
+            }
+            return icon.contains(gx, gy)
+        }
+        assertTrue("Default 60% directional bend must rescue grazing near-miss 7dp above icon", runGrazingApproach(cfgDef))
+        assertFalse("0% strength must stay unbent and miss grazing path", runGrazingApproach(AssistSnapConfig.fromSettings(strengthPercent = 0)))
 
         // 5. Dense grid retains strong inside deceleration (brakeDensityFactor floor) while damping exterior steer,
         //    and moderate slow-pointer ballistics (0.50x) preserves noticeable target contrast without collapsing into mud.

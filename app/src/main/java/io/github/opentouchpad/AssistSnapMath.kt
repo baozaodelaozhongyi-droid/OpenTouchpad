@@ -1186,9 +1186,9 @@ internal class MutableSnapAssistState {
                 exitFactor > 0.55f &&
                 speedWeight > 0.001f
             ) {
-                // Subtle orthogonal-only lateral magnetic centering when entering off-center:
-                // bends off-axis aiming smoothly away from fragile rims toward the safe centerline
-                // without ever speeding up forward travel, diluting deceleration, or pulling on exit.
+                // Subtle length-preserving directional bend when entering off-center:
+                // rotates off-axis aiming smoothly away from fragile rims toward the safe centerline
+                // while preserving exact braked speed (zero forward speed-up, zero pullback on exit).
                 val postLen = hypot(stepX, stepY)
                 if (postLen > 1e-4f) {
                     val (aimX, aimY) = target.rect.approachAnchorPoint(x, y, safeDensity)
@@ -1207,12 +1207,22 @@ internal class MutableSnapAssistState {
                             val dirWeight = smoothRamp(dotToAim, 0.20f, 0.75f)
                             if (dirWeight > 0.001f) {
                                 val st = config.strengthPercent / 100f
-                                val lateralRatio = 0.45f * st * speedWeight * exitFactor *
-                                    dirWeight * target.sizeFactor * target.densityFactor
-                                val pullMag = min(postLen * lateralRatio, latDist * 0.45f)
-                                lastApproachSteerPx = pullMag
-                                stepX += (latX / latDist) * pullMag
-                                stepY += (latY / latDist) * pullMag
+                                val bendFrac = (
+                                    0.45f * st * speedWeight * exitFactor *
+                                        dirWeight * target.sizeFactor * target.densityFactor
+                                    ).coerceIn(0f, 0.65f)
+                                val toAimUx = remX / remDist
+                                val toAimUy = remY / remDist
+                                val blendedX = mx + (toAimUx - mx) * bendFrac
+                                val blendedY = my + (toAimUy - my) * bendFrac
+                                val blendedLen = hypot(blendedX, blendedY)
+                                if (blendedLen > 1e-4f) {
+                                    val bentX = (blendedX / blendedLen) * postLen
+                                    val bentY = (blendedY / blendedLen) * postLen
+                                    lastApproachSteerPx = hypot(bentX - stepX, bentY - stepY)
+                                    stepX = bentX
+                                    stepY = bentY
+                                }
                             }
                         }
                     }
@@ -1227,11 +1237,17 @@ internal class MutableSnapAssistState {
             stepX = dx * currentGain
             stepY = dy * currentGain
 
-            // Approach-only proportional magnetic steering (boosted when snapToCenter is active).
+            // Approach-only directional bend + proportional magnetic pull (boosted when snapToCenter is active).
+            val st = config.strengthPercent / 100f
             val effectiveMaxSteer = if (config.snapToCenter) {
                 max(config.maxApproachSteer * 1.35f, 0.45f)
             } else {
                 config.maxApproachSteer
+            }
+            val effectiveMaxBend = if (config.snapToCenter) {
+                max(0.65f * st, 0.28f)
+            } else {
+                0.65f * st
             }
             if (effectiveMaxSteer > 0f && config.maxCaptureRadiusDp > 0f && speedWeight > 0.001f) {
                 val stepLen = hypot(stepX, stepY)
@@ -1292,18 +1308,30 @@ internal class MutableSnapAssistState {
                                 } else {
                                     1f
                                 }
-                                val steerRatio = effectiveMaxSteer *
-                                    target.sizeFactor *
+                                val commonScale = target.sizeFactor *
                                     target.densityFactor *
                                     speedWeight *
                                     dirWeight *
                                     (0.65f + 0.35f * prox) *
                                     centeredSteerScale
+                                val origStepX = stepX
+                                val origStepY = stepY
+                                // 1. Rotational direction bend: smoothly curves grazing/off-axis headings into target.
+                                val bendFrac = (effectiveMaxBend * commonScale).coerceIn(0f, 0.75f)
+                                val blendedX = stepUx + (ux - stepUx) * bendFrac
+                                val blendedY = stepUy + (uy - stepUy) * bendFrac
+                                val blendedLen = hypot(blendedX, blendedY)
+                                if (blendedLen > 1e-4f) {
+                                    stepX = (blendedX / blendedLen) * stepLen
+                                    stepY = (blendedY / blendedLen) * stepLen
+                                }
+                                // 2. Proportional approach pull on top of the steered heading.
+                                val steerRatio = effectiveMaxSteer * commonScale
                                 val maxPullFrac = if (config.snapToCenter) 0.70f else 0.60f
                                 val pullMag = min(stepLen * steerRatio, toAnchorDist * maxPullFrac)
-                                lastApproachSteerPx = pullMag
                                 stepX += ux * pullMag
                                 stepY += uy * pullMag
+                                lastApproachSteerPx = hypot(stepX - origStepX, stepY - origStepY)
                             } else if (approachCos <= 0f) {
                                 lockedTarget = null
                             }
