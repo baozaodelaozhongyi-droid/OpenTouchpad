@@ -1102,7 +1102,8 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 val col = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
-                    setPadding(dp(d, 10), dp(d, 14), dp(d, 10), dp(d, 8))
+                    // Clear Android 15 edge-to-edge status bar / display cutout on real Pixel images.
+                    setPadding(dp(d, 10), dp(d, 64), dp(d, 10), dp(d, 8))
                 }
 
                 // 1. SeekBar (isClickable = false, isScrollable = true, ACTION_SET_PROGRESS).
@@ -1215,7 +1216,6 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                             info.isClickable = false
                             info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND)
                             info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
-                            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT)
                             info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PRESS_AND_HOLD)
@@ -1299,13 +1299,13 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
 
                 glideCursorViaPad(service, seekRect.centerX, seekRect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "SeekBar must highlight",
+                    "SeekBar must highlight (expected=$seekRect, actual=${service.snapHighlightRectForTest()})",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), seekRect, tolPx = 8) },
                 )
 
                 glideCursorViaPad(service, touchBtnRect.centerX, touchBtnRect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "OnTouchListener-only Button must highlight",
+                    "OnTouchListener-only Button must highlight (expected=$touchBtnRect, actual=${service.snapHighlightRectForTest()})",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), touchBtnRect, tolPx = 6) },
                 )
                 tapPad(service)
@@ -1313,25 +1313,25 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
 
                 glideCursorViaPad(service, linkRect.centerX, linkRect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "TextView with URLSpan must highlight",
+                    "TextView with URLSpan must highlight (expected=$linkRect, actual=${service.snapHighlightRectForTest()})",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), linkRect, tolPx = 6) },
                 )
 
                 glideCursorViaPad(service, activeTabRect.centerX, activeTabRect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "Selected Material-style Tab must highlight",
+                    "Selected Material-style Tab must highlight (expected=$activeTabRect, actual=${service.snapHighlightRectForTest()})",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), activeTabRect, tolPx = 6) },
                 )
 
                 glideCursorViaPad(service, expandRect.centerX, expandRect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "Action-driven expandable disclosure must highlight",
+                    "Action-driven expandable disclosure must highlight (expected=$expandRect, actual=${service.snapHighlightRectForTest()})",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), expandRect, tolPx = 6) },
                 )
 
                 glideCursorViaPad(service, deepBtnRect.centerX, deepBtnRect.centerY, sensitivity, fast = false)
                 assertTrue(
-                    "Visible button #116 past 115 off-screen siblings must highlight",
+                    "Visible button #116 past 115 off-screen siblings must highlight (expected=$deepBtnRect, actual=${service.snapHighlightRectForTest()})",
                     waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), deepBtnRect, tolPx = 6) },
                 )
                 tapPad(service)

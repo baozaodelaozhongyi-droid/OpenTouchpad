@@ -77,6 +77,7 @@ internal class AccessibilityAssist(
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
     @Volatile private var scanResult = TargetScanResult.EMPTY
     @Volatile private var defaultLauncherPkg: String? = null
+    @Volatile private var defaultLauncherResolved: Boolean = false
     private val snapState = MutableSnapAssistState()
     private var snapConfig: AssistSnapConfig = AssistSnapConfig.DEFAULT
     private var lastNotifiedHighlightRect: SnapRect? = null
@@ -143,7 +144,7 @@ internal class AccessibilityAssist(
 
     fun refresh() {
         if (disposed) return
-        defaultLauncherPkg = resolveDefaultLauncherPackage()
+        defaultLauncherResolved = false
         featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
         snapConfig = AssistSnapConfig.fromSettings(
@@ -339,7 +340,6 @@ internal class AccessibilityAssist(
         val panelSnapRect = panelBounds()
         val allowOwn = allowOwnPackageScan()
         val ownPkg = service.packageName
-        val launcherPkg = defaultLauncherPkg ?: resolveDefaultLauncherPackage().also { defaultLauncherPkg = it }
         val exec = runCatching { ensureScanExecutor() }.getOrNull() ?: run {
             scanInFlight = false
             return
@@ -349,7 +349,6 @@ internal class AccessibilityAssist(
                 val result = collectTargetsOffThread(
                     ownPkg = ownPkg,
                     allowOwnPackage = allowOwn,
-                    defaultLauncherPackage = launcherPkg,
                     density = snapDensity,
                     screenW = screenW,
                     screenH = screenH,
@@ -566,7 +565,6 @@ internal class AccessibilityAssist(
         var hasLongClickAction = false
         var hasSetProgressAction = false
         var hasExpandOrCollapseAction = false
-        var hasSelectAction = false
         var hasSetTextAction = false
         var hasPressAndHoldAction = false
         val setProgressId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
@@ -583,7 +581,6 @@ internal class AccessibilityAssist(
                     setProgressId -> hasSetProgressAction = true
                     AccessibilityNodeInfo.ACTION_EXPAND,
                     AccessibilityNodeInfo.ACTION_COLLAPSE -> hasExpandOrCollapseAction = true
-                    AccessibilityNodeInfo.ACTION_SELECT -> hasSelectAction = true
                     AccessibilityNodeInfo.ACTION_SET_TEXT -> hasSetTextAction = true
                     pressAndHoldId -> if (pressAndHoldId != -1) hasPressAndHoldAction = true
                 }
@@ -649,7 +646,6 @@ internal class AccessibilityAssist(
             inLauncherWindow = inLauncherWindow,
             hasSetProgressAction = hasSetProgressAction,
             hasExpandOrCollapseAction = hasExpandOrCollapseAction,
-            hasSelectAction = hasSelectAction,
             hasPressAndHoldAction = hasPressAndHoldAction,
             isSelectedTabOrNavItem = isSelectedTabOrNavItem,
             hasClickableSpan = hasClickableSpan,
@@ -802,10 +798,17 @@ internal class AccessibilityAssist(
         )
     }
 
+    private fun cachedDefaultLauncherPackage(): String? {
+        if (!defaultLauncherResolved) {
+            defaultLauncherPkg = resolveDefaultLauncherPackage()
+            defaultLauncherResolved = true
+        }
+        return defaultLauncherPkg
+    }
+
     private fun collectTargetsOffThread(
         ownPkg: String,
         allowOwnPackage: Boolean,
-        defaultLauncherPackage: String?,
         density: Float,
         screenW: Int,
         screenH: Int,
@@ -814,7 +817,7 @@ internal class AccessibilityAssist(
         val windowRoots = collectInteractiveWindowRoots(
             ownPkg = ownPkg,
             allowOwnPackage = allowOwnPackage,
-            defaultLauncherPackage = defaultLauncherPackage,
+            defaultLauncherPackage = cachedDefaultLauncherPackage(),
             density = density,
             screenW = screenW,
             screenH = screenH,
@@ -843,11 +846,10 @@ internal class AccessibilityAssist(
 
         val snapDensity = service.resources.displayMetrics.density
         val (screenW, screenH) = resolveRealScreenSize()
-        val launcherPkg = defaultLauncherPkg ?: resolveDefaultLauncherPackage().also { defaultLauncherPkg = it }
         val windowRoots = collectInteractiveWindowRoots(
             ownPkg = service.packageName,
             allowOwnPackage = allowOwnPackageScan(),
-            defaultLauncherPackage = launcherPkg,
+            defaultLauncherPackage = cachedDefaultLauncherPackage(),
             density = snapDensity,
             screenW = screenW,
             screenH = screenH,

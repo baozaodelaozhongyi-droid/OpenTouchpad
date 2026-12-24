@@ -802,9 +802,8 @@ class AssistSnapMathTest {
             ),
         )
 
-        // Expand/collapse, select, press-and-hold, editable inputs, ClickableSpan links, and selected Material tabs.
+        // Expand/collapse, press-and-hold, editable inputs, ClickableSpan links, and selected Material tabs.
         assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "android.view.View", false, hasExpandOrCollapseAction = true))
-        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "android.view.View", false, hasSelectAction = true))
         assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "android.view.View", false, hasPressAndHoldAction = true))
         assertTrue(isSnapInteractiveNode(false, false, false, false, true, true, false, true, "android.view.View", false))
         assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, true, true, "android.widget.TextView", false, hasClickableSpan = true))

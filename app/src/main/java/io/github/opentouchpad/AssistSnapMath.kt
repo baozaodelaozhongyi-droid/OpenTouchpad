@@ -391,7 +391,6 @@ internal fun isSnapInteractiveNode(
     inLauncherWindow: Boolean = false,
     hasSetProgressAction: Boolean = false,
     hasExpandOrCollapseAction: Boolean = false,
-    hasSelectAction: Boolean = false,
     hasPressAndHoldAction: Boolean = false,
     isSelectedTabOrNavItem: Boolean = false,
     hasClickableSpan: Boolean = false,
@@ -400,7 +399,7 @@ internal fun isSnapInteractiveNode(
 ): Boolean {
     if (isClickable || hasClickAction || isCheckable) return true
     if (hasSetProgressAction || isSliderLikeClassName(className)) return true
-    if (hasExpandOrCollapseAction || hasSelectAction || hasPressAndHoldAction) return true
+    if (hasExpandOrCollapseAction || hasPressAndHoldAction) return true
     if (isEditable || hasClickableSpan || isSelectedTabOrNavItem) return true
     if (isScrollable) return false
     if (isInteractiveWidgetClassName(className)) return true
