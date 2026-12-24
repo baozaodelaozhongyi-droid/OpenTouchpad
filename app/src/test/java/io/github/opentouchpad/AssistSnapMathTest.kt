@@ -470,12 +470,14 @@ class AssistSnapMathTest {
                 hypot(compact.centerX - (insideX + offDx), compact.centerY - (insideY + offDy)),
         )
 
-        // Inside compact button near rim pushing outward: exitFactor <= 0.55 suppresses center pull.
+        // Inside compact button near rim pushing outward: exitFactor <= 0.55 suppresses center pull and latches snap-once.
         val rimX = compact.right - 2f * d
         stateOn.adjustStep(rimX, compact.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         assertEquals(0f, stateOn.lastApproachSteerPx, 0.0001f)
+        assertEquals(compact, stateOn.centeredTargetRect)
 
-        // Outside compact button approaching slowly: snapToCenter boosts steer even at 0% strength slider.
+        // Fresh approach outside compact button: snapToCenter boosts steer even at 0% strength slider.
+        stateOn.reset()
         val approachX = compact.left - 6f * d
         val (_, _) = stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
         assertTrue(stateOn.lastApproachSteerPx > 0f)
