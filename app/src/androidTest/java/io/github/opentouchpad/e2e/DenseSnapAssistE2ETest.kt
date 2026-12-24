@@ -638,7 +638,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
     @Test
     fun highFrequencyDenseUiCustomStrengthSliderAndFullCoverage() {
         val sensitivity = 1.6f
-        Prefs(targetContext).apply {
+        val prefs = Prefs(targetContext).apply {
             setFeatureEnabled("snap", true)
             assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
             assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE

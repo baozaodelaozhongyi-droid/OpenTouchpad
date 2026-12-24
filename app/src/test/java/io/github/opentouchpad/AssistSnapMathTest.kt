@@ -890,7 +890,8 @@ class AssistSnapMathTest {
         val d = 2f
         assertFalse(isCompactImeKeyRect(SnapRect(0, 0, 0, 0), d))
         assertTrue(isCompactImeKeyRect(dpRect(0, 0, 40, 52, d), d))
-        assertTrue(isCompactImeKeyRect(dpRect(0, 0, 200, 52, d), Float.NaN))
+        assertTrue(isCompactImeKeyRect(dpRect(0, 0, 200, 52, d), d))
+        assertTrue(isCompactImeKeyRect(SnapRect(0, 0, 120, 48), Float.NaN))
         assertFalse(isCompactImeKeyRect(dpRect(0, 0, 400, 52, d), d))
         assertFalse(isCompactImeKeyRect(dpRect(0, 0, 400, 280, d), d))
     }
