@@ -64,9 +64,11 @@ internal object GestureShortcuts {
         onSaved: () -> Unit,
     ) {
         var recorded: Gesture? = null
+        val minLenPx = MIN_RECORD_LENGTH_DP * context.resources.displayMetrics.density
         val overlay = GestureOverlayView(context).apply {
             minimumHeight = (240 * resources.displayMetrics.density).toInt()
             gestureStrokeType = GestureOverlayView.GESTURE_STROKE_TYPE_SINGLE
+            gestureStrokeLengthThreshold = minLenPx * 0.5f
             fadeOffset = RECORD_FADE_OFFSET_MS
             if (strokeColor != null) {
                 gestureColor = strokeColor
@@ -83,7 +85,6 @@ internal object GestureShortcuts {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val gesture = recorded
-                val minLenPx = MIN_RECORD_LENGTH_DP * context.resources.displayMetrics.density
                 if (gesture == null || gesture.length < minLenPx) {
                     Toast.makeText(context, R.string.assist_gesture_too_short, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
