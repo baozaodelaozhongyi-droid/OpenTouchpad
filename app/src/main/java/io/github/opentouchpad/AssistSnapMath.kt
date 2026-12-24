@@ -275,6 +275,9 @@ internal const val SNAP_MAX_HIGHLIGHT_AREA_DP2 = 145_000f
 internal const val SNAP_MAX_HIGHLIGHT_SCREEN_PERCENT = 48L
 private const val SNAP_WRAPPER_CHILD_COVERAGE_PERCENT = 45L
 private const val SNAP_CENTER_FULL_MAX_DIM_DP = 180f
+private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
+private const val SNAP_CENTERED_STEER_SCALE = 0.20f
+private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 internal const val SNAP_NEIGHBOR_GAP_DP = 56f
 internal const val SNAP_CLICK_INSET_DP = 4f
 private const val SNAP_CLICK_CENTER_BLEND = 0.30f
@@ -609,6 +612,8 @@ internal class MutableSnapAssistState {
         private set
     var lastSpeedDpPerSec: Float = 0f
         private set
+    var centeredTargetRect: SnapRect? = null
+        private set
     private var lastStepDx: Float = 0f
     private var lastStepDy: Float = 0f
 
@@ -619,8 +624,28 @@ internal class MutableSnapAssistState {
         currentGain = 1f
         lastApproachSteerPx = 0f
         lastSpeedDpPerSec = 0f
+        centeredTargetRect = null
         lastStepDx = 0f
         lastStepDy = 0f
+    }
+
+    private fun pruneCenteredTargetIfExited(
+        x: Float,
+        y: Float,
+        density: Float,
+        config: AssistSnapConfig,
+        activeRect: SnapRect?,
+    ) {
+        val latched = centeredTargetRect ?: return
+        if (activeRect != null && activeRect != latched) {
+            centeredTargetRect = null
+            return
+        }
+        val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+        val clearMarginPx = (max(config.maxCaptureRadiusDp, config.maxClickRadiusDp).coerceAtLeast(6f) + 2f) * safeDensity
+        if (latched.distanceTo(x, y) > clearMarginPx) {
+            centeredTargetRect = null
+        }
     }
 
     fun adjustStep(
@@ -676,14 +701,39 @@ internal class MutableSnapAssistState {
         var stepX: Float
         var stepY: Float
         if (insideAim.target != null && insideAim.inside) {
-            lockedTarget = insideAim.target
-            val exitFactor = computeExitReleaseFactor(x, y, dx, dy, insideAim.target.rect)
+            val target = insideAim.target
+            lockedTarget = target
+            pruneCenteredTargetIfExited(x, y, density, config, activeRect = target.rect)
+            val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+            val stepLen = hypot(dx, dy)
+            val (anchorX, anchorY) = target.rect.centerSnapPoint(x, y, safeDensity)
+            val toAnchorX = anchorX - x
+            val toAnchorY = anchorY - y
+            val toAnchorDist = hypot(toAnchorX, toAnchorY)
+            val centerArrivalPx = min(
+                SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity,
+                min(target.rect.width, target.rect.height) * 0.22f,
+            )
+            val motionDotToAnchor = if (stepLen > 1e-4f && toAnchorDist > 1e-3f) {
+                (dx * toAnchorX + dy * toAnchorY) / (stepLen * toAnchorDist)
+            } else {
+                0f
+            }
+            if (config.snapToCenter && target.edgeCaptureEligible) {
+                if (toAnchorDist <= centerArrivalPx || motionDotToAnchor < -0.15f) {
+                    centeredTargetRect = target.rect
+                }
+            }
+            val alreadyCentered = config.snapToCenter && centeredTargetRect == target.rect
+            val exitFactor = computeExitReleaseFactor(x, y, dx, dy, target.rect)
             val desiredGain = if (config.maxInsideBrake > 0f && speedWeight > 0.001f) {
+                val centeredBrakeScale = if (alreadyCentered) SNAP_CENTERED_BRAKE_SCALE else 1f
                 val brake = config.maxInsideBrake *
-                    insideAim.target.sizeFactor *
-                    insideAim.target.densityFactor *
+                    target.sizeFactor *
+                    target.densityFactor *
                     speedWeight *
-                    exitFactor
+                    exitFactor *
+                    centeredBrakeScale
                 val rawTargetGain = (1f - brake).coerceIn(1f - config.maxInsideBrake, 1f)
                 val safeBallistics = if (ballisticsMultiplier.isFinite() && ballisticsMultiplier > 0.05f) {
                     ballisticsMultiplier
@@ -703,29 +753,39 @@ internal class MutableSnapAssistState {
             stepX = dx * currentGain
             stepY = dy * currentGain
 
-            // Optional center-seeking pull inside compact targets when NOT pushing outward to exit.
+            // Optional center-seeking pull inside compact targets:
+            // - Only engages BEFORE the first center snap on this visit (!alreadyCentered);
+            // - Strictly direction-gated (only when moving TOWARD the center, never pulling back);
+            // - Capped by finger stepLen so large targets (e.g. 2x2 folders) never overpower the user.
             if (config.snapToCenter &&
-                insideAim.target.edgeCaptureEligible &&
+                !alreadyCentered &&
+                target.edgeCaptureEligible &&
                 exitFactor > 0.55f &&
                 speedWeight > 0.001f &&
-                hypot(dx, dy) > 1e-4f
+                stepLen > 1e-4f &&
+                toAnchorDist > centerArrivalPx &&
+                motionDotToAnchor > 0.25f
             ) {
-                val (anchorX, anchorY) = insideAim.target.rect.centerSnapPoint(x + stepX, y + stepY, density)
-                val toAnchorX = anchorX - (x + stepX)
-                val toAnchorY = anchorY - (y + stepY)
-                val toAnchorDist = hypot(toAnchorX, toAnchorY)
-                if (toAnchorDist > 1e-3f) {
-                    val strengthFactor = (0.35f + 0.65f * (config.strengthPercent / 100f))
-                    val pullFrac = (0.36f * strengthFactor * speedWeight * exitFactor *
-                        insideAim.target.sizeFactor * insideAim.target.densityFactor).coerceIn(0f, 0.45f)
-                    val pullMag = toAnchorDist * pullFrac
+                val remX = anchorX - (x + stepX)
+                val remY = anchorY - (y + stepY)
+                val remDist = hypot(remX, remY)
+                if (remDist > 1e-3f) {
+                    val strengthFactor = 0.35f + 0.65f * (config.strengthPercent / 100f)
+                    val dirWeight = smoothRamp(motionDotToAnchor, 0.25f, 0.80f)
+                    val insideSteerRatio = 0.75f * strengthFactor * speedWeight * exitFactor *
+                        dirWeight * target.sizeFactor * target.densityFactor
+                    val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     lastApproachSteerPx = pullMag
-                    stepX += (toAnchorX / toAnchorDist) * pullMag
-                    stepY += (toAnchorY / toAnchorDist) * pullMag
+                    stepX += (remX / remDist) * pullMag
+                    stepY += (remY / remDist) * pullMag
+                    if (hypot(anchorX - (x + stepX), anchorY - (y + stepY)) <= centerArrivalPx) {
+                        centeredTargetRect = target.rect
+                    }
                 }
             }
         } else {
             // 2. Outside targets: release any inside braking immediately.
+            pruneCenteredTargetIfExited(x, y, density, config, activeRect = null)
             releaseGain(safeDt)
             stepX = dx * currentGain
             stepY = dy * currentGain
@@ -764,13 +824,19 @@ internal class MutableSnapAssistState {
                                 lockedTarget = target
                                 val radius = target.captureRadiusPx(config, density).coerceAtLeast(1f)
                                 val dist = target.rect.distanceTo(x, y)
-                                val prox = (1f - dist / radius).coerceIn(0f, 1f)
+                                val prox = (1f - dist / radius).coerceAtLeast(0f).coerceAtMost(1f)
+                                val centeredSteerScale = if (config.snapToCenter && target.rect == centeredTargetRect) {
+                                    SNAP_CENTERED_STEER_SCALE
+                                } else {
+                                    1f
+                                }
                                 val steerRatio = effectiveMaxSteer *
                                     target.sizeFactor *
                                     target.densityFactor *
                                     speedWeight *
                                     dirWeight *
-                                    (0.55f + 0.45f * prox)
+                                    (0.55f + 0.45f * prox) *
+                                    centeredSteerScale
                                 val maxPullFrac = if (config.snapToCenter) 0.65f else 0.50f
                                 val pullMag = min(stepLen * steerRatio, toCenterDist * maxPullFrac)
                                 lastApproachSteerPx = pullMag
@@ -836,6 +902,7 @@ internal class MutableSnapAssistState {
         )
         highlightedTarget = aim.target
         highlightedInside = aim.inside
+        pruneCenteredTargetIfExited(x, y, density, config, activeRect = aim.target?.rect)
         return aim
     }
 
@@ -914,9 +981,13 @@ internal class MutableSnapAssistState {
         )
         val target = aim.target ?: return null
         if (!target.edgeCaptureEligible) return null
+        if (target.rect == centeredTargetRect) return null
         val (tx, ty) = target.rect.centerSnapPoint(x, y, safeDensity)
         val distToAnchor = hypot(tx - x, ty - y)
-        if (distToAnchor <= 1.5f * safeDensity) return null
+        if (distToAnchor <= 1.5f * safeDensity) {
+            centeredTargetRect = target.rect
+            return null
+        }
         if (!aim.inside) {
             val stepLen = hypot(lastStepDx, lastStepDy)
             if (stepLen > 1e-4f) {
@@ -924,6 +995,7 @@ internal class MutableSnapAssistState {
                 if (approachDot < 0.15f) return null
             }
         }
+        centeredTargetRect = target.rect
         return tx to ty
     }
 

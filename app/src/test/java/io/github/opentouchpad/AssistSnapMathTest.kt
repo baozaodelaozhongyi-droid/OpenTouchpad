@@ -480,38 +480,119 @@ class AssistSnapMathTest {
         val (_, _) = stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
         assertTrue(stateOn.lastApproachSteerPx > 0f)
 
-        // Release snap after slow approach outside compact button pulls cleanly to center.
+        // Release snap after slow approach outside compact button pulls cleanly to center once and latches.
         val releaseFromApproach = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgZeroStrengthCenter)
         assertNotNull(releaseFromApproach)
         assertEquals(compact.centerX, releaseFromApproach!!.first, 0.01f)
         assertEquals(compact.centerY, releaseFromApproach.second, 0.01f)
+        assertEquals(compact, stateOn.centeredTargetRect)
+
+        // Second release on the same target while still latched must NOT pull back to center.
+        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
+        // Exterior approach steer toward an already-centered target is sharply reduced.
+        val beforeReducedSteer = MutableSnapAssistState()
+        beforeReducedSteer.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        val freshOuterSteer = beforeReducedSteer.lastApproachSteerPx
+        stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertTrue(stateOn.lastApproachSteerPx < freshOuterSteer * 0.35f)
+
+        // Moving completely outside the target clears the snap-once latch so returning re-arms it.
+        stateOn.adjustStep(compact.left - 30f * d, compact.centerY, -4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNull(stateOn.centeredTargetRect)
 
         // Moving away from compact button outside its edge must NOT yank back on finger lift.
         stateOn.adjustStep(approachX, compact.centerY, -3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         assertNull(stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgOn))
 
-        // Inside compact button off-center: release snap centers; already centered (< 1.5dp): returns null.
-        val releaseInside = stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn)
+        // Fresh visit inside compact button off-center: release snap centers; already centered (< 1.5dp): returns null.
+        val freshInside = MutableSnapAssistState()
+        val releaseInside = freshInside.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn)
         assertNotNull(releaseInside)
         assertEquals(compact.centerX, releaseInside!!.first, 0.01f)
         assertEquals(compact.centerY, releaseInside.second, 0.01f)
-        assertNull(stateOn.resolveReleaseSnapPoint(compact.centerX + 0.5f * d, compact.centerY, d, snapshot, cfgOn))
+        val nearCenterState = MutableSnapAssistState()
+        assertNull(nearCenterState.resolveReleaseSnapPoint(compact.centerX + 0.5f * d, compact.centerY, d, snapshot, cfgOn))
+        assertEquals(compact, nearCenterState.centeredTargetRect)
 
         // Inside wide horizontal row: release snap centers vertically only.
-        val releaseRow = stateOn.resolveReleaseSnapPoint(wideRow.left + 80f * d, wideRow.top + 4f * d, d, snapshot, cfgOn)
+        val releaseRow = freshInside.resolveReleaseSnapPoint(wideRow.left + 80f * d, wideRow.top + 4f * d, d, snapshot, cfgOn)
         assertNotNull(releaseRow)
         assertEquals(wideRow.left + 80f * d, releaseRow!!.first, 0.01f)
         assertEquals(wideRow.centerY, releaseRow.second, 0.01f)
 
         // Giant video card (!edgeCaptureEligible), disabled toggle, fast flick, and zero-radius outside return null.
-        assertNull(stateOn.resolveReleaseSnapPoint(largeCard.left + 20f * d, largeCard.top + 20f * d, d, snapshot, cfgOn))
-        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOff))
-        assertNull(stateOn.resolveReleaseSnapPoint(Float.NaN, insideY, d, snapshot, cfgOn))
-        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, SnapTargetSnapshot.EMPTY, cfgOn))
+        assertNull(freshInside.resolveReleaseSnapPoint(largeCard.left + 20f * d, largeCard.top + 20f * d, d, snapshot, cfgOn))
+        assertNull(freshInside.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOff))
+        assertNull(freshInside.resolveReleaseSnapPoint(Float.NaN, insideY, d, snapshot, cfgOn))
+        assertNull(freshInside.resolveReleaseSnapPoint(insideX, insideY, d, SnapTargetSnapshot.EMPTY, cfgOn))
         val zeroRadii = AssistSnapConfig.fromSettings(captureRadiusDp = 0, clickRadiusDp = 0, snapToCenter = true)
-        assertNull(stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, zeroRadii))
+        assertNull(freshInside.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, zeroRadii))
 
-        stateOn.adjustStep(insideX, insideY, 20f, 0f, 400f, 1f, 0.016f, d, snapshot, false, cfgOn)
-        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
+        val fastState = MutableSnapAssistState()
+        fastState.adjustStep(insideX, insideY, 20f, 0f, 400f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNull(fastState.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
+    }
+
+    @Test
+    fun largeSquareFolderSnapOnceDropsDragAndAllowsCornerAimWithoutPullback() {
+        val d = 2f
+        val squareFolder = dpRect(40, 120, 160, 160, d)
+        val otherIcon = dpRect(260, 120, 48, 48, d)
+        val snapshot = buildSnapTargetSnapshot(
+            listOf(squareFolder, otherIcon),
+            density = d,
+            screenW = (412 * d).toInt(),
+            screenH = (915 * d).toInt(),
+        )
+        val cfg = AssistSnapConfig.fromSettings(
+            strengthPercent = 100,
+            brakePercent = 75,
+            captureRadiusDp = 16,
+            clickRadiusDp = 16,
+            snapToCenter = true,
+        )
+
+        // Even before snapping once, moving slowly inward on a 160x160 folder never overpowers finger step length.
+        val preSnap = MutableSnapAssistState()
+        val entryX = squareFolder.left + 12f * d
+        val entryY = squareFolder.bottom - 12f * d
+        val (inDx, inDy) = preSnap.adjustStep(entryX, entryY, 2f, -2f, 25f, 1f, 0.016f, d, snapshot, false, cfg)
+        assertTrue(preSnap.lastApproachSteerPx <= hypot(2f, -2f))
+        assertTrue(inDx > 0f && inDy < 0f)
+
+        // First lift snaps once to folder center and latches centeredTargetRect.
+        val firstLift = preSnap.resolveReleaseSnapPoint(entryX, entryY, d, snapshot, cfg)
+        assertNotNull(firstLift)
+        assertEquals(squareFolder.centerX, firstLift!!.first, 0.01f)
+        assertEquals(squareFolder.centerY, firstLift.second, 0.01f)
+        assertEquals(squareFolder, preSnap.centeredTargetRect)
+
+        // Compare drag force before vs. after snapping once while sliding toward the bottom-left app icon.
+        val uncentered = MutableSnapAssistState()
+        repeat(8) {
+            uncentered.adjustStep(squareFolder.centerX - 10f * d, squareFolder.centerY + 10f * d, 2f, -2f, 25f, 1f, 0.016f, d, snapshot, false, cfg.copy(snapToCenter = false))
+        }
+        val uncenteredGain = uncentered.currentGain
+
+        var cx = squareFolder.centerX
+        var cy = squareFolder.centerY
+        repeat(8) {
+            val (sx, sy) = preSnap.adjustStep(cx, cy, -3f, 3f, 25f, 1f, 0.016f, d, snapshot, false, cfg)
+            assertEquals("No center pullback after snap-once", 0f, preSnap.lastApproachSteerPx, 0.0001f)
+            assertTrue("Must advance freely toward bottom-left corner", sx < -2.2f && sy > 2.2f)
+            cx += sx
+            cy += sy
+        }
+        assertTrue(
+            "Drag must drop sharply after snapping once (centeredGain=${preSnap.currentGain}, uncenteredGain=$uncenteredGain)",
+            preSnap.currentGain > uncenteredGain + 0.12f,
+        )
+
+        // Lifting finger over the bottom-left corner icon inside the folder must NOT yank cursor back to center!
+        assertNull(preSnap.resolveReleaseSnapPoint(cx, cy, d, snapshot, cfg))
+
+        // Hovering onto another icon clears the folder latch cleanly.
+        preSnap.updateHover(otherIcon.centerX, otherIcon.centerY, d, snapshot, active = true, config = cfg)
+        assertNull(preSnap.centeredTargetRect)
     }
 }

@@ -200,12 +200,13 @@ class AssistanceRuntimeTest {
                 controller.onSensorChanged(event)
                 controller.suspend()
                 active = true
-                // Exercise snap-to-center release animation cleanly while snap is active.
+                // Exercise snap-to-center once, then verify corner re-aim inside same target does not yank back.
                 prefs.assistSnapCenter = true
                 controller.refresh()
-                pos = 108f to 112f
+                pos = 102f to 104f
                 controller.touchDown()
-                controller.adjust(20f, 16f, false, cursorSpeedDpPerSec = 20f)
+                val (adjX, adjY) = controller.adjust(16f, 12f, false, cursorSpeedDpPerSec = 20f)
+                pos = pos.first + adjX to pos.second + adjY
                 controller.touchUp()
             }
             SystemClock.sleep(200)
@@ -213,6 +214,16 @@ class AssistanceRuntimeTest {
                 val controller = requireNotNull(assist)
                 assertEquals(150f, pos.first, 2f)
                 assertEquals(150f, pos.second, 2f)
+                // Re-aim toward bottom-left corner inside the same target and lift: must stay at corner!
+                controller.touchDown()
+                val (outX, outY) = controller.adjust(-28f, 28f, false, cursorSpeedDpPerSec = 20f)
+                pos = pos.first + outX to pos.second + outY
+                controller.touchUp()
+            }
+            SystemClock.sleep(160)
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertTrue("Cursor must stay near bottom-left corner (pos=$pos)", pos.first < 132f && pos.second > 168f)
                 prefs.assistSnapCenter = false
                 for (key in listOf("snap", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
                 controller.refresh()

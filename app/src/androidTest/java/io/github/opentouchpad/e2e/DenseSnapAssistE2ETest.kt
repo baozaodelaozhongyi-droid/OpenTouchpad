@@ -849,6 +849,37 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             SystemClock.sleep(120L)
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 4 })
+
+            // Snap-once on larger 2x1 tile: snaps once to center, then moving to bottom-left corner
+            // faces minimal drag and stays at the corner on finger lift instead of pulling back to center!
+            updateHud(arena, 100, "[4/5] SNAP-ONCE · CORNER RE-AIM")
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(wide2x1Rect.left + 8f * d, wide2x1Rect.top + 8f * d)
+            }
+            SystemClock.sleep(80L)
+            openLoopSwipe(service, fingerDx = slopPx + 5f * d, fingerDy = 0f, frames = 12, frameSleepMs = 24L)
+            assertTrue(
+                "First lift on 2x1 tile must snap once to center",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                    val cur = snapshotOnMain(service)
+                    hypot(cur.cursorX - wide2x1Rect.centerX, cur.cursorY - wide2x1Rect.centerY) <= 5f * d
+                },
+            )
+            SystemClock.sleep(100L)
+            openLoopSwipe(
+                service,
+                fingerDx = -(slopPx + 22f * d),
+                fingerDy = 8f * d,
+                frames = 14,
+                frameSleepMs = 24L,
+            )
+            SystemClock.sleep(180L)
+            val cornerCursor = snapshotOnMain(service)
+            assertTrue(
+                "After snapping once, corner re-aim must stay on the left without pulling back to center (curX=${cornerCursor.cursorX}, centerX=${wide2x1Rect.centerX})",
+                cornerCursor.cursorX < wide2x1Rect.centerX - 18f * d && wide2x1Rect.contains(cornerCursor.cursorX, cornerCursor.cursorY),
+            )
+
             prefs.assistSnapCenter = false
             assertTrue(
                 waitUntil(timeoutMs = 3_000L, stepMs = 40L) { !service.currentSnapConfigForTest().snapToCenter },
