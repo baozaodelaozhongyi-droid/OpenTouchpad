@@ -287,16 +287,19 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun updateCursorWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): Boolean {
         if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
+            lastOwnOverlayBoundsMutationMs = SystemClock.uptimeMillis()
             cursorLayoutUpdateCountForTest++
             cursorCommitTracker.onCommitted(p.x, p.y)
             return true
         }
         if (!v.isAttachedToWindow) {
             if (cursorAddedToWm) {
+                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
                 runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
                 cursorAddedToWm = false
             }
             if (runCatching { wm.addView(v, p) }.isSuccess) {
+                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
                 cursorAddedToWm = true
                 cursorCommitTracker.onCommitted(p.x, p.y)
                 windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
@@ -317,10 +320,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun updatePanelWindowLayoutOrRecover(v: View, p: WindowManager.LayoutParams): WindowFlushOutcome {
         if (runCatching { wm.updateViewLayout(v, p) }.isSuccess) {
+            lastOwnOverlayBoundsMutationMs = SystemClock.uptimeMillis()
             return WindowFlushOutcome.APPLIED
         }
         if (!v.isAttachedToWindow) {
             if (runCatching { wm.addView(v, p) }.isSuccess) {
+                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
                 windowRecovery.onSucceeded(OverlayRecoveryTarget.PANEL)
                 return WindowFlushOutcome.APPLIED
             }
@@ -362,6 +367,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     )
 
     private var lastOwnOverlayWindowMutationMs: Long = 0L
+    private var lastOwnOverlayBoundsMutationMs: Long = 0L
 
     private val snapTargetOverlay: SnapTargetOverlayController = SnapTargetOverlayController(
         context = this,
@@ -374,6 +380,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             raiseCursorAboveOverlays()
         },
         onWindowRemoved = { lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis() },
+        onWindowBoundsUpdated = { lastOwnOverlayBoundsMutationMs = SystemClock.uptimeMillis() },
     )
 
     private val panelSnapLocation = IntArray(2)
@@ -1581,20 +1588,34 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (powerThermal.isScreenOff) return
         if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
-            val isWindowLifecycleChange = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
-                SystemClock.uptimeMillis() - lastOwnOverlayWindowMutationMs > 350L &&
-                (Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+                val now = SystemClock.uptimeMillis()
+                val hasWindowChangesApi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                val hasLifecycleChange = hasWindowChangesApi &&
                     (event.windowChanges and (
                         AccessibilityEvent.WINDOWS_CHANGE_ADDED or
                             AccessibilityEvent.WINDOWS_CHANGE_REMOVED or
                             AccessibilityEvent.WINDOWS_CHANGE_LAYER or
                             AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
                             AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
-                        )) != 0)
-            val clearHighlight = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-                isWindowLifecycleChange
-            assist?.invalidateTargets(clearHighlight = clearHighlight)
+                        )) != 0
+                when (
+                    classifySnapWindowsChangedEvent(
+                        hasWindowChangesApi = hasWindowChangesApi,
+                        hasLifecycleChange = hasLifecycleChange,
+                        msSinceOwnWindowMutation = now - lastOwnOverlayWindowMutationMs,
+                        msSinceOwnBoundsMutation = now - lastOwnOverlayBoundsMutationMs,
+                    )
+                ) {
+                    SnapWindowEventReaction.IGNORE -> Unit
+                    SnapWindowEventReaction.INVALIDATE_KEEP_CACHE -> assist?.invalidateTargets(clearHighlight = false)
+                    SnapWindowEventReaction.INVALIDATE_AND_CLEAR -> assist?.invalidateTargets(clearHighlight = true)
+                }
+            } else {
+                val clearHighlight = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                assist?.invalidateTargets(clearHighlight = clearHighlight)
+            }
         }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {

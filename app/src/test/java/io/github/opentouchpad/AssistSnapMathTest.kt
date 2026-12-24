@@ -258,13 +258,13 @@ class AssistSnapMathTest {
         val snapshot = buildSnapTargetSnapshot(listOf(target), d, 1000, 2000)
         for (cfg in configs) {
             val state = MutableSnapAssistState()
-            val fastInside = state.adjustStep(target.centerX, target.centerY, 4f, 0f, 320f, 1f, 1f / 120f, d, snapshot, false, cfg)
+            val fastInside = state.adjustStep(target.centerX, target.centerY, 4f, 0f, 620f, 1f, 1f / 120f, d, snapshot, false, cfg)
             assertEquals(4f, fastInside.first, 0.001f)
             assertEquals(0f, fastInside.second, 0.001f)
             assertNull(state.highlightedTarget)
             assertEquals(0f, state.lastApproachSteerPx, 0.001f)
 
-            val fastOutside = state.adjustStep(target.left - 5f * d, target.centerY, 6f, 0f, 250f, 1f, 0.016f, d, snapshot, false, cfg)
+            val fastOutside = state.adjustStep(target.left - 5f * d, target.centerY, 6f, 0f, 520f, 1f, 0.016f, d, snapshot, false, cfg)
             assertEquals(6f, fastOutside.first, 0.001f)
             assertEquals(0f, fastOutside.second, 0.001f)
             assertEquals(0f, state.lastApproachSteerPx, 0.001f)
@@ -1018,5 +1018,134 @@ class AssistSnapMathTest {
         assertTrue("IME keys must survive", imeKeyQ in mergedSet && imeKeyEnter in mergedSet)
         assertTrue("App Send button above full-screen IME must NOT be occluded", appSendAboveIme in mergedSet)
         assertFalse("App button hidden under IME keys must still be occluded", appBehindIme in mergedSet)
+    }
+
+    @Test
+    fun realisticAimSpeedsFittsDecelDirectionalClearancePillApproachLateralGuideAndWindowEventsWork() {
+        val d = 2f
+        val cfgDef = AssistSnapConfig.DEFAULT
+
+        // 1. Realistic aiming speed (180 dp/s) and Fitts deceleration (420 -> 110 dp/s) engage full brake & steer,
+        //    rather than stalling behind a 45ms lagging filter EMA or low 206 dp/s cutoff.
+        val icon = dpRect(100, 120, 48, 48, d)
+        val iconSnap = buildSnapTargetSnapshot(listOf(icon), d, 1000, 2000)
+
+        val steadyState = MutableSnapAssistState()
+        steadyState.beginTouch()
+        val extStep = steadyState.adjustStep(icon.left - 6f * d, icon.centerY, 3f * d, 0f, 180f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("180 dp/s approach must engage clear exterior magnetic pull (steer=${steadyState.lastApproachSteerPx})", steadyState.lastApproachSteerPx > 1.5f * d && extStep.first > 4.5f * d)
+        repeat(8) {
+            steadyState.adjustStep(icon.centerX, icon.centerY, 2.8f * d, 0f, 180f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        }
+        assertTrue("180 dp/s inside aiming must engage full configured brake (gain=${steadyState.currentGain})", steadyState.currentGain < 0.60f)
+
+        val fittsState = MutableSnapAssistState()
+        fittsState.beginTouch()
+        fittsState.adjustStep(icon.left - 30f * d, icon.centerY, 10f * d, 0f, 460f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        // User decelerates sharply (instSpeed ~ 110 dp/s) while lagging upstream EMA still reports 360 -> 280 dp/s.
+        var fittsSteer = 0f
+        repeat(3) {
+            fittsState.adjustStep(icon.left - 6f * d, icon.centerY, 1.75f * d, 0f, 340f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+            if (fittsState.lastApproachSteerPx > fittsSteer) fittsSteer = fittsState.lastApproachSteerPx
+        }
+        assertTrue("Fitts deceleration must rapidly wake exterior magnetism despite lagging EMA (steer=$fittsSteer)", fittsSteer > 0.6f * d)
+        repeat(5) {
+            fittsState.adjustStep(icon.centerX, icon.centerY, 1.75f * d, 0f, 290f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        }
+        assertTrue("Fitts deceleration inside target must engage crisp braking (gain=${fittsState.currentGain})", fittsState.currentGain < 0.65f)
+
+        // 2. Touching siblings (e.g., bottom nav tabs with gap=0 horizontally): open top side retains
+        //    full directional capture, magnetic pull & click rescue, while shared seam stays neutral.
+        val tabLeft = dpRect(20, 700, 90, 48, d)
+        val tabRight = dpRect(110, 700, 90, 48, d)
+        val tabSnap = buildSnapTargetSnapshot(listOf(tabLeft, tabRight), d, 1000, 2000)
+        val tabLeftTarget = tabSnap.smallTargets.first { it.rect == tabLeft }
+
+        assertEquals(0f, computeDirectionalOuterRadiusPx(tabLeftTarget, tabLeft.centerX, tabLeft.top - 6f * d, 0f, cfgDef.gapRadiusRatio, d, tabSnap.allClickables), 0f)
+        assertEquals(0f, computeDirectionalOuterRadiusPx(tabLeftTarget.copy(edgeCaptureEligible = false), tabLeft.centerX, tabLeft.top - 6f * d, 12f, cfgDef.gapRadiusRatio, d, tabSnap.allClickables), 0f)
+        assertTrue(computeDirectionalOuterRadiusPx(tabLeftTarget, tabLeft.centerX, tabLeft.top - 30f * d, 12f, cfgDef.gapRadiusRatio, Float.NaN, tabSnap.allClickables) > 0f)
+
+        val aboveLeftAim = resolveSnapAim(tabLeft.centerX, tabLeft.top - 7f * d, d, tabSnap, allowEdgeCapture = true, config = cfgDef, useClickRadius = true)
+        assertEquals("Open top above touching tab must capture", tabLeft, aboveLeftAim.target?.rect)
+        assertFalse(aboveLeftAim.inside)
+        val seamAim = resolveSnapAim(tabLeft.right.toFloat(), tabLeft.top - 7f * d, d, tabSnap, allowEdgeCapture = true, config = cfgDef, useClickRadius = true)
+        assertNull("Shared seam above touching tabs must stay strictly neutral", seamAim.target)
+        val tabClick = MutableSnapAssistState().resolveClickPoint(tabLeft.centerX, tabLeft.top - 7f * d, d, tabSnap, cfgDef)
+        assertTrue("Click near open top of touching tab must rescue", tabClick.wasEdgeSnapped)
+        assertEquals(tabLeft, tabClick.snappedTarget?.rect)
+        val tabApproach = MutableSnapAssistState()
+        tabApproach.adjustStep(tabLeft.centerX, tabLeft.top - 7f * d, 0f, 3f * d, 150f, 1f, 0.016f, d, tabSnap, false, cfgDef)
+        assertTrue("Approaching touching tab from open top must apply exterior magnetism", tabApproach.lastApproachSteerPx > 0.5f * d)
+
+        // 3. Wide elongated pill button (160x48dp) & tall rail (48x140dp): approachAnchorPoint clamps along long axis
+        //    and vertical approach near the pill's left third pulls cleanly straight into the button.
+        val empty = SnapRect(10, 10, 10, 10)
+        assertEquals(5f to 6f, empty.approachAnchorPoint(5f, 6f, d))
+        val pill = dpRect(40, 220, 160, 48, d)
+        val tall = dpRect(300, 120, 48, 140, d)
+        val (pillAx, pillAy) = pill.approachAnchorPoint(pill.left + 20f * d, pill.bottom + 6f * d, d)
+        assertEquals(pill.left + 20f * d, pillAx, 0.01f)
+        assertEquals(pill.centerY, pillAy, 0.01f)
+        val (tallAx, tallAy) = tall.approachAnchorPoint(tall.left - 6f * d, tall.top + 20f * d, Float.NaN)
+        assertEquals(tall.centerX, tallAx, 0.01f)
+        assertEquals(tall.top + 20f * d, tallAy, 0.01f)
+
+        val pillSnap = buildSnapTargetSnapshot(listOf(pill), d, 1000, 2000)
+        val pillState = MutableSnapAssistState()
+        val pillStep = pillState.adjustStep(pill.left + 20f * d, pill.bottom + 6f * d, 0f, -3f * d, 140f, 1f, 0.016f, d, pillSnap, false, cfgDef)
+        assertTrue("Vertical approach to left end of wide pill must pull straight upward (step=$pillStep)", pillState.lastApproachSteerPx > 1f * d && pillStep.second < -4f * d)
+        assertEquals("Vertical approach to wide pill must not drift sideways", 0f, pillStep.first, 0.01f)
+
+        // 4. Inside-target orthogonal lateral magnetic centering when snapToCenter=false:
+        //    curves off-center horizontal entry toward vertical centerline without diluting deceleration,
+        //    while staying strictly 0 when strength=0 or moving outward.
+        val latState = MutableSnapAssistState()
+        val offY = icon.top + 6f * d
+        val (latDx, latDy) = latState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("Off-center horizontal entry must curve gently toward vertical centerline (dy=$latDy)", latDy > 0.15f * d)
+        assertTrue("Lateral centering must never speed up forward motion beyond raw dx", latDx < 3f * d)
+        val zeroStrengthState = MutableSnapAssistState()
+        val (_, zeroLatDy) = zeroStrengthState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef.copy(strengthPercent = 0))
+        assertEquals(0f, zeroLatDy, 0.0001f)
+        val exitLatState = MutableSnapAssistState()
+        val (_, exitLatDy) = exitLatState.adjustStep(icon.right - 4f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertEquals(0f, exitLatDy, 0.0001f)
+
+        // 5. Dense grid retains strong inside deceleration (brakeDensityFactor floor) while damping exterior steer,
+        //    and moderate slow-pointer ballistics (0.50x) preserves noticeable target contrast without collapsing into mud.
+        val denseRects = ArrayList<SnapRect>(20)
+        for (row in 0 until 4) {
+            for (col in 0 until 5) {
+                denseRects.add(dpRect(20 + col * 44, 100 + row * 44, 36, 36, d))
+            }
+        }
+        val denseSnap = buildSnapTargetSnapshot(denseRects, d, 1000, 2000)
+        val denseCenter = denseSnap.smallTargets.first { it.rect == dpRect(20 + 2 * 44, 100 + 1 * 44, 36, 36, d) }.rect
+        val denseBrakeState = MutableSnapAssistState()
+        repeat(10) {
+            denseBrakeState.adjustStep(denseCenter.centerX, denseCenter.centerY, 2f * d, 0f, 140f, 1f, 0.016f, d, denseSnap, false, cfgDef)
+        }
+        assertTrue("Dense grid center tile must still retain clear inside deceleration (gain=${denseBrakeState.currentGain})", denseBrakeState.currentGain < 0.68f)
+
+        val slowAccelState = MutableSnapAssistState()
+        repeat(12) {
+            slowAccelState.adjustStep(icon.centerX, icon.centerY, 2f * d, 0f, 100f, 0.50f, 0.016f, d, iconSnap, false, cfgDef)
+        }
+        assertTrue("Moderate slow pointer accel (0.50x) must still get distinct target slowdown contrast (gain=${slowAccelState.currentGain})", slowAccelState.currentGain in 0.72f..0.88f)
+        val extremeSlowState = MutableSnapAssistState()
+        repeat(8) {
+            val step = extremeSlowState.adjustStep(icon.centerX, icon.centerY, 2f * d, 0f, 80f, 0.25f, 0.016f, d, iconSnap, false, cfgDef)
+            assertEquals("Ultra-slow ballistics below mud floor must not stack further", 2f * d, step.first, 0.001f)
+        }
+
+        // 6. TYPE_WINDOWS_CHANGED classifier suppresses own cursor/highlight bounds storms on both API 28+ and API < 28
+        //    while preserving immediate clear on genuine foreign window lifecycle changes.
+        assertEquals(SnapWindowEventReaction.IGNORE, classifySnapWindowsChangedEvent(hasWindowChangesApi = true, hasLifecycleChange = false, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 40L))
+        assertEquals(SnapWindowEventReaction.INVALIDATE_KEEP_CACHE, classifySnapWindowsChangedEvent(hasWindowChangesApi = true, hasLifecycleChange = false, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 500L))
+        assertEquals(SnapWindowEventReaction.INVALIDATE_KEEP_CACHE, classifySnapWindowsChangedEvent(hasWindowChangesApi = true, hasLifecycleChange = true, msSinceOwnWindowMutation = 100L, msSinceOwnBoundsMutation = 900L))
+        assertEquals(SnapWindowEventReaction.INVALIDATE_AND_CLEAR, classifySnapWindowsChangedEvent(hasWindowChangesApi = true, hasLifecycleChange = true, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 40L))
+        assertEquals(SnapWindowEventReaction.IGNORE, classifySnapWindowsChangedEvent(hasWindowChangesApi = false, hasLifecycleChange = false, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 40L))
+        assertEquals(SnapWindowEventReaction.INVALIDATE_KEEP_CACHE, classifySnapWindowsChangedEvent(hasWindowChangesApi = false, hasLifecycleChange = false, msSinceOwnWindowMutation = 100L, msSinceOwnBoundsMutation = 900L))
+        assertEquals(SnapWindowEventReaction.INVALIDATE_AND_CLEAR, classifySnapWindowsChangedEvent(hasWindowChangesApi = false, hasLifecycleChange = false, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 900L))
     }
 }

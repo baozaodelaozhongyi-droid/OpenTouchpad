@@ -751,8 +751,41 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.folderClicks.get() == 1 })
             updateHud(arena, 60, "[1/5] ROW · 2x1 · FOLDER OK!")
 
-            // ── Phase 2: 60% · Click-time edge-snap near-miss rescue on `+` ──
-            updateHud(arena, 60, "[2/5] 60% · EDGE-SNAP RESCUE")
+            // ── Phase 2: 60% · Tangible approach magnetism, inside deceleration & edge-snap rescue on `+` ──
+            updateHud(arena, 60, "[2/5] 60% · MAGNET + BRAKE + RESCUE")
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 14f * d, plusRect.centerY)
+            }
+            SystemClock.sleep(100L)
+            val approachSteer = openLoopSwipe(service, fingerDx = 10f * d, fingerDy = 0f, frames = 10, frameSleepMs = 16L)
+            assertTrue(
+                "60% default approaching isolated `+` at normal aiming speed must apply tangible magnetic pull (steer=$approachSteer)",
+                approachSteer > 0.5f * d,
+            )
+
+            // Compare inside-target travel at 45% default brake vs 0% brake over the same normal aiming swipe across wide2x1.
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(wide2x1Rect.left + 8f * d, wide2x1Rect.centerY)
+            }
+            SystemClock.sleep(80L)
+            val brakeStartX = snapshotOnMain(service).cursorX
+            openLoopSwipe(service, fingerDx = 32f * d, fingerDy = 0f, frames = 14, frameSleepMs = 16L)
+            val brakedTravel = snapshotOnMain(service).cursorX - brakeStartX
+
+            applySnapSliders(prefs, service, strength = 60, brake = 0, captureDp = 12, clickDp = 12)
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(wide2x1Rect.left + 8f * d, wide2x1Rect.centerY)
+            }
+            SystemClock.sleep(80L)
+            val unbrakedStartX = snapshotOnMain(service).cursorX
+            openLoopSwipe(service, fingerDx = 32f * d, fingerDy = 0f, frames = 14, frameSleepMs = 16L)
+            val unbrakedTravel = snapshotOnMain(service).cursorX - unbrakedStartX
+            assertTrue(
+                "Default 45% brake must measurably slow normal aiming inside 2x1 target (braked=$brakedTravel, unbraked=$unbrakedTravel)",
+                brakedTravel < unbrakedTravel * 0.82f,
+            )
+            applySnapSliders(prefs, service, strength = 60, brake = 45, captureDp = 12, clickDp = 12)
+
             glideCursorViaPad(service, plusRect.left - 7.2f * d, plusRect.centerY, sensitivity, fast = false)
             val preRescue = snapshotOnMain(service)
             assertFalse("Cursor stays outside `+` before tap rescue", plusRect.contains(preRescue.cursorX, preRescue.cursorY))

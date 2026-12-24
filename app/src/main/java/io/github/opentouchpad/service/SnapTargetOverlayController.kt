@@ -26,6 +26,7 @@ internal class SnapTargetOverlayController(
     private val resolveAccentColor: () -> Int,
     private val onWindowAttached: () -> Unit,
     private val onWindowRemoved: () -> Unit = {},
+    private val onWindowBoundsUpdated: () -> Unit = {},
 ) {
     companion object {
         private const val HIGHLIGHT_PADDING_DP = 6
@@ -112,9 +113,10 @@ internal class SnapTargetOverlayController(
             lp.y = bounds.top
             lp.width = bounds.width.coerceAtLeast(1)
             lp.height = bounds.height.coerceAtLeast(1)
-            val wm = windowManagerProvider()
-            if (wm != null && runCatching { wm.updateViewLayout(v, lp) }.isFailure) {
-                if (!v.isAttachedToWindow) {
+            if (wm != null) {
+                if (runCatching { wm.updateViewLayout(v, lp) }.isSuccess) {
+                    onWindowBoundsUpdated()
+                } else if (!v.isAttachedToWindow) {
                     if (runCatching { wm.addView(v, lp) }.isFailure) {
                         remove()
                         return
