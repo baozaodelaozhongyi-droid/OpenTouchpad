@@ -222,6 +222,7 @@ internal class AccessibilityAssist(
     private fun clearTargets() {
         scanGeneration++
         rescanPending = false
+        lastScan = 0L
         targets.forEach { it.recycle() }
         targets.clear()
         targetRects.clear()

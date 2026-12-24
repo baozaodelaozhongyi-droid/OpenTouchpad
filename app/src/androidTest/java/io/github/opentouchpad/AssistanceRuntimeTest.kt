@@ -192,7 +192,15 @@ class AssistanceRuntimeTest {
                 assertTrue(pos.first.isFinite() && pos.second.isFinite())
                 controller.invalidateTargets()
                 controller.onMotion()
-                // Exercise snap-to-center release animation and cancellation safely.
+                controller.key(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8))
+                controller.key(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8))
+                active = false
+                controller.onMotion()
+                controller.execute("back")
+                controller.onSensorChanged(event)
+                controller.suspend()
+                active = true
+                // Exercise snap-to-center release animation cleanly while snap is active.
                 prefs.assistSnapCenter = true
                 controller.refresh()
                 pos = 108f to 112f
@@ -206,16 +214,6 @@ class AssistanceRuntimeTest {
                 assertEquals(150f, pos.first, 2f)
                 assertEquals(150f, pos.second, 2f)
                 prefs.assistSnapCenter = false
-                controller.refresh()
-                controller.key(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8))
-                controller.key(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8))
-                active = false
-                controller.onMotion()
-                controller.execute("back")
-                controller.onSensorChanged(event)
-                controller.suspend()
-                active = true
-                controller.refresh()
                 for (key in listOf("snap", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
                 controller.refresh()
                 assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
