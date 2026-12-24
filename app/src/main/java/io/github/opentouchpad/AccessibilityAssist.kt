@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.RegionIterator
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -24,8 +26,12 @@ import android.os.Vibrator
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.text.Spanned
+import android.text.style.ClickableSpan
+import android.util.DisplayMetrics
 import android.view.KeyEvent
 import android.view.Surface
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.DecelerateInterpolator
@@ -52,6 +58,7 @@ internal class AccessibilityAssist(
     private val onSnapHighlightChanged: (SnapTarget?, Boolean) -> Unit = { _, _ -> },
     private val allowOwnPackageScan: () -> Boolean = { false },
     private val asyncScanning: Boolean = false,
+    private val screenBounds: () -> Pair<Int, Int> = { 0 to 0 },
 ) : SensorEventListener {
     private data class TargetScanResult(
         val snapSnapshot: SnapTargetSnapshot,
@@ -69,6 +76,7 @@ internal class AccessibilityAssist(
     private val targets = ArrayList<AccessibilityNodeInfo>()
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
     @Volatile private var scanResult = TargetScanResult.EMPTY
+    @Volatile private var defaultLauncherPkg: String? = null
     private val snapState = MutableSnapAssistState()
     private var snapConfig: AssistSnapConfig = AssistSnapConfig.DEFAULT
     private var lastNotifiedHighlightRect: SnapRect? = null
@@ -135,6 +143,7 @@ internal class AccessibilityAssist(
 
     fun refresh() {
         if (disposed) return
+        defaultLauncherPkg = resolveDefaultLauncherPackage()
         featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
         snapConfig = AssistSnapConfig.fromSettings(
@@ -325,13 +334,12 @@ internal class AccessibilityAssist(
         firstDirtyUptimeMs = 0L
         lastScan = now
         val generation = scanGeneration
-        val metrics = service.resources.displayMetrics
-        val snapDensity = metrics.density
-        val screenW = metrics.widthPixels
-        val screenH = metrics.heightPixels
+        val snapDensity = service.resources.displayMetrics.density
+        val (screenW, screenH) = resolveRealScreenSize()
         val panelSnapRect = panelBounds()
         val allowOwn = allowOwnPackageScan()
         val ownPkg = service.packageName
+        val launcherPkg = defaultLauncherPkg ?: resolveDefaultLauncherPackage().also { defaultLauncherPkg = it }
         val exec = runCatching { ensureScanExecutor() }.getOrNull() ?: run {
             scanInFlight = false
             return
@@ -341,6 +349,7 @@ internal class AccessibilityAssist(
                 val result = collectTargetsOffThread(
                     ownPkg = ownPkg,
                     allowOwnPackage = allowOwn,
+                    defaultLauncherPackage = launcherPkg,
                     density = snapDensity,
                     screenW = screenW,
                     screenH = screenH,
@@ -375,15 +384,61 @@ internal class AccessibilityAssist(
     private data class ScannedWindowRoot(
         val root: AccessibilityNodeInfo,
         val bounds: SnapRect,
+        val regionRects: List<SnapRect>,
         val isIme: Boolean,
         val isSystem: Boolean,
         val isLauncher: Boolean,
+        val isFocusedOrActive: Boolean,
     )
+
+    private data class ScanQueueItem(
+        val node: AccessibilityNodeInfo,
+        val rect: Rect,
+        val insideInteractiveImeKey: Boolean,
+    )
+
+    private fun resolveDefaultLauncherPackage(): String? = runCatching {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            service.packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            service.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        resolved?.activityInfo?.packageName?.takeIf { it.isNotBlank() && it != "android" }
+    }.getOrNull()
+
+    private fun resolveRealScreenSize(): Pair<Int, Int> {
+        val (providedW, providedH) = screenBounds()
+        if (providedW > 0 && providedH > 0) return providedW to providedH
+        val wm = runCatching { service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager }.getOrNull()
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } else {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                runCatching { wm.defaultDisplay?.getRealMetrics(dm) }
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    return dm.widthPixels to dm.heightPixels
+                }
+            }
+        }
+        val metrics = service.resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
+    }
 
     @Suppress("DEPRECATION")
     private fun collectInteractiveWindowRoots(
         ownPkg: String,
         allowOwnPackage: Boolean,
+        defaultLauncherPackage: String?,
         density: Float,
         screenW: Int,
         screenH: Int,
@@ -398,7 +453,8 @@ internal class AccessibilityAssist(
                 val type = runCatching { w.type }.getOrDefault(-1)
                 val supported = type == AccessibilityWindowInfo.TYPE_APPLICATION ||
                     type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
-                    type == AccessibilityWindowInfo.TYPE_SYSTEM
+                    type == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                    type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
                 if (supported) {
                     runCatching { w.getBoundsInScreen(winRect) }
                     val isIme = type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
@@ -418,13 +474,41 @@ internal class AccessibilityAssist(
                             if (!allowOwnPackage && pkg == ownPkg) {
                                 runCatching { root.recycle() }
                             } else {
+                                val regionRects = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    val pieces = ArrayList<SnapRect>(4)
+                                    runCatching {
+                                        val region = Region()
+                                        w.getRegionInScreen(region)
+                                        if (!region.isEmpty) {
+                                            val iter = RegionIterator(region)
+                                            val piece = Rect()
+                                            var overflow = false
+                                            while (iter.next(piece)) {
+                                                if (pieces.size >= MAX_WINDOW_REGION_RECTS) {
+                                                    overflow = true
+                                                    break
+                                                }
+                                                if (!piece.isEmpty) {
+                                                    pieces.add(SnapRect(piece.left, piece.top, piece.right, piece.bottom))
+                                                }
+                                            }
+                                            if (overflow) pieces.clear()
+                                        }
+                                    }
+                                    pieces
+                                } else {
+                                    emptyList()
+                                }
+                                val isFocusedOrActive = runCatching { w.isFocused || w.isActive }.getOrDefault(false)
                                 out.add(
                                     ScannedWindowRoot(
                                         root = root,
                                         bounds = SnapRect(winRect.left, winRect.top, winRect.right, winRect.bottom),
+                                        regionRects = regionRects,
                                         isIme = isIme,
                                         isSystem = type == AccessibilityWindowInfo.TYPE_SYSTEM,
-                                        isLauncher = isLauncherPackageName(pkg),
+                                        isLauncher = isLauncherPackageName(pkg, defaultLauncherPackage),
+                                        isFocusedOrActive = isFocusedOrActive,
                                     ),
                                 )
                             }
@@ -453,9 +537,11 @@ internal class AccessibilityAssist(
                         ScannedWindowRoot(
                             root = activeRoot,
                             bounds = fallbackBounds,
+                            regionRects = emptyList(),
                             isIme = false,
                             isSystem = false,
-                            isLauncher = isLauncherPackageName(pkg),
+                            isLauncher = isLauncherPackageName(pkg, defaultLauncherPackage),
+                            isFocusedOrActive = true,
                         ),
                     )
                 }
@@ -464,30 +550,90 @@ internal class AccessibilityAssist(
         return out
     }
 
+    @Suppress("DEPRECATION")
     private fun nodeMatchesSnapInteractive(
         node: AccessibilityNodeInfo,
         inImeWindow: Boolean,
         inLauncherWindow: Boolean,
         childCount: Int,
+        insideInteractiveImeKey: Boolean,
     ): Boolean {
         val visibleEnabled = runCatching { node.isVisibleToUser && node.isEnabled }.getOrDefault(false)
         if (!visibleEnabled) return false
-        val clickable = runCatching { node.isClickable }.getOrDefault(false)
-        if (clickable) return true
-        val hasClickAction = runCatching {
-            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
-        }.getOrDefault(false)
+        if (runCatching { node.isClickable }.getOrDefault(false)) return true
+
+        var hasClickAction = false
+        var hasLongClickAction = false
+        var hasSetProgressAction = false
+        var hasExpandOrCollapseAction = false
+        var hasSelectAction = false
+        var hasSetTextAction = false
+        var hasPressAndHoldAction = false
+        val setProgressId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+        val pressAndHoldId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_PRESS_AND_HOLD.id
+        } else {
+            -1
+        }
+        runCatching {
+            for (act in node.actionList) {
+                when (act.id) {
+                    AccessibilityNodeInfo.ACTION_CLICK -> hasClickAction = true
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK -> hasLongClickAction = true
+                    setProgressId -> hasSetProgressAction = true
+                    AccessibilityNodeInfo.ACTION_EXPAND,
+                    AccessibilityNodeInfo.ACTION_COLLAPSE -> hasExpandOrCollapseAction = true
+                    AccessibilityNodeInfo.ACTION_SELECT -> hasSelectAction = true
+                    AccessibilityNodeInfo.ACTION_SET_TEXT -> hasSetTextAction = true
+                    pressAndHoldId -> if (pressAndHoldId != -1) hasPressAndHoldAction = true
+                }
+            }
+        }
+
         val checkable = runCatching { node.isCheckable }.getOrDefault(false)
-        val longClickable = runCatching { node.isLongClickable }.getOrDefault(false)
-        val editable = runCatching { node.isEditable }.getOrDefault(false)
+        val longClickable = hasLongClickAction || runCatching { node.isLongClickable }.getOrDefault(false)
+        val editable = hasSetTextAction || runCatching { node.isEditable }.getOrDefault(false)
         val scrollable = runCatching { node.isScrollable }.getOrDefault(false)
         val focusable = runCatching { node.isFocusable }.getOrDefault(false)
-        val hasLabel = if ((inImeWindow && childCount == 0) || (inLauncherWindow && focusable)) {
-            runCatching { !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank() }.getOrDefault(false)
+        val className = runCatching { node.className?.toString() }.getOrNull()
+
+        val isSelectedTabOrNavItem = runCatching {
+            val itemInfo = node.collectionItemInfo
+            if (itemInfo != null && (node.isSelected || itemInfo.isSelected)) {
+                val hasRoleDesc = !node.extras.getCharSequence(ROLE_DESCRIPTION_KEY).isNullOrBlank()
+                focusable || hasRoleDesc
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        val hasClickableSpan = if (isPlainTextClassName(className) || className?.endsWith("TextView") == true) {
+            runCatching {
+                val spanned = node.text as? Spanned
+                spanned != null && spanned.getSpans(0, spanned.length, ClickableSpan::class.java).isNotEmpty()
+            }.getOrDefault(false)
         } else {
             false
         }
-        val className = runCatching { node.className?.toString() }.getOrNull()
+
+        val hasImeContentDesc = if (inImeWindow) {
+            runCatching {
+                !node.contentDescription.isNullOrBlank() ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !node.tooltipText.isNullOrBlank())
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        val hasLabel = if (inImeWindow || (inLauncherWindow && focusable)) {
+            hasImeContentDesc || runCatching {
+                !node.text.isNullOrBlank() ||
+                    !node.contentDescription.isNullOrBlank() ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !node.tooltipText.isNullOrBlank())
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
         return isSnapInteractiveNode(
             isClickable = false,
             hasClickAction = hasClickAction,
@@ -501,27 +647,20 @@ internal class AccessibilityAssist(
             inImeWindow = inImeWindow,
             isFocusable = focusable,
             inLauncherWindow = inLauncherWindow,
+            hasSetProgressAction = hasSetProgressAction,
+            hasExpandOrCollapseAction = hasExpandOrCollapseAction,
+            hasSelectAction = hasSelectAction,
+            hasPressAndHoldAction = hasPressAndHoldAction,
+            isSelectedTabOrNavItem = isSelectedTabOrNavItem,
+            hasClickableSpan = hasClickableSpan,
+            hasImeContentDesc = hasImeContentDesc,
+            insideInteractiveImeKey = insideInteractiveImeKey,
         )
     }
 
     private fun isCompletelyOffScreen(rect: Rect, screenW: Int, screenH: Int): Boolean {
         if (screenW <= 0 || screenH <= 0 || rect.isEmpty) return false
         return rect.right <= 0 || rect.left >= screenW || rect.bottom <= 0 || rect.top >= screenH
-    }
-
-    private fun shouldWindowOccludeLower(
-        win: ScannedWindowRoot,
-        clickableCount: Int,
-        screenW: Int,
-        screenH: Int,
-    ): Boolean {
-        if (win.isIme) return true
-        if (clickableCount <= 0) return false
-        if (!win.isSystem) return true
-        val screenArea = if (screenW > 0 && screenH > 0) screenW.toLong() * screenH.toLong() else 0L
-        val clipped = win.bounds.clippedTo(screenW, screenH)
-        val coversAlmostScreen = screenArea > 0L && clipped.area * 100L >= screenArea * 90L
-        return !coversAlmostScreen || clickableCount >= 2
     }
 
     @Suppress("DEPRECATION")
@@ -538,37 +677,73 @@ internal class AccessibilityAssist(
         val windowLayers = ArrayList<SnapWindowLayer>(windowRoots.size)
         val rawAllTargets = ArrayList<SnapRect>(64)
         val rawAllClickables = ArrayList<SnapRect>(64)
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<ScanQueueItem>()
         var totalVisited = 0
+        var totalRawInspected = 0
 
         for (win in windowRoots) {
             val winClickables = ArrayList<SnapRect>(32)
             queue.clear()
-            queue.add(win.root)
+            val rootRect = Rect().also { runCatching { win.root.getBoundsInScreen(it) } }
+            queue.add(ScanQueueItem(win.root, rootRect, insideInteractiveImeKey = false))
             var winVisited = 0
+            var winRawInspected = 0
             while (queue.isNotEmpty()) {
-                val node = queue.removeFirst()
+                val item = queue.removeFirst()
+                val node = item.node
+                val rect = item.rect
                 val withinBudget = winVisited < MAX_SCAN_NODES_PER_WINDOW && totalVisited < MAX_SCAN_NODES_TOTAL
                 var keptForTalkback = false
                 if (withinBudget) {
                     winVisited++
                     totalVisited++
-                    val rect = Rect().also { runCatching { node.getBoundsInScreen(it) } }
                     val offScreen = isCompletelyOffScreen(rect, screenW, screenH)
-                    val childCount = if (offScreen) {
+                    val rawChildCount = if (offScreen) {
                         0
                     } else {
-                        runCatching { node.childCount }.getOrDefault(0).coerceAtMost(MAX_CHILDREN_PER_NODE)
+                        runCatching { node.childCount }.getOrDefault(0)
                     }
-                    for (i in 0 until childCount) {
-                        if (queue.size + winVisited < MAX_SCAN_NODES_PER_WINDOW &&
-                            queue.size + totalVisited < MAX_SCAN_NODES_TOTAL
+                    val interactive = if (!offScreen && !rect.isEmpty) {
+                        nodeMatchesSnapInteractive(
+                            node = node,
+                            inImeWindow = win.isIme,
+                            inLauncherWindow = win.isLauncher,
+                            childCount = rawChildCount,
+                            insideInteractiveImeKey = item.insideInteractiveImeKey,
+                        )
+                    } else {
+                        false
+                    }
+                    val childInsideImeKey = item.insideInteractiveImeKey || (
+                        win.isIme && interactive && !rect.isEmpty &&
+                            isCompactImeKeyRect(SnapRect(rect.left, rect.top, rect.right, rect.bottom), density)
+                        )
+                    val maxChildren = rawChildCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+                    for (i in 0 until maxChildren) {
+                        if (queue.size + winVisited >= MAX_SCAN_NODES_PER_WINDOW ||
+                            queue.size + totalVisited >= MAX_SCAN_NODES_TOTAL ||
+                            winRawInspected >= MAX_RAW_CHILDREN_PER_WINDOW ||
+                            totalRawInspected >= MAX_RAW_CHILDREN_TOTAL
                         ) {
-                            runCatching { node.getChild(i) }.getOrNull()?.let { queue.add(it) }
+                            break
                         }
+                        val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                        winRawInspected++
+                        totalRawInspected++
+                        val childRect = Rect().also { runCatching { child.getBoundsInScreen(it) } }
+                        val childOffScreen = isCompletelyOffScreen(childRect, screenW, screenH)
+                        val skipChild = childOffScreen || runCatching {
+                            val visible = child.isVisibleToUser
+                            (!visible && (childRect.isEmpty || child.childCount == 0)) ||
+                                (childRect.isEmpty && child.childCount == 0)
+                        }.getOrDefault(false)
+                        if (skipChild) {
+                            runCatching { child.recycle() }
+                            continue
+                        }
+                        queue.add(ScanQueueItem(child, childRect, childInsideImeKey))
                     }
                     if (!offScreen && !rect.isEmpty) {
-                        val interactive = nodeMatchesSnapInteractive(node, win.isIme, win.isLauncher, childCount)
                         val talkbackMatch = includeTalkback &&
                             runCatching {
                                 node.isVisibleToUser && node.isEnabled &&
@@ -593,11 +768,22 @@ internal class AccessibilityAssist(
                     runCatching { node.recycle() }
                 }
             }
+            val occlusionRects = resolveWindowOcclusionRects(
+                windowBounds = win.bounds,
+                regionRects = win.regionRects,
+                rawClickables = winClickables,
+                isIme = win.isIme,
+                isSystem = win.isSystem,
+                isFocusedOrActive = win.isFocusedOrActive,
+                screenW = screenW,
+                screenH = screenH,
+            )
             windowLayers.add(
                 SnapWindowLayer(
                     windowBounds = win.bounds,
                     rawClickables = winClickables,
-                    occludesLowerWindows = shouldWindowOccludeLower(win, winClickables.size, screenW, screenH),
+                    occludesLowerWindows = occlusionRects.isNotEmpty(),
+                    occlusionRects = occlusionRects,
                 ),
             )
         }
@@ -619,12 +805,20 @@ internal class AccessibilityAssist(
     private fun collectTargetsOffThread(
         ownPkg: String,
         allowOwnPackage: Boolean,
+        defaultLauncherPackage: String?,
         density: Float,
         screenW: Int,
         screenH: Int,
         panelRect: SnapRect?,
     ): TargetScanResult {
-        val windowRoots = collectInteractiveWindowRoots(ownPkg, allowOwnPackage, density, screenW, screenH)
+        val windowRoots = collectInteractiveWindowRoots(
+            ownPkg = ownPkg,
+            allowOwnPackage = allowOwnPackage,
+            defaultLauncherPackage = defaultLauncherPackage,
+            density = density,
+            screenW = screenW,
+            screenH = screenH,
+        )
         return scanWindowNodes(
             windowRoots = windowRoots,
             density = density,
@@ -647,20 +841,23 @@ internal class AccessibilityAssist(
         targetsDirty = false
         lastScan = now
 
-        val metrics = service.resources.displayMetrics
+        val snapDensity = service.resources.displayMetrics.density
+        val (screenW, screenH) = resolveRealScreenSize()
+        val launcherPkg = defaultLauncherPkg ?: resolveDefaultLauncherPackage().also { defaultLauncherPkg = it }
         val windowRoots = collectInteractiveWindowRoots(
             ownPkg = service.packageName,
             allowOwnPackage = allowOwnPackageScan(),
-            density = metrics.density,
-            screenW = metrics.widthPixels,
-            screenH = metrics.heightPixels,
+            defaultLauncherPackage = launcherPkg,
+            density = snapDensity,
+            screenW = screenW,
+            screenH = screenH,
         )
         val includeTalkback = enabled("talkback")
         scanResult = scanWindowNodes(
             windowRoots = windowRoots,
-            density = metrics.density,
-            screenW = metrics.widthPixels,
-            screenH = metrics.heightPixels,
+            density = snapDensity,
+            screenW = screenW,
+            screenH = screenH,
             panelRect = panelBounds(),
             includeTalkback = includeTalkback,
             retainTalkbackNodes = includeTalkback,
@@ -1112,9 +1309,13 @@ internal class AccessibilityAssist(
     }
 
     private companion object {
-        private const val MAX_SCAN_NODES_PER_WINDOW = 900
-        private const val MAX_SCAN_NODES_TOTAL = 1500
-        private const val MAX_CHILDREN_PER_NODE = 100
+        private const val MAX_SCAN_NODES_PER_WINDOW = 1200
+        private const val MAX_SCAN_NODES_TOTAL = 2000
+        private const val MAX_CHILDREN_PER_NODE = 500
+        private const val MAX_RAW_CHILDREN_PER_WINDOW = 3000
+        private const val MAX_RAW_CHILDREN_TOTAL = 4500
+        private const val MAX_WINDOW_REGION_RECTS = 24
+        private const val ROLE_DESCRIPTION_KEY = "AccessibilityNodeInfo.roleDescription"
         private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
         private const val MAX_CONTENT_SCAN_DEFER_MS = 250L
         private const val PENDING_RELEASE_SNAP_WINDOW_MS = 260L

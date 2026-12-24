@@ -144,10 +144,14 @@ class AssistSnapMathTest {
         assertFalse(isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.FrameLayout", false, isFocusable = true, inLauncherWindow = false))
         assertTrue(isSnapInteractiveNode(false, false, false, true, false, false, false, false, "android.widget.FrameLayout", false))
         assertFalse(isSnapInteractiveNode(false, false, false, true, false, false, true, true, "android.widget.TextView", false))
-        assertFalse(isSnapInteractiveNode(false, false, false, true, true, false, true, true, "android.widget.EditText", false))
+        assertTrue(isSnapInteractiveNode(false, false, false, true, true, false, true, true, "android.widget.EditText", false))
         assertFalse(isSnapInteractiveNode(false, false, false, true, false, true, false, false, "androidx.recyclerview.widget.RecyclerView", false))
         assertTrue(isLauncherPackageName("com.android.launcher"))
         assertTrue(isLauncherPackageName("com.miui.home"))
+        assertTrue(isLauncherPackageName("app.lawnchair"))
+        assertTrue(isLauncherPackageName("com.android.trebuchet"))
+        assertTrue(isLauncherPackageName("ginlemon.flowerpro", defaultLauncherPackage = "ginlemon.flowerpro"))
+        assertFalse(isLauncherPackageName("com.example.chat", defaultLauncherPackage = "ginlemon.flowerpro"))
         assertFalse(isLauncherPackageName("com.example.chat"))
         assertFalse(isLauncherPackageName(null))
         assertFalse(isFolderLikeClassName(null))
@@ -740,5 +744,279 @@ class AssistSnapMathTest {
         val rimSnap = rimState.resolveReleaseSnapPoint(wrapperRimX, compact.centerY, d, snapshot, cfgOn)
         assertNotNull("Pruned clickable wrapper rim must allow release snap into wrapped leaf", rimSnap)
         assertEquals(compact.centerX, rimSnap!!.first, 0.01f)
+    }
+
+    @Test
+    fun expandedInteractiveNodeTypesSlidersTabsLinksCompoundImeAndLaunchersAreCovered() {
+        // Sliders / SeekBars / RatingBars match even when isScrollable = true, while read-only ProgressBar does not.
+        assertTrue(isSliderLikeClassName("android.widget.SeekBar"))
+        assertTrue(isSliderLikeClassName("androidx.appcompat.widget.AppCompatSeekBar"))
+        assertTrue(isSliderLikeClassName("android.widget.RatingBar"))
+        assertTrue(isSliderLikeClassName("com.google.android.material.slider.Slider"))
+        assertTrue(isSliderLikeClassName("com.google.android.material.slider.RangeSlider"))
+        assertTrue(isSliderLikeClassName("com.example.MaterialSlider"))
+        assertFalse(isSliderLikeClassName("android.widget.ProgressBar"))
+        assertFalse(isSliderLikeClassName(null))
+        assertFalse(isSliderLikeClassName("  "))
+        assertTrue(
+            isSnapInteractiveNode(
+                isClickable = false,
+                hasClickAction = false,
+                isCheckable = false,
+                isLongClickable = false,
+                isEditable = false,
+                isScrollable = true,
+                hasLabel = false,
+                isLeaf = true,
+                className = "android.widget.SeekBar",
+                inImeWindow = false,
+                hasSetProgressAction = true,
+            ),
+        )
+        assertTrue(
+            isSnapInteractiveNode(
+                isClickable = false,
+                hasClickAction = false,
+                isCheckable = false,
+                isLongClickable = false,
+                isEditable = false,
+                isScrollable = true,
+                hasLabel = false,
+                isLeaf = true,
+                className = "com.google.android.material.slider.Slider",
+                inImeWindow = false,
+            ),
+        )
+        assertFalse(
+            isSnapInteractiveNode(
+                isClickable = false,
+                hasClickAction = false,
+                isCheckable = false,
+                isLongClickable = false,
+                isEditable = false,
+                isScrollable = false,
+                hasLabel = false,
+                isLeaf = true,
+                className = "android.widget.ProgressBar",
+                inImeWindow = false,
+            ),
+        )
+
+        // Expand/collapse, select, press-and-hold, editable inputs, ClickableSpan links, and selected Material tabs.
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "android.view.View", false, hasExpandOrCollapseAction = true))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "android.view.View", false, hasSelectAction = true))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, "android.view.View", false, hasPressAndHoldAction = true))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, true, true, false, true, "android.view.View", false))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, true, true, "android.widget.TextView", false, hasClickableSpan = true))
+        assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, true, false, "android.widget.LinearLayout", false, isSelectedTabOrNavItem = true))
+
+        // OnTouchListener-driven standard widget classes match when enabled and non-scrollable.
+        val interactiveClasses = listOf(
+            "android.widget.Button",
+            "android.widget.ImageButton",
+            "com.google.android.material.floatingactionbutton.FloatingActionButton",
+            "androidx.appcompat.widget.AppCompatCheckBox",
+            "android.widget.Spinner",
+            "android.widget.Switch",
+            "androidx.appcompat.widget.SwitchCompat",
+            "com.google.android.material.switchmaterial.SwitchMaterial",
+            "com.google.android.material.materialswitch.MaterialSwitch",
+            "android.widget.CheckedTextView",
+            "androidx.appcompat.view.menu.ActionMenuItemView",
+            "com.android.systemui.navigationbar.buttons.KeyButtonView",
+            "com.google.android.inputmethod.latin.SoftKeyView",
+            "com.google.android.material.tabs.TabLayout\$TabView",
+            "com.google.android.material.navigation.NavigationBarItemView",
+            "com.google.android.material.bottomnavigation.BottomNavigationItemView",
+            "com.google.android.material.navigationrail.NavigationRailItemView",
+        )
+        for (cls in interactiveClasses) {
+            assertTrue("Expected interactive widget class: $cls", isInteractiveWidgetClassName(cls))
+            assertTrue(isSnapInteractiveNode(false, false, false, false, false, false, false, false, cls, false))
+        }
+        assertFalse(isInteractiveWidgetClassName(null))
+        assertFalse(isInteractiveWidgetClassName("android.widget.LinearLayout"))
+        assertFalse(isInteractiveWidgetClassName("android.widget.ButtonBarLayout"))
+
+        // IME compound/icon keys (hasImeContentDesc) match when non-leaf, while decorative sub-labels inside
+        // an already-matched compact key are suppressed without blocking explicitly clickable children.
+        assertTrue(
+            isSnapInteractiveNode(
+                isClickable = false,
+                hasClickAction = false,
+                isCheckable = false,
+                isLongClickable = false,
+                isEditable = false,
+                isScrollable = false,
+                hasLabel = true,
+                isLeaf = false,
+                className = "android.widget.FrameLayout",
+                inImeWindow = true,
+                hasImeContentDesc = true,
+            ),
+        )
+        assertFalse(
+            isSnapInteractiveNode(
+                isClickable = false,
+                hasClickAction = false,
+                isCheckable = false,
+                isLongClickable = false,
+                isEditable = false,
+                isScrollable = false,
+                hasLabel = true,
+                isLeaf = true,
+                className = "android.widget.TextView",
+                inImeWindow = true,
+                insideInteractiveImeKey = true,
+            ),
+        )
+        assertTrue(
+            isSnapInteractiveNode(
+                isClickable = true,
+                hasClickAction = false,
+                isCheckable = false,
+                isLongClickable = false,
+                isEditable = false,
+                isScrollable = false,
+                hasLabel = true,
+                isLeaf = true,
+                className = "android.widget.TextView",
+                inImeWindow = true,
+                insideInteractiveImeKey = true,
+            ),
+        )
+
+        // Compact IME key bounds guard: single keys & wide Space bar pass, full key rows & keyboard panels do not.
+        val d = 2f
+        assertFalse(isCompactImeKeyRect(SnapRect(0, 0, 0, 0), d))
+        assertTrue(isCompactImeKeyRect(dpRect(0, 0, 40, 52, d), d))
+        assertTrue(isCompactImeKeyRect(dpRect(0, 0, 200, 52, d), Float.NaN))
+        assertFalse(isCompactImeKeyRect(dpRect(0, 0, 400, 52, d), d))
+        assertFalse(isCompactImeKeyRect(dpRect(0, 0, 400, 280, d), d))
+    }
+
+    @Test
+    fun unionAreaMultiWindowRegionOcclusionAndNestedCardPreservationWorkAccurately() {
+        val d = 2f
+        val screenW = 820
+        val screenH = 1800
+        val fullScreen = SnapRect(0, 0, screenW, screenH)
+
+        // 1. Exact 2D rectangle union area handles empty, single, disjoint, nested, and overlapping rectangles.
+        assertEquals(0L, computeRectsUnionArea(emptyList()))
+        assertEquals(0L, computeRectsUnionArea(listOf(SnapRect(0, 0, 0, 10), SnapRect(5, 5, 5, 5))))
+        assertEquals(200L, computeRectsUnionArea(listOf(SnapRect(0, 0, 10, 20))))
+        assertEquals(200L, computeRectsUnionArea(listOf(SnapRect(0, 0, 10, 10), SnapRect(20, 0, 30, 10))))
+        assertEquals(200L, computeRectsUnionArea(listOf(SnapRect(0, 20, 10, 30), SnapRect(0, 0, 10, 10))))
+        assertEquals(10_000L, computeRectsUnionArea(listOf(SnapRect(0, 0, 100, 100), SnapRect(10, 10, 50, 50))))
+        assertEquals(700L, computeRectsUnionArea(listOf(SnapRect(0, 0, 20, 20), SnapRect(10, 10, 30, 30), SnapRect(0, 0, 0, 0))))
+
+        // 2. Clickable feed card with nested media box + overlapping corner icon + avatar + action buttons
+        //    must NOT be pruned by double-counting (true union ~39% < 58%), while tight 64% wrapper IS pruned.
+        val feedCard = dpRect(10, 100, 380, 180, d) // 68,400 dp^2
+        val mediaThumb = dpRect(16, 106, 200, 120, d) // 24,000 dp^2 (35%)
+        val nestedMute = dpRect(178, 188, 32, 32, d) // inside mediaThumb
+        val nestedPlay = dpRect(92, 142, 48, 48, d) // inside mediaThumb
+        val authorAvatar = dpRect(224, 110, 40, 40, d) // 1,600 dp^2
+        val likeBtn = dpRect(224, 236, 36, 36, d) // 1,296 dp^2
+        val shareBtn = dpRect(272, 236, 36, 36, d) // 1,296 dp^2
+        val tightCard = dpRect(10, 320, 48, 48, d)
+        val tightWrapper = dpRect(4, 314, 60, 60, d) // 64% child coverage -> pruned
+        val cardSnap = buildSnapTargetSnapshot(
+            listOf(feedCard, mediaThumb, nestedMute, nestedPlay, authorAvatar, likeBtn, shareBtn, tightCard, tightWrapper),
+            d,
+            screenW,
+            screenH,
+        )
+        val cardRects = cardSnap.smallTargets.map { it.rect }.toSet()
+        assertTrue("Feed card with nested clickable media & actions must remain targetable", feedCard in cardRects)
+        assertTrue(mediaThumb in cardRects)
+        assertTrue(nestedMute in cardRects)
+        assertTrue(tightCard in cardRects)
+        assertFalse("Tight 64% wrapper must still be pruned", tightWrapper in cardRects)
+
+        // 3. Window occlusion resolver:
+        //    (a) Full-screen IME window clamps occlusion to tight union of its keys, rescuing app controls above keyboard!
+        val imeKeyQ = dpRect(10, 580, 36, 48, d)
+        val imeKeyEnter = dpRect(340, 740, 60, 48, d)
+        val imeFullBackdrop = SnapRect(0, 0, screenW, screenH)
+        val imeOcc = resolveWindowOcclusionRects(
+            windowBounds = fullScreen,
+            regionRects = emptyList(),
+            rawClickables = listOf(imeFullBackdrop, imeKeyQ, imeKeyEnter),
+            isIme = true,
+            isSystem = false,
+            isFocusedOrActive = false,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        assertEquals(1, imeOcc.size)
+        assertEquals(imeKeyQ.top, imeOcc.single().top)
+        assertEquals(imeKeyEnter.bottom, imeOcc.single().bottom)
+
+        //    (b) Empty full-screen IME does not blindly wipe out the entire app; normal bottom IME always occludes its box.
+        assertTrue(resolveWindowOcclusionRects(fullScreen, emptyList(), emptyList(), isIme = true, isSystem = false, isFocusedOrActive = false, screenW = screenW, screenH = screenH).isEmpty())
+        assertTrue(resolveWindowOcclusionRects(fullScreen, emptyList(), listOf(imeFullBackdrop), isIme = true, isSystem = false, isFocusedOrActive = false, screenW = screenW, screenH = screenH).isEmpty())
+        val normalImeBounds = dpRect(0, 560, 410, 340, d)
+        assertEquals(listOf(normalImeBounds), resolveWindowOcclusionRects(normalImeBounds, emptyList(), emptyList(), isIme = true, isSystem = false, isFocusedOrActive = false, screenW = screenW, screenH = screenH))
+        val fullKeysIme = resolveWindowOcclusionRects(fullScreen, emptyList(), listOf(dpRect(0, 10, 400, 100, d), dpRect(0, 800, 400, 90, d)), isIme = true, isSystem = false, isFocusedOrActive = false, screenW = screenW, screenH = screenH)
+        assertEquals(listOf(fullScreen), fullKeysIme)
+
+        //    (c) API 33+ non-rectangular SystemUI status+nav Region only occludes the top and bottom strips.
+        val statusStrip = dpRect(0, 0, 410, 32, d)
+        val navStrip = dpRect(0, 856, 410, 44, d)
+        val navBack = dpRect(60, 862, 48, 36, d)
+        val sysRegionOcc = resolveWindowOcclusionRects(
+            windowBounds = fullScreen,
+            regionRects = listOf(statusStrip, navStrip),
+            rawClickables = listOf(navBack),
+            isIme = false,
+            isSystem = true,
+            isFocusedOrActive = false,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        assertEquals(listOf(statusStrip, navStrip), sysRegionOcc)
+
+        //    (d) Unfocused full-screen SystemUI floating HUD (2 pills) only occludes its 2 pills,
+        //        while focused Notification Shade (or >=8 controls) occludes the full screen.
+        val hudPause = dpRect(320, 120, 36, 36, d)
+        val hudStop = dpRect(364, 120, 36, 36, d)
+        assertEquals(
+            listOf(hudPause, hudStop),
+            resolveWindowOcclusionRects(fullScreen, emptyList(), listOf(hudPause, hudStop), isIme = false, isSystem = true, isFocusedOrActive = false, screenW = screenW, screenH = screenH),
+        )
+        assertEquals(
+            listOf(fullScreen),
+            resolveWindowOcclusionRects(fullScreen, emptyList(), listOf(hudPause, hudStop), isIme = false, isSystem = true, isFocusedOrActive = true, screenW = screenW, screenH = screenH),
+        )
+        val eightTiles = (0 until 8).map { i -> dpRect(10 + i * 44, 100, 36, 36, d) }
+        assertEquals(
+            listOf(fullScreen),
+            resolveWindowOcclusionRects(fullScreen, emptyList(), eightTiles, isIme = false, isSystem = true, isFocusedOrActive = false, screenW = screenW, screenH = screenH),
+        )
+        assertTrue(resolveWindowOcclusionRects(SnapRect(0, 0, 0, 0), emptyList(), listOf(hudPause), isIme = false, isSystem = false, isFocusedOrActive = true, screenW = screenW, screenH = screenH).isEmpty())
+        assertTrue(resolveWindowOcclusionRects(fullScreen, emptyList(), emptyList(), isIme = false, isSystem = false, isFocusedOrActive = true, screenW = screenW, screenH = screenH).isEmpty())
+
+        // 4. End-to-end multi-window merge with occlusionRects: app Send button above full-screen IME & behind
+        //    non-rectangular SystemUI survives, while app button behind keyboard and behind nav bar are occluded.
+        val appSendAboveIme = dpRect(340, 480, 48, 40, d)
+        val appBehindIme = dpRect(120, 640, 48, 40, d)
+        val appBehindNav = dpRect(60, 862, 48, 36, d)
+        val mergedMulti = buildSnapTargetSnapshotFromWindows(
+            windowsTopToBottom = listOf(
+                SnapWindowLayer(fullScreen, listOf(navBack), occludesLowerWindows = true, occlusionRects = sysRegionOcc),
+                SnapWindowLayer(fullScreen, listOf(imeKeyQ, imeKeyEnter), occludesLowerWindows = true, occlusionRects = imeOcc),
+                SnapWindowLayer(fullScreen, listOf(appSendAboveIme, appBehindIme, appBehindNav), occludesLowerWindows = true),
+            ),
+            density = d,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        val mergedSet = mergedMulti.smallTargets.map { it.rect }.toSet()
+        assertTrue("Nav bar button must survive", navBack in mergedSet)
+        assertTrue("IME keys must survive", imeKeyQ in mergedSet && imeKeyEnter in mergedSet)
+        assertTrue("App Send button above full-screen IME must NOT be occluded", appSendAboveIme in mergedSet)
+        assertFalse("App button hidden under IME keys must still be occluded", appBehindIme in mergedSet)
     }
 }

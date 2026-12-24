@@ -6,16 +6,24 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.URLSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -630,7 +638,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
     @Test
     fun highFrequencyDenseUiCustomStrengthSliderAndFullCoverage() {
         val sensitivity = 1.6f
-        val prefs = Prefs(targetContext).apply {
+        Prefs(targetContext).apply {
             setFeatureEnabled("snap", true)
             assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
             assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
@@ -1041,6 +1049,297 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             instrumentation.runOnMainSync {
                 service.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
                 service.allowOwnPackageAssistScanForTest = false
+            }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    @Test
+    fun expandedInteractiveControlsAndLongOffscreenListCoverage() {
+        val sensitivity = 1.6f
+        Prefs(targetContext).apply {
+            setFeatureEnabled("snap", true)
+            assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
+            assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
+            assistSnapCaptureRadiusDp = AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP
+            assistSnapClickRadiusDp = AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP
+            assistSnapCenter = false
+            assistSnapHighlight = true
+            pointerAccelEnabled = false
+            this.sensitivity = sensitivity
+            cursorStartDeadzoneDp = 0
+            padEdgeDeadZoneDp = 0
+            padDragLockGestureEnabled = false
+            longPressMs = 2000
+            panelWidthDp = 220
+            extraHeightDp = 0
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val seekBarRef = AtomicReference<SeekBar>()
+            val touchButtonRef = AtomicReference<Button>()
+            val touchBtnHits = AtomicInteger(0)
+            val linkTextRef = AtomicReference<TextView>()
+            val activeTabRef = AtomicReference<FrameLayout>()
+            val expandDisclosureRef = AtomicReference<FrameLayout>()
+            val scrollContainerRef = AtomicReference<ScrollView>()
+            val deepButtonRef = AtomicReference<TextView>()
+            val deepBtnHits = AtomicInteger(0)
+            val offscreenCount = 115
+            var dummyHeightPx = 0
+
+            scenario.onActivity { activity ->
+                val d = activity.resources.displayMetrics.density.coerceAtLeast(1f)
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                content.removeAllViews()
+
+                val root = FrameLayout(activity).apply {
+                    setBackgroundColor(Color.parseColor("#111318"))
+                    isClickable = false
+                }
+                val col = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(d, 10), dp(d, 14), dp(d, 10), dp(d, 8))
+                }
+
+                // 1. SeekBar (isClickable = false, isScrollable = true, ACTION_SET_PROGRESS).
+                val seekBar = SeekBar(activity).apply {
+                    max = 100
+                    progress = 45
+                    isClickable = false
+                }
+                col.addView(
+                    seekBar,
+                    LinearLayout.LayoutParams(dp(d, 240), dp(d, 36)).apply { bottomMargin = dp(d, 8) },
+                )
+                seekBarRef.set(seekBar)
+
+                // 2. Touch-driven standard Button (isClickable = false, isLongClickable = false) + URLSpan link.
+                val row1 = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val touchBtn = Button(activity).apply {
+                    text = "HOLD"
+                    textSize = 11f
+                    setTextColor(Color.WHITE)
+                    background = pillDrawable(Color.parseColor("#1E3A5F"), Color.parseColor("#60A5FA"), dp(d, 8).toFloat(), dp(d, 1))
+                    setOnTouchListener { _, ev ->
+                        if (ev.action == MotionEvent.ACTION_UP) touchBtnHits.incrementAndGet()
+                        true
+                    }
+                    isClickable = false
+                    isLongClickable = false
+                }
+                val linkText = TextView(activity).apply {
+                    text = SpannableString("Docs Link").apply {
+                        setSpan(URLSpan("https://example.com"), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#93C5FD"))
+                    background = pillDrawable(Color.parseColor("#1E2430"), Color.parseColor("#47556F"), dp(d, 8).toFloat(), dp(d, 1))
+                    isClickable = false
+                    isLongClickable = false
+                }
+                row1.addView(touchBtn, LinearLayout.LayoutParams(dp(d, 100), dp(d, 36)))
+                row1.addView(
+                    linkText,
+                    LinearLayout.LayoutParams(dp(d, 110), dp(d, 36)).apply { marginStart = dp(d, 14) },
+                )
+                col.addView(
+                    row1,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(d, 8)
+                    },
+                )
+                touchButtonRef.set(touchBtn)
+                linkTextRef.set(linkText)
+
+                // 3. Active Material-style Tab (isClickable = false, CollectionItemInfo.isSelected = true)
+                //    + Action-driven disclosure (ACTION_EXPAND / ACTION_SELECT / ACTION_SET_TEXT / ACTION_PRESS_AND_HOLD).
+                val row2 = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val activeTab = FrameLayout(activity).apply {
+                    background = pillDrawable(Color.parseColor("#1F2937"), Color.parseColor("#38BDF8"), dp(d, 8).toFloat(), dp(d, 1))
+                    isClickable = false
+                    isLongClickable = false
+                    isFocusable = true
+                    isSelected = true
+                    addView(
+                        TextView(activity).apply {
+                            text = "TAB 1"
+                            textSize = 11f
+                            gravity = Gravity.CENTER
+                            setTextColor(Color.WHITE)
+                            isClickable = false
+                            isFocusable = false
+                        },
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                    )
+                    accessibilityDelegate = object : View.AccessibilityDelegate() {
+                        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                            super.onInitializeAccessibilityNodeInfo(host, info)
+                            info.isClickable = false
+                            info.isSelected = true
+                            @Suppress("DEPRECATION")
+                            info.collectionItemInfo = AccessibilityNodeInfo.CollectionItemInfo.obtain(0, 1, 0, 1, false, true)
+                            info.extras.putCharSequence("AccessibilityNodeInfo.roleDescription", "Tab")
+                        }
+                    }
+                }
+                val expandDisclosure = FrameLayout(activity).apply {
+                    background = pillDrawable(Color.parseColor("#292524"), Color.parseColor("#F59E0B"), dp(d, 8).toFloat(), dp(d, 1))
+                    isClickable = false
+                    isLongClickable = false
+                    isFocusable = true
+                    addView(
+                        TextView(activity).apply {
+                            text = "EXPAND"
+                            textSize = 11f
+                            gravity = Gravity.CENTER
+                            setTextColor(Color.WHITE)
+                            isClickable = false
+                            isFocusable = false
+                        },
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                    )
+                    accessibilityDelegate = object : View.AccessibilityDelegate() {
+                        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                            super.onInitializeAccessibilityNodeInfo(host, info)
+                            info.isClickable = false
+                            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND)
+                            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
+                            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT)
+                            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PRESS_AND_HOLD)
+                            }
+                        }
+                    }
+                }
+                row2.addView(activeTab, LinearLayout.LayoutParams(dp(d, 100), dp(d, 36)))
+                row2.addView(
+                    expandDisclosure,
+                    LinearLayout.LayoutParams(dp(d, 110), dp(d, 36)).apply { marginStart = dp(d, 14) },
+                )
+                col.addView(
+                    row2,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(d, 8)
+                    },
+                )
+                activeTabRef.set(activeTab)
+                expandDisclosureRef.set(expandDisclosure)
+
+                // 4. Long scrolled container with 115 off-screen siblings ahead of visible button #116
+                //    (verifies off-screen skipping reaches past the old 100-child truncation limit).
+                val scrollContainer = ScrollView(activity)
+                val longList = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                dummyHeightPx = dp(d, 22)
+                for (i in 0 until offscreenCount) {
+                    longList.addView(
+                        TextView(activity).apply {
+                            text = "Offscreen $i"
+                            textSize = 10f
+                            isClickable = false
+                        },
+                        LinearLayout.LayoutParams(dp(d, 220), dummyHeightPx),
+                    )
+                }
+                val deepBtn = TextView(activity).apply {
+                    text = "ITEM #116"
+                    textSize = 11f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#ECFDF5"))
+                    background = pillDrawable(Color.parseColor("#065F46"), Color.parseColor("#34D399"), dp(d, 8).toFloat(), dp(d, 1))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { deepBtnHits.incrementAndGet() }
+                }
+                longList.addView(deepBtn, LinearLayout.LayoutParams(dp(d, 220), dp(d, 36)))
+                scrollContainer.addView(longList, ViewGroup.LayoutParams(dp(d, 220), ViewGroup.LayoutParams.WRAP_CONTENT))
+                col.addView(scrollContainer, LinearLayout.LayoutParams(dp(d, 220), dp(d, 40)))
+                scrollContainerRef.set(scrollContainer)
+                deepButtonRef.set(deepBtn)
+
+                root.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                content.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                scrollContainerRef.get()?.scrollTo(0, offscreenCount * dummyHeightPx)
+            }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(300L)
+            try {
+                instrumentation.runOnMainSync {
+                    service.allowOwnPackageAssistScanForTest = true
+                    service.refreshAssistTargetsForTest()
+                }
+                assertTrue(
+                    "Scanner must discover SeekBar, touch Button, URLSpan link, active Tab, disclosure, and scrolled item #116 (found=${service.snapTargetCountForTest()})",
+                    waitUntil(timeoutMs = 5_000L, stepMs = 60L) { service.snapTargetCountForTest() >= 6 },
+                )
+
+                val seekRect = screenRect(requireNotNull(seekBarRef.get()))
+                val touchBtnRect = screenRect(requireNotNull(touchButtonRef.get()))
+                val linkRect = screenRect(requireNotNull(linkTextRef.get()))
+                val activeTabRect = screenRect(requireNotNull(activeTabRef.get()))
+                val expandRect = screenRect(requireNotNull(expandDisclosureRef.get()))
+                val deepBtnRect = screenRect(requireNotNull(deepButtonRef.get()))
+
+                glideCursorViaPad(service, seekRect.centerX, seekRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "SeekBar must highlight",
+                    waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), seekRect, tolPx = 8) },
+                )
+
+                glideCursorViaPad(service, touchBtnRect.centerX, touchBtnRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "OnTouchListener-only Button must highlight",
+                    waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), touchBtnRect, tolPx = 6) },
+                )
+                tapPad(service)
+                assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { touchBtnHits.get() == 1 })
+
+                glideCursorViaPad(service, linkRect.centerX, linkRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "TextView with URLSpan must highlight",
+                    waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), linkRect, tolPx = 6) },
+                )
+
+                glideCursorViaPad(service, activeTabRect.centerX, activeTabRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "Selected Material-style Tab must highlight",
+                    waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), activeTabRect, tolPx = 6) },
+                )
+
+                glideCursorViaPad(service, expandRect.centerX, expandRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "Action-driven expandable disclosure must highlight",
+                    waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), expandRect, tolPx = 6) },
+                )
+
+                glideCursorViaPad(service, deepBtnRect.centerX, deepBtnRect.centerY, sensitivity, fast = false)
+                assertTrue(
+                    "Visible button #116 past 115 off-screen siblings must highlight",
+                    waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), deepBtnRect, tolPx = 6) },
+                )
+                tapPad(service)
+                assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { deepBtnHits.get() == 1 })
+            } finally {
+                instrumentation.runOnMainSync {
+                    service.allowOwnPackageAssistScanForTest = false
+                }
             }
         }
     }

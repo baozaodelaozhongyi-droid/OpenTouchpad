@@ -260,13 +260,16 @@ internal data class ClickSnapOutcome(
 
 /**
  * One interactive window's clickable bounds ordered top-to-bottom by window z-layer.
- * When [occludesLowerWindows] is true, controls from lower windows covered by [windowBounds]
- * are discarded so popups, dialogs, and IME keyboards never allow snap-through to hidden views.
+ * When [occludesLowerWindows] is true, controls from lower windows covered by [occlusionRects]
+ * (or [windowBounds] when [occlusionRects] is empty) are discarded so popups, dialogs, and IME
+ * keyboards never allow snap-through to hidden views while non-rectangular / transparent HUD
+ * windows never wipe out uncovered app regions.
  */
 internal data class SnapWindowLayer(
     val windowBounds: SnapRect,
     val rawClickables: List<SnapRect>,
     val occludesLowerWindows: Boolean = rawClickables.isNotEmpty(),
+    val occlusionRects: List<SnapRect> = emptyList(),
 )
 
 internal const val SNAP_MIN_TARGET_DIM_DP = 4f
@@ -276,7 +279,9 @@ internal const val SNAP_MAX_EDGE_CAPTURE_AREA_DP2 = 38_500f
 // Hard upper cap so full-screen / half-screen backdrops never highlight while feed cards & video cards do.
 internal const val SNAP_MAX_HIGHLIGHT_AREA_DP2 = 145_000f
 internal const val SNAP_MAX_HIGHLIGHT_SCREEN_PERCENT = 48L
-private const val SNAP_WRAPPER_CHILD_COVERAGE_PERCENT = 45L
+private const val SNAP_WRAPPER_CHILD_COVERAGE_PERCENT = 58L
+private const val SNAP_IME_KEY_MAX_MIN_DIM_DP = 96f
+private const val SNAP_IME_KEY_MAX_MAX_DIM_DP = 260f
 private const val SNAP_CENTER_FULL_MAX_DIM_DP = 180f
 private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTERED_STEER_SCALE = 0.20f
@@ -298,9 +303,17 @@ private const val SNAP_GAIN_RELEASE_TAU_SEC = 0.020f
 internal fun isFolderLikeClassName(className: String?): Boolean =
     !className.isNullOrBlank() && className.contains("folder", ignoreCase = true)
 
-internal fun isLauncherPackageName(packageName: String?): Boolean =
-    !packageName.isNullOrBlank() &&
-        (packageName.contains("launcher", ignoreCase = true) || packageName.contains(".home", ignoreCase = true))
+internal fun isLauncherPackageName(
+    packageName: String?,
+    defaultLauncherPackage: String? = null,
+): Boolean {
+    if (packageName.isNullOrBlank()) return false
+    if (!defaultLauncherPackage.isNullOrBlank() && packageName == defaultLauncherPackage) return true
+    return packageName.contains("launcher", ignoreCase = true) ||
+        packageName.contains(".home", ignoreCase = true) ||
+        packageName.contains("lawnchair", ignoreCase = true) ||
+        packageName.contains("trebuchet", ignoreCase = true)
+}
 
 internal fun isPlainTextClassName(className: String?): Boolean {
     if (className.isNullOrBlank()) return false
@@ -312,10 +325,54 @@ internal fun isPlainTextClassName(className: String?): Boolean {
         simple == "MaterialTextView"
 }
 
+internal fun isSliderLikeClassName(className: String?): Boolean {
+    if (className.isNullOrBlank()) return false
+    val simple = className.substringAfterLast('.').substringAfterLast('$')
+    return simple.endsWith("SeekBar") ||
+        simple.endsWith("RatingBar") ||
+        simple == "Slider" ||
+        simple == "RangeSlider" ||
+        simple == "MaterialSlider"
+}
+
+internal fun isInteractiveWidgetClassName(className: String?): Boolean {
+    if (className.isNullOrBlank()) return false
+    val simple = className.substringAfterLast('.').substringAfterLast('$')
+    return simple.endsWith("Button") ||
+        simple.endsWith("CheckBox") ||
+        simple.endsWith("Spinner") ||
+        simple == "Switch" ||
+        simple == "SwitchCompat" ||
+        simple == "SwitchMaterial" ||
+        simple == "MaterialSwitch" ||
+        simple == "CheckedTextView" ||
+        simple == "ActionMenuItemView" ||
+        simple == "KeyButtonView" ||
+        simple == "SoftKeyView" ||
+        simple == "TabView" ||
+        simple == "NavigationBarItemView" ||
+        simple == "BottomNavigationItemView" ||
+        simple == "NavigationRailItemView"
+}
+
+internal fun isCompactImeKeyRect(rect: SnapRect, density: Float): Boolean {
+    if (rect.isEmpty) return false
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+    val wDp = rect.width / safeDensity
+    val hDp = rect.height / safeDensity
+    return min(wDp, hDp) <= SNAP_IME_KEY_MAX_MIN_DIM_DP &&
+        max(wDp, hDp) <= SNAP_IME_KEY_MAX_MAX_DIM_DP
+}
+
 /**
  * Pure-JVM predicate determining whether an accessibility node represents an interactive target:
  * - Standard clickable / `ACTION_CLICK` / checkable controls;
- * - Labeled leaf keys inside an IME soft-keyboard window;
+ * - Interactive sliders/seekbars/rating bars (`ACTION_SET_PROGRESS` or slider className);
+ * - Expand/collapse disclosures, selectable items, press-and-hold controls, editable text inputs,
+ *   inline `ClickableSpan` text links, and active (selected) Material tab/bottom-nav items;
+ * - Touch-driven standard widget classes (`Button`, `Switch`, `Spinner`, `KeyButtonView`, etc.);
+ * - Leaf or content-described compound keys inside an IME window (suppressing non-clickable
+ *   decorative sub-labels nested inside an already-matched key);
  * - OEM launcher folder containers (`FolderIcon` / `OplusFolderIcon`), labeled focusable launcher
  *   tiles/large folders, and non-text long-clickable interactive tiles.
  */
@@ -332,14 +389,144 @@ internal fun isSnapInteractiveNode(
     inImeWindow: Boolean,
     isFocusable: Boolean = false,
     inLauncherWindow: Boolean = false,
+    hasSetProgressAction: Boolean = false,
+    hasExpandOrCollapseAction: Boolean = false,
+    hasSelectAction: Boolean = false,
+    hasPressAndHoldAction: Boolean = false,
+    isSelectedTabOrNavItem: Boolean = false,
+    hasClickableSpan: Boolean = false,
+    hasImeContentDesc: Boolean = false,
+    insideInteractiveImeKey: Boolean = false,
 ): Boolean {
     if (isClickable || hasClickAction || isCheckable) return true
+    if (hasSetProgressAction || isSliderLikeClassName(className)) return true
+    if (hasExpandOrCollapseAction || hasSelectAction || hasPressAndHoldAction) return true
+    if (isEditable || hasClickableSpan || isSelectedTabOrNavItem) return true
     if (isScrollable) return false
-    if (inImeWindow && isLeaf && hasLabel) return true
+    if (isInteractiveWidgetClassName(className)) return true
     if (isFolderLikeClassName(className)) return true
-    if (inLauncherWindow && isFocusable && hasLabel && !isEditable && !isPlainTextClassName(className)) return true
-    if (isLongClickable && !isEditable && !isPlainTextClassName(className)) return true
+    if (inImeWindow) {
+        if (insideInteractiveImeKey) return false
+        if (hasLabel && (isLeaf || hasImeContentDesc)) return true
+    }
+    if (inLauncherWindow && isFocusable && hasLabel && !isPlainTextClassName(className)) return true
+    if (isLongClickable && !isPlainTextClassName(className)) return true
     return false
+}
+
+/**
+ * Exact 2D union area of axis-aligned rectangles via vertical strip sweep.
+ * Prevents double-counting overlapping or nested descendants in wrapper coverage checks
+ * and multi-piece window occlusion regions.
+ */
+internal fun computeRectsUnionArea(rects: List<SnapRect>): Long {
+    if (rects.isEmpty()) return 0L
+    if (rects.size == 1) return rects[0].area
+    val xs = IntArray(rects.size * 2)
+    var xi = 0
+    for (r in rects) {
+        if (r.isEmpty) continue
+        xs[xi++] = r.left
+        xs[xi++] = r.right
+    }
+    if (xi < 2) return 0L
+    java.util.Arrays.sort(xs, 0, xi)
+    val yIntervals = ArrayList<SnapRect>(rects.size)
+    var total = 0L
+    for (i in 0 until xi - 1) {
+        val x0 = xs[i]
+        val x1 = xs[i + 1]
+        if (x1 <= x0) continue
+        yIntervals.clear()
+        for (r in rects) {
+            if (!r.isEmpty && r.left <= x0 && r.right >= x1) {
+                yIntervals.add(r)
+            }
+        }
+        if (yIntervals.isEmpty()) continue
+        if (yIntervals.size > 1) {
+            yIntervals.sortBy { it.top }
+        }
+        var coveredY = 0L
+        var curTop = yIntervals[0].top
+        var curBottom = yIntervals[0].bottom
+        for (j in 1 until yIntervals.size) {
+            val next = yIntervals[j]
+            if (next.top <= curBottom) {
+                if (next.bottom > curBottom) curBottom = next.bottom
+            } else {
+                coveredY += (curBottom - curTop).toLong()
+                curTop = next.top
+                curBottom = next.bottom
+            }
+        }
+        coveredY += (curBottom - curTop).toLong()
+        total += (x1 - x0).toLong() * coveredY
+    }
+    return total
+}
+
+private fun boundingRectOfInteractive(rects: List<SnapRect>, screenW: Int, screenH: Int): SnapRect? {
+    val screenArea = if (screenW > 0 && screenH > 0) screenW.toLong() * screenH.toLong() else 0L
+    var minL = Int.MAX_VALUE
+    var minT = Int.MAX_VALUE
+    var maxR = Int.MIN_VALUE
+    var maxB = Int.MIN_VALUE
+    for (raw in rects) {
+        val r = raw.clippedTo(screenW, screenH)
+        if (r.isEmpty) continue
+        if (screenArea > 0L && r.area * 100L >= screenArea * 70L) continue
+        if (r.left < minL) minL = r.left
+        if (r.top < minT) minT = r.top
+        if (r.right > maxR) maxR = r.right
+        if (r.bottom > maxB) maxB = r.bottom
+    }
+    if (minL >= maxR || minT >= maxB) return null
+    return SnapRect(minL, minT, maxR, maxB)
+}
+
+/**
+ * Computes the exact occlusion rectangles a higher window casts onto lower windows:
+ * - Prefers API 33+ exact touchable [regionRects] over outer [windowBounds] when available;
+ * - Clamps full-screen IME windows (`>= 85%` screen) down to the tight union of their actual keys
+ *   so underlying app controls above the keyboard remain fully targetable;
+ * - Prevents unfocused full-screen transparent `TYPE_SYSTEM` HUD overlays (e.g., screen-record pills
+ *   or sidebar handles with `< 8` controls) from wiping out the entire app behind them.
+ */
+internal fun resolveWindowOcclusionRects(
+    windowBounds: SnapRect,
+    regionRects: List<SnapRect>,
+    rawClickables: List<SnapRect>,
+    isIme: Boolean,
+    isSystem: Boolean,
+    isFocusedOrActive: Boolean,
+    screenW: Int,
+    screenH: Int,
+): List<SnapRect> {
+    val baseRects = if (regionRects.isNotEmpty()) {
+        regionRects.mapNotNull { it.clippedTo(screenW, screenH).takeIf { r -> !r.isEmpty } }
+    } else {
+        val clipped = windowBounds.clippedTo(screenW, screenH)
+        if (clipped.isEmpty) emptyList() else listOf(clipped)
+    }
+    if (baseRects.isEmpty()) return emptyList()
+
+    val screenArea = if (screenW > 0 && screenH > 0) screenW.toLong() * screenH.toLong() else 0L
+    val baseArea = computeRectsUnionArea(baseRects)
+    val coversAlmostScreen = screenArea > 0L && baseArea * 100L >= screenArea * 85L
+
+    if (isIme) {
+        if (!coversAlmostScreen) return baseRects
+        if (rawClickables.isEmpty()) return emptyList()
+        val union = boundingRectOfInteractive(rawClickables, screenW, screenH) ?: return emptyList()
+        return if (union.area * 100L < screenArea * 80L) listOf(union) else baseRects
+    }
+
+    if (rawClickables.isEmpty()) return emptyList()
+    if (!isSystem || !coversAlmostScreen || isFocusedOrActive || rawClickables.size >= 8) {
+        return baseRects
+    }
+    return rawClickables.mapNotNull { it.clippedTo(screenW, screenH).takeIf { r -> !r.isEmpty } }
 }
 
 /**
@@ -364,8 +551,15 @@ internal fun buildSnapTargetSnapshotFromWindows(
             if (isOccludedByHigherWindow(rect, occluders)) continue
             merged.add(rect)
         }
-        if (layer.occludesLowerWindows && !clippedWin.isEmpty) {
-            occluders.add(clippedWin)
+        if (layer.occludesLowerWindows) {
+            if (layer.occlusionRects.isNotEmpty()) {
+                for (occ in layer.occlusionRects) {
+                    val clippedOcc = occ.clippedTo(screenW, screenH)
+                    if (!clippedOcc.isEmpty) occluders.add(clippedOcc)
+                }
+            } else if (!clippedWin.isEmpty) {
+                occluders.add(clippedWin)
+            }
         }
     }
     return buildSnapTargetSnapshot(
@@ -457,20 +651,27 @@ internal fun buildSnapTargetSnapshot(
                     (rect.width * 100L >= screenW * 85L && rect.height * 100L >= screenH * 55L)
                 )
             )
-        // Prune tight layout wrappers / group containers whose area is mostly filled by smaller
-        // clickable children (>= 45%), while KEEPING real content cards (e.g., Bilibili / YouTube
-        // video cards) that only contain small corner action icons (e.g., ⋮ / mute / CC).
+        // Prune tight layout wrappers / group containers whose exact 2D child union area covers
+        // >= 58% of the wrapper, while KEEPING real content cards (e.g., Bilibili / YouTube /
+        // X / shopping cards) even when they contain nested thumbnails + avatar + corner actions.
         // Pruned wrappers are also excluded from blockingClickables so rims/padding inside a
         // clickable button wrapper or toolbar container never become edge-capture dead zones.
-        var containedChildArea = 0L
+        var containedChildren: ArrayList<SnapRect>? = null
         for (kept in keptRects) {
             if (rect.containsRect(kept, containTolPx)) {
-                containedChildArea += kept.area
-                if (containedChildArea * 100L >= rect.area * SNAP_WRAPPER_CHILD_COVERAGE_PERCENT) {
-                    break
+                val clippedChild = SnapRect(
+                    left = max(rect.left, kept.left),
+                    top = max(rect.top, kept.top),
+                    right = min(rect.right, kept.right),
+                    bottom = min(rect.bottom, kept.bottom),
+                )
+                if (!clippedChild.isEmpty) {
+                    if (containedChildren == null) containedChildren = ArrayList(4)
+                    containedChildren.add(clippedChild)
                 }
             }
         }
+        val containedChildArea = if (containedChildren == null) 0L else computeRectsUnionArea(containedChildren)
         if (containedChildArea * 100L >= rect.area * SNAP_WRAPPER_CHILD_COVERAGE_PERCENT) {
             continue
         }

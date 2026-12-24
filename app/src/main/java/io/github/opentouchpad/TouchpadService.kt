@@ -997,6 +997,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 cursorX = clampGestureCoord(cursorX, screenW)
                 cursorY = clampGestureCoord(cursorY, screenH)
                 touchpadGesture.syncEdgeHapticPosition(cursorX, cursorY)
+                assist?.invalidateTargets(clearHighlight = true)
             }
 
             override fun onRebuildPanelForSync(landscape: Boolean, syncKeyboardAfter: Boolean) {
@@ -1298,6 +1299,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             },
             allowOwnPackageScan = { allowOwnPackageAssistScanForTest },
             asyncScanning = true,
+            screenBounds = { screenW to screenH },
         ).also { it.refresh() }
         KeepAliveService.onAccessibilityConnected(this)
         TouchpadTileService.requestTileUpdate(this)
@@ -1585,6 +1587,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     (event.windowChanges and (
                         AccessibilityEvent.WINDOWS_CHANGE_ADDED or
                             AccessibilityEvent.WINDOWS_CHANGE_REMOVED or
+                            AccessibilityEvent.WINDOWS_CHANGE_LAYER or
                             AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
                             AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
                         )) != 0)
