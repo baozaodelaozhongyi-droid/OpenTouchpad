@@ -2,6 +2,7 @@ package io.github.opentouchpad
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -27,6 +28,7 @@ import android.view.KeyEvent
 import android.view.Surface
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import java.util.ArrayDeque
 import java.util.concurrent.ExecutorService
@@ -71,6 +73,8 @@ internal class AccessibilityAssist(
     private var snapConfig: AssistSnapConfig = AssistSnapConfig.DEFAULT
     private var lastNotifiedHighlightRect: SnapRect? = null
     private var lastNotifiedEdgeCapture: Boolean = false
+    private var movedPxSinceTouchDown: Float = 0f
+    private var centerSnapAnim: ValueAnimator? = null
     private var scanExecutor: ExecutorService? = null
     private var scanInFlight = false
     private var rescanPending = false
@@ -134,7 +138,9 @@ internal class AccessibilityAssist(
             brakePercent = prefs.assistSnapBrake,
             captureRadiusDp = prefs.assistSnapCaptureRadiusDp,
             clickRadiusDp = prefs.assistSnapClickRadiusDp,
+            snapToCenter = prefs.assistSnapCenter,
         )
+        cancelCenterSnap()
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -174,6 +180,7 @@ internal class AccessibilityAssist(
         targetsDirty = true
         targetBounds = null
         if (clearHighlight) {
+            cancelCenterSnap()
             scanResult = TargetScanResult.EMPTY
             clearSnapHighlight()
         }
@@ -587,6 +594,40 @@ internal class AccessibilityAssist(
 
     private fun nodeBounds(node: AccessibilityNodeInfo): Rect = targetRects.getValue(node)
 
+    private fun cancelCenterSnap() {
+        centerSnapAnim?.cancel()
+        centerSnapAnim = null
+    }
+
+    private fun animateCursorToCenter(targetX: Float, targetY: Float) {
+        cancelCenterSnap()
+        val (startX, startY) = position()
+        val totalDx = targetX - startX
+        val totalDy = targetY - startY
+        if (hypot(totalDx, totalDy) <= 1f) return
+        var appliedX = 0f
+        var appliedY = 0f
+        centerSnapAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = CENTER_SNAP_ANIM_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                if (disposed || fingerDown || blocked || !active()) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
+                val frac = anim.animatedValue as Float
+                val nextX = totalDx * frac
+                val nextY = totalDy * frac
+                val stepDx = nextX - appliedX
+                val stepDy = nextY - appliedY
+                appliedX = nextX
+                appliedY = nextY
+                if (stepDx != 0f || stepDy != 0f) move(stepDx, stepDy)
+            }
+            start()
+        }
+    }
+
     fun adjust(
         dx: Float,
         dy: Float,
@@ -595,10 +636,12 @@ internal class AccessibilityAssist(
         ballisticsMultiplier: Float = 1f,
         dtSec: Float = 0.016f,
     ): Pair<Float, Float> {
+        cancelCenterSnap()
         if (!enabled("snap") || dragging || blocked) {
             if (dragging || blocked) clearSnapHighlight()
             return dx to dy
         }
+        movedPxSinceTouchDown += hypot(dx, dy)
         triggerTargetScan(force = false)
         val (x, y) = position()
         val adjusted = snapState.adjustStep(
@@ -623,6 +666,7 @@ internal class AccessibilityAssist(
 
     /** Resolves click-time near-miss edge snap (WYSIWYG with the active target highlight). */
     fun resolveClickPoint(x: Float, y: Float): ClickSnapOutcome {
+        cancelCenterSnap()
         if (!enabled("snap") || blocked || !active()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
@@ -684,6 +728,8 @@ internal class AccessibilityAssist(
     }
 
     fun touchDown() {
+        cancelCenterSnap()
+        movedPxSinceTouchDown = 0f
         handler.removeCallbacks(dwellTick)
         fingerDown = true
         syncSensors()
@@ -693,7 +739,9 @@ internal class AccessibilityAssist(
         if (enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun touchUp() {
+    fun touchUp(allowReleaseSnap: Boolean = true) {
+        val movedPx = movedPxSinceTouchDown
+        movedPxSinceTouchDown = 0f
         fingerDown = false
         edgeX = 0f
         edgeY = 0f
@@ -702,6 +750,13 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(dwellTick)
         resetDwell()
         if (enabled("snap") && active() && !blocked) {
+            if (allowReleaseSnap && snapConfig.snapToCenter && !busy() && movedPx >= 4f * density) {
+                val (x, y) = position()
+                snapState.resolveReleaseSnapPoint(x, y, density, scanResult.snapSnapshot, snapConfig)?.let { (tx, ty) ->
+                    animateCursorToCenter(tx, ty)
+                    return
+                }
+            }
             updateSnapHover()
         }
     }
@@ -709,6 +764,7 @@ internal class AccessibilityAssist(
     fun setBlocked(value: Boolean) {
         blocked = value
         if (value) {
+            cancelCenterSnap()
             resetDwell()
             clearSnapHighlight()
         } else if (enabled("snap") && active()) {
@@ -818,7 +874,8 @@ internal class AccessibilityAssist(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun suspend() {
-        touchUp()
+        cancelCenterSnap()
+        touchUp(allowReleaseSnap = false)
         stopVoice()
         sensors?.unregisterListener(this)
         sensorRegistered = false
@@ -956,6 +1013,7 @@ internal class AccessibilityAssist(
         private const val MAX_SCAN_NODES_TOTAL = 1500
         private const val MAX_CHILDREN_PER_NODE = 100
         private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
+        private const val CENTER_SNAP_ANIM_MS = 80L
     }
 }
 

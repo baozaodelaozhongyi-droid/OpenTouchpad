@@ -23,6 +23,10 @@ class AssistanceSettingsTest {
         assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
         assertEquals(AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP, prefs.assistSnapCaptureRadiusDp)
         assertEquals(AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP, prefs.assistSnapClickRadiusDp)
+        assertFalse(prefs.assistSnapCenter)
+
+        prefs.assistSnapCenter = true
+        assertTrue(prefs.assistSnapCenter)
 
         prefs.assistSnapStrength = 140
         assertEquals(100, prefs.assistSnapStrength)
@@ -53,6 +57,7 @@ class AssistanceSettingsTest {
         assertEquals(65, exported[AssistSnapConfig.KEY_BRAKE])
         assertEquals(18, exported[AssistSnapConfig.KEY_CAPTURE_RADIUS])
         assertEquals(15, exported[AssistSnapConfig.KEY_CLICK_RADIUS])
+        assertEquals(true, exported[AssistSnapConfig.KEY_SNAP_CENTER])
 
         assertEquals(
             mapOf(
@@ -60,6 +65,7 @@ class AssistanceSettingsTest {
                 AssistSnapConfig.KEY_BRAKE to 80,
                 AssistSnapConfig.KEY_CAPTURE_RADIUS to 24,
                 AssistSnapConfig.KEY_CLICK_RADIUS to 0,
+                AssistSnapConfig.KEY_SNAP_CENTER to true,
             ),
             ConfigBackupCodec.sanitizeEntries(
                 mapOf(
@@ -67,10 +73,12 @@ class AssistanceSettingsTest {
                     AssistSnapConfig.KEY_BRAKE to 120,
                     AssistSnapConfig.KEY_CAPTURE_RADIUS to 40,
                     AssistSnapConfig.KEY_CLICK_RADIUS to -4,
+                    AssistSnapConfig.KEY_SNAP_CENTER to true,
                 ),
             ),
         )
         assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_STRENGTH to "invalid")).isEmpty())
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_SNAP_CENTER to "yes")).isEmpty())
         for (key in listOf(
             AssistSnapConfig.KEY_STRENGTH,
             AssistSnapConfig.KEY_BRAKE,
@@ -79,6 +87,7 @@ class AssistanceSettingsTest {
         )) {
             assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
         }
+        assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(AssistSnapConfig.KEY_SNAP_CENTER))
 
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
         prefs.gestureTwoFingerEntryEnabled = true

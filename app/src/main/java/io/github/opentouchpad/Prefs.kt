@@ -82,6 +82,10 @@ class Prefs internal constructor(
             .putInt(AssistSnapConfig.KEY_CLICK_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
             .apply()
 
+    internal var assistSnapCenter: Boolean
+        get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SNAP_CENTER, AssistSnapConfig.DEFAULT_SNAP_CENTER)
+        set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SNAP_CENTER, value).apply()
+
     var dwellDelayMs: Int
         get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()

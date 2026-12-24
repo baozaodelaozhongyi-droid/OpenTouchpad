@@ -221,6 +221,11 @@ class MainActivitySmokeTest {
             assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
             assertEquals(AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP, prefs.assistSnapCaptureRadiusDp)
             assertEquals(AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP, prefs.assistSnapClickRadiusDp)
+            assertFalse(prefs.assistSnapCenter)
+            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_center))
+            assertTrue(prefs.assistSnapCenter)
+            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_center))
+            assertFalse(prefs.assistSnapCenter)
             scenario.onActivity { activity ->
                 val card = requireNotNull(activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist"))
                 fun findSeek(titleRes: Int): android.widget.SeekBar {

@@ -1,8 +1,10 @@
 package io.github.opentouchpad
 
 import kotlin.math.abs
+import kotlin.math.hypot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -412,5 +414,104 @@ class AssistSnapMathTest {
         assertEquals(SnapRect(88, 188, 192, 272), computeSnapHighlightWindowBounds(SnapRect(100, 200, 180, 260), paddingPx = 12))
         assertEquals(SnapRect(100, 200, 180, 260), computeSnapHighlightWindowBounds(SnapRect(100, 200, 180, 260), paddingPx = -5))
         assertTrue(abs(a.centerX - 118f * d) < 1f)
+    }
+
+    @Test
+    fun snapToCenterGeometryPullAndReleaseSettleRespectShapeAndDirection() {
+        val d = 2f
+        val empty = SnapRect(10, 10, 10, 10)
+        assertEquals(15f to 25f, empty.centerSnapPoint(15f, 25f, d))
+
+        val compact = dpRect(100, 100, 44, 44, d)
+        assertEquals(compact.centerX to compact.centerY, compact.centerSnapPoint(compact.left + 4f, compact.top + 4f, d))
+        assertEquals(compact.centerX to compact.centerY, compact.centerSnapPoint(compact.left + 4f, compact.top + 4f, Float.NaN))
+
+        val wideRow = dpRect(10, 260, 340, 52, d)
+        val (wideX, wideY) = wideRow.centerSnapPoint(wideRow.left + 3f * d, wideRow.top + 4f * d, d)
+        assertEquals(wideRow.left + 12f * d, wideX, 0.01f)
+        assertEquals(wideRow.centerY, wideY, 0.01f)
+        val (wideMidX, _) = wideRow.centerSnapPoint(wideRow.left + 80f * d, wideRow.top + 4f * d, d)
+        assertEquals(wideRow.left + 80f * d, wideMidX, 0.01f)
+
+        val tallRail = dpRect(360, 40, 48, 220, d)
+        val (railX, railY) = tallRail.centerSnapPoint(tallRail.left + 2f * d, tallRail.top + 2f * d, d)
+        assertEquals(tallRail.centerX, railX, 0.01f)
+        assertEquals(tallRail.top + 12f * d, railY, 0.01f)
+
+        val largeCard = dpRect(10, 360, 260, 240, d)
+        assertEquals(largeCard.centerX to largeCard.centerY, largeCard.centerSnapPoint(largeCard.left + 10f, largeCard.top + 10f, d))
+
+        val snapshot = buildSnapTargetSnapshot(
+            listOf(compact, wideRow, largeCard),
+            density = d,
+            screenW = (412 * d).toInt(),
+            screenH = (915 * d).toInt(),
+        )
+        val cfgOff = AssistSnapConfig.fromSettings(snapToCenter = false)
+        val cfgOn = AssistSnapConfig.fromSettings(snapToCenter = true)
+        val cfgZeroStrengthCenter = AssistSnapConfig.fromSettings(
+            strengthPercent = 0,
+            brakePercent = 0,
+            captureRadiusDp = 12,
+            clickRadiusDp = 0,
+            snapToCenter = true,
+        )
+
+        // Inside compact button moving gently inward: snapToCenter actively pulls toward center.
+        val stateOff = MutableSnapAssistState()
+        val stateOn = MutableSnapAssistState()
+        val insideX = compact.left + 6f * d
+        val insideY = compact.top + 6f * d
+        val (offDx, offDy) = stateOff.adjustStep(insideX, insideY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOff)
+        val (onDx, onDy) = stateOn.adjustStep(insideX, insideY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertTrue(stateOn.lastApproachSteerPx > 0f)
+        assertTrue(
+            hypot(compact.centerX - (insideX + onDx), compact.centerY - (insideY + onDy)) <
+                hypot(compact.centerX - (insideX + offDx), compact.centerY - (insideY + offDy)),
+        )
+
+        // Inside compact button near rim pushing outward: exitFactor <= 0.55 suppresses center pull.
+        val rimX = compact.right - 2f * d
+        stateOn.adjustStep(rimX, compact.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertEquals(0f, stateOn.lastApproachSteerPx, 0.0001f)
+
+        // Outside compact button approaching slowly: snapToCenter boosts steer even at 0% strength slider.
+        val approachX = compact.left - 6f * d
+        val (_, _) = stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
+        assertTrue(stateOn.lastApproachSteerPx > 0f)
+
+        // Release snap after slow approach outside compact button pulls cleanly to center.
+        val releaseFromApproach = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgZeroStrengthCenter)
+        assertNotNull(releaseFromApproach)
+        assertEquals(compact.centerX, releaseFromApproach!!.first, 0.01f)
+        assertEquals(compact.centerY, releaseFromApproach.second, 0.01f)
+
+        // Moving away from compact button outside its edge must NOT yank back on finger lift.
+        stateOn.adjustStep(approachX, compact.centerY, -3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNull(stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgOn))
+
+        // Inside compact button off-center: release snap centers; already centered (< 1.5dp): returns null.
+        val releaseInside = stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn)
+        assertNotNull(releaseInside)
+        assertEquals(compact.centerX, releaseInside!!.first, 0.01f)
+        assertEquals(compact.centerY, releaseInside.second, 0.01f)
+        assertNull(stateOn.resolveReleaseSnapPoint(compact.centerX + 0.5f * d, compact.centerY, d, snapshot, cfgOn))
+
+        // Inside wide horizontal row: release snap centers vertically only.
+        val releaseRow = stateOn.resolveReleaseSnapPoint(wideRow.left + 80f * d, wideRow.top + 4f * d, d, snapshot, cfgOn)
+        assertNotNull(releaseRow)
+        assertEquals(wideRow.left + 80f * d, releaseRow!!.first, 0.01f)
+        assertEquals(wideRow.centerY, releaseRow.second, 0.01f)
+
+        // Giant video card (!edgeCaptureEligible), disabled toggle, fast flick, and zero-radius outside return null.
+        assertNull(stateOn.resolveReleaseSnapPoint(largeCard.left + 20f * d, largeCard.top + 20f * d, d, snapshot, cfgOn))
+        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOff))
+        assertNull(stateOn.resolveReleaseSnapPoint(Float.NaN, insideY, d, snapshot, cfgOn))
+        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, SnapTargetSnapshot.EMPTY, cfgOn))
+        val zeroRadii = AssistSnapConfig.fromSettings(captureRadiusDp = 0, clickRadiusDp = 0, snapToCenter = true)
+        assertNull(stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, zeroRadii))
+
+        stateOn.adjustStep(insideX, insideY, 20f, 0f, 400f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNull(stateOn.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
     }
 }

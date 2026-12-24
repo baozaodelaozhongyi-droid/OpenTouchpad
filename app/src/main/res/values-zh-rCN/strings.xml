@@ -551,7 +551,9 @@
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标吸附与减速</string>
-    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键，快滑穿越与密集区自动减弱干预。开启后可在下方分别微调吸附强度、减速幅度、捕获半径与纠偏半径，需要当前界面提供无障碍节点。</string>
+    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键，快滑穿越与密集区自动减弱干预。开启后可在下方自定义自动居中吸附、吸附强度、减速幅度、捕获半径与纠偏半径，需要当前界面提供无障碍节点。</string>
+    <string name="set_assist_snap_center">自动吸附到目标中心</string>
+    <string name="set_assist_snap_center_hint">开启后，低速靠近或停在按钮、图标等紧凑目标上并松手时，光标会平滑滑向目标中心（宽列表行仅自动居中纵坐标）；快滑穿越与向外移出时自动释放不拉扯。默认关闭。</string>
     <string name="set_assist_snap_strength">吸附强度</string>
     <string name="set_assist_snap_strength_hint">控制低速朝目标靠近时的磁吸引导力度（离开与平行移动零回拉，快滑 1:1 透传）。</string>
     <string name="set_assist_snap_brake">减速幅度</string>

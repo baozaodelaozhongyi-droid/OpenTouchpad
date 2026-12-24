@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.GridLayout
@@ -634,6 +635,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
             assistSnapCaptureRadiusDp = AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP
             assistSnapClickRadiusDp = AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP
+            assistSnapCenter = false
             pointerAccelEnabled = false
             this.sensitivity = sensitivity
             touchRingEnabled = true
@@ -803,6 +805,54 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             SystemClock.sleep(140L)
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 3 })
+
+            // Optional Snap-to-Center toggle: pulls physical cursor smoothly to `+` center on slow approach & lift,
+            // while moving away never yanks the cursor back.
+            prefs.assistSnapCenter = true
+            assertTrue(
+                "Service should apply assistSnapCenter live",
+                waitUntil(timeoutMs = 3_000L, stepMs = 40L) { service.currentSnapConfigForTest().snapToCenter },
+            )
+            updateHud(arena, 100, "[4/5] SNAP-TO-CENTER · AUTO PULL")
+            val slopPx = ViewConfiguration.get(targetContext).scaledTouchSlop.toFloat()
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 3f * d, plusRect.centerY)
+            }
+            SystemClock.sleep(80L)
+            openLoopSwipe(service, fingerDx = -(slopPx + 4.5f * d), fingerDy = 0f, frames = 14, frameSleepMs = 24L)
+            SystemClock.sleep(180L)
+            val afterAwayCenter = snapshotOnMain(service)
+            assertFalse(
+                "Moving away from `+` must not yank cursor back even with snapToCenter ON",
+                plusRect.contains(afterAwayCenter.cursorX, afterAwayCenter.cursorY),
+            )
+            assertTrue(
+                "Moving away from `+` should advance cleanly leftward (curX=${afterAwayCenter.cursorX}, plusLeft=${plusRect.left})",
+                afterAwayCenter.cursorX < plusRect.left - 5f * d,
+            )
+
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 15f * d, plusRect.centerY)
+            }
+            SystemClock.sleep(80L)
+            openLoopSwipe(service, fingerDx = slopPx + 4.5f * d, fingerDy = 0f, frames = 16, frameSleepMs = 24L)
+            assertTrue(
+                "snapToCenter must physically pull cursor into `+` center on slow approach + finger lift",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                    val cur = snapshotOnMain(service)
+                    hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d
+                },
+            )
+            val centeredCursor = snapshotOnMain(service)
+            assertTrue(plusRect.contains(centeredCursor.cursorX, centeredCursor.cursorY))
+            assertFalse(service.isSnapEdgeCaptureForTest())
+            SystemClock.sleep(120L)
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 4 })
+            prefs.assistSnapCenter = false
+            assertTrue(
+                waitUntil(timeoutMs = 3_000L, stepMs = 40L) { !service.currentSnapConfigForTest().snapToCenter },
+            )
 
             // Card Body (like Bilibili / YouTube card) highlights & clicks card; corner `FAV` takes leaf priority!
             glideCursorViaPad(service, cardRect.left + 44f * d, cardRect.centerY, sensitivity, fast = false)

@@ -192,6 +192,21 @@ class AssistanceRuntimeTest {
                 assertTrue(pos.first.isFinite() && pos.second.isFinite())
                 controller.invalidateTargets()
                 controller.onMotion()
+                // Exercise snap-to-center release animation and cancellation safely.
+                prefs.assistSnapCenter = true
+                controller.refresh()
+                pos = 108f to 112f
+                controller.touchDown()
+                controller.adjust(20f, 16f, false, cursorSpeedDpPerSec = 20f)
+                controller.touchUp()
+            }
+            SystemClock.sleep(200)
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(150f, pos.first, 2f)
+                assertEquals(150f, pos.second, 2f)
+                prefs.assistSnapCenter = false
+                controller.refresh()
                 controller.key(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8))
                 controller.key(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8))
                 active = false

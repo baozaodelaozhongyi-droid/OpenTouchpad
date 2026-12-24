@@ -754,6 +754,12 @@ class MainActivity : Activity() {
                     if (key == "snap") {
                         val vis = if (prefs.featureEnabled("snap")) View.VISIBLE else View.GONE
                         val sliders = listOf(
+                            switchRow(
+                                scope,
+                                getString(R.string.set_assist_snap_center),
+                                prefs.assistSnapCenter,
+                                hint = getString(R.string.set_assist_snap_center_hint),
+                            ) { prefs.assistSnapCenter = it },
                             slider(
                                 scope = scope,
                                 title = getString(R.string.set_assist_snap_strength),
