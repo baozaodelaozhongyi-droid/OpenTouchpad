@@ -114,9 +114,12 @@ internal class SnapTargetOverlayController(
             lp.height = bounds.height.coerceAtLeast(1)
             val wm = windowManagerProvider()
             if (wm != null && runCatching { wm.updateViewLayout(v, lp) }.isFailure) {
-                if (!v.isAttachedToWindow && runCatching { wm.addView(v, lp) }.isFailure) {
-                    remove()
-                    return
+                if (!v.isAttachedToWindow) {
+                    if (runCatching { wm.addView(v, lp) }.isFailure) {
+                        remove()
+                        return
+                    }
+                    onWindowAttached()
                 }
             }
         }

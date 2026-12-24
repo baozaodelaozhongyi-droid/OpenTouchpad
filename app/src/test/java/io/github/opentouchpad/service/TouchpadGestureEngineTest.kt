@@ -238,7 +238,9 @@ class TouchpadGestureEngineTest {
             cursorLongPressLatchedCount++
         }
 
-        override fun onCursorTouchUp() {
+        var lastAllowReleaseSnap: Boolean? = null
+        override fun onCursorTouchUp(allowReleaseSnap: Boolean) {
+            lastAllowReleaseSnap = allowReleaseSnap
             cursorTouchUpCount++
         }
 
@@ -2397,5 +2399,41 @@ class TouchpadGestureEngineTest {
         engine.onTouchUp(clock.nowNs)
         assertEquals(beforeRefresh + 2, host.dragRefreshTimeoutCount)
         assertEquals(beforeFlush + 1, host.flushTouchableRegionCount)
+    }
+
+    @Test
+    fun cursorTouchUpAllowsReleaseSnapOnlyForCommittedMovesNotTapsOrCancels() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            cursorStartDeadzoneDp = 0
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. Sub-slop tap (with slight tentative finger roll < 6dp) must NOT allow release snap.
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 306f, 1500f, 206f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchUp(clock.nowNs, 306f, 1500f)
+        assertEquals(1, host.tapClickCount)
+        assertEquals(false, host.lastAllowReleaseSnap)
+
+        // 2. Normal cursor move past tap slop MUST allow release snap.
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchUp(clock.nowNs, 330f, 1500f)
+        assertEquals(1, host.tapClickCount)
+        assertEquals(true, host.lastAllowReleaseSnap)
+
+        // 3. Cancelled touch after moving must NOT allow release snap.
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchCancel()
+        assertEquals(false, host.lastAllowReleaseSnap)
     }
 }

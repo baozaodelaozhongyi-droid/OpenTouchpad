@@ -852,6 +852,21 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 4 })
 
+            // Overshoot past midline inside folderTile on first visit: must STILL snap back to center on finger lift!
+            updateHud(arena, 100, "[4/5] SNAP-TO-CENTER · OVERSHOOT")
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(folderRect.centerX, folderRect.top - 10f * d)
+            }
+            SystemClock.sleep(80L)
+            glideCursorViaPad(service, folderRect.centerX, folderRect.bottom - 7f * d, sensitivity, fast = false, maxStrokes = 1)
+            assertTrue(
+                "First-visit overshoot past center inside folderTile must still snap back to center on finger lift",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                    val cur = snapshotOnMain(service)
+                    hypot(cur.cursorX - folderRect.centerX, cur.cursorY - folderRect.centerY) <= 4f * d
+                },
+            )
+
             // Snap-once on larger 2x1 tile: snaps once to center, then moving to bottom-left corner
             // faces minimal drag and stays at the corner on finger lift instead of pulling back to center!
             updateHud(arena, 100, "[4/5] SNAP-ONCE · CORNER RE-AIM")

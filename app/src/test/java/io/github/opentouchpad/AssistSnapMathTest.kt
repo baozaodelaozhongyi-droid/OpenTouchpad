@@ -625,4 +625,120 @@ class AssistSnapMathTest {
         preSnap.updateHover(otherIcon.centerX, otherIcon.centerY, d, snapshot, active = true, config = cfg)
         assertNull(preSnap.centeredTargetRect)
     }
+
+    @Test
+    fun snapToCenterHandlesOvershootPauseDecelTangentialHaloFastExitAndWrapperRims() {
+        val d = 2f
+        val compact = dpRect(100, 120, 48, 48, d)
+        val compactWrapper = dpRect(94, 114, 60, 60, d)
+        val wideRow = dpRect(16, 240, 360, 48, d)
+        val snapshot = buildSnapTargetSnapshot(
+            listOf(compact, compactWrapper, wideRow),
+            density = d,
+            screenW = (412 * d).toInt(),
+            screenH = (915 * d).toInt(),
+        )
+        val cfgOn = AssistSnapConfig.fromSettings(snapToCenter = true)
+        val cfgNoHighlight = AssistSnapConfig.fromSettings(snapToCenter = true, showHighlight = false)
+
+        // 1. Entering a compact icon from outside, crossing through center, and overshooting 12dp past
+        //    center inside the right half must STILL snap to center on first finger lift.
+        val overshootState = MutableSnapAssistState()
+        overshootState.beginTouch()
+        overshootState.adjustStep(compact.left - 8f * d, compact.centerY, 4f * d, 0f, 90f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        overshootState.adjustStep(compact.left + 8f * d, compact.centerY, 4f * d, 0f, 90f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        overshootState.adjustStep(compact.centerX, compact.centerY, 4f * d, 0f, 90f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        overshootState.adjustStep(compact.centerX + 6f * d, compact.centerY, 4f * d, 0f, 90f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        overshootState.adjustStep(compact.centerX + 12f * d, compact.centerY, 4f * d, 0f, 90f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNull("First-visit overshoot across midline must not prematurely latch", overshootState.centeredTargetRect)
+        val overshootSnap = overshootState.resolveReleaseSnapPoint(compact.centerX + 12f * d, compact.centerY, d, snapshot, cfgOn)
+        assertNotNull(overshootSnap)
+        assertEquals(compact.centerX, overshootSnap!!.first, 0.01f)
+        assertEquals(compact.centerY, overshootSnap.second, 0.01f)
+        assertEquals(compact, overshootState.centeredTargetRect)
+
+        // 2. Wide horizontal row: entering from above, crossing vertical center, and stopping near bottom
+        //    must STILL vertically center on first finger lift.
+        val rowState = MutableSnapAssistState()
+        rowState.beginTouch()
+        val rowX = wideRow.left + 120f * d
+        rowState.adjustStep(rowX, wideRow.top - 8f * d, 0f, 4f * d, 80f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        rowState.adjustStep(rowX, wideRow.centerY, 0f, 4f * d, 80f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        rowState.adjustStep(rowX, wideRow.bottom - 6f * d, 0f, 4f * d, 80f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        val rowSnap = rowState.resolveReleaseSnapPoint(rowX, wideRow.bottom - 6f * d, d, snapshot, cfgOn)
+        assertNotNull(rowSnap)
+        assertEquals(rowX, rowSnap!!.first, 0.01f)
+        assertEquals(wideRow.centerY, rowSnap.second, 0.01f)
+
+        // 3. Brisk swipe followed by either brief pause (idleMs) or final deceleration frames snaps to center,
+        //    while an immediate mid-flight ballistic flick (idleMs = 0) still passes through un-snapped.
+        val pauseState = MutableSnapAssistState()
+        pauseState.beginTouch()
+        pauseState.adjustStep(compact.left + 6f * d, compact.centerY, 20f, 0f, 480f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNull(pauseState.resolveReleaseSnapPoint(compact.left + 6f * d, compact.centerY, d, snapshot, cfgOn, idleMs = 0L))
+        val afterPause = pauseState.resolveReleaseSnapPoint(compact.left + 6f * d, compact.centerY, d, snapshot, cfgOn, idleMs = 50L)
+        assertNotNull("Brief pause before lift must decay speed and allow center snap", afterPause)
+        assertEquals(compact.centerX, afterPause!!.first, 0.01f)
+
+        val decelState = MutableSnapAssistState()
+        decelState.beginTouch()
+        decelState.adjustStep(compact.left - 16f * d, compact.centerY, 16f * d, 0f, 500f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        decelState.adjustStep(compact.left + 4f * d, compact.centerY, 2f * d, 0f, 380f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        decelState.adjustStep(compact.left + 8f * d, compact.centerY, 0.8f * d, 0f, 355f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        val afterDecel = decelState.resolveReleaseSnapPoint(compact.left + 8f * d, compact.centerY, d, snapshot, cfgOn, idleMs = 0L)
+        assertNotNull("Natural deceleration over final frames must allow center snap despite lagging EMA speed", afterDecel)
+        assertEquals(compact.centerX, afterDecel!!.first, 0.01f)
+
+        // 4. Tangential stop inside the glowing exterior halo (and diagonal approach to wide row) snaps to center,
+        //    while moving genuinely away outside the halo still refuses pullback.
+        val tangential = MutableSnapAssistState()
+        tangential.beginTouch()
+        repeat(4) {
+            tangential.adjustStep(compact.centerX + 2f * d, compact.bottom + 6f * d, 3f * d, 0f, 40f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        }
+        val tangentSnap = tangential.resolveReleaseSnapPoint(compact.centerX + 2f * d, compact.bottom + 6f * d, d, snapshot, cfgOn)
+        assertNotNull("Tangential stop inside outer halo must snap to center", tangentSnap)
+        assertEquals(compact.centerX, tangentSnap!!.first, 0.01f)
+        assertEquals(compact.centerY, tangentSnap.second, 0.01f)
+
+        val rowDiag = MutableSnapAssistState()
+        rowDiag.beginTouch()
+        repeat(4) {
+            rowDiag.adjustStep(rowX, wideRow.top - 5f * d, 5f * d, 0.5f * d, 40f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        }
+        val rowDiagSnap = rowDiag.resolveReleaseSnapPoint(rowX, wideRow.top - 5f * d, d, snapshot, cfgOn)
+        assertNotNull("Diagonal glide just outside wide row must vertically center", rowDiagSnap)
+        assertEquals(wideRow.centerY, rowDiagSnap!!.second, 0.01f)
+
+        // 5. Fast sweep past clear margin prunes centeredTargetRect, and starting fast outside then
+        //    decelerating inside behaves identically whether highlight border is ON or OFF.
+        for (cfg in listOf(cfgOn, cfgNoHighlight)) {
+            val fastExit = MutableSnapAssistState()
+            assertNotNull(fastExit.resolveReleaseSnapPoint(compact.left + 6f * d, compact.centerY, d, snapshot, cfg))
+            assertEquals(compact, fastExit.centeredTargetRect)
+            fastExit.adjustStep(compact.right + 30f * d, compact.centerY, 16f * d, 0f, 520f, 1f, 0.016f, d, snapshot, false, cfg)
+            assertNull("Fast sweep past exit margin must prune snap-once latch", fastExit.centeredTargetRect)
+
+            fastExit.beginTouch()
+            fastExit.adjustStep(compact.left - 24f * d, compact.centerY, 14f * d, 0f, 420f, 1f, 0.016f, d, snapshot, false, cfg)
+            fastExit.adjustStep(compact.centerX + 10f * d, compact.centerY, 2f * d, 0f, 100f, 1f, 0.016f, d, snapshot, false, cfg)
+            fastExit.adjustStep(compact.centerX + 16f * d, compact.centerY, 2f * d, 0f, 80f, 1f, 0.016f, d, snapshot, false, cfg)
+            assertNotNull(
+                "Fast approach from outside decelerating into overshoot must snap cleanly (showHighlight=${cfg.showHighlight})",
+                fastExit.resolveReleaseSnapPoint(compact.centerX + 16f * d, compact.centerY, d, snapshot, cfg),
+            )
+        }
+
+        // 6. Pruned tight clickable wrapper rim (compactWrapper around compact) must NOT block exterior
+        //    highlight capture or release snap-to-center.
+        val wrapperRimX = compact.left - 3f * d
+        val rimAim = resolveSnapAim(wrapperRimX, compact.centerY, d, snapshot, allowEdgeCapture = true, config = cfgOn)
+        assertEquals(compact, rimAim.target?.rect)
+        val rimState = MutableSnapAssistState()
+        rimState.beginTouch()
+        rimState.adjustStep(wrapperRimX, compact.centerY, 2f * d, 0f, 30f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        val rimSnap = rimState.resolveReleaseSnapPoint(wrapperRimX, compact.centerY, d, snapshot, cfgOn)
+        assertNotNull("Pruned clickable wrapper rim must allow release snap into wrapped leaf", rimSnap)
+        assertEquals(compact.centerX, rimSnap!!.first, 0.01f)
+    }
 }

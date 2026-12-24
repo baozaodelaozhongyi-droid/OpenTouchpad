@@ -720,8 +720,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 syncAssistBlocked()
             }
 
-            override fun onPadFingerUp() {
-                assist?.touchUp()
+            override fun onPadFingerUp(allowReleaseSnap: Boolean) {
+                assist?.touchUp(allowReleaseSnap = allowReleaseSnap)
                 assist?.setBlocked(gestureDispatch.activeMode != null)
             }
 
@@ -1580,7 +1580,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (powerThermal.isScreenOff) return
         if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
             val isWindowLifecycleChange = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
-                SystemClock.uptimeMillis() - lastOwnOverlayWindowMutationMs > 250L &&
+                SystemClock.uptimeMillis() - lastOwnOverlayWindowMutationMs > 350L &&
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
                     (event.windowChanges and (
                         AccessibilityEvent.WINDOWS_CHANGE_ADDED or
@@ -2037,6 +2037,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         cursorView?.resetDynamics()
         cursorView?.let { v ->
             if (::wm.isInitialized && (cursorAddedToWm || v.isAttachedToWindow)) {
+                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
                 if (immediate) {
                     runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } }
                 } else {
@@ -2084,6 +2085,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             }
             return false
         }
+        lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
         cursorView = v
         cursorParams = lp
         cursorAddedToWm = true
@@ -3168,6 +3170,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (cv != null && cp != null && cv.visibility == View.VISIBLE) {
             layoutBatcher.clearCursorDirty()
             if (cursorAddedToWm || cv.isAttachedToWindow) {
+                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
                 runCatching { wm.removeViewImmediate(cv) }.onFailure { runCatching { wm.removeView(cv) } }
                 cursorAddedToWm = false
             }
@@ -3178,6 +3181,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 cursorCommitTracker.reset()
                 windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
             } else {
+                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
                 cursorAddedToWm = true
                 cursorCommitTracker.onCommitted(cp.x, cp.y)
                 windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)

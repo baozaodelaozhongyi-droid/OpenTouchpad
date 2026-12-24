@@ -64,7 +64,7 @@ internal interface TouchpadFeedback {
     fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long)
     fun onCursorMovedPastSlop()
     fun onCursorLongPressLatched()
-    fun onCursorTouchUp()
+    fun onCursorTouchUp(allowReleaseSnap: Boolean = false)
 
     fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float)
     fun onTouchRingRelease()
@@ -793,7 +793,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         resetPointerTrackers()
-        feedback.onCursorTouchUp()
+        feedback.onCursorTouchUp(allowReleaseSnap = false)
         customSwipeArmed = false
         if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         if (drag.dragging) {
@@ -815,6 +815,7 @@ internal class TouchpadGestureEngine(
     private fun finishTouchUp(eventTimeNs: Long, rawX: Float, rawY: Float) {
         // UP may carry the final segment. A stationary release must not refresh velocity.
         if (padFingerDown) applyMotion(rawX, rawY, eventTimeNs, release = true)
+        val wasMotionStarted = motionStarted
         // Roll back before release feedback or the synchronous tap dispatcher
         // can observe the tentative cursor position, except when dwell owns single-finger clicks.
         if (drag.twoFinger != null || !host.dwellClickEnabled) {
@@ -844,7 +845,14 @@ internal class TouchpadGestureEngine(
             0f to 0f
         }
         resetPointerTrackers()
-        feedback.onCursorTouchUp()
+        val allowReleaseSnap = wasDown &&
+            !longPressFired &&
+            !wasCustomSwipeArmed &&
+            !drag.dragging &&
+            drag.twoFinger == null &&
+            liveSwipe == null &&
+            (moved || (host.dwellClickEnabled && wasMotionStarted))
+        feedback.onCursorTouchUp(allowReleaseSnap = allowReleaseSnap)
         val live = liveSwipe
         liveSwipe = null
         if (!wasDown) {

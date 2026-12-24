@@ -74,6 +74,10 @@ internal class AccessibilityAssist(
     private var lastNotifiedHighlightRect: SnapRect? = null
     private var lastNotifiedEdgeCapture: Boolean = false
     private var movedPxSinceTouchDown: Float = 0f
+    private var lastAdjustUptimeMs: Long = 0L
+    private var firstDirtyUptimeMs: Long = 0L
+    private var pendingReleaseSnapDeadlineMs: Long = 0L
+    private var pendingReleaseSnapIdleMs: Long = 0L
     private var centerSnapAnim: ValueAnimator? = null
     private var scanExecutor: ExecutorService? = null
     private var scanInFlight = false
@@ -142,6 +146,7 @@ internal class AccessibilityAssist(
             showHighlight = prefs.assistSnapHighlight,
         )
         cancelCenterSnap()
+        clearPendingReleaseSnap()
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -182,18 +187,68 @@ internal class AccessibilityAssist(
         targetBounds = null
         if (clearHighlight) {
             cancelCenterSnap()
+            clearPendingReleaseSnap()
             scanResult = TargetScanResult.EMPTY
             clearSnapHighlight()
         }
         if (disposed || !active() || !needsTargetScan()) return
         if (asyncScanning && !enabled("talkback")) {
-            handler.removeCallbacks(debouncedScanRunnable)
+            val now = SystemClock.uptimeMillis()
             if (immediate) {
+                firstDirtyUptimeMs = 0L
+                handler.removeCallbacks(debouncedScanRunnable)
                 triggerTargetScan(force = true)
-            } else {
+            } else if (clearHighlight) {
+                firstDirtyUptimeMs = now
+                handler.removeCallbacks(debouncedScanRunnable)
                 handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+            } else {
+                if (firstDirtyUptimeMs == 0L) {
+                    firstDirtyUptimeMs = now
+                    handler.removeCallbacks(debouncedScanRunnable)
+                    handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+                } else if (now - firstDirtyUptimeMs < MAX_CONTENT_SCAN_DEFER_MS) {
+                    handler.removeCallbacks(debouncedScanRunnable)
+                    handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+                }
             }
         }
+    }
+
+    private fun clearPendingReleaseSnap() {
+        pendingReleaseSnapDeadlineMs = 0L
+        pendingReleaseSnapIdleMs = 0L
+    }
+
+    private fun tryConsumePendingReleaseSnap(keepIfRescanPending: Boolean): Boolean {
+        val deadline = pendingReleaseSnapDeadlineMs
+        if (deadline <= 0L) return false
+        if (fingerDown || blocked || !active() || !snapConfig.snapToCenter || busy()) {
+            clearPendingReleaseSnap()
+            return false
+        }
+        if (SystemClock.uptimeMillis() > deadline) {
+            clearPendingReleaseSnap()
+            return false
+        }
+        val (x, y) = position()
+        val settle = snapState.resolveReleaseSnapPoint(
+            x = x,
+            y = y,
+            density = density,
+            snapshot = scanResult.snapSnapshot,
+            config = snapConfig,
+            idleMs = pendingReleaseSnapIdleMs,
+        )
+        if (settle != null) {
+            clearPendingReleaseSnap()
+            animateCursorToCenter(settle.first, settle.second)
+            return true
+        }
+        if (!keepIfRescanPending) {
+            clearPendingReleaseSnap()
+        }
+        return false
     }
 
     private fun clearSnapHighlight() {
@@ -227,7 +282,9 @@ internal class AccessibilityAssist(
     private fun clearTargets() {
         scanGeneration++
         rescanPending = false
+        firstDirtyUptimeMs = 0L
         lastScan = 0L
+        clearPendingReleaseSnap()
         targets.forEach { it.recycle() }
         targets.clear()
         targetRects.clear()
@@ -246,8 +303,16 @@ internal class AccessibilityAssist(
     private fun triggerTargetScan(force: Boolean) {
         val now = SystemClock.uptimeMillis()
         if (!force && !targetsDirty && now - lastScan < 1000L) return
-        if (!force && now - lastScan < 150L) return
+        if (!force && now - lastScan < 150L) {
+            if (targetsDirty && asyncScanning && !enabled("talkback")) {
+                val remainingMs = (150L - (now - lastScan)).coerceAtLeast(16L)
+                handler.removeCallbacks(debouncedScanRunnable)
+                handler.postDelayed(debouncedScanRunnable, remainingMs)
+            }
+            return
+        }
         if (!asyncScanning || enabled("talkback")) {
+            firstDirtyUptimeMs = 0L
             scanTargetsSync(now)
             return
         }
@@ -257,6 +322,7 @@ internal class AccessibilityAssist(
         }
         scanInFlight = true
         targetsDirty = false
+        firstDirtyUptimeMs = 0L
         lastScan = now
         val generation = scanGeneration
         val metrics = service.resources.displayMetrics
@@ -283,10 +349,13 @@ internal class AccessibilityAssist(
                 handler.post {
                     scanInFlight = false
                     if (disposed) return@post
+                    val willRescan = rescanPending && active() && needsTargetScan()
                     if (generation == scanGeneration && needsTargetScan()) {
                         scanResult = result
                         if (enabled("snap") && active() && !blocked) {
-                            updateSnapHover()
+                            if (!tryConsumePendingReleaseSnap(keepIfRescanPending = willRescan)) {
+                                updateSnapHover()
+                            }
                         }
                     }
                     if (rescanPending) {
@@ -643,11 +712,13 @@ internal class AccessibilityAssist(
         dtSec: Float = 0.016f,
     ): Pair<Float, Float> {
         cancelCenterSnap()
+        clearPendingReleaseSnap()
         if (!enabled("snap") || dragging || blocked) {
             if (dragging || blocked) clearSnapHighlight()
             return dx to dy
         }
         movedPxSinceTouchDown += hypot(dx, dy)
+        lastAdjustUptimeMs = SystemClock.uptimeMillis()
         triggerTargetScan(force = false)
         val (x, y) = position()
         val adjusted = snapState.adjustStep(
@@ -673,6 +744,7 @@ internal class AccessibilityAssist(
     /** Resolves click-time near-miss edge snap (WYSIWYG with the active target highlight). */
     fun resolveClickPoint(x: Float, y: Float): ClickSnapOutcome {
         cancelCenterSnap()
+        clearPendingReleaseSnap()
         if (!enabled("snap") || blocked || !active()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
@@ -735,7 +807,9 @@ internal class AccessibilityAssist(
 
     fun touchDown() {
         cancelCenterSnap()
+        clearPendingReleaseSnap()
         movedPxSinceTouchDown = 0f
+        lastAdjustUptimeMs = 0L
         snapState.beginTouch()
         handler.removeCallbacks(dwellTick)
         fingerDown = true
@@ -748,7 +822,10 @@ internal class AccessibilityAssist(
 
     fun touchUp(allowReleaseSnap: Boolean = true) {
         val movedPx = movedPxSinceTouchDown
+        val lastMoveMs = lastAdjustUptimeMs
         movedPxSinceTouchDown = 0f
+        lastAdjustUptimeMs = 0L
+        clearPendingReleaseSnap()
         fingerDown = false
         edgeX = 0f
         edgeY = 0f
@@ -757,11 +834,29 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(dwellTick)
         resetDwell()
         if (enabled("snap") && active() && !blocked) {
-            if (allowReleaseSnap && snapConfig.snapToCenter && !busy() && movedPx >= 1.5f * density) {
+            if (allowReleaseSnap && snapConfig.snapToCenter && !busy() && movedPx >= 0.5f * density) {
+                val now = SystemClock.uptimeMillis()
+                val idleMs = if (lastMoveMs > 0L) (now - lastMoveMs).coerceAtLeast(0L) else 0L
                 val (x, y) = position()
-                snapState.resolveReleaseSnapPoint(x, y, density, scanResult.snapSnapshot, snapConfig)?.let { (tx, ty) ->
-                    animateCursorToCenter(tx, ty)
+                val snapshot = scanResult.snapSnapshot
+                val settle = snapState.resolveReleaseSnapPoint(
+                    x = x,
+                    y = y,
+                    density = density,
+                    snapshot = snapshot,
+                    config = snapConfig,
+                    idleMs = idleMs,
+                )
+                if (settle != null) {
+                    animateCursorToCenter(settle.first, settle.second)
                     return
+                }
+                if (asyncScanning && !enabled("talkback") && (scanInFlight || targetsDirty)) {
+                    pendingReleaseSnapDeadlineMs = now + PENDING_RELEASE_SNAP_WINDOW_MS
+                    pendingReleaseSnapIdleMs = idleMs
+                    if (targetsDirty && !scanInFlight) {
+                        triggerTargetScan(force = false)
+                    }
                 }
             }
             updateSnapHover()
@@ -772,6 +867,7 @@ internal class AccessibilityAssist(
         blocked = value
         if (value) {
             cancelCenterSnap()
+            clearPendingReleaseSnap()
             resetDwell()
             clearSnapHighlight()
         } else if (enabled("snap") && active()) {
@@ -1020,6 +1116,8 @@ internal class AccessibilityAssist(
         private const val MAX_SCAN_NODES_TOTAL = 1500
         private const val MAX_CHILDREN_PER_NODE = 100
         private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
+        private const val MAX_CONTENT_SCAN_DEFER_MS = 250L
+        private const val PENDING_RELEASE_SNAP_WINDOW_MS = 260L
         private const val CENTER_SNAP_ANIM_MS = 80L
     }
 }
