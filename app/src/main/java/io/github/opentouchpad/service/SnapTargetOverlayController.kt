@@ -113,6 +113,7 @@ internal class SnapTargetOverlayController(
             lp.y = bounds.top
             lp.width = bounds.width.coerceAtLeast(1)
             lp.height = bounds.height.coerceAtLeast(1)
+            val wm = windowManagerProvider()
             if (wm != null) {
                 if (runCatching { wm.updateViewLayout(v, lp) }.isSuccess) {
                     onWindowBoundsUpdated()
