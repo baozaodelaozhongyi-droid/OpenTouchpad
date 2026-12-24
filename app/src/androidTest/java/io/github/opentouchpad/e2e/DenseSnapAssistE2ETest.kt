@@ -823,13 +823,14 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             applySnapSliders(prefs, service, strength = 100, brake = 75, captureDp = 20, clickDp = 16)
             updateHud(arena, 100, "[4/5] 100% · 16dp RESCUE & CARD+LEAF")
 
-            // Slow exit leftward away from `+` even at 100% must have strictly ZERO backward pullback!
+            // Slow exit leftward away from `+` even at 100% must have strictly ZERO backward pullback
+            // (stay within `+`'s half of the 38dp gap so we do not enter `folderTile`'s open-side capture zone).
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(plusRect.left - 3f * d, plusRect.centerY)
             }
             SystemClock.sleep(80L)
             val beforeExit = snapshotOnMain(service)
-            val exitFingerDx = -12f * d
+            val exitFingerDx = -9f * d
             val exitSteer = openLoopSwipe(service, fingerDx = exitFingerDx, fingerDy = 0f, frames = 12, frameSleepMs = 24L)
             val afterExit = snapshotOnMain(service)
             assertEquals("100% slider must have zero pullback when moving away", 0f, exitSteer, 0.0001f)

@@ -209,7 +209,15 @@ class AssistanceRuntimeTest {
                 pos = pos.first + adjX to pos.second + adjY
                 controller.touchUp()
             }
-            SystemClock.sleep(200)
+            val settleDeadline = SystemClock.uptimeMillis() + 1_200L
+            while (SystemClock.uptimeMillis() < settleDeadline) {
+                var settled = false
+                instrumentation.runOnMainSync {
+                    settled = kotlin.math.abs(pos.first - 150f) <= 2f && kotlin.math.abs(pos.second - 150f) <= 2f
+                }
+                if (settled) break
+                SystemClock.sleep(30)
+            }
             instrumentation.runOnMainSync {
                 val controller = requireNotNull(assist)
                 assertEquals(150f, pos.first, 2f)

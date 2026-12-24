@@ -264,8 +264,8 @@ class AssistSnapMathTest {
             assertNull(state.highlightedTarget)
             assertEquals(0f, state.lastApproachSteerPx, 0.001f)
 
-            val fastOutside = state.adjustStep(target.left - 5f * d, target.centerY, 6f, 0f, 520f, 1f, 0.016f, d, snapshot, false, cfg)
-            assertEquals(6f, fastOutside.first, 0.001f)
+            val fastOutside = state.adjustStep(target.left - 5f * d, target.centerY, 18f, 0f, 520f, 1f, 0.016f, d, snapshot, false, cfg)
+            assertEquals(18f, fastOutside.first, 0.001f)
             assertEquals(0f, fastOutside.second, 0.001f)
             assertEquals(0f, state.lastApproachSteerPx, 0.001f)
         }

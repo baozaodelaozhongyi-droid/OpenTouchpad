@@ -879,6 +879,10 @@ internal class AccessibilityAssist(
         val totalDx = targetX - startX
         val totalDy = targetY - startY
         if (hypot(totalDx, totalDy) <= 1f) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            move(totalDx, totalDy)
+            return
+        }
         var appliedX = 0f
         var appliedY = 0f
         centerSnapAnim = ValueAnimator.ofFloat(0f, 1f).apply {
