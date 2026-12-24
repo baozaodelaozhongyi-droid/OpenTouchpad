@@ -551,7 +551,9 @@
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标吸附与减速</string>
-    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键，快滑穿越与密集区自动减弱干预。开启后可在下方自定义自动居中吸附、吸附强度、减速幅度、捕获半径与纠偏半径，需要当前界面提供无障碍节点。</string>
+    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键，快滑穿越与密集区自动减弱干预。开启后可在下方自定义高亮边框、自动居中吸附、吸附强度、减速幅度、捕获半径与纠偏半径，需要当前界面提供无障碍节点。</string>
+    <string name="set_assist_snap_highlight">显示目标高亮边框</string>
+    <string name="set_assist_snap_highlight_hint">开启后在可点击目标周围显示柔光边框与边缘捕获提示；关闭后仅隐藏高亮框，吸附、减速与点击纠偏仍正常生效。默认开启。</string>
     <string name="set_assist_snap_center">自动吸附到目标中心</string>
     <string name="set_assist_snap_center_hint">开启后，首次低速靠近或停在按钮、图标等紧凑目标上并松手时，光标会平滑滑向目标中心（宽列表行仅纵向居中）；吸附一次后大幅降低拖拽阻力且不再回拉，方便在方形大文件夹等大目标内自由点选角落应用。快滑穿越与向外移出自动释放。默认关闭。</string>
     <string name="set_assist_snap_strength">吸附强度</string>

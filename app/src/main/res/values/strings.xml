@@ -554,7 +554,9 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, video cards, large folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Tune center snapping, snap strength, deceleration, capture radius, and click correction below. Depends on accessibility nodes.</string>
+    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, video cards, large folders, and keyboard keys. Fast sweeps and crowded screens pass through smoothly. Tune target highlight, center snapping, snap strength, deceleration, capture radius, and click correction below. Depends on accessibility nodes.</string>
+    <string name="set_assist_snap_highlight">Show target highlight border</string>
+    <string name="set_assist_snap_highlight_hint">Shows a glowing outline around clickable targets and edge-capture readiness. Turning this off hides the outline only while keeping snap, deceleration, and click correction active. On by default.</string>
     <string name="set_assist_snap_center">Snap cursor to target center</string>
     <string name="set_assist_snap_center_hint">When enabled, slow approaches and finger lifts near or inside compact targets smoothly pull the cursor to center once (wide list rows center vertically only). After snapping once, drag drops sharply and center pullback stops until you leave the target, making corner icons inside large folders easy to tap. Fast sweeps and outward exits stay unconstrained. Off by default.</string>
     <string name="set_assist_snap_strength">Snap strength</string>

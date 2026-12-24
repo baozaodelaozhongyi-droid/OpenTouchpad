@@ -33,6 +33,7 @@ import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -636,6 +637,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             assistSnapCaptureRadiusDp = AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP
             assistSnapClickRadiusDp = AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP
             assistSnapCenter = false
+            assistSnapHighlight = true
             pointerAccelEnabled = false
             this.sensitivity = sensitivity
             touchRingEnabled = true
@@ -883,6 +885,30 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             prefs.assistSnapCenter = false
             assertTrue(
                 waitUntil(timeoutMs = 3_000L, stepMs = 40L) { !service.currentSnapConfigForTest().snapToCenter },
+            )
+
+            // Live Highlight Border toggle OFF: hides border during hover & tap while clicking still works;
+            // toggling back ON immediately restores the highlight border on the hovered target.
+            val tile1 = screenRect(arena.gridButtons[1])
+            prefs.assistSnapHighlight = false
+            assertTrue(
+                "Turning off highlight toggle must hide border live",
+                waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
+                    !service.currentSnapConfigForTest().showHighlight && service.snapHighlightRectForTest() == null
+                },
+            )
+            updateHud(arena, 100, "[4/5] HIGHLIGHT OFF · SNAP ACTIVE")
+            glideCursorViaPad(service, tile1.centerX, tile1.centerY, sensitivity, fast = false)
+            assertNull("Highlight border must stay hidden on hover when OFF", service.snapHighlightRectForTest())
+            tapPad(service)
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.gridClicks[1] == 1 })
+            assertNull("Click pulse must not show highlight border when OFF", service.snapHighlightRectForTest())
+            prefs.assistSnapHighlight = true
+            assertTrue(
+                "Turning highlight toggle back ON must immediately show border on hovered target",
+                waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
+                    service.currentSnapConfigForTest().showHighlight && rectsClose(service.snapHighlightRectForTest(), tile1)
+                },
             )
 
             // Card Body (like Bilibili / YouTube card) highlights & clicks card; corner `FAV` takes leaf priority!

@@ -86,6 +86,10 @@ class Prefs internal constructor(
         get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SNAP_CENTER, AssistSnapConfig.DEFAULT_SNAP_CENTER)
         set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SNAP_CENTER, value).apply()
 
+    internal var assistSnapHighlight: Boolean
+        get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, AssistSnapConfig.DEFAULT_SHOW_HIGHLIGHT)
+        set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, value).apply()
+
     var dwellDelayMs: Int
         get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()

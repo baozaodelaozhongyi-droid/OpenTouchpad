@@ -139,6 +139,7 @@ internal class AccessibilityAssist(
             captureRadiusDp = prefs.assistSnapCaptureRadiusDp,
             clickRadiusDp = prefs.assistSnapClickRadiusDp,
             snapToCenter = prefs.assistSnapCenter,
+            showHighlight = prefs.assistSnapHighlight,
         )
         cancelCenterSnap()
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
@@ -209,13 +210,17 @@ internal class AccessibilityAssist(
     }
 
     private fun updateSnapHover() {
-        if (!enabled("snap") || !snapConfig.showHighlight || blocked || !active()) {
+        if (!enabled("snap") || blocked || !active()) {
             clearSnapHighlight()
             return
         }
         val (x, y) = position()
         val aim = snapState.updateHover(x, y, density, scanResult.snapSnapshot, active = true, config = snapConfig)
-        notifySnapHighlight(aim.target, edgeCapture = aim.target != null && !aim.inside)
+        if (snapConfig.showHighlight) {
+            notifySnapHighlight(aim.target, edgeCapture = aim.target != null && !aim.inside)
+        } else {
+            notifySnapHighlight(null, edgeCapture = false)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -673,8 +678,8 @@ internal class AccessibilityAssist(
         }
         val outcome = snapState.resolveClickPoint(x, y, density, scanResult.snapSnapshot, config = snapConfig)
         notifySnapHighlight(
-            outcome.snappedTarget,
-            edgeCapture = outcome.snappedTarget != null && outcome.wasEdgeSnapped,
+            if (snapConfig.showHighlight) outcome.snappedTarget else null,
+            edgeCapture = snapConfig.showHighlight && outcome.snappedTarget != null && outcome.wasEdgeSnapped,
         )
         return outcome
     }
@@ -731,6 +736,7 @@ internal class AccessibilityAssist(
     fun touchDown() {
         cancelCenterSnap()
         movedPxSinceTouchDown = 0f
+        snapState.beginTouch()
         handler.removeCallbacks(dwellTick)
         fingerDown = true
         syncSensors()
@@ -751,7 +757,7 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(dwellTick)
         resetDwell()
         if (enabled("snap") && active() && !blocked) {
-            if (allowReleaseSnap && snapConfig.snapToCenter && !busy() && movedPx >= 4f * density) {
+            if (allowReleaseSnap && snapConfig.snapToCenter && !busy() && movedPx >= 1.5f * density) {
                 val (x, y) = position()
                 snapState.resolveReleaseSnapPoint(x, y, density, scanResult.snapSnapshot, snapConfig)?.let { (tx, ty) ->
                     animateCursorToCenter(tx, ty)

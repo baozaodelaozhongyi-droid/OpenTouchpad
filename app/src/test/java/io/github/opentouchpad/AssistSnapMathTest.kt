@@ -470,17 +470,27 @@ class AssistSnapMathTest {
                 hypot(compact.centerX - (insideX + offDx), compact.centerY - (insideY + offDy)),
         )
 
-        // Inside compact button near rim pushing outward: exitFactor <= 0.55 suppresses center pull and latches snap-once.
+        // Inside compact button near rim: a tiny 1-frame lift-jitter (< 6dp) must NOT prematurely latch snap-once,
+        // while deliberate outward travel (>= 6dp) suppresses center pull and latches snap-once.
         val rimX = compact.right - 2f * d
-        stateOn.adjustStep(rimX, compact.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        stateOn.adjustStep(rimX, compact.centerY, 1.5f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         assertEquals(0f, stateOn.lastApproachSteerPx, 0.0001f)
+        assertNull(stateOn.centeredTargetRect)
+        repeat(4) {
+            stateOn.adjustStep(rimX, compact.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        }
         assertEquals(compact, stateOn.centeredTargetRect)
 
-        // Fresh approach outside compact button: snapToCenter boosts steer even at 0% strength slider.
+        // Fresh approach outside compact button: snapToCenter boosts steer even at 0% strength slider,
+        // and smoothed stroke direction survives a tiny noisy thumb-lift frame right before release.
         stateOn.reset()
+        stateOn.beginTouch()
         val approachX = compact.left - 6f * d
-        val (_, _) = stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
+        repeat(4) {
+            stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
+        }
         assertTrue(stateOn.lastApproachSteerPx > 0f)
+        stateOn.adjustStep(approachX, compact.centerY, -0.5f, 0.4f, 20f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
 
         // Release snap after slow approach outside compact button pulls cleanly to center once and latches.
         val releaseFromApproach = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgZeroStrengthCenter)
@@ -530,9 +540,27 @@ class AssistSnapMathTest {
         val zeroRadii = AssistSnapConfig.fromSettings(captureRadiusDp = 0, clickRadiusDp = 0, snapToCenter = true)
         assertNull(freshInside.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, zeroRadii))
 
+        val briskInside = MutableSnapAssistState()
+        briskInside.adjustStep(insideX, insideY, 8f, 0f, 280f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertNotNull(briskInside.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
+
         val fastState = MutableSnapAssistState()
         fastState.adjustStep(insideX, insideY, 20f, 0f, 400f, 1f, 0.016f, d, snapshot, false, cfgOn)
         assertNull(fastState.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
+
+        // Highlight toggle OFF hides highlightedTarget while keeping click rescue, snap-to-center, and exit pruning working.
+        val cfgNoHighlight = AssistSnapConfig.fromSettings(snapToCenter = true, showHighlight = false)
+        val hiddenState = MutableSnapAssistState()
+        hiddenState.adjustStep(insideX, insideY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgNoHighlight)
+        assertNull(hiddenState.highlightedTarget)
+        assertNotNull(hiddenState.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgNoHighlight))
+        assertEquals(compact, hiddenState.centeredTargetRect)
+        val hiddenClick = hiddenState.resolveClickPoint(approachX, compact.centerY, d, snapshot, cfgNoHighlight)
+        assertTrue(hiddenClick.wasEdgeSnapped)
+        assertNull(hiddenState.highlightedTarget)
+        val hiddenHoverExit = hiddenState.updateHover(compact.left - 40f * d, compact.centerY, d, snapshot, active = true, config = cfgNoHighlight)
+        assertNull(hiddenHoverExit.target)
+        assertNull(hiddenState.centeredTargetRect)
     }
 
     @Test

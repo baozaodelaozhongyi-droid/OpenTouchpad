@@ -140,6 +140,7 @@ object ConfigBackupCodec {
         "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
         "assist_gestures", "assist_talkback", "assist_recovery", "assist_gesture_two_finger",
         AssistSnapConfig.KEY_SNAP_CENTER,
+        AssistSnapConfig.KEY_SHOW_HIGHLIGHT,
         "dynamicColor",
         "pointerAccelEnabled",
         CursorTuning.DRAG_ONLY_KEY,
