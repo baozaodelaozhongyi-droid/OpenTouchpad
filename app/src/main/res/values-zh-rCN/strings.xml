@@ -591,6 +591,10 @@
     <string name="assist_manage">管理已录制轨迹</string>
     <string name="assist_gesture_name">轨迹名称</string>
     <string name="assist_draw_gesture">绘制单笔轨迹后保存</string>
+    <string name="assist_draw_prompt">请在触控板上绘制快捷轨迹</string>
+    <string name="assist_gesture_no_match">未匹配到已录制轨迹</string>
+    <string name="assist_gesture_too_short">轨迹太短，请重新绘制</string>
+    <string name="assist_gestures_disabled_hint">请先在设置中开启「录制轨迹快捷动作」</string>
     <string name="assist_save">保存</string>
     <string name="assist_delete">删除</string>
     <string name="assist_no_gestures">尚未录制轨迹。</string>
@@ -604,6 +608,6 @@
     <string name="assist_talkback">读屏焦点协同</string>
     <string name="assist_talkback_hint">为光标下的元素请求无障碍焦点，供读屏服务朗读。效果取决于目标应用和读屏服务。</string>
     <string name="assist_two_finger_entry">双指进入快捷轨迹</string>
-    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许在未开启双指模式或拖拽锁定时用双指进入绘制模式。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
+    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许在未开启双指模式或拖拽锁定时用双指进入绘制模式（可直接划出轨迹，或双指轻点后再单指绘制）。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
     <string name="assist_permissions_hint">离线语音启用时申请麦克风权限，触觉反馈使用振动。系统无障碍授权页也会显示物理按键过滤能力。仅开启外接按键且屏幕解锁时处理外接按键。</string>
 </resources>

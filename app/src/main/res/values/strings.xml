@@ -594,6 +594,10 @@
     <string name="assist_manage">Manage recorded gestures</string>
     <string name="assist_gesture_name">Gesture name</string>
     <string name="assist_draw_gesture">Draw a single stroke, then save</string>
+    <string name="assist_draw_prompt">Draw a recorded shortcut on the touchpad</string>
+    <string name="assist_gesture_no_match">No matching gesture found</string>
+    <string name="assist_gesture_too_short">Stroke is too short, please draw again</string>
+    <string name="assist_gestures_disabled_hint">Enable Recorded gesture shortcuts in settings first</string>
     <string name="assist_save">Save</string>
     <string name="assist_delete">Delete</string>
     <string name="assist_no_gestures">No gestures recorded yet.</string>
@@ -607,6 +611,6 @@
     <string name="assist_talkback">Screen reader focus assistance</string>
     <string name="assist_talkback_hint">Request accessibility focus on the element under the cursor so a screen reader can announce it. Depends on the target app and screen reader.</string>
     <string name="assist_two_finger_entry">Two-finger shortcut entry</string>
-    <string name="assist_two_finger_entry_hint">Enables shortcut drawing by placing two fingers on the pad when no two-finger or drag-lock mode is active. Off by default. You can also use the Draw shortcut button.</string>
+    <string name="assist_two_finger_entry_hint">Enables shortcut drawing by placing two fingers on the pad when no two-finger or drag-lock mode is active (draw directly or two-finger tap then draw with one finger). Off by default.</string>
     <string name="assist_permissions_hint">Offline voice requests microphone access when enabled. Haptics use vibration. Android also shows a physical-key filtering capability in accessibility authorization. External keys are handled only when switch input is enabled and the screen is unlocked.</string>
 </resources>

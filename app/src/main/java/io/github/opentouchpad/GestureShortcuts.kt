@@ -5,9 +5,13 @@ import android.content.Context
 import android.gesture.Gesture
 import android.gesture.GestureLibraries
 import android.gesture.GestureOverlayView
+import android.widget.Toast
 import java.io.File
 
 internal object GestureShortcuts {
+    private const val MIN_RECORD_LENGTH_DP = 40f
+    private const val RECORD_FADE_OFFSET_MS = 300_000L
+
     private var cachedFile: File? = null
     private var cacheLoaded = false
     @Volatile private var cachedTemplates: Map<String, List<List<Pair<Float, Float>>>> = emptyMap()
@@ -28,7 +32,8 @@ internal object GestureShortcuts {
         cachedTemplates = store.gestureEntries.associateWith { name ->
             store.getGestures(name).mapNotNull { gesture ->
                 val raw = gesture.strokes.firstOrNull()?.points ?: return@mapNotNull null
-                GesturePaths.normalize((0 until raw.size - 1 step 2).map { raw[it] to raw[it + 1] })
+                val normalized = GesturePaths.normalize((0 until raw.size - 1 step 2).map { raw[it] to raw[it + 1] })
+                normalized.takeIf { it.isNotEmpty() }
             }
         }
         return cachedTemplates
@@ -42,6 +47,8 @@ internal object GestureShortcuts {
 
     fun names(context: Context): List<String> = templates(context).keys.sorted()
 
+    fun hasTemplates(context: Context): Boolean = templates(context).values.any { it.isNotEmpty() }
+
     fun preload(context: Context) {
         val appContext = context.applicationContext
         val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -49,11 +56,22 @@ internal object GestureShortcuts {
         worker.shutdown()
     }
 
-    fun record(context: Context, name: String, showTrackedDialog: (AlertDialog) -> Unit, onSaved: () -> Unit) {
+    fun record(
+        context: Context,
+        name: String,
+        showTrackedDialog: (AlertDialog) -> Unit,
+        strokeColor: Int? = null,
+        onSaved: () -> Unit,
+    ) {
         var recorded: Gesture? = null
         val overlay = GestureOverlayView(context).apply {
             minimumHeight = (240 * resources.displayMetrics.density).toInt()
             gestureStrokeType = GestureOverlayView.GESTURE_STROKE_TYPE_SINGLE
+            fadeOffset = RECORD_FADE_OFFSET_MS
+            if (strokeColor != null) {
+                gestureColor = strokeColor
+                uncertainGestureColor = strokeColor
+            }
             addOnGesturePerformedListener { _, gesture -> recorded = gesture }
         }
         val dialog = AlertDialog.Builder(context)
@@ -64,8 +82,12 @@ internal object GestureShortcuts {
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val gesture = recorded ?: return@setOnClickListener
-                if (gesture.length < 60 * context.resources.displayMetrics.density) return@setOnClickListener
+                val gesture = recorded
+                val minLenPx = MIN_RECORD_LENGTH_DP * context.resources.displayMetrics.density
+                if (gesture == null || gesture.length < minLenPx) {
+                    Toast.makeText(context, R.string.assist_gesture_too_short, Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 if (save(context, name, gesture)) {
                     dialog.dismiss()
                     onSaved()
@@ -85,15 +107,11 @@ internal object GestureShortcuts {
         return true
     }
 
-    fun match(points: List<Pair<Float, Float>>): String? {
-        val candidate = GesturePaths.normalize(points)
-        return cachedTemplates.mapNotNull { (name, gestures) ->
-            val score = gestures.minOfOrNull { gesture ->
-                GesturePaths.distance(candidate, gesture)
-            } ?: Float.POSITIVE_INFINITY
-            if (score < 0.16f) name to score else null
-        }.minByOrNull { it.second }?.first
-    }
+    fun match(points: List<Pair<Float, Float>>): String? =
+        GesturePaths.matchBest(points, cachedTemplates)
+
+    fun match(context: Context, points: List<Pair<Float, Float>>): String? =
+        GesturePaths.matchBest(points, templates(context))
 
     fun remove(context: Context, name: String, prefs: Prefs) {
         val store = library(context)

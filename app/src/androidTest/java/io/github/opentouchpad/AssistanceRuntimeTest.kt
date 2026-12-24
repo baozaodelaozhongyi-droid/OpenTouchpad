@@ -70,8 +70,10 @@ class AssistanceRuntimeTest {
         }
         try {
             assertTrue(GestureShortcuts.save(context, name, gesture))
+            assertTrue(GestureShortcuts.hasTemplates(context))
             assertTrue(GestureShortcuts.names(context).contains(name))
             assertEquals(name, GestureShortcuts.match(points))
+            assertEquals(name, GestureShortcuts.match(context, listOf(20f to 10f, 220f to 25f, 210f to 110f)))
             prefs.setGestureAction(name, "click")
 
             GestureShortcuts.remove(context, name, prefs)

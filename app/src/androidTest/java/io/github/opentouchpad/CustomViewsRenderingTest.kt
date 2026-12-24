@@ -995,6 +995,18 @@ class CustomViewsRenderingTest {
                 surface.draw(Canvas(sBmp))
                 surface.layout(0, 0, 200, 140)
                 surface.draw(Canvas(sBmp))
+                // Exercise shortcut drawing border + live stroke overlay at both normal and 0% opacity.
+                surface.shortcutStrokeColor = Color.MAGENTA
+                surface.setShortcutArmed(true)
+                surface.beginShortcutTrail(20f, 20f)
+                surface.appendShortcutTrail(20f, 90f)
+                surface.appendShortcutTrail(140f, 95f)
+                surface.draw(Canvas(sBmp))
+                surface.opacityPercent = 0
+                surface.draw(Canvas(sBmp))
+                surface.clearShortcutOverlay()
+                surface.draw(Canvas(sBmp))
+                assertEquals(View.LAYER_TYPE_NONE, surface.layerType)
             } finally {
                 sBmp.recycle()
             }

@@ -863,7 +863,12 @@ class MainActivity : Activity() {
                 val name = input.text.toString().trim().take(40)
                 if (name.isNotEmpty()) {
                     chooseAssistAction { action ->
-                        GestureShortcuts.record(this, name, ::showTrackedDialog) { prefs.setGestureAction(name, action) }
+                        GestureShortcuts.record(
+                            context = this,
+                            name = name,
+                            showTrackedDialog = ::showTrackedDialog,
+                            strokeColor = getThemeFor(baseThemeDark).accentColor,
+                        ) { prefs.setGestureAction(name, action) }
                     }
                 }
             }.create())
