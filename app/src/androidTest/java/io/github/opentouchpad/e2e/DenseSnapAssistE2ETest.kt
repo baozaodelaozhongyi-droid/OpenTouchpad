@@ -985,6 +985,29 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 cornerCursor.cursorX < wide2x1Rect.centerX - 18f * d && wide2x1Rect.contains(cornerCursor.cursorX, cornerCursor.cursorY),
             )
 
+            // Dense 5x4 grid glide at 100% strength / 75% brake: crossing multiple tightly packed tiles
+            // stays smooth and straight without mutual tug-of-war or stalling on intermediate tiles.
+            updateHud(arena, 100, "[4/5] DENSE GRID · SMOOTH GLIDE")
+            val tile5 = screenRect(arena.gridButtons[5])
+            val tile7 = screenRect(arena.gridButtons[7])
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(4f * d, 4f * d)
+                service.moveCursorForTest(tile5.left + 4f * d, tile5.centerY)
+            }
+            SystemClock.sleep(80L)
+            val denseGlideDx = min(108f * d, padW.get() * 0.76f)
+            openLoopSwipe(service, fingerDx = denseGlideDx, fingerDy = 0f, frames = 34, frameSleepMs = 20L)
+            SystemClock.sleep(160L)
+            val afterDenseGlide = snapshotOnMain(service)
+            assertTrue(
+                "Aiming glide across dense 5x4 grid at 100% must advance smoothly past intermediate tiles (curX=${afterDenseGlide.cursorX}, tile7Center=${tile7.centerX})",
+                afterDenseGlide.cursorX > tile7.centerX - 6f * d,
+            )
+            assertTrue(
+                "Horizontal glide across dense 5x4 grid must not zigzag vertically (curY=${afterDenseGlide.cursorY}, rowY=${tile5.centerY})",
+                abs(afterDenseGlide.cursorY - tile5.centerY) <= 5f * d,
+            )
+
             // Live Highlight Border toggle OFF: hides border during hover & tap while clicking still works;
             // toggling back ON immediately restores the highlight border on the hovered target.
             val tile1 = screenRect(arena.gridButtons[1])

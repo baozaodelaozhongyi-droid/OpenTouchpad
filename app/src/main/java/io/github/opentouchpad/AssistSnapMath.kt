@@ -291,6 +291,15 @@ private const val SNAP_RELEASE_DECEL_TAU_SEC = 0.018f
 private const val SNAP_RELEASE_IDLE_TAU_MS = 35f
 private const val SNAP_RELEASE_PAUSE_MS = 80L
 internal const val SNAP_NEIGHBOR_GAP_DP = 32f
+private const val SNAP_CLOSE_NEIGHBOR_GAP_DP = 24f
+private const val SNAP_SEAM_SILENCE_DP = 6f
+private const val SNAP_SEAM_FULL_DP = 22f
+private const val SNAP_TRANSIT_GAP_DP = 36f
+private const val SNAP_TRANSIT_CLEAR_DIST_DP = 28f
+private const val SNAP_TRANSIT_SETTLE_SPEED_DP_PER_SEC = 45f
+private const val SNAP_TRANSIT_SETTLE_TAU_SEC = 0.08f
+private const val SNAP_TRANSIT_OPEN_DECAY_TAU_SEC = 0.07f
+private const val SNAP_TRANSIT_BRAKE_RELIEF = 0.55f
 internal const val SNAP_CLICK_INSET_DP = 4f
 internal const val SNAP_BASELINE_SENSITIVITY = 1.4f
 internal const val SNAP_MAX_SENSITIVITY_SPEED_SCALE = 2.5f
@@ -740,6 +749,7 @@ internal fun buildSnapTargetSnapshot(
     }
 
     val neighborGapPx = SNAP_NEIGHBOR_GAP_DP * safeDensity
+    val closeNeighborGapPx = SNAP_CLOSE_NEIGHBOR_GAP_DP * safeDensity
     val targets = ArrayList<SnapTarget>(keptRects.size)
 
     for (i in keptRects.indices) {
@@ -753,11 +763,16 @@ internal fun buildSnapTargetSnapshot(
         }
 
         var neighbors = 0
+        var closeNeighbors = 0
         for (j in keptRects.indices) {
             if (i == j) continue
             val other = keptRects[j]
             if (other.containsRect(rect, containTolPx) || rect.containsRect(other, containTolPx)) continue
-            if (rect.gapTo(other) <= neighborGapPx) neighbors++
+            val gap = rect.gapTo(other)
+            if (gap <= neighborGapPx) {
+                neighbors++
+                if (gap <= closeNeighborGapPx) closeNeighbors++
+            }
         }
 
         val wDp = rect.width / safeDensity
@@ -767,7 +782,9 @@ internal fun buildSnapTargetSnapshot(
         val dimRamp = smoothRamp(minDimDp, 56f, 200f)
         val areaRamp = smoothRamp(areaDp2, 4_000f, 75_000f)
         val sizeFactor = (1f - 0.85f * max(dimRamp * 0.85f, areaRamp)).coerceIn(0.15f, 1f)
-        val densityFactor = 1f - 0.54f * smoothRamp(neighbors.toFloat(), 3f, 8f)
+        val neighborClutter = smoothRamp(neighbors.toFloat(), 2f, 7f)
+        val tightClutter = smoothRamp(closeNeighbors.toFloat(), 1f, 3f)
+        val densityFactor = 1f - 0.90f * max(neighborClutter, tightClutter)
         val edgeCaptureEligible = areaDp2 <= SNAP_MAX_EDGE_CAPTURE_AREA_DP2
         targets.add(
             SnapTarget(
@@ -816,6 +833,40 @@ internal fun computeDirectionalOuterRadiusPx(
         if (limit < radius) radius = limit
     }
     return radius.coerceAtLeast(0f)
+}
+
+/**
+ * Computes the local whitespace seam width (in dp) between [target] and the nearest competing
+ * non-ancestor clickable control in [allClickables] through point `(x, y)`.
+ * Returns `Float.POSITIVE_INFINITY` when no competing sibling exists, so unobstructed open sides
+ * of touching tabs retain full pull while tight seams (`<= 6..22 dp`) suppress mutual tug-of-war.
+ */
+internal fun computeDirectionalSeamWidthDp(
+    target: SnapTarget,
+    x: Float,
+    y: Float,
+    density: Float,
+    allClickables: List<SnapRect>,
+): Float {
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+    val dTarget = target.rect.distanceTo(x, y)
+    val containTolPx = (SNAP_CONTAIN_TOLERANCE_DP * safeDensity).toInt().coerceAtLeast(1)
+    var minOther = Float.POSITIVE_INFINITY
+    for (other in allClickables) {
+        if (other == target.rect) continue
+        if (other.containsRect(target.rect, containTolPx) || target.rect.containsRect(other, containTolPx)) continue
+        val dOther = other.distanceTo(x, y)
+        if (dOther < minOther) minOther = dOther
+    }
+    return if (minOther.isFinite()) (dTarget + minOther) / safeDensity else Float.POSITIVE_INFINITY
+}
+
+private fun computeCrowdedExitScale(target: SnapTarget, density: Float): Float {
+    val gapDp = if (target.nearestGapPx.isFinite()) target.nearestGapPx / density else Float.POSITIVE_INFINITY
+    return min(
+        smoothRamp(target.densityFactor, 0.35f, 0.90f),
+        smoothRamp(gapDp, 4f, 14f),
+    )
 }
 
 /**
@@ -922,6 +973,9 @@ internal class MutableSnapAssistState {
         private set
     var centeredTargetRect: SnapRect? = null
         private set
+    var transitSuppression: Float = 0f
+        private set
+    private var lastEngagedTargetRect: SnapRect? = null
     private var awayTravelPx: Float = 0f
     private var awayTravelTargetRect: SnapRect? = null
     private var releaseSpeedDpPerSec: Float = 0f
@@ -930,6 +984,8 @@ internal class MutableSnapAssistState {
     private var touchOriginInsideRect: SnapRect? = null
 
     fun beginTouch() {
+        transitSuppression = 0f
+        lastEngagedTargetRect = null
         awayTravelPx = 0f
         awayTravelTargetRect = null
         releaseSpeedDpPerSec = 0f
@@ -946,12 +1002,53 @@ internal class MutableSnapAssistState {
         lastApproachSteerPx = 0f
         lastSpeedDpPerSec = 0f
         centeredTargetRect = null
+        transitSuppression = 0f
+        lastEngagedTargetRect = null
         awayTravelPx = 0f
         awayTravelTargetRect = null
         releaseSpeedDpPerSec = 0f
         hasReleaseSpeed = false
         touchOriginCaptured = false
         touchOriginInsideRect = null
+    }
+
+    private fun recordTargetEngagement(
+        target: SnapTarget,
+        dtSec: Float,
+        effectiveSpeedDp: Float,
+        density: Float,
+    ) {
+        val prev = lastEngagedTargetRect
+        if (prev == null) {
+            lastEngagedTargetRect = target.rect
+            return
+        }
+        if (prev != target.rect) {
+            val prevGapDp = prev.gapTo(target.rect) / density
+            if (prevGapDp <= SNAP_TRANSIT_GAP_DP || target.densityFactor < 0.85f) {
+                val bump = when {
+                    transitSuppression > 0.10f -> 1f
+                    prevGapDp <= SNAP_CLOSE_NEIGHBOR_GAP_DP -> 0.90f
+                    else -> 0.75f
+                }
+                transitSuppression = max(transitSuppression, bump)
+            }
+            lastEngagedTargetRect = target.rect
+        } else if (effectiveSpeedDp < SNAP_TRANSIT_SETTLE_SPEED_DP_PER_SEC && transitSuppression > 0f) {
+            transitSuppression *= exp(-dtSec / SNAP_TRANSIT_SETTLE_TAU_SEC)
+            if (transitSuppression < 0.02f) transitSuppression = 0f
+        }
+    }
+
+    private fun decayTransitInWhitespace(x: Float, y: Float, dtSec: Float, density: Float) {
+        if (transitSuppression > 0f) {
+            transitSuppression *= exp(-dtSec / SNAP_TRANSIT_OPEN_DECAY_TAU_SEC)
+            if (transitSuppression < 0.02f) transitSuppression = 0f
+        }
+        val prev = lastEngagedTargetRect
+        if (prev != null && prev.distanceTo(x, y) > SNAP_TRANSIT_CLEAR_DIST_DP * density) {
+            lastEngagedTargetRect = null
+        }
     }
 
     private fun pruneCenteredTargetIfExited(
@@ -1040,6 +1137,11 @@ internal class MutableSnapAssistState {
 
         if (effectiveSpeedDp > config.highlightHideSpeedDpPerSec) {
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = currentInsideRect)
+            if (currentInsideRect != null) {
+                lastEngagedTargetRect = currentInsideRect
+            } else {
+                decayTransitInWhitespace(x, y, safeDt, safeDensity)
+            }
             awayTravelPx = 0f
             awayTravelTargetRect = null
             highlightedTarget = null
@@ -1055,6 +1157,7 @@ internal class MutableSnapAssistState {
             val target = insideAim.target
             lockedTarget = target
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = target.rect)
+            recordTargetEngagement(target, safeDt, effectiveSpeedDp, safeDensity)
             val stepLen = stepLenRaw
             val (anchorX, anchorY) = target.rect.centerSnapPoint(x, y, safeDensity)
             val toAnchorX = anchorX - x
@@ -1092,14 +1195,16 @@ internal class MutableSnapAssistState {
                 }
             }
             val alreadyCentered = config.snapEnabled && centeredTargetRect == target.rect
-            val brakeDensityFactor = 0.65f + 0.35f * target.densityFactor
+            val brakeDensityFactor = 0.74f + 0.26f * target.densityFactor
+            val transitBrakeScale = 1f - SNAP_TRANSIT_BRAKE_RELIEF * transitSuppression
             val desiredGain = if (config.maxInsideBrake > 0f && speedWeight > 0.001f) {
                 val centeredBrakeScale = if (alreadyCentered) SNAP_CENTERED_BRAKE_SCALE else 1f
                 val brake = config.maxInsideBrake *
                     target.sizeFactor *
                     brakeDensityFactor *
                     speedWeight *
-                    centeredBrakeScale
+                    centeredBrakeScale *
+                    transitBrakeScale
                 val rawTargetGain = (1f - brake).coerceIn(1f - config.maxInsideBrake, 1f)
                 val safeBallistics = if (ballisticsMultiplier.isFinite() && ballisticsMultiplier > 0.05f) {
                     ballisticsMultiplier
@@ -1125,23 +1230,33 @@ internal class MutableSnapAssistState {
             stepX = dx * currentGain
             stepY = dy * currentGain
 
+            val transitPullScale = (1f - transitSuppression).coerceIn(0f, 1f)
             if (config.snapEnabled &&
                 !alreadyCentered &&
                 target.edgeCaptureEligible &&
                 speedWeight > 0.001f &&
+                transitPullScale > 0.001f &&
                 stepLen > 1e-4f &&
                 toAnchorDist > centerArrivalPx
             ) {
-                // Omnidirectional center-seeking pull inside compact targets:
-                // - Engages across all heading angles BEFORE the first center snap on this visit (!alreadyCentered);
+                // Center-seeking pull inside compact targets:
+                // - Full omnidirectional pull on isolated targets BEFORE first center snap (!alreadyCentered);
+                // - Suppresses backward exit tug & multi-target transit tug-of-war in crowded layouts;
                 // - Capped by finger stepLen so large targets (e.g. 2x2 folders) never overpower the user.
                 val remX = anchorX - (x + stepX)
                 val remY = anchorY - (y + stepY)
                 val remDist = hypot(remX, remY)
                 if (remDist > 1e-3f) {
+                    val motionDotToAnchor = (dx * toAnchorX + dy * toAnchorY) / (stepLen * toAnchorDist)
+                    val crowdExit = computeCrowdedExitScale(target, safeDensity)
+                    val dirScale = if (motionDotToAnchor >= 0f) {
+                        1f
+                    } else {
+                        1f - (1f - crowdExit) * smoothRamp(-motionDotToAnchor, 0f, 0.25f)
+                    }
                     val strengthFactor = sqrt(config.strengthPercent / 100f)
                     val insideSteerRatio = 0.75f * strengthFactor * speedWeight *
-                        target.sizeFactor * target.densityFactor
+                        target.sizeFactor * target.densityFactor * dirScale * transitPullScale
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     lastApproachSteerPx = pullMag
                     stepX += (remX / remDist) * pullMag
@@ -1157,10 +1272,12 @@ internal class MutableSnapAssistState {
             stepX = dx * currentGain
             stepY = dy * currentGain
 
-            // Omnidirectional center-snap magnetic bend + proportional pull across all yaw angles (0..360 deg).
+            // Omnidirectional center-snap magnetic bend + proportional pull across all yaw angles (0..360 deg),
+            // smoothly suppressed in narrow seams and during multi-target dense-area transit to prevent tug-of-war.
             val st = config.strengthPercent / 100f
             val effectiveMaxSteer = config.maxApproachSteer
             val effectiveMaxBend = 0.65f * st
+            var engagedExteriorTarget = false
             if (effectiveMaxSteer > 0f && config.maxCaptureRadiusDp > 0f && speedWeight > 0.001f) {
                 val stepLen = hypot(stepX, stepY)
                 if (stepLen > 1e-4f) {
@@ -1176,6 +1293,8 @@ internal class MutableSnapAssistState {
                     )
                     val target = approachAim.target
                     if (target != null && !approachAim.inside) {
+                        engagedExteriorTarget = true
+                        recordTargetEngagement(target, safeDt, effectiveSpeedDp, safeDensity)
                         val (anchorX, anchorY) = target.rect.centerSnapPoint(x, y, safeDensity)
                         val toAnchorX = anchorX - x
                         val toAnchorY = anchorY - y
@@ -1193,18 +1312,23 @@ internal class MutableSnapAssistState {
                                 density = safeDensity,
                                 allClickables = snapshot.allClickables,
                             ).coerceAtLeast(1f)
+                            val seamWidthDp = computeDirectionalSeamWidthDp(
+                                target = target,
+                                x = x,
+                                y = y,
+                                density = safeDensity,
+                                allClickables = snapshot.allClickables,
+                            )
+                            val seamFactor = smoothRamp(seamWidthDp, SNAP_SEAM_SILENCE_DP, SNAP_SEAM_FULL_DP)
                             val dist = target.rect.distanceTo(x, y)
                             val prox = (1f - dist / radius).coerceIn(0f, 1f)
+                            val proxCurve = smoothRamp(prox, 0f, 0.25f) * (0.65f + 0.35f * prox)
                             val centeredSteerScale = if (target.rect == centeredTargetRect) {
                                 SNAP_CENTERED_STEER_SCALE
                             } else {
                                 1f
                             }
-                            val commonScale = target.sizeFactor *
-                                target.densityFactor *
-                                speedWeight *
-                                (0.65f + 0.35f * prox) *
-                                centeredSteerScale
+                            val transitPullScale = (1f - transitSuppression).coerceIn(0f, 1f)
                             val origStepX = stepX
                             val origStepY = stepY
                             // Singularity-free radial/tangential decomposition across all 360 deg:
@@ -1212,6 +1336,15 @@ internal class MutableSnapAssistState {
                             // applies omnidirectional magnetic pull without 180 deg flip discontinuities
                             // or >100% radial reversal traps on a target's outer edge.
                             val vPar = stepX * ux + stepY * uy
+                            val exitScale = if (vPar < 0f) computeCrowdedExitScale(target, safeDensity) else 1f
+                            val commonScale = target.sizeFactor *
+                                target.densityFactor *
+                                speedWeight *
+                                proxCurve *
+                                seamFactor *
+                                centeredSteerScale *
+                                transitPullScale *
+                                exitScale
                             val vPerpX = stepX - vPar * ux
                             val vPerpY = stepY - vPar * uy
                             val vPerpLen = hypot(vPerpX, vPerpY)
@@ -1238,6 +1371,9 @@ internal class MutableSnapAssistState {
                 }
             } else {
                 lockedTarget = null
+            }
+            if (!engagedExteriorTarget) {
+                decayTransitInWhitespace(x, y, safeDt, safeDensity)
             }
         }
 

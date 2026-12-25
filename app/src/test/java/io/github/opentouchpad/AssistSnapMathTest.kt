@@ -1270,4 +1270,152 @@ class AssistSnapMathTest {
         }
         assertTrue("Sustained outward push at 100% must escape capture zone cleanly (dist=${(pill.top - ey) / d}dp)", pill.top - ey > 20f * d)
     }
+
+    @Test
+    fun denseZoneTransitSeamClearanceAndCrowdedExitPreventMutualTugOfWar() {
+        val d = 2f
+        val cfgDef = AssistSnapConfig.DEFAULT
+        val cfgMax = AssistSnapConfig.fromSettings(100, 75, 20, 16)
+
+        // 1. Directional seam width returns infinity for isolated controls (ignoring wrapping ancestors),
+        //    full open clearance above touching tabs, and exact tight seam width inside dense gaps (also safe on NaN density).
+        val solo = dpRect(100, 100, 40, 40, d)
+        val soloParent = dpRect(90, 90, 60, 60, d)
+        val soloSnap = buildSnapTargetSnapshot(listOf(soloParent, solo), d, 1000, 2000)
+        val soloTarget = soloSnap.smallTargets.first { it.rect == solo }
+        assertEquals(
+            Float.POSITIVE_INFINITY,
+            computeDirectionalSeamWidthDp(soloTarget, solo.left - 6f * d, solo.centerY, d, soloSnap.allClickables),
+            0f,
+        )
+        assertEquals(
+            Float.POSITIVE_INFINITY,
+            computeDirectionalSeamWidthDp(soloTarget, solo.left - 6f * d, solo.centerY, Float.NaN, soloSnap.allClickables),
+            0f,
+        )
+        val soloParentTarget = soloSnap.smallTargets.first { it.rect == soloParent }
+        assertEquals(
+            Float.POSITIVE_INFINITY,
+            computeDirectionalSeamWidthDp(soloParentTarget, soloParent.left - 6f * d, soloParent.centerY, d, soloSnap.allClickables),
+            0f,
+        )
+        val gridRects = ArrayList<SnapRect>(20)
+        for (row in 0 until 4) {
+            for (col in 0 until 5) {
+                gridRects.add(dpRect(20 + col * 36, 100 + row * 36, 32, 32, d))
+            }
+        }
+        val gridSnap = buildSnapTargetSnapshot(gridRects, d, 1000, 2000)
+        val tile0 = gridSnap.smallTargets.first { it.rect == dpRect(20, 100, 32, 32, d) }
+        val seamDp = computeDirectionalSeamWidthDp(tile0, tile0.rect.right + 1.5f * d, tile0.rect.centerY, d, gridSnap.allClickables)
+        assertEquals("4dp dense grid gap must report 4dp directional seam width", 4f, seamDp, 0.25f)
+
+        // 2. Gliding horizontally and shallow-diagonally across a dense 5x4 grid (both 60% and 100% strength):
+        //    zero backward tug/reversal, minimal lateral zigzag drift, transitSuppression engages, and release still centers.
+        for (cfg in listOf(cfgDef, cfgMax)) {
+            val s = MutableSnapAssistState()
+            s.beginTouch()
+            var x = tile0.rect.left + 2f * d
+            var y = tile0.rect.bottom - 4f * d
+            val dx = 2.2f * d
+            val dy = 0.45f * d
+            val stepLen = hypot(dx, dy)
+            val ux = dx / stepLen
+            val uy = dy / stepLen
+            val startX = x
+            val startY = y
+            var minForwardRatio = Float.POSITIVE_INFINITY
+            var maxDriftDp = 0f
+            repeat(60) {
+                val (sx, sy) = s.adjustStep(x, y, dx, dy, 140f, 1f, 0.016f, d, gridSnap, false, cfg)
+                val forwardRatio = (sx * ux + sy * uy) / stepLen
+                if (forwardRatio < minForwardRatio) minForwardRatio = forwardRatio
+                x += sx
+                y += sy
+                val driftDp = abs(-(x - startX) * uy + (y - startY) * ux) / d
+                if (driftDp > maxDriftDp) maxDriftDp = driftDp
+            }
+            assertTrue("Dense 5x4 glide must never reverse or stall (minRatio=$minForwardRatio, cfg=${cfg.strengthPercent}%)", minForwardRatio > 0.35f)
+            assertTrue("Dense 5x4 shallow diagonal must not zigzag/drift strongly (drift=${maxDriftDp}dp)", maxDriftDp < 4f)
+            assertTrue("Multi-target crossing must activate transitSuppression (${s.transitSuppression})", s.transitSuppression >= 0.9f)
+            // Even after transit, lifting finger off-center inside a dense destination tile still centers cleanly!
+            val destTile = dpRect(20 + 3 * 36, 100 + 1 * 36, 32, 32, d)
+            val settle = s.resolveReleaseSnapPoint(destTile.left + 4f * d, destTile.top + 4f * d, d, gridSnap, cfg)
+            assertNotNull("Release snap must still center destination tile after dense transit", settle)
+            assertEquals(destTile.centerX, settle!!.first, 0.01f)
+            assertEquals(destTile.centerY, settle.second, 0.01f)
+        }
+
+        // 3. Home-screen icon grid corridor (60dp icons, 16dp gaps): gliding along the whitespace corridor
+        //    must stay straight instead of getting yanked into rows by competing icon centers.
+        val homeRects = ArrayList<SnapRect>(16)
+        for (row in 0 until 4) {
+            for (col in 0 until 4) {
+                homeRects.add(dpRect(20 + col * 76, 100 + row * 76, 60, 60, d))
+            }
+        }
+        val homeSnap = buildSnapTargetSnapshot(homeRects, d, 1000, 2000)
+        val homeState = MutableSnapAssistState()
+        homeState.beginTouch()
+        var hx = 20f * d
+        var hy = 167f * d // 7dp below row 0, 9dp above row 1
+        val startHy = hy
+        repeat(80) {
+            val (sx, sy) = homeState.adjustStep(hx, hy, 2.2f * d, 0.05f * d, 140f, 1f, 0.016f, d, homeSnap, false, cfgDef)
+            assertTrue("Corridor glide must never stall/reverse (sx=$sx)", sx > 1.0f * d)
+            hx += sx
+            hy += sy
+        }
+        assertTrue("Home-screen corridor glide must not be hijacked into icon rows (drift=${abs(hy - (startHy + 80 * 0.05f * d)) / d}dp)", abs(hy - (startHy + 80 * 0.05f * d)) / d < 4f)
+
+        // 4. Tight 4-icon toolbar (40dp icons, 4dp gap): exiting Icon 0 toward Icon 1 has zero backward tug,
+        //    and gliding out into wide open space decays transitSuppression back to 0 so a distant isolated button
+        //    retains full magnetism within the same stroke.
+        val toolbar = (0 until 4).map { c -> dpRect(20 + c * 44, 100, 40, 40, d) }
+        val isolatedFar = dpRect(320, 100, 40, 40, d)
+        val mixedSnap = buildSnapTargetSnapshot(toolbar + isolatedFar, d, 1000, 2000)
+        val mixedState = MutableSnapAssistState()
+        mixedState.beginTouch()
+        // Exit right half of toolbar[0] toward toolbar[1]
+        val (exitStepX, _) = mixedState.adjustStep(toolbar[0].right - 4f * d, toolbar[0].centerY, 2.2f * d, 0f, 120f, 1f, 0.016f, d, mixedSnap, false, cfgMax)
+        assertTrue("Leaving tight toolbar icon toward neighbor must not reverse (stepX=$exitStepX)", exitStepX > 0.5f * d)
+        // Cross toolbar[1] and toolbar[2] to trigger full transitSuppression
+        mixedState.adjustStep(toolbar[1].centerX, toolbar[1].centerY, 2.2f * d, 0f, 120f, 1f, 0.016f, d, mixedSnap, false, cfgMax)
+        mixedState.adjustStep(toolbar[2].centerX, toolbar[2].centerY, 2.2f * d, 0f, 120f, 1f, 0.016f, d, mixedSnap, false, cfgMax)
+        assertTrue(mixedState.transitSuppression >= 0.9f)
+        // Slow fine-aim dwell inside toolbar[2] decays transitSuppression smoothly down to zero
+        val beforeSettle = mixedState.transitSuppression
+        repeat(10) {
+            mixedState.adjustStep(toolbar[2].centerX, toolbar[2].centerY, 0.5f * d, 0f, 20f, 1f, 0.016f, d, mixedSnap, false, cfgDef)
+        }
+        assertTrue("Slow settling inside a single target must decay transitSuppression", mixedState.transitSuppression < beforeSettle * 0.4f)
+        repeat(20) {
+            mixedState.adjustStep(toolbar[2].centerX, toolbar[2].centerY, 0.5f * d, 0f, 20f, 1f, 0.016f, d, mixedSnap, false, cfgDef)
+        }
+        assertEquals("Extended slow settling must clear transitSuppression to 0", 0f, mixedState.transitSuppression, 0.001f)
+        // Medium-gap (30dp) sibling hop bumps transitSuppression to 0.75; distant isolated hop (> 36dp) keeps it at 0
+        val medA = dpRect(20, 400, 40, 40, d)
+        val medB = dpRect(90, 400, 40, 40, d) // 30dp gap (between 24dp close & 36dp transit thresholds)
+        val farC = dpRect(260, 400, 40, 40, d) // 130dp gap
+        val pairSnap = buildSnapTargetSnapshot(listOf(medA, medB, farC), d, 1000, 2000)
+        val pairState = MutableSnapAssistState()
+        pairState.beginTouch()
+        pairState.adjustStep(medA.centerX, medA.centerY, 2f * d, 0f, 120f, 1f, 0.016f, d, pairSnap, false, cfgDef)
+        pairState.adjustStep(medB.centerX, medB.centerY, 2f * d, 0f, 120f, 1f, 0.016f, d, pairSnap, false, cfgDef)
+        assertEquals("30dp sibling hop should bump transitSuppression to 0.75", 0.75f, pairState.transitSuppression, 0.001f)
+        pairState.beginTouch()
+        pairState.adjustStep(medA.centerX, medA.centerY, 2f * d, 0f, 120f, 1f, 0.016f, d, pairSnap, false, cfgDef)
+        pairState.adjustStep(farC.centerX, farC.centerY, 2f * d, 0f, 120f, 1f, 0.016f, d, pairSnap, false, cfgDef)
+        assertEquals("Hop to distant isolated button must not engage transitSuppression", 0f, pairState.transitSuppression, 0.001f)
+        // Re-engage transit, then glide across wide empty whitespace toward isolatedFar
+        mixedState.adjustStep(toolbar[3].centerX, toolbar[3].centerY, 2.2f * d, 0f, 120f, 1f, 0.016f, d, mixedSnap, false, cfgDef)
+        assertTrue(mixedState.transitSuppression >= 0.75f)
+        repeat(25) { idx ->
+            mixedState.adjustStep((210f + idx * 3.5f) * d, toolbar[0].centerY, 3.5f * d, 0f, 160f, 1f, 0.016f, d, mixedSnap, false, cfgDef)
+        }
+        assertEquals("Open whitespace travel must fully decay transitSuppression", 0f, mixedState.transitSuppression, 0.001f)
+        // Approaching distant isolated button after open space restores full exterior pull
+        mixedState.adjustStep(isolatedFar.left - 6f * d, isolatedFar.centerY, 2.5f * d, 0f, 140f, 1f, 0.016f, d, mixedSnap, false, cfgDef)
+        assertTrue("Isolated button after open whitespace must regain full magnetic pull (steer=${mixedState.lastApproachSteerPx})", mixedState.lastApproachSteerPx > 1f * d)
+    }
 }
