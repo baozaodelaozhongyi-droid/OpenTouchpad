@@ -285,13 +285,18 @@ class AssistanceRuntimeTest {
         val saved = prefs.exportPortableSnapshot()
         instrumentation.runOnMainSync {
             prefs.setFeatureEnabled("snap", true)
+            val d = context.resources.displayMetrics.density
+            val left = (10f * d).toInt()
+            val top = (100f * d).toInt()
+            val right = (270f * d).toInt()
+            val bottom = (140f * d).toInt()
             val sliderService = AssistService(context, false) {
                 isClickable = false
                 addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
-                setBoundsInScreen(Rect(20, 200, 680, 280))
+                setBoundsInScreen(Rect(left, top, right, bottom))
             }
             val controller = AccessibilityAssist(
-                sliderService, prefs, { true }, { 350f to 240f },
+                sliderService, prefs, { true }, { (left + right) * 0.5f to (top + bottom) * 0.5f },
                 { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
             )
             try {

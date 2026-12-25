@@ -345,13 +345,13 @@ internal class TargetIntentPredictor(
                 val toCy = cy - cursorY
                 val distCenter = hypot(toCx, toCy)
                 val minDimDp = snapshot.minDim[i] / safeDensity
-                // 方向感知有效宽度：沿细长条/全宽行垂直接近时按窄边计难，沿长边横向滑过时减轻干扰
+                // 方向感知有效宽度（椭圆投影，45° 旋转不变）：沿细长条垂直接近按窄边计难，沿长边横向滑过减轻干扰
                 val effectiveDimDp = if (hasDir) {
-                    (rectW * abs(dirX) + rectH * abs(dirY)) / safeDensity
+                    hypot(rectW * dirX, rectH * dirY) / safeDensity
                 } else {
                     minDimDp
                 }
-                val fittsWeight = (44f / effectiveDimDp.coerceIn(18f, 160f)).coerceIn(0.32f, 1.85f)
+                val fittsWeight = (44f / effectiveDimDp.coerceIn(18f, 160f)).coerceIn(0.42f, 1.85f)
                 val leafWeight = if (snapshot.hasSmallerChild[i]) 0.30f else 1.0f
 
                 if (distPx <= 0.001f) {
@@ -467,7 +467,7 @@ internal class TargetIntentPredictor(
         val prox = (1f - distPx / (34f * safeDensity)).coerceIn(0f, 1f)
         val minDimDp = snapshot.minDim[li] / safeDensity
         val effectiveDimDp = if (hasDir) {
-            (rectW * abs(dirX) + rectH * abs(dirY)) / safeDensity
+            hypot(rectW * dirX, rectH * dirY) / safeDensity
         } else {
             minDimDp
         }
