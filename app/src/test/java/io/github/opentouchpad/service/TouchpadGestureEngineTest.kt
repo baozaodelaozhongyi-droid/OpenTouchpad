@@ -1,6 +1,10 @@
 package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.TREMOR_STRENGTH_DEFAULT_PERCENT
+import io.github.opentouchpad.TargetIntentPredictor
+import io.github.opentouchpad.TargetRectSnapshot
+import io.github.opentouchpad.TargetStepResult
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.pixel
 import io.github.opentouchpad.TwoFingerBackend
@@ -12,10 +16,12 @@ import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_MIN_MULTIPLIER
 import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
 import io.github.opentouchpad.computePointerAccelerationMultiplier
 import io.github.opentouchpad.dragPrecisionMultiplier
+import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,8 +98,28 @@ class TouchpadGestureEngineTest {
         val liveInput = mutableListOf<Boolean>()
         override fun setLiveSwipeInput(active: Boolean) { liveInput += active }
         override var dwellClickEnabled = false
+        override var targetLockBoost = 0f
         var adjustedStep: Pair<Float, Float>? = null
-        override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean) = adjustedStep
+        var adjustHandler: ((Float, Float, Boolean, Float, Float, Float, Float) -> Pair<Float, Float>?)? = null
+        var lastAdjustVx = Float.NaN
+        var lastAdjustVy = Float.NaN
+        var lastAdjustDt = 0f
+        var lastAdjustTremorConf = 0f
+        override fun adjustCursorStep(
+            dx: Float,
+            dy: Float,
+            direct: Boolean,
+            vxDpPerSec: Float,
+            vyDpPerSec: Float,
+            dtSec: Float,
+            tremorConfidence: Float,
+        ): Pair<Float, Float>? {
+            lastAdjustVx = vxDpPerSec
+            lastAdjustVy = vyDpPerSec
+            lastAdjustDt = dtSec
+            lastAdjustTremorConf = tremorConfidence
+            return adjustHandler?.invoke(dx, dy, direct, vxDpPerSec, vyDpPerSec, dtSec, tremorConfidence) ?: adjustedStep
+        }
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
             twoFinger!!.finish(moved, held, vx, vy, 800, 96, 260)
@@ -126,6 +152,8 @@ class TouchpadGestureEngineTest {
         override var padDragLockExtraHoldMs: Int = 400
         override var haptics: Boolean = true
         override var edgeHaptics: Boolean = true
+        override var tremorEnabled: Boolean = false
+        override var tremorStrengthPercent: Int = TREMOR_STRENGTH_DEFAULT_PERCENT
 
         override fun dpToPx(dp: Int): Int = (dp * density).roundToInt()
 
@@ -2364,5 +2392,113 @@ class TouchpadGestureEngineTest {
         engine.onTouchUp(clock.nowNs)
         assertEquals(beforeRefresh + 2, host.dragRefreshTimeoutCount)
         assertEquals(beforeFlush + 1, host.flushTouchableRegionCount)
+    }
+
+    @Test
+    fun tremorStabilizationProtectsRestingTapsDebouncesBouncesAndCapsAcceleration() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            density = 2f
+            sensitivity = 1.5f
+            pointerAccelEnabled = true
+            pointerAccelMaxMul = 2.0f
+            tremorEnabled = true
+            tremorStrengthPercent = 80
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. Resting 5.5 Hz +/- 7dp shake (> 6dp raw tap slop) should NOT cancel a tap
+        val startX = host.cursorX
+        val startY = host.cursorY
+        var tNs = clock.nowNs
+        downInsidePad(engine, clock, rawX = 300f, rawY = 1500f)
+        val stepNs = 8_333_333L
+        for (i in 1..48) {
+            tNs += stepNs
+            val shakePx = (7f * sin(2.0 * PI * 5.5 * (i / 120.0)).toFloat()) * host.density
+            engine.onTouchMove(0, 300f + shakePx, 1500f, 200f + shakePx, 200f, tNs)
+        }
+        engine.onTouchUp(tNs + stepNs, 300f, 1500f)
+        assertEquals("Resting tremor should still register a clean tap click", 1, host.tapClickCount)
+        assertEquals("Tap anchor must stay at original cursor X", startX, host.cursorX, 0.5f)
+        assertEquals("Tap anchor must stay at original cursor Y", startY, host.cursorY, 0.5f)
+
+        // 2. Accidental micro-bounce 25ms later at the same spot is ignored
+        val bounceNs = tNs + stepNs + 25_000_000L
+        engine.onTouchDown(0, 301f, 1501f, 201f, 201f, 400f, 400f, true, bounceNs)
+        assertTrue("Rapid close re-contact should be rejected as tremor touch bounce", engine.isTouchIgnored)
+        engine.onTouchUp(bounceNs + 10_000_000L, 301f, 1501f)
+        assertEquals("Ignored bounce must not double-click", 1, host.tapClickCount)
+
+        // 3. Deliberate move + tremor after bounce window passes clean velocity & tremor confidence to target predictor
+        val sweepStartNs = bounceNs + 200_000_000L
+        clock.nowMs = sweepStartNs / 1_000_000L
+        engine.resetTremorFilter()
+        engine.onTouchDown(0, 260f, 1500f, 160f, 200f, 400f, 400f, true, sweepStartNs)
+        var curNs = sweepStartNs
+        for (i in 1..90) {
+            curNs += stepNs
+            val t = i / 120.0
+            val rawX = 260f + (90f * t.toFloat() + 5f * sin(2.0 * PI * 5.5 * t).toFloat()) * host.density
+            engine.onTouchMove(0, rawX, 1500f, rawX - 100f, 200f, curNs)
+        }
+        assertTrue("Deliberate sweep under tremor must commit movement", engine.isMoved)
+        assertTrue("Host adjustCursorStep must receive positive filtered screen velocity", host.lastAdjustVx > 10f)
+        assertTrue("Host adjustCursorStep must receive active tremorConfidence", host.lastAdjustTremorConf > 0.1f)
+        assertTrue("Host adjustCursorStep must receive realistic dtSec", host.lastAdjustDt in 0.005f..0.02f)
+        engine.onTouchUp(curNs + stepNs, 440f, 1500f)
+        assertEquals("Move-only lift must not click", 1, host.tapClickCount)
+    }
+
+    @Test
+    fun bidirectionalCouplingBetweenTremorAndTargetPredictorKeepsCursorSteadyInsideSmallTarget() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val density = 2f
+        val snapshot = TargetRectSnapshot().apply {
+            beginBuild()
+            // 32x32dp small clickable button centered at (620, 1200) -> [588..652, 1168..1232]
+            addRect(588f, 1168f, 652f, 1232f, density, 1080f * 2400f)
+            finishBuild()
+        }
+        val predictor = TargetIntentPredictor()
+        val stepResult = TargetStepResult()
+        val host = FakeTouchpadGestureHost().apply {
+            this.density = density
+            sensitivity = 1.0f
+            cursorX = 620f
+            cursorY = 1200f
+            tremorEnabled = true
+            tremorStrengthPercent = 80
+        }
+        host.adjustHandler = { dx, dy, direct, vx, vy, dtSec, tremorConf ->
+            if (direct) {
+                null
+            } else {
+                predictor.step(host.cursorX, host.cursorY, dx, dy, vx, vy, dtSec, density, snapshot, tremorConf, stepResult)
+                host.targetLockBoost = predictor.terminalLockBoost
+                stepResult.dx to stepResult.dy
+            }
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // Start inside small target and tremble at 5.5 Hz with +/- 8dp amplitude, then finish with lift-off jerk
+        val startNs = clock.nowNs
+        engine.onTouchDown(0, 300f, 1500f, 200f, 200f, 400f, 400f, true, startNs)
+        var tNs = startNs
+        val stepNs = 8_333_333L
+        var maxDeviationFromCenter = 0f
+        for (i in 1..120) {
+            tNs += stepNs
+            val shakePx = (8f * sin(2.0 * PI * 5.5 * (i / 120.0)).toFloat()) * density
+            engine.onTouchMove(0, 300f + shakePx, 1500f, 200f + shakePx, 200f, tNs)
+            maxDeviationFromCenter = maxOf(maxDeviationFromCenter, kotlin.math.abs(host.cursorX - 620f))
+        }
+        assertTrue(
+            "Coupled tremor + target lock must keep cursor safely inside 32dp target (+/- 32px), maxDev=$maxDeviationFromCenter",
+            maxDeviationFromCenter < 24f,
+        )
+        engine.onTouchUp(tNs + stepNs, 300f, 1500f)
     }
 }

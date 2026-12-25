@@ -30,6 +30,7 @@ import io.github.opentouchpad.POINTER_ACCEL_DEFAULT_THRESHOLD_DP_PER_SEC
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.SwipeDirection
+import io.github.opentouchpad.TREMOR_STRENGTH_DEFAULT_PERCENT
 import io.github.opentouchpad.isBallLongSwipeRepeatEffective as isActionLongSwipeRepeatEffective
 import io.github.opentouchpad.resolveBallLongSwipeAction as resolveBallLongSwipeActionForDir
 import io.github.opentouchpad.pointerMinPercentRange
@@ -56,7 +57,9 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
         key == "pointerAccelEnabled" ||
         key == "pointerAccelMinPercent" ||
         key == "pointerAccelMaxPercent" ||
-        key == "pointerAccelThresholdDpPerSec" -> HotPrefKeyGroup.POINTER
+        key == "pointerAccelThresholdDpPerSec" ||
+        key == "assist_tremor" ||
+        key == "assistTremorStrength" -> HotPrefKeyGroup.POINTER
     key == "pressFeedback" ||
         key == "touchRingEnabled" ||
         key == "padEdgeDeadZone" ||
@@ -83,6 +86,7 @@ internal fun classifyHotPrefKey(key: String?): HotPrefKeyGroup = when {
 internal class HotPrefsCache(
     private val onPointerAccelDisabled: () -> Unit = {},
     private val onSmoothingChanged: () -> Unit = {},
+    private val onTremorChanged: () -> Unit = {},
     private val onEdgeHapticsDisabled: () -> Unit = {},
     private val onPressFeedbackChanged: (Boolean) -> Unit = {},
     private val onBallGestureHintDisabled: () -> Unit = {},
@@ -139,6 +143,10 @@ internal class HotPrefsCache(
     override var haptics: Boolean = true
         private set
     override var edgeHaptics: Boolean = true
+        private set
+    override var tremorEnabled: Boolean = false
+        private set
+    override var tremorStrengthPercent: Int = TREMOR_STRENGTH_DEFAULT_PERCENT
         private set
 
     var floatingBallSizeDp: Int = 64
@@ -302,6 +310,13 @@ internal class HotPrefsCache(
         pointerAccelMinMul = pointerMinMultiplier(prefs.pointerAccelMinPercent)
         pointerAccelMaxMul = prefs.pointerAccelMaxPercent / 100f
         pointerAccelThresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec.toFloat()
+        val nextTremor = prefs.featureEnabled("tremor")
+        val nextTremorStrength = prefs.tremorStrengthPercent
+        if (tremorEnabled != nextTremor || tremorStrengthPercent != nextTremorStrength) {
+            tremorEnabled = nextTremor
+            tremorStrengthPercent = nextTremorStrength
+            onTremorChanged()
+        }
         if (wasAccelerated && !pointerAccelEnabled) {
             onPointerAccelDisabled()
         }

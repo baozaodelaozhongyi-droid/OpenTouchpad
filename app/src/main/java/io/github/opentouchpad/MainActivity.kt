@@ -715,6 +715,7 @@ class MainActivity : Activity() {
                 val rows = mutableListOf<View>()
                 val features = listOf(
                     Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
+                    Triple("tremor", R.string.assist_tremor, R.string.assist_tremor_hint),
                     Triple("dwell", R.string.assist_dwell, R.string.assist_dwell_hint),
                     Triple("relay", R.string.assist_relay, R.string.assist_relay_hint),
                     Triple("gyro", R.string.assist_gyro, R.string.assist_gyro_hint),
@@ -745,6 +746,15 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                rows += slider(
+                    scope,
+                    getString(R.string.assist_tremor_strength),
+                    TREMOR_STRENGTH_MIN_PERCENT / TREMOR_STRENGTH_STEP_PERCENT,
+                    TREMOR_STRENGTH_MAX_PERCENT / TREMOR_STRENGTH_STEP_PERCENT,
+                    prefs.tremorStrengthPercent / TREMOR_STRENGTH_STEP_PERCENT,
+                    hint = getString(R.string.assist_tremor_strength_hint),
+                    format = { "${it * TREMOR_STRENGTH_STEP_PERCENT}%" },
+                ) { prefs.tremorStrengthPercent = it * TREMOR_STRENGTH_STEP_PERCENT }
                 rows += slider(scope, getString(R.string.assist_dwell_delay), 500, 4000, prefs.dwellDelayMs, unit = "ms") { prefs.dwellDelayMs = it }
                 rows += actionRow(scope, getString(R.string.assist_switch_config)) { showSwitchConfiguration() }
                 rows += actionRow(scope, getString(R.string.assist_record)) { showGestureRecorder() }

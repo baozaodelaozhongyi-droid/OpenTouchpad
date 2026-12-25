@@ -50,6 +50,9 @@ internal class AccessibilityAssist(
     private val targets = ArrayList<AccessibilityNodeInfo>()
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
     private val clickableTargets = HashSet<AccessibilityNodeInfo>()
+    private val targetSnapshot = TargetRectSnapshot()
+    private val targetPredictor = TargetIntentPredictor()
+    private val targetStepResult = TargetStepResult()
     private var targetsDirty = true
     private var lastScan = 0L
     private var focusedBounds: Rect? = null
@@ -85,6 +88,11 @@ internal class AccessibilityAssist(
         }
     }
     private val density get() = service.resources.displayMetrics.density
+    private val screenAreaPx: Float
+        get() = service.resources.displayMetrics.let { it.widthPixels.toFloat() * it.heightPixels.toFloat() }
+
+    val targetLockBoost: Float
+        get() = if (enabled("snap")) targetPredictor.terminalLockBoost else 0f
 
     fun enabled(key: String) = key in featureKeys
 
@@ -119,6 +127,7 @@ internal class AccessibilityAssist(
     fun invalidateTargets() {
         targetsDirty = true
         targetBounds = null
+        targetPredictor.onTargetsInvalidated()
     }
 
     @Suppress("DEPRECATION")
@@ -127,6 +136,8 @@ internal class AccessibilityAssist(
         targets.clear()
         targetRects.clear()
         clickableTargets.clear()
+        targetSnapshot.clear()
+        targetPredictor.clearLock()
         focusedBounds = null
     }
 
@@ -143,6 +154,9 @@ internal class AccessibilityAssist(
             root.recycle()
             return
         }
+        targetSnapshot.beginBuild()
+        val areaPx = screenAreaPx
+        val d = density
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
@@ -155,47 +169,54 @@ internal class AccessibilityAssist(
             }
             if (visited <= 600 && node.isVisibleToUser && node.isEnabled &&
                 (node.isClickable || (enabled("talkback") && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())))) {
+                val rect = Rect().also { node.getBoundsInScreen(it) }
                 targets.add(node)
-                targetRects[node] = Rect().also { node.getBoundsInScreen(it) }
-                if (node.isClickable) clickableTargets.add(node)
+                targetRects[node] = rect
+                if (node.isClickable) {
+                    clickableTargets.add(node)
+                    targetSnapshot.addRect(
+                        rect.left.toFloat(),
+                        rect.top.toFloat(),
+                        rect.right.toFloat(),
+                        rect.bottom.toFloat(),
+                        d,
+                        areaPx,
+                    )
+                }
             } else node.recycle()
         }
+        targetSnapshot.finishBuild()
     }
 
     private fun nodeBounds(node: AccessibilityNodeInfo): Rect = targetRects.getValue(node)
 
-    fun adjust(dx: Float, dy: Float, dragging: Boolean): Pair<Float, Float> {
+    fun adjust(
+        dx: Float,
+        dy: Float,
+        dragging: Boolean,
+        vxDpPerSec: Float = Float.NaN,
+        vyDpPerSec: Float = Float.NaN,
+        dtSec: Float = 0.016f,
+        tremorConfidence: Float = 0f,
+    ): Pair<Float, Float> {
         if (!enabled("snap") || dragging) return dx to dy
         scanTargets()
         val (x, y) = position()
-        val nextX = x + dx
-        val nextY = y + dy
-        val radius = 28f * density
-        var bounds: Rect? = null
-        var nearestDistance = radius
-        for (node in clickableTargets) {
-            val rect = nodeBounds(node)
-            if (rect.isEmpty || rect.width() > 240 * density || rect.height() > 160 * density) continue
-            val distance = distanceToRect(nextX, nextY, rect)
-            if (distance < nearestDistance) {
-                bounds = rect
-                nearestDistance = distance
-            }
-        }
-        if (bounds == null) return dx to dy
-        val proximity = (1f - nearestDistance / radius).coerceIn(0f, 1f)
-        val gain = 1f - 0.6f * proximity * proximity
-        var deltaX = dx * gain
-        var deltaY = dy * gain
-        if (hypot(dx, dy) < 8f * density && !bounds.contains(x.toInt(), y.toInt())) {
-            deltaX += (bounds.exactCenterX() - x) * 0.035f
-            deltaY += (bounds.exactCenterY() - y) * 0.035f
-        }
-        return deltaX to deltaY
+        targetPredictor.step(
+            cursorX = x,
+            cursorY = y,
+            stepDxPx = dx,
+            stepDyPx = dy,
+            velXDpPerSec = vxDpPerSec,
+            velYDpPerSec = vyDpPerSec,
+            dtSec = dtSec,
+            density = density,
+            snapshot = targetSnapshot,
+            tremorConfidence = tremorConfidence,
+            out = targetStepResult,
+        )
+        return targetStepResult.dx to targetStepResult.dy
     }
-
-    private fun distanceToRect(x: Float, y: Float, r: Rect): Float =
-        hypot(x - x.coerceIn(r.left.toFloat(), r.right.toFloat()), y - y.coerceIn(r.top.toFloat(), r.bottom.toFloat()))
 
     fun onMotion() {
         if (blocked || featureKeys.isEmpty() || !active()) return
@@ -232,13 +253,15 @@ internal class AccessibilityAssist(
             vibrate(longArrayOf(0, 6), intArrayOf(0, 30))
         }
         if (dwellBounds == null && targetBounds != null && !dwellFired) dwellBounds = targetBounds?.let(::Rect)
-        val stillInTarget = dwellBounds?.contains(x.toInt(), y.toInt()) == true
+        val stillInTarget = dwellBounds?.contains(x.toInt(), y.toInt()) == true ||
+            (enabled("snap") && targetPredictor.insideLockedTarget && targetPredictor.lockConfidence >= 0.45f)
         if (!stillInTarget && hypot(x - dwellAnchor.first, y - dwellAnchor.second) > 12 * density) resetDwell()
     }
 
     fun touchDown() {
         handler.removeCallbacks(dwellTick)
         fingerDown = true
+        targetPredictor.onStrokeStart()
         syncSensors()
         gravityBase = null
         resetDwell()
@@ -248,6 +271,7 @@ internal class AccessibilityAssist(
 
     fun touchUp() {
         fingerDown = false
+        targetPredictor.onStrokeEnd()
         edgeX = 0f
         edgeY = 0f
         handler.removeCallbacks(edgeTick)
@@ -369,6 +393,7 @@ internal class AccessibilityAssist(
         sensorRegistered = false
         gravityBase = null
         clearTargets()
+        targetPredictor.reset()
         targetsDirty = true
         handler.removeCallbacksAndMessages(null)
     }

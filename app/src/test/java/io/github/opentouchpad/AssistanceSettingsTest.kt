@@ -14,7 +14,7 @@ class AssistanceSettingsTest {
     fun defaultsMappingsBoundsAndPortableReplacement() {
         val storage = StrictFakeSharedPreferences()
         val prefs = Prefs(storage)
-        for (key in listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback", "recovery")) {
+        for (key in listOf("snap", "tremor", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback", "recovery")) {
             assertFalse(prefs.featureEnabled(key))
             prefs.setFeatureEnabled(key, true)
             assertTrue(prefs.featureEnabled(key))
@@ -26,6 +26,11 @@ class AssistanceSettingsTest {
         for ((input, expected) in listOf(-1 to 500, 2500 to 2500, 99999 to 4000)) {
             prefs.dwellDelayMs = input
             assertEquals(expected, prefs.dwellDelayMs)
+        }
+        assertEquals(60, prefs.tremorStrengthPercent)
+        for ((input, expected) in listOf(-10 to 20, 44 to 40, 46 to 50, 999 to 100)) {
+            prefs.tremorStrengthPercent = input
+            assertEquals(expected, prefs.tremorStrengthPercent)
         }
         val defaults = listOf("click", "focus_next", "scrolldown", "dwell_toggle")
         for (slot in 0..3) {

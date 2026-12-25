@@ -6,14 +6,17 @@ import io.github.opentouchpad.CursorEdgeHapticTracker
 import io.github.opentouchpad.DragLockPadUpOutcome
 import io.github.opentouchpad.MutablePointerBallisticsState
 import io.github.opentouchpad.MutablePointerFilter
+import io.github.opentouchpad.MutablePointerTremorFilter
 import io.github.opentouchpad.PadTouchOutcome
 import io.github.opentouchpad.SwipeVelocityTracker
+import io.github.opentouchpad.TREMOR_STRENGTH_DEFAULT_PERCENT
 import io.github.opentouchpad.TrailPoint
 import io.github.opentouchpad.TwoFingerOrientation
 import io.github.opentouchpad.TwoFingerState
 import io.github.opentouchpad.clampGestureCoord
 import io.github.opentouchpad.computeCursorEdgePushAmount
 import io.github.opentouchpad.insideTouchArea
+import io.github.opentouchpad.isTremorTouchBounce
 import io.github.opentouchpad.pixelPoint
 import io.github.opentouchpad.resolveDragLockPadUpOutcome
 import io.github.opentouchpad.resolvePadTouchOutcome
@@ -46,6 +49,8 @@ internal interface TouchpadGesturePrefs {
     val padDragLockExtraHoldMs: Int
     val haptics: Boolean
     val edgeHaptics: Boolean
+    val tremorEnabled: Boolean get() = false
+    val tremorStrengthPercent: Int get() = TREMOR_STRENGTH_DEFAULT_PERCENT
 }
 
 internal interface TouchpadFeedback {
@@ -101,7 +106,16 @@ internal interface TouchpadGestureHost {
     fun onSyncScreenBounds()
     fun onCursorMoved(nextX: Float, nextY: Float)
     val dwellClickEnabled: Boolean get() = false
-    fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? = null
+    val targetLockBoost: Float get() = 0f
+    fun adjustCursorStep(
+        dx: Float,
+        dy: Float,
+        direct: Boolean,
+        vxDpPerSec: Float = Float.NaN,
+        vyDpPerSec: Float = Float.NaN,
+        dtSec: Float = 0.016f,
+        tremorConfidence: Float = 0f,
+    ): Pair<Float, Float>? = null
     fun onEdgeHapticTick()
     fun onHapticLatch()
 
@@ -163,6 +177,12 @@ internal class TouchpadGestureEngine(
     private var dropRestY = 0f
     private var originTimeNs = 0L
     private var lastMotionNs = 0L
+    private var lastTremorRawX = 0f
+    private var lastTremorRawY = 0f
+    private var lastTremorNs = 0L
+    private var lastTouchUpNs = 0L
+    private var lastTouchUpRawX = 0f
+    private var lastTouchUpRawY = 0f
     private var lastDx = 0f
     private var lastDy = 0f
     private var activeLongPressMs = 0L
@@ -192,6 +212,7 @@ internal class TouchpadGestureEngine(
 
     private val swipeVelocityTracker = SwipeVelocityTracker()
     private val pointerFilter = MutablePointerFilter()
+    private val pointerTremorFilter = MutablePointerTremorFilter()
     private val pointerBallistics = MutablePointerBallisticsState()
     private val edgeHapticTracker = CursorEdgeHapticTracker()
 
@@ -292,11 +313,15 @@ internal class TouchpadGestureEngine(
         dropRestY = lastRawY
         originTimeNs = timeNs
         lastMotionNs = timeNs
+        lastTremorRawX = lastRawX
+        lastTremorRawY = lastRawY
+        lastTremorNs = timeNs
         resetPointerTrackers()
     }
 
     fun resetPointerTrackers() {
         pointerFilter.reset()
+        pointerTremorFilter.reset()
         lastDx = 0f
         lastDy = 0f
         swipeVelocityTracker.reset()
@@ -304,6 +329,8 @@ internal class TouchpadGestureEngine(
     }
 
     fun clearSmoothing() = pointerFilter.clearSmoothing()
+
+    fun resetTremorFilter() = pointerTremorFilter.reset()
 
     fun resetBallistics() {
         pointerBallistics.reset()
@@ -339,7 +366,7 @@ internal class TouchpadGestureEngine(
         host.onCancelPanelGlide()
         host.onSyncScreenBounds()
         padFingerDown = false
-        padTouchIgnored = hasPad && padW > 0f && padH > 0f && !insideTouchArea(
+        val outsideArea = hasPad && padW > 0f && padH > 0f && !insideTouchArea(
             localX,
             localY,
             padW,
@@ -347,6 +374,18 @@ internal class TouchpadGestureEngine(
             host.padCornerRadius,
             host.dpToPx(prefs.padEdgeDeadZoneDp).toFloat(),
         )
+        val tremorBounce = !outsideArea &&
+            prefs.tremorEnabled &&
+            !drag.dragging &&
+            drag.twoFinger == null &&
+            lastTouchUpNs > 0L &&
+            isTremorTouchBounce(
+                elapsedSinceUpNs = eventTimeNs - lastTouchUpNs,
+                distFromLastUpPx = hypot(rawX - lastTouchUpRawX, rawY - lastTouchUpRawY),
+                density = host.density,
+                strengthPercent = prefs.tremorStrengthPercent,
+            )
+        padTouchIgnored = outsideArea || tremorBounce
         padActivePointerId = if (padTouchIgnored) INVALID_POINTER_ID else pointerId
         if (padTouchIgnored) {
             drag.twoFinger?.cancelContact()
@@ -372,6 +411,9 @@ internal class TouchpadGestureEngine(
         customSwipeEndY = cy
         downCursorX = cx
         downCursorY = cy
+        if (prefs.tremorEnabled) {
+            pointerTremorFilter.recordCursorAnchor(eventTimeNs, cx, cy)
+        }
         syncEdgeHapticPosition(cx, cy)
         val dual = drag.twoFinger
         activeLongPressMs = (if (dual == null) prefs.longPressMs else prefs.twoFingerLongPressMs).toLong()
@@ -455,6 +497,7 @@ internal class TouchpadGestureEngine(
         }
         val density = host.density.coerceAtLeast(1f)
         val precision = customSwipeArmed || drag.dragging
+        val tremorActive = prefs.tremorEnabled && !precision && dual == null
         var dx = rawX - lastRawX
         var dy = rawY - lastRawY
         val dt = eventTimeNs - lastMotionNs
@@ -470,7 +513,28 @@ internal class TouchpadGestureEngine(
         }
         lastRawX = rawX
         lastRawY = rawY
-        val tapSlop = if (moved) 0f else host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
+        if (tremorActive) {
+            val tDx = rawX - lastTremorRawX
+            val tDy = rawY - lastTremorRawY
+            val tDt = (eventTimeNs - lastTremorNs).coerceAtLeast(0L)
+            lastTremorRawX = rawX
+            lastTremorRawY = rawY
+            lastTremorNs = eventTimeNs
+            pointerTremorFilter.step(
+                rawDxPx = tDx,
+                rawDyPx = tDy,
+                elapsedNs = tDt,
+                density = density,
+                strengthPercent = prefs.tremorStrengthPercent,
+                terminalLockBoost = host.targetLockBoost,
+            )
+        }
+        val baseTapSlop = if (moved) 0f else host.dpToPx(PAD_MOVE_SLOP_DP).toFloat()
+        val tapSlop = if (tremorActive && !moved) {
+            baseTapSlop + pointerTremorFilter.extraTapSlopDp(prefs.tremorStrengthPercent) * density
+        } else {
+            baseTapSlop
+        }
         if (!motionStarted) {
             dx = rawX - downRawX
             dy = rawY - downRawY
@@ -492,11 +556,15 @@ internal class TouchpadGestureEngine(
                 precision -> tapSlop
                 else -> host.dpToPx(prefs.cursorStartDeadzoneDp).toFloat()
             }
-            val travel = maxOf(abs(dx), abs(dy))
+            val travel = if (tremorActive) {
+                pointerTremorFilter.netTravelDp * density
+            } else {
+                maxOf(abs(dx), abs(dy))
+            }
             // Keep B at the tap position until the contact commits to a move.
             if (!precision && drag.twoFinger?.state == TwoFingerState.ANCHOR && travel <= tapSlop) return
             if (travel <= startSlop) return
-            if (!fineStart && startSlop > 0f) {
+            if (!tremorActive && !fineStart && startSlop > 0f) {
                 // Ease out of the selected deadzone once. Fast sweeps replay
                 // the entire displacement, preserving the original 6 dp option.
                 val speed = travel / density / (elapsed / 1e9f).coerceAtLeast(0.0015f)
@@ -514,14 +582,46 @@ internal class TouchpadGestureEngine(
             )
         }
         val zoomCursorSlide = dual?.state == TwoFingerState.ZOOM && longPressFired
+        val movedPastTapSlop = if (tremorActive) {
+            pointerTremorFilter.netTravelDp * density > tapSlop
+        } else {
+            maxOf(abs(rawX - downRawX), abs(rawY - downRawY)) > tapSlop
+        }
         // Crossing the tap boundary never replays earlier preview samples.
-        if (!moved && (precision || zoomCursorSlide || maxOf(abs(rawX - downRawX), abs(rawY - downRawY)) > tapSlop)) {
+        if (!moved && (precision || zoomCursorSlide || movedPastTapSlop)) {
             moved = true
             scheduler.removeCallbacks(longPressRunnable)
             scheduler.removeCallbacks(dragLockStage2Runnable)
             feedback.onCursorMovedPastSlop()
         }
         lastMotionNs = eventTimeNs
+        if (tremorActive) {
+            val fDx = pointerTremorFilter.dx
+            val fDy = pointerTremorFilter.dy
+            lastDx = fDx
+            lastDy = fDy
+            val rawGain = pointerBallistics.onMove(
+                dxPx = fDx,
+                dyPx = fDy,
+                eventTimeNs = eventTimeNs,
+                density = density,
+                minMultiplier = prefs.pointerAccelMinMul,
+                maxMultiplier = prefs.pointerAccelMaxMul,
+                thresholdDpPerSec = prefs.pointerAccelThresholdDpPerSec,
+                accelerationEnabled = prefs.pointerAccelEnabled,
+                precision = false,
+                precisionFloor = prefs.dragPrecisionFloor,
+            )
+            val gain = if (rawGain > 1f) {
+                1f + (rawGain - 1f) * pointerTremorFilter.accelCapMultiplier(prefs.tremorStrengthPercent)
+            } else {
+                rawGain
+            }
+            // Keep signed flick velocity current without double low-pass filtering.
+            pointerFilter.step(fDx, fDy, dt, density, 0)
+            moveCursor(fDx, fDy, eventTimeNs, dt, density, gain, release, tremorActive = true)
+            return
+        }
         lastDx = dx
         lastDy = dy
         if (customSwipeArmed && dual?.state == TwoFingerState.DEFAULT) {
@@ -553,17 +653,55 @@ internal class TouchpadGestureEngine(
         )
         val strength = if (precision || !prefs.pointerSmoothingDragOnly) prefs.pointerSmoothingMs else 0
         pointerFilter.step(dx, dy, dt, density, strength)
-        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, density, gain, release)
+        moveCursor(pointerFilter.dx, pointerFilter.dy, eventTimeNs, dt, density, gain, release, tremorActive = false)
     }
 
-    private fun moveCursor(dx: Float, dy: Float, eventTimeNs: Long, density: Float, gain: Float, release: Boolean) {
+    private fun moveCursor(
+        dx: Float,
+        dy: Float,
+        eventTimeNs: Long,
+        dtNs: Long,
+        density: Float,
+        gain: Float,
+        release: Boolean,
+        tremorActive: Boolean,
+    ) {
         val effectiveGain = prefs.sensitivity * gain
         val dual = drag.twoFinger
         val rawStepX = dx * effectiveGain
         val rawStepY = dy * effectiveGain
+        val dtSec = (dtNs / 1_000_000_000f).coerceIn(0.0015f, 0.10f)
         // Target snap would change the path of an injected contact.
         val adjusted = if (dual == null && liveSwipe == null) {
-            host.adjustCursorStep(rawStepX, rawStepY, drag.dragging || customSwipeArmed)
+            val baseVx = if (tremorActive) {
+                pointerTremorFilter.voluntaryVxDpPerSec * effectiveGain
+            } else {
+                pointerBallistics.smoothedVxDpPerSec * effectiveGain
+            }
+            val baseVy = if (tremorActive) {
+                pointerTremorFilter.voluntaryVyDpPerSec * effectiveGain
+            } else {
+                pointerBallistics.smoothedVyDpPerSec * effectiveGain
+            }
+            val screenVx: Float
+            val screenVy: Float
+            if (hypot(baseVx, baseVy) >= 1f) {
+                screenVx = baseVx
+                screenVy = baseVy
+            } else {
+                screenVx = (rawStepX / density) / dtSec
+                screenVy = (rawStepY / density) / dtSec
+            }
+            val tremorConf = if (tremorActive) pointerTremorFilter.tremorConfidence else 0f
+            host.adjustCursorStep(
+                dx = rawStepX,
+                dy = rawStepY,
+                direct = drag.dragging || customSwipeArmed,
+                vxDpPerSec = screenVx,
+                vyDpPerSec = screenVy,
+                dtSec = dtSec,
+                tremorConfidence = tremorConf,
+            )
         } else null
         val stepX = adjusted?.first ?: rawStepX
         val stepY = adjusted?.second ?: rawStepY
@@ -576,6 +714,9 @@ internal class TouchpadGestureEngine(
             live.move(pixelPoint(nextX, nextY))
         }
         host.onCursorMoved(nextX, nextY)
+        if (tremorActive) {
+            pointerTremorFilter.recordCursorAnchor(eventTimeNs, nextX, nextY)
+        }
         if (moved && dual != null && !dual.adjusting) dual.move(0f, 0f, nextX, nextY, customSwipeArmed, release)
         if (!moved) return // Tentative motion must not trigger edge feedback.
 
@@ -708,6 +849,7 @@ internal class TouchpadGestureEngine(
         longPressFired = false
         dragLockTriggeredByPadHold = false
         customSwipeArmed = false
+        lastTouchUpNs = 0L
         resetPointerTrackers()
         resetEdgeHaptics()
         if (wasPadFingerDown && drag.dragging) {
@@ -728,6 +870,7 @@ internal class TouchpadGestureEngine(
         longPressFired = false
         dragLockTriggeredByPadHold = false
         customSwipeArmed = false
+        lastTouchUpNs = 0L
         resetPointerTrackers()
         resetEdgeHaptics()
     }
@@ -745,6 +888,7 @@ internal class TouchpadGestureEngine(
         longPressFired = false
         dragLockTriggeredByPadHold = false
         customSwipeArmed = false
+        lastTouchUpNs = 0L
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         resetPointerTrackers()
@@ -818,6 +962,25 @@ internal class TouchpadGestureEngine(
             swipeVelocityTracker.computeVelocity(eventTimeMs, stopThresholdMs = 50L)
         } else {
             0f to 0f
+        }
+        val releaseAnchor = if (wasDown && prefs.tremorEnabled && moved && !longPressFired &&
+            !drag.dragging && drag.twoFinger == null &&
+            pointerTremorFilter.voluntarySpeedDpPerSec < 85f
+        ) {
+            pointerTremorFilter.resolveReleaseAnchor(
+                nowNs = eventTimeNs,
+                currentX = host.cursorX,
+                currentY = host.cursorY,
+                density = host.density,
+                strengthPercent = prefs.tremorStrengthPercent,
+            )
+        } else {
+            null
+        }
+        if (wasDown) {
+            lastTouchUpNs = eventTimeNs
+            lastTouchUpRawX = rawX
+            lastTouchUpRawY = rawY
         }
         resetPointerTrackers()
         feedback.onCursorTouchUp()
@@ -893,7 +1056,12 @@ internal class TouchpadGestureEngine(
             )
             PadTouchOutcome.LONG_PRESS -> host.onLongPressAtCursor()
             PadTouchOutcome.CLICK -> if (!host.dwellClickEnabled) host.onTapClick()
-            PadTouchOutcome.MOVE_ONLY -> Unit
+            PadTouchOutcome.MOVE_ONLY -> if (releaseAnchor != null) {
+                host.onCursorMoved(
+                    clampGestureCoord(releaseAnchor.first, host.screenW),
+                    clampGestureCoord(releaseAnchor.second, host.screenH),
+                )
+            }
         }
         if ((outcome == PadTouchOutcome.MOVE_ONLY || wasCustomSwipeArmed) &&
             outcome != PadTouchOutcome.CUSTOM_SWIPE &&

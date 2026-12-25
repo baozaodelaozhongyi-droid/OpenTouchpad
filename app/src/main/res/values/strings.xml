@@ -553,8 +553,12 @@
     <string name="realtime_two_pending">Start above the pad. The default hold time is 250 ms unless you set a custom time. Drag to rotate or zoom. Your first movement sets the pinch direction. Lift and drag again to choose a new angle. Hold and drag to pan or anchor with only the hands visible. Turning this off restores gestures on release. Changing this switch exits the current mode.</string>
 
     <string name="assist_title">Accessibility assistance</string>
-    <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Slow down near small clickable controls with a gentle magnetic pull. Depends on the screen exposing accessibility nodes.</string>
+    <string name="assist_snap">Predictive target snap</string>
+    <string name="assist_snap_hint">Predicts likely clickable targets from cursor direction and deceleration, widening their effective motor-space area while staying free when passing by or leaving. Depends on the screen exposing accessibility nodes.</string>
+    <string name="assist_tremor">Adaptive tremor stabilization</string>
+    <string name="assist_tremor_hint">Adaptively suppresses 3–12 Hz hand tremor while preserving intentional low-frequency motion, protects taps from resting shake, and couples with target snap to steady cursor aiming inside small controls. Assistive input filter only, not a medical device.</string>
+    <string name="assist_tremor_strength">Tremor stabilization strength</string>
+    <string name="assist_tremor_strength_hint">Higher values suppress stronger hand tremor and tighten terminal stabilization inside locked targets.</string>
     <string name="assist_dwell">Dwell click</string>
     <string name="assist_dwell_hint">Keep a finger on the pad to click after resting. Small movements within the target keep the timer running. Move away to rearm. Replaces tap and long-press recognition while enabled.</string>
     <string name="assist_dwell_delay">Dwell delay</string>

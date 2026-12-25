@@ -164,6 +164,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private val hotPrefs: HotPrefsCache = HotPrefsCache(
         onPointerAccelDisabled = { touchpadGesture.resetBallistics() },
         onSmoothingChanged = { touchpadGesture.clearSmoothing() },
+        onTremorChanged = { touchpadGesture.resetTremorFilter() },
         onEdgeHapticsDisabled = { touchpadGesture.resetEdgeHaptics() },
         onPressFeedbackChanged = { enabled -> cursorView?.dynamicsEnabled = enabled },
         onBallGestureHintDisabled = { ballHintPill.hide(animated = false) },
@@ -724,8 +725,25 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onHapticLatch() = hapticLatch()
 
             override val dwellClickEnabled: Boolean get() = assist?.enabled("dwell") == true
-            override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean): Pair<Float, Float>? =
-                assist?.takeIf { it.enabled("snap") }?.adjust(dx, dy, direct)
+            override val targetLockBoost: Float get() = assist?.targetLockBoost ?: 0f
+            override fun adjustCursorStep(
+                dx: Float,
+                dy: Float,
+                direct: Boolean,
+                vxDpPerSec: Float,
+                vyDpPerSec: Float,
+                dtSec: Float,
+                tremorConfidence: Float,
+            ): Pair<Float, Float>? =
+                assist?.takeIf { it.enabled("snap") }?.adjust(
+                    dx = dx,
+                    dy = dy,
+                    dragging = direct,
+                    vxDpPerSec = vxDpPerSec,
+                    vyDpPerSec = vyDpPerSec,
+                    dtSec = dtSec,
+                    tremorConfidence = tremorConfidence,
+                )
             override fun onTapClick() = tapOrDouble()
             override fun onLongPressAtCursor() =
                 gestureDispatch.longPressAt(cursorX, cursorY, showFeedbackRing = false)

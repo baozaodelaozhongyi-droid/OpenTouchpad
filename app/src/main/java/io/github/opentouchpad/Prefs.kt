@@ -58,6 +58,14 @@ class Prefs internal constructor(
         get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
 
+    var tremorStrengthPercent: Int
+        get() = normalizeTremorStrengthPercent(
+            sp.safeGetInt("assistTremorStrength", TREMOR_STRENGTH_DEFAULT_PERCENT),
+        )
+        set(value) = sp.edit()
+            .putInt("assistTremorStrength", normalizeTremorStrengthPercent(value))
+            .apply()
+
     fun switchKey(slot: Int): Int {
         val safeSlot = slot.coerceIn(0, 3)
         return sp.safeGetInt("assistKey_$safeSlot", 138 + safeSlot)

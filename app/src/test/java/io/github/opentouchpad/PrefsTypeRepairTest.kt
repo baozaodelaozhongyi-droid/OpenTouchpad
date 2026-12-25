@@ -12,6 +12,8 @@ class PrefsTypeRepairTest {
     @Test
     fun assistPreferenceKeysHaveStrictExpectedTypes() {
         assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind("assist_dwell"))
+        assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind("assist_tremor"))
+        assertEquals(PrefValueKind.INT, expectedPrefValueKind("assistTremorStrength"))
         assertEquals(PrefValueKind.INT, expectedPrefValueKind("assistKey_2"))
         assertEquals(PrefValueKind.STRING, expectedPrefValueKind("assistKeyAction_2"))
         assertEquals(PrefValueKind.STRING, expectedPrefValueKind("assistGesture_home"))

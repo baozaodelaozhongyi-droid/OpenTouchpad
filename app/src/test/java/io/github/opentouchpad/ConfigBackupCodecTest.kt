@@ -12,8 +12,10 @@ class ConfigBackupCodecTest {
     fun accessibilityAssistanceSettingsArePortableAndTypeSanitized() {
         val settings = mapOf(
             "assist_dwell" to true,
+            "assist_tremor" to true,
             "assist_gyro" to false,
             "assistDwellDelay" to 2400,
+            "assistTremorStrength" to 80,
             "assistKey_2" to 201,
             "assistKeyAction_2" to "focus_next",
             "assistGesture_home" to "home",
@@ -22,6 +24,11 @@ class ConfigBackupCodecTest {
         val decoded = ConfigBackupCodec.decode(ConfigBackupCodec.encode(settings, "test")) as ConfigImportResult.Success
 
         assertEquals(settings, decoded.settings)
+        assertEquals(
+            mapOf("assistTremorStrength" to 70),
+            ConfigBackupCodec.sanitizeEntries(mapOf("assistTremorStrength" to 67)),
+        )
+        assertFalse("assistTremorStrength" in ConfigBackupCodec.sanitizeEntries(mapOf("assistTremorStrength" to "bad")))
         assertFalse("assistDwellDelay" in ConfigBackupCodec.sanitizeEntries(mapOf("assistDwellDelay" to true)))
         assertFalse("assistKey_2" in ConfigBackupCodec.sanitizeEntries(mapOf("assistKey_2" to "bad")))
     }

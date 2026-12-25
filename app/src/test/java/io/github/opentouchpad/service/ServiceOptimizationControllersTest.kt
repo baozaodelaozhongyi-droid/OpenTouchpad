@@ -99,6 +99,8 @@ class ServiceOptimizationControllersTest {
             "dragPrecisionPercent",
             "dragEndSettleMs",
             "dragLockDropGuardMs",
+            "assist_tremor",
+            "assistTremorStrength",
         )) {
             assertEquals("key=$k", HotPrefKeyGroup.POINTER, classifyHotPrefKey(k))
         }

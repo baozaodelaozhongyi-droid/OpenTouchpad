@@ -666,6 +666,8 @@ class RepoPolicyTest {
         val root = repoRoot()
         val pureEngineFiles = listOf(
             "app/src/main/java/io/github/opentouchpad/TwoFingerMotion.kt",
+            "app/src/main/java/io/github/opentouchpad/TremorFilterMath.kt",
+            "app/src/main/java/io/github/opentouchpad/TargetIntentMath.kt",
             "app/src/main/java/io/github/opentouchpad/service/TwoFingerSession.kt",
             "app/src/main/java/io/github/opentouchpad/PadAction.kt",
             "app/src/main/java/io/github/opentouchpad/ButtonSlots.kt",

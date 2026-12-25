@@ -220,8 +220,9 @@ class MainActivitySmokeTest {
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 
-            for (key in listOf("dwell", "relay", "gyro", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+            for (key in listOf("tremor", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "gestures", "talkback")) {
                 val label = when (key) {
+                    "tremor" -> R.string.assist_tremor
                     "dwell" -> R.string.assist_dwell
                     "relay" -> R.string.assist_relay
                     "gyro" -> R.string.assist_gyro
@@ -247,9 +248,20 @@ class MainActivitySmokeTest {
                         find(root)
                     }
                 requireNotNull(seek).progress = 700
+                val tremorSeek = activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist")
+                    ?.let { root ->
+                        fun find(v: View): android.widget.SeekBar? {
+                            if (v is android.widget.SeekBar && v.contentDescription == activity.getString(R.string.assist_tremor_strength)) return v
+                            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+                            return null
+                        }
+                        find(root)
+                    }
+                requireNotNull(tremorSeek).progress = 6 // min=2 + 6 => 8 => 80%
             }
             waitForIdle()
             assertEquals(1200, prefs.dwellDelayMs)
+            assertEquals(80, prefs.tremorStrengthPercent)
 
             clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
             assertTrue(prefs.gestureTwoFingerEntryEnabled)

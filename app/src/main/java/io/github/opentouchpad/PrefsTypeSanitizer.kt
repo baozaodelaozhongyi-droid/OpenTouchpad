@@ -33,7 +33,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
     // Appearance, cursor, touchpad, behavior, keep-alive, and button toggles
     putAll(
         PrefValueKind.BOOLEAN,
-        "assist_snap", "assist_dwell", "assist_relay", "assist_gyro",
+        "assist_snap", "assist_tremor", "assist_dwell", "assist_relay", "assist_gyro",
         "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
         "assist_gestures", "assist_talkback", "assist_recovery",
         "assist_gesture_two_finger",
@@ -80,7 +80,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
     // Integer settings: colors, sizes, opacities, positions, durations, counts
     putAll(
         PrefValueKind.INT,
-        "assistDwellDelay", "assistKey_0", "assistKey_1", "assistKey_2", "assistKey_3",
+        "assistDwellDelay", "assistTremorStrength", "assistKey_0", "assistKey_1", "assistKey_2", "assistKey_3",
         "uiAccentColor",
         "settingsBgScrimPercent",
         "touchpadBgFocusXPercent",

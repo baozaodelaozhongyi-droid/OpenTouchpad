@@ -136,7 +136,7 @@ object ConfigBackupCodec {
     )
 
     private val BOOLEAN_KEYS: Set<String> = setOf(
-        "assist_snap", "assist_dwell", "assist_relay", "assist_gyro",
+        "assist_snap", "assist_tremor", "assist_dwell", "assist_relay", "assist_gyro",
         "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
         "assist_gestures", "assist_talkback", "assist_recovery", "assist_gesture_two_finger",
         "dynamicColor",
@@ -186,6 +186,7 @@ object ConfigBackupCodec {
 
     private val BOUNDED_INT_KEYS: Map<String, IntRange> = buildMap {
         put("assistDwellDelay", 500..4000)
+        put("assistTremorStrength", TREMOR_STRENGTH_MIN_PERCENT..TREMOR_STRENGTH_MAX_PERCENT)
         for (slot in 0..3) put("assistKey_$slot", 0..Int.MAX_VALUE)
         put("settingsBgScrimPercent", SETTINGS_BG_SCRIM_MIN_PERCENT..SETTINGS_BG_SCRIM_MAX_PERCENT)
         put("touchpadBgFocusXPercent", 0..100)
@@ -520,6 +521,11 @@ object ConfigBackupCodec {
         }
         (CursorTuning.sliders[key] ?: twoFingerSliders[key])?.let { slider ->
             return asClampedInt(raw, slider.range)?.let(slider::normalize)?.let { SanitizedValue(it) }
+        }
+        if (key == "assistTremorStrength") {
+            return asClampedInt(raw, TREMOR_STRENGTH_MIN_PERCENT..TREMOR_STRENGTH_MAX_PERCENT)
+                ?.let(::normalizeTremorStrengthPercent)
+                ?.let { SanitizedValue(it) }
         }
         BOUNDED_INT_KEYS[key]?.let { range ->
             return asClampedInt(raw, range)?.let { SanitizedValue(it) }
