@@ -127,10 +127,10 @@ internal class MutablePointerTremorFilter {
         return (1f - tremorConfidence * strength * 0.90f).coerceIn(0.10f, 1f)
     }
 
-    /** 震颤期间为轻点判定提供额外防误移缓冲（dp）。 */
+    /** 震颤期间为轻点判定提供基础防抖缓冲与活跃震颤附加缓冲（dp），覆盖首半周期手抖。 */
     fun extraTapSlopDp(strengthPercent: Int): Float {
         val strength = normalizeTremorStrengthPercent(strengthPercent) / 100f
-        return 4f * strength * smoothRamp(tremorConfidence, 0.25f, 0.75f)
+        return (2.5f + 3.5f * smoothRamp(tremorConfidence, 0.20f, 0.70f)) * strength
     }
 
     fun reset() {

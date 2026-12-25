@@ -59,7 +59,7 @@ class TremorFilterMathTest {
         assertTrue("Efficiency ratio must stay high on straight move: ${filter.efficiencyRatio}", filter.efficiencyRatio > 0.90f)
         assertTrue("Lag should stay tiny (< 3dp on 150dp sweep), got ${rawTotalDp - filtTotalDp}", abs(rawTotalDp - filtTotalDp) < 3.0f)
         assertTrue("Acceleration cap must stay near 1.0 on calm motion", filter.accelCapMultiplier(60) > 0.85f)
-        assertEquals(0f, filter.extraTapSlopDp(60), 0.05f)
+        assertEquals(1.5f, filter.extraTapSlopDp(60), 0.15f)
     }
 
     @Test
@@ -103,7 +103,7 @@ class TremorFilterMathTest {
             )
             assertTrue("Expected high tremor confidence at ${freqHz}Hz: ${filter.tremorConfidence}", filter.tremorConfidence > 0.75f)
             assertTrue("Accel cap must suppress pointer boost during tremor", filter.accelCapMultiplier(80) < 0.45f)
-            assertTrue("Extra tap slop cushion should activate during tremor", filter.extraTapSlopDp(80) > 1.5f)
+            assertTrue("Extra tap slop cushion should activate during tremor", filter.extraTapSlopDp(80) > 4.0f)
         }
     }
 
@@ -233,8 +233,9 @@ class TremorFilterMathTest {
         assertEquals(500f, resolved!!.first, 0.5f)
         assertEquals(600f, resolved.second, 0.5f)
 
-        // Too-far shift is refused safely
+        // Too-far shift and negligible shift (<1.5px) are refused safely
         assertNull(filter.resolveReleaseAnchor(nowNs + 5_000_000L, 650f, 600f, density, strengthPercent = 80))
+        assertNull(filter.resolveReleaseAnchor(nowNs + 5_000_000L, 500.5f, 600f, density, strengthPercent = 80))
         // Stale window outside [25ms..100ms] returns null
         assertNull(filter.resolveReleaseAnchor(nowNs + 500_000_000L, 512f, 600f, density, strengthPercent = 80))
 

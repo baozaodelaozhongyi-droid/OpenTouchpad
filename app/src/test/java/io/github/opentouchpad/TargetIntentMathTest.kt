@@ -27,8 +27,16 @@ class TargetIntentMathTest {
         val snap = TargetRectSnapshot()
         snap.beginBuild()
         val screenAreaPx = 400f * 800f * density * density
-        // Oversized width (>240dp) rejected
+        // Oversized width (>240dp) and huge screen-area fraction rejected
         assertFalse(snap.addRect(0f, 0f, 300f * density, 50f * density, density, screenAreaPx))
+        assertFalse(snap.addRect(0f, 0f, 150f * density, 150f * density, density, 100f * 100f * density * density))
+        // Capacity limit respected
+        val tiny = TargetRectSnapshot(capacity = 1)
+        tiny.beginBuild()
+        assertTrue(tiny.addRect(0f, 0f, 40f, 40f, density, screenAreaPx))
+        assertFalse(tiny.addRect(50f, 50f, 90f, 90f, density, screenAreaPx))
+        tiny.clear()
+        assertEquals(0, tiny.count)
         // Empty/invalid rejected
         assertFalse(snap.addRect(10f, 10f, 10f, 50f, density, screenAreaPx))
         assertFalse(snap.addRect(Float.NaN, 0f, 40f, 40f, density, screenAreaPx))
@@ -199,6 +207,17 @@ class TargetIntentMathTest {
         assertEquals(0, switches240)
         assertTrue("60Hz vs 120Hz travel should stay closely aligned ($travel60 vs $travel120)", abs(travel60 - travel120) < 3.5f)
         assertTrue("120Hz vs 240Hz travel should stay closely aligned ($travel120 vs $travel240)", abs(travel120 - travel240) < 3.5f)
+
+        // Switching smoothly from first button to second button when deliberately crossing over
+        val switcher = TargetIntentPredictor()
+        val out = TargetStepResult()
+        val dt = 1f / 120f
+        switcher.step(216f * density, 216f * density, 1f, 0f, 30f, 0f, dt, density, snap, out = out)
+        assertEquals(0, out.lockedIndex)
+        for (i in 0 until 20) {
+            switcher.step(254f * density, 216f * density, 1f, 0f, 40f, 0f, dt, density, snap, out = out)
+        }
+        assertEquals("Deliberately entering second button must switch lock cleanly", 1, out.lockedIndex)
     }
 
     @Test
