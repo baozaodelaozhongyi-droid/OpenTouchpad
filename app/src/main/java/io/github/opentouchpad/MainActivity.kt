@@ -782,24 +782,14 @@ class MainActivity : Activity() {
                             ) { prefs.assistSnapBrake = it },
                             slider(
                                 scope = scope,
-                                title = getString(R.string.set_assist_snap_capture_radius),
+                                title = getString(R.string.set_assist_snap_radius),
                                 min = AssistSnapConfig.MIN_RADIUS_DP,
                                 max = AssistSnapConfig.MAX_RADIUS_DP,
-                                value = prefs.assistSnapCaptureRadiusDp,
+                                value = prefs.assistSnapRadiusDp,
                                 unit = "dp",
                                 offLabel = getString(R.string.assist_snap_off_dp),
-                                hint = getString(R.string.set_assist_snap_capture_radius_hint),
-                            ) { prefs.assistSnapCaptureRadiusDp = it },
-                            slider(
-                                scope = scope,
-                                title = getString(R.string.set_assist_snap_click_radius),
-                                min = AssistSnapConfig.MIN_RADIUS_DP,
-                                max = AssistSnapConfig.MAX_RADIUS_DP,
-                                value = prefs.assistSnapClickRadiusDp,
-                                unit = "dp",
-                                offLabel = getString(R.string.assist_snap_off_dp),
-                                hint = getString(R.string.set_assist_snap_click_radius_hint),
-                            ) { prefs.assistSnapClickRadiusDp = it },
+                                hint = getString(R.string.set_assist_snap_radius_hint),
+                            ) { prefs.assistSnapRadiusDp = it },
                         )
                         for (row in sliders) {
                             row.visibility = vis

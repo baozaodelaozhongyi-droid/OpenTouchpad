@@ -152,8 +152,7 @@ internal class AccessibilityAssist(
         snapConfig = AssistSnapConfig.fromSettings(
             strengthPercent = prefs.assistSnapStrength,
             brakePercent = prefs.assistSnapBrake,
-            captureRadiusDp = prefs.assistSnapCaptureRadiusDp,
-            clickRadiusDp = prefs.assistSnapClickRadiusDp,
+            radiusDp = prefs.assistSnapRadiusDp,
             showHighlight = prefs.assistSnapHighlight,
         )
         cancelPendingSnap()

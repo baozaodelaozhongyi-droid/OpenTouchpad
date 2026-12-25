@@ -68,18 +68,11 @@ class Prefs internal constructor(
             .putInt(AssistSnapConfig.KEY_BRAKE, value.coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE))
             .apply()
 
-    internal var assistSnapCaptureRadiusDp: Int
-        get() = sp.safeGetInt(AssistSnapConfig.KEY_CAPTURE_RADIUS, AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP)
+    internal var assistSnapRadiusDp: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_RADIUS, AssistSnapConfig.DEFAULT_RADIUS_DP)
             .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
         set(value) = sp.edit()
-            .putInt(AssistSnapConfig.KEY_CAPTURE_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
-            .apply()
-
-    internal var assistSnapClickRadiusDp: Int
-        get() = sp.safeGetInt(AssistSnapConfig.KEY_CLICK_RADIUS, AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP)
-            .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
-        set(value) = sp.edit()
-            .putInt(AssistSnapConfig.KEY_CLICK_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
+            .putInt(AssistSnapConfig.KEY_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
             .apply()
 
     internal var assistSnapHighlight: Boolean
@@ -132,6 +125,26 @@ class Prefs internal constructor(
         if (sp.contains("assist_smoothing")) sp.edit().remove("assist_smoothing").apply()
         // Target snap now always uses center-snap semantics; remove legacy mode toggle key.
         if (sp.contains("assistSnapCenter")) sp.edit().remove("assistSnapCenter").apply()
+        // Capture & click-correction radii were merged into a single outer assist radius setting.
+        if (sp.contains("assistSnapCaptureRadiusDp") || sp.contains("assistSnapClickRadiusDp")) {
+            val e = sp.edit()
+            if (!sp.contains(AssistSnapConfig.KEY_RADIUS)) {
+                val cap = if (sp.contains("assistSnapCaptureRadiusDp")) {
+                    sp.safeGetInt("assistSnapCaptureRadiusDp", AssistSnapConfig.DEFAULT_RADIUS_DP)
+                } else {
+                    null
+                }
+                val clk = if (sp.contains("assistSnapClickRadiusDp")) {
+                    sp.safeGetInt("assistSnapClickRadiusDp", AssistSnapConfig.DEFAULT_RADIUS_DP)
+                } else {
+                    null
+                }
+                val merged = listOfNotNull(cap, clk).max()
+                    .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
+                e.putInt(AssistSnapConfig.KEY_RADIUS, merged)
+            }
+            e.remove("assistSnapCaptureRadiusDp").remove("assistSnapClickRadiusDp").apply()
+        }
         migrateCompactLayout()
         migrateUniformGrid()
         migrateWarmColors()

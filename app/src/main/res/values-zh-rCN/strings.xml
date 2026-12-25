@@ -551,17 +551,15 @@
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标吸附与减速</string>
-    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键：低速经过或松手时自动平滑居中吸附（宽列表行仅纵向居中），首次居中后降低拖拽阻力且不再回拉，方便在大文件夹内点选角落应用；快滑穿越保持 1:1 透传。开启后可在下方自定义高亮边框、吸附强度、减速幅度、捕获半径与纠偏半径，需要当前界面提供无障碍节点。</string>
+    <string name="assist_snap_hint">按速度与界面密度智能辅助瞄准图标、单行列表、视频卡片、大文件夹与输入法按键：低速经过或松手时按吸附强度平滑向中心靠拢（宽列表行仅纵向居中，密集区连续滑过自动防拉扯），首次吸附后降低拖拽阻力且不再回拉，方便在大文件夹内点选角落应用；快滑穿越保持 1:1 透传。开启后可在下方自定义高亮边框、吸附强度、减速幅度与外沿作用半径，需要当前界面提供无障碍节点。</string>
     <string name="set_assist_snap_highlight">显示目标高亮边框</string>
     <string name="set_assist_snap_highlight_hint">开启后在可点击目标周围显示柔光边框与边缘捕获提示；关闭后仅隐藏高亮框，居中吸附、减速与点击纠偏仍正常生效。默认开启。</string>
     <string name="set_assist_snap_strength">吸附强度</string>
-    <string name="set_assist_snap_strength_hint">控制低速居中吸附的全向磁吸引导与松手居中力度（不限制偏航角度，设为 0% 关闭居中吸附，快滑 1:1 透传）。</string>
+    <string name="set_assist_snap_strength_hint">控制移动中的磁吸引导力度与松手居中幅度：低强度轻扶入内（保留手指落点倾向），80% 及以上直接吸到正中；设为 0% 关闭居中吸附，快滑保持 1:1 透传。</string>
     <string name="set_assist_snap_brake">减速幅度</string>
     <string name="set_assist_snap_brake_hint">控制低速在可点击目标内部移动时的稳态减速比例（任意移动方向均保持生效，居中一次后自动降低拖拽阻力，快滑 1:1 透传）。</string>
-    <string name="set_assist_snap_capture_radius">捕获半径</string>
-    <string name="set_assist_snap_capture_radius_hint">控制目标外侧触发低速磁吸引导的最大范围（自动限制在不侵占相邻控件的空白区内）。</string>
-    <string name="set_assist_snap_click_radius">纠偏半径</string>
-    <string name="set_assist_snap_click_radius_hint">控制目标外侧边缘高亮与点击瞬间自动纠偏的最大范围（设为 0 则仅在目标内部高亮且不改写点击落点）。</string>
+    <string name="set_assist_snap_radius">外沿作用半径</string>
+    <string name="set_assist_snap_radius_hint">控制目标外侧触发低速磁吸、边缘高亮、松手吸附与点击纠偏的最大范围（自动限制在不侵占相邻控件的空白区内，设为 0 则仅在目标内部生效）。</string>
     <string name="assist_snap_off_percent">0%（关闭）</string>
     <string name="assist_snap_off_dp">0 dp（关闭）</string>
     <string name="assist_dwell">悬停自动点击</string>

@@ -620,21 +620,18 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         service: TouchpadService,
         strength: Int,
         brake: Int,
-        captureDp: Int,
-        clickDp: Int,
+        radiusDp: Int,
     ) {
         prefs.assistSnapStrength = strength
         prefs.assistSnapBrake = brake
-        prefs.assistSnapCaptureRadiusDp = captureDp
-        prefs.assistSnapClickRadiusDp = clickDp
+        prefs.assistSnapRadiusDp = radiusDp
         assertTrue(
-            "Service should apply snap sliders live ($strength/$brake/$captureDp/$clickDp)",
+            "Service should apply snap sliders live ($strength/$brake/$radiusDp)",
             waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
                 val cfg = service.currentSnapConfigForTest()
                 cfg.strengthPercent == strength &&
                     cfg.brakePercent == brake &&
-                    cfg.captureRadiusDp == captureDp &&
-                    cfg.clickRadiusDp == clickDp
+                    cfg.radiusDp == radiusDp
             },
         )
     }
@@ -646,8 +643,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             setFeatureEnabled("snap", true)
             assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
             assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
-            assistSnapCaptureRadiusDp = AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP
-            assistSnapClickRadiusDp = AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP
+            assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
             assistSnapHighlight = true
             pointerAccelEnabled = false
             this.sensitivity = sensitivity
@@ -775,7 +771,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             openLoopSwipe(service, fingerDx = 32f * d, fingerDy = 0f, frames = 14, frameSleepMs = 16L)
             val brakedTravel = snapshotOnMain(service).cursorX - brakeStartX
 
-            applySnapSliders(prefs, service, strength = 60, brake = 0, captureDp = 12, clickDp = 12)
+            applySnapSliders(prefs, service, strength = 60, brake = 0, radiusDp = 12)
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(listRowRect.left + 20f * d, listRowRect.centerY)
             }
@@ -787,9 +783,9 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 "Default 45% brake must measurably slow normal aiming inside wide row (braked=$brakedTravel, unbraked=$unbrakedTravel)",
                 brakedTravel < unbrakedTravel * 0.82f,
             )
-            applySnapSliders(prefs, service, strength = 60, brake = 45, captureDp = 12, clickDp = 12)
+            applySnapSliders(prefs, service, strength = 60, brake = 45, radiusDp = 12)
 
-            // Default 60% center-snap: slow glide into `+`'s capture halo and finger lift smoothly centers cursor on `+`.
+            // Default 60% snap (80% release pull): slow glide into `+`'s outer halo and finger lift pulls cleanly inside `+`.
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(4f * d, 4f * d)
                 service.moveCursorForTest(plusRect.left - 24f * d, plusRect.centerY)
@@ -797,10 +793,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             SystemClock.sleep(80L)
             glideCursorViaPad(service, plusRect.left - 7.2f * d, plusRect.centerY, sensitivity, fast = false, maxStrokes = 1)
             assertTrue(
-                "Default 60% center-snap must smoothly pull cursor into `+` center on slow lift",
+                "Default 60% center-snap must smoothly pull cursor into `+` on slow lift",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
                     val cur = snapshotOnMain(service)
-                    hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d &&
+                    plusRect.contains(cur.cursorX, cur.cursorY) &&
+                        hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 6.5f * d &&
                         rectsClose(service.snapHighlightRectForTest(), plusRect)
                 },
             )
@@ -812,8 +809,34 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             updateHud(arena, 60, "[2/5] 60% · CENTER SNAP +1!")
             SystemClock.sleep(100L)
 
-            // ── Phase 3: Live set 0%/0%/0dp/0dp · Highlight inside only, strictly zero steer & zero center snap ──
-            applySnapSliders(prefs, service, strength = 0, brake = 0, captureDp = 0, clickDp = 0)
+            // Low 20% strength ("gentle nudge"): lifting inside wide 2x1 tile nudges partway toward center
+            // while preserving finger side bias instead of jumping all the way to dead center.
+            applySnapSliders(prefs, service, strength = 20, brake = 45, radiusDp = 12)
+            updateHud(arena, 20, "[2/5] 20% · GENTLE NUDGE")
+            val gentleStartX = wide2x1Rect.left + 8f * d
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(4f * d, 4f * d)
+                service.moveCursorForTest(gentleStartX, wide2x1Rect.centerY)
+            }
+            SystemClock.sleep(80L)
+            val slopGentle = ViewConfiguration.get(targetContext).scaledTouchSlop.toFloat()
+            openLoopSwipe(service, fingerDx = slopGentle + 4f * d, fingerDy = 0f, frames = 10, frameSleepMs = 24L)
+            assertTrue(
+                "20% gentle snap must nudge inward while preserving left-side bias",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                    val cur = snapshotOnMain(service)
+                    cur.cursorX > gentleStartX + 16f * d && cur.cursorX < wide2x1Rect.centerX - 18f * d
+                },
+            )
+            SystemClock.sleep(120L)
+            val settledGentle = snapshotOnMain(service)
+            assertTrue(
+                "20% gentle snap must stay biased left of center after settling (curX=${settledGentle.cursorX}, centerX=${wide2x1Rect.centerX})",
+                settledGentle.cursorX < wide2x1Rect.centerX - 18f * d,
+            )
+
+            // ── Phase 3: Live set 0%/0%/0dp · Highlight inside only, strictly zero steer & zero center snap ──
+            applySnapSliders(prefs, service, strength = 0, brake = 0, radiusDp = 0)
             updateHud(arena, 0, "[3/5] 0% · 0dp · HIGHLIGHT ONLY (0 DRAG)")
             val startZeroY = plusRect.centerY - 3.5f * d
             instrumentation.runOnMainSync {
@@ -821,7 +844,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             }
             SystemClock.sleep(100L)
             val zeroSteer = openLoopSwipe(service, fingerDx = 10f * d, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
-            assertEquals("0% strength & 0dp capture must apply zero magnetic steer", 0f, zeroSteer, 0.0001f)
+            assertEquals("0% strength & 0dp outer radius must apply zero magnetic steer", 0f, zeroSteer, 0.0001f)
             SystemClock.sleep(120L)
             assertEquals("0% strength must not center-snap cursor vertically", startZeroY, snapshotOnMain(service).cursorY, 1f * d)
             assertTrue(
@@ -831,8 +854,8 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 2 })
 
-            // ── Phase 4: Live set 100% / 75% brake / 20dp capture / 16dp click · Wide rescue + Card & Leaf ──
-            applySnapSliders(prefs, service, strength = 100, brake = 75, captureDp = 20, clickDp = 16)
+            // ── Phase 4: Live set 100% / 75% brake / 16dp unified outer radius · Wide rescue + Dead-center lock + Card & Leaf ──
+            applySnapSliders(prefs, service, strength = 100, brake = 75, radiusDp = 16)
             updateHud(arena, 100, "[4/5] 100% · 16dp RESCUE & CARD+LEAF")
 
             // Unrestricted 360-degree magnetism: both exact 90-degree parallel pass and 180-degree away motion
@@ -1159,8 +1182,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             setFeatureEnabled("snap", true)
             assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
             assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
-            assistSnapCaptureRadiusDp = AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP
-            assistSnapClickRadiusDp = AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP
+            assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
             assistSnapHighlight = true
             pointerAccelEnabled = false
             this.sensitivity = sensitivity

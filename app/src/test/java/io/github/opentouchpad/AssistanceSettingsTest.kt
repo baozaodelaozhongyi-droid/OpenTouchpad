@@ -21,8 +21,7 @@ class AssistanceSettingsTest {
         }
         assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
         assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
-        assertEquals(AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP, prefs.assistSnapCaptureRadiusDp)
-        assertEquals(AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP, prefs.assistSnapClickRadiusDp)
+        assertEquals(AssistSnapConfig.DEFAULT_RADIUS_DP, prefs.assistSnapRadiusDp)
         assertTrue(prefs.assistSnapHighlight)
 
         prefs.assistSnapHighlight = false
@@ -40,39 +39,30 @@ class AssistanceSettingsTest {
         assertEquals(0, prefs.assistSnapBrake)
         prefs.assistSnapBrake = 65
 
-        prefs.assistSnapCaptureRadiusDp = 99
-        assertEquals(24, prefs.assistSnapCaptureRadiusDp)
-        prefs.assistSnapCaptureRadiusDp = -5
-        assertEquals(0, prefs.assistSnapCaptureRadiusDp)
-        prefs.assistSnapCaptureRadiusDp = 18
-
-        prefs.assistSnapClickRadiusDp = 99
-        assertEquals(24, prefs.assistSnapClickRadiusDp)
-        prefs.assistSnapClickRadiusDp = -5
-        assertEquals(0, prefs.assistSnapClickRadiusDp)
-        prefs.assistSnapClickRadiusDp = 15
+        prefs.assistSnapRadiusDp = 99
+        assertEquals(24, prefs.assistSnapRadiusDp)
+        prefs.assistSnapRadiusDp = -5
+        assertEquals(0, prefs.assistSnapRadiusDp)
+        prefs.assistSnapRadiusDp = 18
 
         val exported = prefs.exportPortableSnapshot()
         assertEquals(85, exported[AssistSnapConfig.KEY_STRENGTH])
         assertEquals(65, exported[AssistSnapConfig.KEY_BRAKE])
-        assertEquals(18, exported[AssistSnapConfig.KEY_CAPTURE_RADIUS])
-        assertEquals(15, exported[AssistSnapConfig.KEY_CLICK_RADIUS])
+        assertEquals(18, exported[AssistSnapConfig.KEY_RADIUS])
         assertEquals(false, exported[AssistSnapConfig.KEY_SHOW_HIGHLIGHT])
 
         assertEquals(
             mapOf(
                 AssistSnapConfig.KEY_STRENGTH to 75,
                 AssistSnapConfig.KEY_BRAKE to 80,
-                AssistSnapConfig.KEY_CAPTURE_RADIUS to 24,
-                AssistSnapConfig.KEY_CLICK_RADIUS to 0,
+                AssistSnapConfig.KEY_RADIUS to 24,
                 AssistSnapConfig.KEY_SHOW_HIGHLIGHT to false,
             ),
             ConfigBackupCodec.sanitizeEntries(
                 mapOf(
                     AssistSnapConfig.KEY_STRENGTH to 75,
                     AssistSnapConfig.KEY_BRAKE to 120,
-                    AssistSnapConfig.KEY_CAPTURE_RADIUS to 40,
-                    AssistSnapConfig.KEY_CLICK_RADIUS to -4,
+                    AssistSnapConfig.KEY_RADIUS to 40,
                     AssistSnapConfig.KEY_SHOW_HIGHLIGHT to false,
                 ),
             ),
@@ -82,12 +72,40 @@ class AssistanceSettingsTest {
         for (key in listOf(
             AssistSnapConfig.KEY_STRENGTH,
             AssistSnapConfig.KEY_BRAKE,
-            AssistSnapConfig.KEY_CAPTURE_RADIUS,
-            AssistSnapConfig.KEY_CLICK_RADIUS,
+            AssistSnapConfig.KEY_RADIUS,
         )) {
             assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
         }
         assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(AssistSnapConfig.KEY_SHOW_HIGHLIGHT))
+
+        // Legacy split capture/click radius preferences migrate cleanly into unified assistSnapRadiusDp.
+        val legacyBoth = StrictFakeSharedPreferences().apply {
+            edit().putInt("assistSnapCaptureRadiusDp", 18).putInt("assistSnapClickRadiusDp", 14).apply()
+        }
+        assertEquals(18, Prefs(legacyBoth).assistSnapRadiusDp)
+        assertFalse(legacyBoth.contains("assistSnapCaptureRadiusDp"))
+        assertFalse(legacyBoth.contains("assistSnapClickRadiusDp"))
+
+        val legacyClickOnly = StrictFakeSharedPreferences().apply {
+            edit().putInt("assistSnapClickRadiusDp", 20).apply()
+        }
+        assertEquals(20, Prefs(legacyClickOnly).assistSnapRadiusDp)
+        assertFalse(legacyClickOnly.contains("assistSnapClickRadiusDp"))
+
+        val legacyCaptureOnly = StrictFakeSharedPreferences().apply {
+            edit().putInt("assistSnapCaptureRadiusDp", 16).apply()
+        }
+        assertEquals(16, Prefs(legacyCaptureOnly).assistSnapRadiusDp)
+        assertFalse(legacyCaptureOnly.contains("assistSnapCaptureRadiusDp"))
+
+        val legacyWithNew = StrictFakeSharedPreferences().apply {
+            edit()
+                .putInt(AssistSnapConfig.KEY_RADIUS, 9)
+                .putInt("assistSnapCaptureRadiusDp", 22)
+                .apply()
+        }
+        assertEquals(9, Prefs(legacyWithNew).assistSnapRadiusDp)
+        assertFalse(legacyWithNew.contains("assistSnapCaptureRadiusDp"))
 
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
         prefs.gestureTwoFingerEntryEnabled = true

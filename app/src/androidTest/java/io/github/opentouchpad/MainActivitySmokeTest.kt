@@ -219,8 +219,7 @@ class MainActivitySmokeTest {
             assertTrue(prefs.featureEnabled("snap"))
             assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
             assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
-            assertEquals(AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP, prefs.assistSnapCaptureRadiusDp)
-            assertEquals(AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP, prefs.assistSnapClickRadiusDp)
+            assertEquals(AssistSnapConfig.DEFAULT_RADIUS_DP, prefs.assistSnapRadiusDp)
             assertTrue(prefs.assistSnapHighlight)
             clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_highlight))
             assertFalse(prefs.assistSnapHighlight)
@@ -239,14 +238,12 @@ class MainActivitySmokeTest {
                 }
                 findSeek(R.string.set_assist_snap_strength).progress = 90
                 findSeek(R.string.set_assist_snap_brake).progress = 65
-                findSeek(R.string.set_assist_snap_capture_radius).progress = 18
-                findSeek(R.string.set_assist_snap_click_radius).progress = 14
+                findSeek(R.string.set_assist_snap_radius).progress = 18
             }
             waitForIdle()
             assertEquals(90, prefs.assistSnapStrength)
             assertEquals(65, prefs.assistSnapBrake)
-            assertEquals(18, prefs.assistSnapCaptureRadiusDp)
-            assertEquals(14, prefs.assistSnapClickRadiusDp)
+            assertEquals(18, prefs.assistSnapRadiusDp)
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 

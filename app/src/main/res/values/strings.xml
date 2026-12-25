@@ -554,17 +554,15 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, video cards, large folders, and keyboard keys: slow motion and finger lifts smoothly center-snap onto targets once (wide rows center vertically only), then ease drag and stop pullback for corner aiming; fast sweeps pass through 1:1. Tune highlight border, snap strength, deceleration, capture radius, and click correction below. Depends on accessibility nodes.</string>
+    <string name="assist_snap_hint">Velocity- and density-aware assist for icons, list rows, video cards, large folders, and keyboard keys: slow motion and finger lifts smoothly pull toward target center according to snap strength (wide rows center vertically only; dense glides avoid tug-of-war), then ease drag and stop pullback for corner aiming; fast sweeps pass through 1:1. Tune highlight border, snap strength, deceleration, and outer assist radius below. Depends on accessibility nodes.</string>
     <string name="set_assist_snap_highlight">Show target highlight border</string>
     <string name="set_assist_snap_highlight_hint">Shows a glowing outline around clickable targets and edge-capture readiness. Turning this off hides the outline only while keeping center snap, deceleration, and click correction active. On by default.</string>
     <string name="set_assist_snap_strength">Snap strength</string>
-    <string name="set_assist_snap_strength_hint">Controls omnidirectional center-snap magnetic pull and release centering (unrestricted heading angle; 0% disables center snap; 1:1 fast sweeps).</string>
+    <string name="set_assist_snap_strength_hint">Controls magnetic pull during motion and release-snap pull distance: lower values gently nudge inside while preserving finger bias, 80%+ locks to dead center (0% disables center snap; 1:1 fast sweeps).</string>
     <string name="set_assist_snap_brake">Deceleration</string>
     <string name="set_assist_snap_brake_hint">Controls max pointer slowdown while moving slowly inside clickable targets (applies in all directions, easing after centering once; 1:1 fast sweeps).</string>
-    <string name="set_assist_snap_capture_radius">Capture radius</string>
-    <string name="set_assist_snap_capture_radius_hint">Max exterior whitespace distance where low-speed magnetic pull engages (automatically clamped below half the gap to neighbors).</string>
-    <string name="set_assist_snap_click_radius">Click correction radius</string>
-    <string name="set_assist_snap_click_radius_hint">Max exterior distance for edge-capture highlight and click-time near-miss rescue (0 dp disables click offset and highlights inside targets only).</string>
+    <string name="set_assist_snap_radius">Outer assist radius</string>
+    <string name="set_assist_snap_radius_hint">Max exterior whitespace distance for low-speed magnetic pull, edge highlight, release snap, and click rescue (clamped below half the gap to neighbors; 0 dp restricts assist to inside targets).</string>
     <string name="assist_snap_off_percent">0% (Off)</string>
     <string name="assist_snap_off_dp">0 dp (Off)</string>
     <string name="assist_dwell">Dwell click</string>
