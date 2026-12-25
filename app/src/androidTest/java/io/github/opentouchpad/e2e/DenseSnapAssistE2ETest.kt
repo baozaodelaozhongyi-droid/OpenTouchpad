@@ -924,8 +924,10 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
 
             // Overshoot past midline inside folderTile on first visit: must STILL snap back to center on finger lift!
+            // Park briefly at the top-left screen corner so any latch from the preceding fast flick clears cleanly.
             updateHud(arena, 100, "[4/5] SNAP-TO-CENTER · OVERSHOOT")
             instrumentation.runOnMainSync {
+                service.moveCursorForTest(4f * d, 4f * d)
                 service.moveCursorForTest(folderRect.centerX, folderRect.top - 10f * d)
             }
             SystemClock.sleep(80L)
