@@ -23,11 +23,8 @@ class AssistanceSettingsTest {
         assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
         assertEquals(AssistSnapConfig.DEFAULT_CAPTURE_RADIUS_DP, prefs.assistSnapCaptureRadiusDp)
         assertEquals(AssistSnapConfig.DEFAULT_CLICK_RADIUS_DP, prefs.assistSnapClickRadiusDp)
-        assertFalse(prefs.assistSnapCenter)
         assertTrue(prefs.assistSnapHighlight)
 
-        prefs.assistSnapCenter = true
-        assertTrue(prefs.assistSnapCenter)
         prefs.assistSnapHighlight = false
         assertFalse(prefs.assistSnapHighlight)
 
@@ -60,7 +57,6 @@ class AssistanceSettingsTest {
         assertEquals(65, exported[AssistSnapConfig.KEY_BRAKE])
         assertEquals(18, exported[AssistSnapConfig.KEY_CAPTURE_RADIUS])
         assertEquals(15, exported[AssistSnapConfig.KEY_CLICK_RADIUS])
-        assertEquals(true, exported[AssistSnapConfig.KEY_SNAP_CENTER])
         assertEquals(false, exported[AssistSnapConfig.KEY_SHOW_HIGHLIGHT])
 
         assertEquals(
@@ -69,7 +65,6 @@ class AssistanceSettingsTest {
                 AssistSnapConfig.KEY_BRAKE to 80,
                 AssistSnapConfig.KEY_CAPTURE_RADIUS to 24,
                 AssistSnapConfig.KEY_CLICK_RADIUS to 0,
-                AssistSnapConfig.KEY_SNAP_CENTER to true,
                 AssistSnapConfig.KEY_SHOW_HIGHLIGHT to false,
             ),
             ConfigBackupCodec.sanitizeEntries(
@@ -78,13 +73,11 @@ class AssistanceSettingsTest {
                     AssistSnapConfig.KEY_BRAKE to 120,
                     AssistSnapConfig.KEY_CAPTURE_RADIUS to 40,
                     AssistSnapConfig.KEY_CLICK_RADIUS to -4,
-                    AssistSnapConfig.KEY_SNAP_CENTER to true,
                     AssistSnapConfig.KEY_SHOW_HIGHLIGHT to false,
                 ),
             ),
         )
         assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_STRENGTH to "invalid")).isEmpty())
-        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_SNAP_CENTER to "yes")).isEmpty())
         assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_SHOW_HIGHLIGHT to 1)).isEmpty())
         for (key in listOf(
             AssistSnapConfig.KEY_STRENGTH,
@@ -94,7 +87,6 @@ class AssistanceSettingsTest {
         )) {
             assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
         }
-        assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(AssistSnapConfig.KEY_SNAP_CENTER))
         assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(AssistSnapConfig.KEY_SHOW_HIGHLIGHT))
 
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
@@ -144,17 +136,24 @@ class AssistanceSettingsTest {
     }
 
     @Test
-    fun retiredAssistSmoothingKeyIsCleanedUpAndExcludedFromBackups() {
-        val storage = StrictFakeSharedPreferences(mapOf("assist_smoothing" to true, "assist_snap" to true))
+    fun retiredAssistKeysAreCleanedUpAndExcludedFromBackups() {
+        val storage = StrictFakeSharedPreferences(
+            mapOf("assist_smoothing" to true, "assistSnapCenter" to true, "assist_snap" to true),
+        )
         val prefs = Prefs(storage)
         assertFalse(storage.contains("assist_smoothing"))
+        assertFalse(storage.contains("assistSnapCenter"))
         assertFalse(prefs.featureEnabled("smoothing"))
         assertTrue(prefs.featureEnabled("snap"))
         assertFalse("assist_smoothing" in ConfigBackupCodec.PORTABLE_KEYS)
+        assertFalse("assistSnapCenter" in ConfigBackupCodec.PORTABLE_KEYS)
         assertNull(expectedPrefValueKind("assist_smoothing"))
+        assertNull(expectedPrefValueKind("assistSnapCenter"))
         assertEquals(
             mapOf("assist_snap" to true),
-            ConfigBackupCodec.sanitizeEntries(mapOf("assist_smoothing" to true, "assist_snap" to true)),
+            ConfigBackupCodec.sanitizeEntries(
+                mapOf("assist_smoothing" to true, "assistSnapCenter" to true, "assist_snap" to true),
+            ),
         )
     }
 }

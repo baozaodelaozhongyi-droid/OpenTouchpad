@@ -152,7 +152,6 @@ internal class AccessibilityAssist(
             brakePercent = prefs.assistSnapBrake,
             captureRadiusDp = prefs.assistSnapCaptureRadiusDp,
             clickRadiusDp = prefs.assistSnapClickRadiusDp,
-            snapToCenter = prefs.assistSnapCenter,
             showHighlight = prefs.assistSnapHighlight,
         )
         cancelCenterSnap()
@@ -233,7 +232,7 @@ internal class AccessibilityAssist(
     private fun tryConsumePendingReleaseSnap(keepIfRescanPending: Boolean): Boolean {
         val deadline = pendingReleaseSnapDeadlineMs
         if (deadline <= 0L) return false
-        if (fingerDown || blocked || !active() || !snapConfig.snapToCenter || busy()) {
+        if (fingerDown || blocked || !active() || !snapConfig.snapEnabled || busy()) {
             clearPendingReleaseSnap()
             return false
         }
@@ -1039,7 +1038,7 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(dwellTick)
         resetDwell()
         if (enabled("snap") && active() && !blocked) {
-            if (allowReleaseSnap && snapConfig.snapToCenter && !busy() && movedPx >= 0.5f * density) {
+            if (allowReleaseSnap && snapConfig.snapEnabled && !busy() && movedPx >= 0.5f * density) {
                 val now = SystemClock.uptimeMillis()
                 val idleMs = if (lastMoveMs > 0L) (now - lastMoveMs).coerceAtLeast(0L) else 0L
                 val (x, y) = position()

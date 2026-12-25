@@ -760,12 +760,6 @@ class MainActivity : Activity() {
                                 prefs.assistSnapHighlight,
                                 hint = getString(R.string.set_assist_snap_highlight_hint),
                             ) { prefs.assistSnapHighlight = it },
-                            switchRow(
-                                scope,
-                                getString(R.string.set_assist_snap_center),
-                                prefs.assistSnapCenter,
-                                hint = getString(R.string.set_assist_snap_center_hint),
-                            ) { prefs.assistSnapCenter = it },
                             slider(
                                 scope = scope,
                                 title = getString(R.string.set_assist_snap_strength),

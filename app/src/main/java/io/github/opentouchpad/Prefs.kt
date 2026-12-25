@@ -82,10 +82,6 @@ class Prefs internal constructor(
             .putInt(AssistSnapConfig.KEY_CLICK_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
             .apply()
 
-    internal var assistSnapCenter: Boolean
-        get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SNAP_CENTER, AssistSnapConfig.DEFAULT_SNAP_CENTER)
-        set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SNAP_CENTER, value).apply()
-
     internal var assistSnapHighlight: Boolean
         get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, AssistSnapConfig.DEFAULT_SHOW_HIGHLIGHT)
         set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, value).apply()
@@ -134,6 +130,8 @@ class Prefs internal constructor(
         if (sp.contains("realtimeSinglePress")) sp.edit().remove("realtimeSinglePress").apply()
         // Cursor smoothing is handled solely by MutablePointerFilter under Cursor settings.
         if (sp.contains("assist_smoothing")) sp.edit().remove("assist_smoothing").apply()
+        // Target snap now always uses center-snap semantics; remove legacy mode toggle key.
+        if (sp.contains("assistSnapCenter")) sp.edit().remove("assistSnapCenter").apply()
         migrateCompactLayout()
         migrateUniformGrid()
         migrateWarmColors()

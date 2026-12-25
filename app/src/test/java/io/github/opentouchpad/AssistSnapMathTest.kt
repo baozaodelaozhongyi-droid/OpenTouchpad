@@ -29,6 +29,7 @@ class AssistSnapMathTest {
         assertEquals(0, zero.brakePercent)
         assertEquals(0, zero.captureRadiusDp)
         assertEquals(0, zero.clickRadiusDp)
+        assertFalse(zero.snapEnabled)
         assertFalse(zero.clickEdgeSnap)
         assertEquals(0f, zero.maxInsideBrake, 0f)
         assertEquals(0f, zero.maxApproachSteer, 0f)
@@ -37,12 +38,14 @@ class AssistSnapMathTest {
         assertEquals(45, def.brakePercent)
         assertEquals(12, def.captureRadiusDp)
         assertEquals(12, def.clickRadiusDp)
+        assertTrue(def.snapEnabled)
         assertTrue(def.clickEdgeSnap)
 
         assertEquals(100, max.strengthPercent)
         assertEquals(80, max.brakePercent)
         assertEquals(24, max.captureRadiusDp)
         assertEquals(24, max.clickRadiusDp)
+        assertTrue(max.snapEnabled)
         assertEquals(0.80f, max.maxInsideBrake, 0.0001f)
         assertTrue(max.maxApproachSteer > def.maxApproachSteer)
         assertTrue(max.gapRadiusRatio < 0.50f)
@@ -349,16 +352,26 @@ class AssistSnapMathTest {
         val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
         val cfgDef = AssistSnapConfig.DEFAULT
 
-        // Even near the rim moving outward, inside deceleration stays fully engaged without exit release (80% brake -> ~0.20x speed).
+        // Even near the rim moving outward, inside deceleration stays fully engaged without exit release (80% brake -> ~0.20x speed):
+        // verified both for deceleration-only (strength=0) and for an incoming stroke at max strength (100%).
+        val cfgBrakeOnly = AssistSnapConfig.fromSettings(0, 80, 24, 24)
         val exitState = MutableSnapAssistState()
         repeat(8) {
-            exitState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
+            exitState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgBrakeOnly)
         }
         var exitDx = 0f
         repeat(8) {
-            exitDx = exitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax).first
+            exitDx = exitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgBrakeOnly).first
         }
         assertTrue("Outward motion near rim must retain full 80% braking without exit release (got ${exitDx / 2f}x)", exitDx / 2f in 0.18f..0.24f)
+
+        val incomingExitState = MutableSnapAssistState()
+        incomingExitState.beginTouch()
+        incomingExitState.adjustStep(isolatedPlus.left - 8f * d, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
+        repeat(8) {
+            incomingExitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
+        }
+        assertTrue("Incoming stroke near rim must retain full 80% braking without exit release (gain=${incomingExitState.currentGain})", incomingExitState.currentGain in 0.18f..0.24f)
 
         // Non-stacking with slow pointer ballistics (0.18x stays 1.0x extra; 0.85x floors at 45% brake = 0.55x).
         val lowState = MutableSnapAssistState()
@@ -458,23 +471,23 @@ class AssistSnapMathTest {
             screenW = (412 * d).toInt(),
             screenH = (915 * d).toInt(),
         )
-        val cfgOff = AssistSnapConfig.fromSettings(snapToCenter = false)
-        val cfgOn = AssistSnapConfig.fromSettings(snapToCenter = true)
-        val cfgZeroStrengthCenter = AssistSnapConfig.fromSettings(
-            strengthPercent = 0,
+        val cfgOff = AssistSnapConfig.fromSettings(strengthPercent = 0)
+        val cfgOn = AssistSnapConfig.DEFAULT
+        val cfgLowStrengthCenter = AssistSnapConfig.fromSettings(
+            strengthPercent = 25,
             brakePercent = 0,
             captureRadiusDp = 12,
             clickRadiusDp = 0,
-            snapToCenter = true,
         )
 
-        // Inside compact button moving gently inward: snapToCenter actively pulls toward center.
+        // Inside compact button moving gently inward: default center-snap actively pulls toward center while 0% strength does not.
         val stateOff = MutableSnapAssistState()
         val stateOn = MutableSnapAssistState()
         val insideX = compact.left + 6f * d
         val insideY = compact.top + 6f * d
         val (offDx, offDy) = stateOff.adjustStep(insideX, insideY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOff)
         val (onDx, onDy) = stateOn.adjustStep(insideX, insideY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertEquals(0f, stateOff.lastApproachSteerPx, 0.0001f)
         assertTrue(stateOn.lastApproachSteerPx > 0f)
         assertTrue(
             hypot(compact.centerX - (insideX + onDx), compact.centerY - (insideY + onDy)) <
@@ -485,7 +498,7 @@ class AssistSnapMathTest {
         // prematurely latching snap-once, while deliberate outward travel (>= 6dp) latches snap-once and stops center pull.
         val rimX = compact.right - 2f * d
         stateOn.adjustStep(rimX, compact.centerY, 1.5f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
-        assertTrue("Unlatched snapToCenter must pull toward center regardless of yaw angle", stateOn.lastApproachSteerPx > 0f)
+        assertTrue("Unlatched center-snap must pull toward center regardless of yaw angle", stateOn.lastApproachSteerPx > 0f)
         assertNull(stateOn.centeredTargetRect)
         repeat(4) {
             stateOn.adjustStep(rimX, compact.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
@@ -494,19 +507,19 @@ class AssistSnapMathTest {
         stateOn.adjustStep(rimX, compact.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         assertEquals("After snap-once latch, inside center pull stops", 0f, stateOn.lastApproachSteerPx, 0.0001f)
 
-        // Fresh approach outside compact button: snapToCenter boosts steer even at 0% strength slider,
-        // and smoothed stroke direction survives a tiny noisy thumb-lift frame right before release.
+        // Fresh approach outside compact button: center-snap steers even at low strength (25%) & 0% brake,
+        // and survives a tiny noisy thumb-lift frame right before release.
         stateOn.reset()
         stateOn.beginTouch()
         val approachX = compact.left - 6f * d
         repeat(4) {
-            stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
+            stateOn.adjustStep(approachX, compact.centerY, 3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgLowStrengthCenter)
         }
         assertTrue(stateOn.lastApproachSteerPx > 0f)
-        stateOn.adjustStep(approachX, compact.centerY, -0.5f, 0.4f, 20f, 1f, 0.016f, d, snapshot, false, cfgZeroStrengthCenter)
+        stateOn.adjustStep(approachX, compact.centerY, -0.5f, 0.4f, 20f, 1f, 0.016f, d, snapshot, false, cfgLowStrengthCenter)
 
         // Release snap after slow approach outside compact button pulls cleanly to center once and latches.
-        val releaseFromApproach = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgZeroStrengthCenter)
+        val releaseFromApproach = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgLowStrengthCenter)
         assertNotNull(releaseFromApproach)
         assertEquals(compact.centerX, releaseFromApproach!!.first, 0.01f)
         assertEquals(compact.centerY, releaseFromApproach.second, 0.01f)
@@ -549,12 +562,12 @@ class AssistSnapMathTest {
         assertEquals(wideRow.left + 80f * d, releaseRow!!.first, 0.01f)
         assertEquals(wideRow.centerY, releaseRow.second, 0.01f)
 
-        // Giant video card (!edgeCaptureEligible), disabled toggle, fast flick, and zero-radius outside return null.
+        // Giant video card (!edgeCaptureEligible), 0% strength, fast flick, and zero-radius outside return null.
         assertNull(freshInside.resolveReleaseSnapPoint(largeCard.left + 20f * d, largeCard.top + 20f * d, d, snapshot, cfgOn))
         assertNull(freshInside.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOff))
         assertNull(freshInside.resolveReleaseSnapPoint(Float.NaN, insideY, d, snapshot, cfgOn))
         assertNull(freshInside.resolveReleaseSnapPoint(insideX, insideY, d, SnapTargetSnapshot.EMPTY, cfgOn))
-        val zeroRadii = AssistSnapConfig.fromSettings(captureRadiusDp = 0, clickRadiusDp = 0, snapToCenter = true)
+        val zeroRadii = AssistSnapConfig.fromSettings(captureRadiusDp = 0, clickRadiusDp = 0)
         assertNull(freshInside.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, zeroRadii))
 
         val briskInside = MutableSnapAssistState()
@@ -566,7 +579,7 @@ class AssistSnapMathTest {
         assertNull(fastState.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn))
 
         // Highlight toggle OFF hides highlightedTarget while keeping click rescue, snap-to-center, and exit pruning working.
-        val cfgNoHighlight = AssistSnapConfig.fromSettings(snapToCenter = true, showHighlight = false)
+        val cfgNoHighlight = AssistSnapConfig.fromSettings(showHighlight = false)
         val hiddenState = MutableSnapAssistState()
         hiddenState.adjustStep(insideX, insideY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgNoHighlight)
         assertNull(hiddenState.highlightedTarget)
@@ -596,7 +609,6 @@ class AssistSnapMathTest {
             brakePercent = 75,
             captureRadiusDp = 16,
             clickRadiusDp = 16,
-            snapToCenter = true,
         )
 
         // Even before snapping once, moving slowly inward on a 160x160 folder never overpowers finger step length.
@@ -617,7 +629,7 @@ class AssistSnapMathTest {
         // Compare drag force before vs. after snapping once while sliding toward the bottom-left app icon.
         val uncentered = MutableSnapAssistState()
         repeat(8) {
-            uncentered.adjustStep(squareFolder.centerX - 10f * d, squareFolder.centerY + 10f * d, 2f, -2f, 25f, 1f, 0.016f, d, snapshot, false, cfg.copy(snapToCenter = false))
+            uncentered.adjustStep(squareFolder.centerX - 10f * d, squareFolder.centerY + 10f * d, 2f, -2f, 25f, 1f, 0.016f, d, snapshot, false, cfg)
         }
         val uncenteredGain = uncentered.currentGain
 
@@ -655,8 +667,8 @@ class AssistSnapMathTest {
             screenW = (412 * d).toInt(),
             screenH = (915 * d).toInt(),
         )
-        val cfgOn = AssistSnapConfig.fromSettings(snapToCenter = true)
-        val cfgNoHighlight = AssistSnapConfig.fromSettings(snapToCenter = true, showHighlight = false)
+        val cfgOn = AssistSnapConfig.DEFAULT
+        val cfgNoHighlight = AssistSnapConfig.fromSettings(showHighlight = false)
 
         // 1. Entering a compact icon from outside, crossing through center, and overshooting 12dp past
         //    center inside the right half must STILL snap to center on first finger lift.
@@ -1089,40 +1101,35 @@ class AssistSnapMathTest {
         tabApproach.adjustStep(tabLeft.centerX, tabLeft.top - 7f * d, 0f, 3f * d, 150f, 1f, 0.016f, d, tabSnap, false, cfgDef)
         assertTrue("Approaching touching tab from open top must apply exterior magnetism", tabApproach.lastApproachSteerPx > 0.5f * d)
 
-        // 3. Wide elongated pill button (160x48dp) & tall rail (48x140dp): approachAnchorPoint clamps along long axis
-        //    and vertical approach near the pill's left third pulls cleanly straight into the button.
-        val empty = SnapRect(10, 10, 10, 10)
-        assertEquals(5f to 6f, empty.approachAnchorPoint(5f, 6f, d))
-        val pill = dpRect(40, 220, 160, 48, d)
-        val tall = dpRect(300, 120, 48, 140, d)
-        val (pillAx, pillAy) = pill.approachAnchorPoint(pill.left + 20f * d, pill.bottom + 6f * d, d)
-        assertEquals(pill.left + 20f * d, pillAx, 0.01f)
-        assertEquals(pill.centerY, pillAy, 0.01f)
-        val (tallAx, tallAy) = tall.approachAnchorPoint(tall.left - 6f * d, tall.top + 20f * d, Float.NaN)
-        assertEquals(tall.centerX, tallAx, 0.01f)
-        assertEquals(tall.top + 20f * d, tallAy, 0.01f)
+        // 3. Wide horizontal row (> 180dp) vertical approach pulls straight upward without sideways drift,
+        //    while compact 2x1 pill (<= 180dp) pulls directly toward its exact center.
+        val wideRow = dpRect(20, 260, 340, 52, d)
+        val wideRowSnap = buildSnapTargetSnapshot(listOf(wideRow), d, 1000, 2000)
+        val wideRowState = MutableSnapAssistState()
+        val wideRowStep = wideRowState.adjustStep(wideRow.left + 80f * d, wideRow.bottom + 6f * d, 0f, -3f * d, 140f, 1f, 0.016f, d, wideRowSnap, false, cfgDef)
+        assertTrue("Vertical approach to wide row must pull straight upward (step=$wideRowStep)", wideRowState.lastApproachSteerPx > 1f * d && wideRowStep.second < -4f * d)
+        assertEquals("Vertical approach to wide row must not drift sideways", 0f, wideRowStep.first, 0.01f)
 
+        val pill = dpRect(40, 220, 160, 48, d)
         val pillSnap = buildSnapTargetSnapshot(listOf(pill), d, 1000, 2000)
         val pillState = MutableSnapAssistState()
         val pillStep = pillState.adjustStep(pill.left + 20f * d, pill.bottom + 6f * d, 0f, -3f * d, 140f, 1f, 0.016f, d, pillSnap, false, cfgDef)
-        assertTrue("Vertical approach to left end of wide pill must pull straight upward (step=$pillStep)", pillState.lastApproachSteerPx > 1f * d && pillStep.second < -4f * d)
-        assertEquals("Vertical approach to wide pill must not drift sideways", 0f, pillStep.first, 0.01f)
+        assertTrue("Vertical approach near left end of compact 2x1 pill pulls inward toward pill center (step=$pillStep)", pillState.lastApproachSteerPx > 1f * d && pillStep.second < -3f * d && pillStep.first > 0f)
 
-        // 4. Inside-target length-preserving omnidirectional directional bend when snapToCenter=false:
-        //    rotates off-center horizontal motion toward vertical centerline both entering AND past midline near rim
-        //    while preserving exact braked speed, and stays strictly 0 when strength=0.
+        // 4. Inside-target center-seeking pull (default behavior):
+        //    pulls off-center motion toward target center both entering AND past midline near rim,
+        //    and stays strictly 0 when strength=0.
         val latState = MutableSnapAssistState()
         val offY = icon.top + 6f * d
         val (latDx, latDy) = latState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
-        assertTrue("Off-center horizontal entry must bend gently toward vertical centerline (dy=$latDy)", latDy > 0.15f * d)
-        assertEquals("Inside directional bend must preserve exact braked step length", 3f * d * latState.currentGain, hypot(latDx, latDy), 0.01f)
+        assertTrue("Off-center horizontal entry must pull toward target center (dx=$latDx, dy=$latDy)", latDy > 0.5f * d && latState.lastApproachSteerPx > 0.5f * d)
         val zeroStrengthState = MutableSnapAssistState()
         val (_, zeroLatDy) = zeroStrengthState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef.copy(strengthPercent = 0))
         assertEquals(0f, zeroLatDy, 0.0001f)
+        assertEquals(0f, zeroStrengthState.lastApproachSteerPx, 0.0001f)
         val exitLatState = MutableSnapAssistState()
-        val (exitLatDx, exitLatDy) = exitLatState.adjustStep(icon.right - 4f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
-        assertTrue("Off-center motion past midline near rim must also bend toward vertical centerline (dy=$exitLatDy)", exitLatDy > 0.15f * d)
-        assertEquals("Omnidirectional inside bend must preserve exact braked step length", 3f * d * exitLatState.currentGain, hypot(exitLatDx, exitLatDy), 0.01f)
+        val (_, exitLatDy) = exitLatState.adjustStep(icon.right - 4f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("Unlatched off-center motion past midline near rim must still pull toward center (dy=$exitLatDy)", exitLatDy > 0.5f * d && exitLatState.lastApproachSteerPx > 0.5f * d)
 
         // 4b. Exterior rotational direction bend turns a grazing near-miss (7dp above top edge) into a clean hit
         //     at default 60% strength, while 0% strength stays unbent and misses.
@@ -1244,9 +1251,9 @@ class AssistSnapMathTest {
         assertTrue("Exact 180 deg motion away must apply smooth radial pull toward icon", exact180State.lastApproachSteerPx > 1f * d && awayStepX > -3f * d)
         assertEquals("Exact 180 deg motion must have zero sideways deflection", 0f, awayStepY, 0.0001f)
 
-        val pillParallelState = MutableSnapAssistState()
-        val (pillParX, pillParY) = pillParallelState.adjustStep(pill.left + 20f * d, pill.bottom + 6f * d, 3f * d, 0f, 140f, 1f, 0.016f, d, pillSnap, false, cfgDef)
-        assertTrue("Horizontal 90 deg parallel glide below wide pill must pull upward into pill (step=$pillParX,$pillParY)", pillParallelState.lastApproachSteerPx > 1f * d && pillParY < -1.5f * d && pillParX < 3f * d)
+        val wideRowParallelState = MutableSnapAssistState()
+        val (rowParX, rowParY) = wideRowParallelState.adjustStep(wideRow.left + 80f * d, wideRow.bottom + 6f * d, 3f * d, 0f, 140f, 1f, 0.016f, d, wideRowSnap, false, cfgDef)
+        assertTrue("Horizontal 90 deg parallel glide below wide row must pull upward into row (step=$rowParX,$rowParY)", wideRowParallelState.lastApproachSteerPx > 1f * d && rowParY < -1.5f * d && rowParX < 3f * d)
 
         // 9. Even at 100% strength & 20dp capture radius, steadily pushing outward (165..180 deg) from 1dp outside
         //    an elongated pill exerts strong magnetic resistance without reversing controls or trapping on the edge.

@@ -200,8 +200,7 @@ class AssistanceRuntimeTest {
                 controller.onSensorChanged(event)
                 controller.suspend()
                 active = true
-                // Exercise snap-to-center once, then verify corner re-aim inside same target does not yank back.
-                prefs.assistSnapCenter = true
+                // Exercise default center-snap once, then verify corner re-aim inside same target does not yank back.
                 controller.refresh()
                 pos = 102f to 104f
                 controller.touchDown()
@@ -232,7 +231,6 @@ class AssistanceRuntimeTest {
             instrumentation.runOnMainSync {
                 val controller = requireNotNull(assist)
                 assertTrue("Cursor must stay near bottom-left corner (pos=$pos)", pos.first < 132f && pos.second > 168f)
-                prefs.assistSnapCenter = false
                 for (key in listOf("snap", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
                 controller.refresh()
                 assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
