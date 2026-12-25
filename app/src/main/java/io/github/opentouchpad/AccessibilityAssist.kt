@@ -26,6 +26,7 @@ import android.speech.SpeechRecognizer
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import java.util.ArrayDeque
 import kotlin.math.abs
@@ -53,6 +54,7 @@ internal class AccessibilityAssist(
     private val targetSnapshot = TargetRectSnapshot()
     private val targetPredictor = TargetIntentPredictor()
     private val targetStepResult = TargetStepResult()
+    private val higherWindowRects = FloatArray(32)
     private var targetsDirty = true
     private var lastScan = 0L
     private var focusedBounds: Rect? = null
@@ -142,6 +144,19 @@ internal class AccessibilityAssist(
     }
 
     @Suppress("DEPRECATION")
+    private fun isInteractiveNode(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable || node.isCheckable || node.isEditable || node.isLongClickable) return true
+        val actions = node.actionList
+        for (i in 0 until actions.size) {
+            val id = actions[i].id
+            if (id == AccessibilityNodeInfo.ACTION_CLICK ||
+                id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+            ) return true
+        }
+        return false
+    }
+
+    @Suppress("DEPRECATION")
     private fun scanTargets() {
         val now = SystemClock.uptimeMillis()
         if (!targetsDirty && now - lastScan < 1000) return
@@ -149,41 +164,85 @@ internal class AccessibilityAssist(
         clearTargets()
         targetsDirty = false
         lastScan = now
-        val root = service.rootInActiveWindow ?: return
-        if (root.packageName?.toString() == service.packageName) {
-            root.recycle()
-            return
+
+        val roots = ArrayList<Triple<AccessibilityNodeInfo, Rect, Boolean>>(4)
+        val windows = runCatching { service.windows }.getOrNull().orEmpty()
+        for (win in windows.sortedByDescending { it.layer }) {
+            val isApp = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
+            if (!isApp && win.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
+            val winRoot = runCatching { win.root }.getOrNull() ?: continue
+            if (winRoot.packageName?.toString() == service.packageName) {
+                winRoot.recycle()
+                continue
+            }
+            roots.add(Triple(winRoot, Rect().also { win.getBoundsInScreen(it) }, isApp))
         }
+        if (roots.isEmpty()) {
+            val root = service.rootInActiveWindow ?: return
+            if (root.packageName?.toString() == service.packageName) {
+                root.recycle()
+                return
+            }
+            roots.add(Triple(root, Rect(), false))
+        }
+
         targetSnapshot.beginBuild()
         val areaPx = screenAreaPx
         val d = density
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        val maxVisit = 1000
         var visited = 0
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            if (++visited <= 600) {
-                for (i in 0 until node.childCount.coerceAtMost(100)) {
-                    if (queue.size + visited < 600) node.getChild(i)?.let { queue.add(it) }
+        var higherWinCount = 0
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+
+        for ((root, winBounds, occludesLower) in roots) {
+            if (visited >= maxVisit) {
+                root.recycle()
+                continue
+            }
+            var addedInWindow = 0
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                if (++visited <= maxVisit) {
+                    for (i in 0 until node.childCount.coerceAtMost(120)) {
+                        if (queue.size + visited < maxVisit) node.getChild(i)?.let { queue.add(it) }
+                    }
+                }
+                val interactive = visited <= maxVisit && node.isVisibleToUser && node.isEnabled && isInteractiveNode(node)
+                val talkbackRelevant = visited <= maxVisit && node.isVisibleToUser && node.isEnabled &&
+                    enabled("talkback") && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())
+                if (interactive || talkbackRelevant) {
+                    val rect = Rect().also { node.getBoundsInScreen(it) }
+                    val occluded = higherWinCount > 0 && isRectOccludedByWindowBounds(
+                        rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(),
+                        higherWindowRects, higherWinCount,
+                    )
+                    if (occluded) {
+                        node.recycle()
+                    } else {
+                        addedInWindow++
+                        targets.add(node)
+                        targetRects[node] = rect
+                        if (interactive) {
+                            clickableTargets.add(node)
+                            targetSnapshot.addRect(
+                                rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(),
+                                d, areaPx,
+                            )
+                        }
+                    }
+                } else {
+                    node.recycle()
                 }
             }
-            if (visited <= 600 && node.isVisibleToUser && node.isEnabled &&
-                (node.isClickable || (enabled("talkback") && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())))) {
-                val rect = Rect().also { node.getBoundsInScreen(it) }
-                targets.add(node)
-                targetRects[node] = rect
-                if (node.isClickable) {
-                    clickableTargets.add(node)
-                    targetSnapshot.addRect(
-                        rect.left.toFloat(),
-                        rect.top.toFloat(),
-                        rect.right.toFloat(),
-                        rect.bottom.toFloat(),
-                        d,
-                        areaPx,
-                    )
-                }
-            } else node.recycle()
+            if (occludesLower && addedInWindow > 0 && !winBounds.isEmpty && higherWinCount * 4 + 3 < higherWindowRects.size) {
+                val base = higherWinCount * 4
+                higherWindowRects[base] = winBounds.left.toFloat()
+                higherWindowRects[base + 1] = winBounds.top.toFloat()
+                higherWindowRects[base + 2] = winBounds.right.toFloat()
+                higherWindowRects[base + 3] = winBounds.bottom.toFloat()
+                higherWinCount++
+            }
         }
         targetSnapshot.finishBuild()
     }

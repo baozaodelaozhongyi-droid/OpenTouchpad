@@ -551,7 +551,7 @@
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">目标预测吸附与减速</string>
-    <string name="assist_snap_hint">结合光标速度方向与减速趋势预测目标控件，在瞄准小型可点击控件时动态扩宽有效操控区，高速路过或主动离开时无粘滞感。需要当前页面提供无障碍节点。</string>
+    <string name="assist_snap_hint">结合光标速度方向与减速趋势预测可交互控件（含按钮、开关、输入框及全宽细长条，支持多窗口与弹窗遮挡过滤），在瞄准时动态扩宽有效操控区，高速路过或主动离开时无粘滞感。需要目标应用提供无障碍节点。</string>
     <string name="assist_tremor">震颤自适应防抖</string>
     <string name="assist_tremor_hint">自适应抑制 3–12 Hz 手部周期震颤并尽量保留低频有意移动，防止原地手抖打断轻点与长按；与目标预测吸附联动时可在小控件内进一步稳住光标。仅为输入辅助滤波，非医疗器械。</string>
     <string name="assist_tremor_strength">震颤防抖强度</string>

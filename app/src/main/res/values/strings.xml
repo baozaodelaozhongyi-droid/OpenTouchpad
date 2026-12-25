@@ -554,7 +554,7 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Predictive target snap</string>
-    <string name="assist_snap_hint">Predicts likely clickable targets from cursor direction and deceleration, widening their effective motor-space area while staying free when passing by or leaving. Depends on the screen exposing accessibility nodes.</string>
+    <string name="assist_snap_hint">Predicts likely interactive controls (buttons, toggles, inputs and slim bars across active windows) from cursor direction and deceleration, widening their effective motor-space area while staying free when passing by or leaving. Depends on apps exposing accessibility nodes.</string>
     <string name="assist_tremor">Adaptive tremor stabilization</string>
     <string name="assist_tremor_hint">Adaptively suppresses 3–12 Hz hand tremor while preserving intentional low-frequency motion, protects taps from resting shake, and couples with target snap to steady cursor aiming inside small controls. Assistive input filter only, not a medical device.</string>
     <string name="assist_tremor_strength">Tremor stabilization strength</string>

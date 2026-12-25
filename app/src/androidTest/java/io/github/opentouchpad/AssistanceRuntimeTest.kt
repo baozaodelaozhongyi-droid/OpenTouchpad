@@ -83,7 +83,12 @@ class AssistanceRuntimeTest {
         }
     }
 
-    private class AssistService(context: Context, private val missingHardware: Boolean, private val ownRoot: Boolean = false) : AccessibilityService() {
+    private class AssistService(
+        context: Context,
+        private val missingHardware: Boolean,
+        private val ownRoot: Boolean = false,
+        private val configureRoot: (AccessibilityNodeInfo.() -> Unit)? = null,
+    ) : AccessibilityService() {
         init { attachBaseContext(context) }
         override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
         override fun onInterrupt() = Unit
@@ -96,8 +101,12 @@ class AssistanceRuntimeTest {
             packageName = if (ownRoot) this@AssistService.packageName else "test.target"
             isVisibleToUser = true
             isEnabled = true
-            isClickable = true
-            setBoundsInScreen(Rect(100, 100, 200, 200))
+            if (configureRoot != null) {
+                configureRoot.invoke(this)
+            } else {
+                isClickable = true
+                setBoundsInScreen(Rect(100, 100, 200, 200))
+            }
         }
     }
 
@@ -261,6 +270,34 @@ class AssistanceRuntimeTest {
                 assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
                 controller.edge(0f, 0f, false)
                 controller.touchUp()
+            } finally {
+                controller.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun slimEditableAndSliderActionNodesAreCapturedForTargetPrediction() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        instrumentation.runOnMainSync {
+            prefs.setFeatureEnabled("snap", true)
+            val sliderService = AssistService(context, false) {
+                isClickable = false
+                addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
+                setBoundsInScreen(Rect(20, 200, 680, 280))
+            }
+            val controller = AccessibilityAssist(
+                sliderService, prefs, { true }, { 350f to 240f },
+                { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+            )
+            try {
+                controller.refresh()
+                val verticalStep = controller.adjust(0f, 1f, false, 0f, 30f, 0.016f)
+                assertTrue("Slim ACTION_SET_PROGRESS bar should trigger vertical braking: $verticalStep", verticalStep.second < 1f)
             } finally {
                 controller.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)

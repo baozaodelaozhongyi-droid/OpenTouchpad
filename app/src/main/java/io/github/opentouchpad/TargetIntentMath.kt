@@ -6,10 +6,35 @@ import kotlin.math.hypot
 
 // ───────────────────────── 贝叶斯运动学目标意图预测 + 运动空间命中区扩大（零 android.* / 热路径零分配） ─────────────────────────
 
-internal const val TARGET_SNAPSHOT_MAX_COUNT = 256
-internal const val TARGET_SNAP_MAX_WIDTH_DP = 240f
-internal const val TARGET_SNAP_MAX_HEIGHT_DP = 160f
-internal const val TARGET_SNAP_MAX_SCREEN_AREA_FRACTION = 0.35f
+internal const val TARGET_SNAPSHOT_MAX_COUNT = 384
+internal const val TARGET_SNAP_MAX_WIDTH_DP = 280f
+internal const val TARGET_SNAP_MAX_HEIGHT_DP = 180f
+internal const val TARGET_SNAP_SLIM_MAX_SHORT_DP = 88f
+internal const val TARGET_SNAP_SLIM_MAX_LONG_DP = 560f
+internal const val TARGET_SNAP_MAX_SCREEN_AREA_FRACTION = 0.30f
+
+/** 判断低层级窗口中的控件中心是否被更高层级的交互窗口遮挡。 */
+internal fun isRectOccludedByWindowBounds(
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    higherWindowRects: FloatArray,
+    higherWindowCount: Int,
+): Boolean {
+    if (higherWindowCount <= 0) return false
+    val cx = (left + right) * 0.5f
+    val cy = (top + bottom) * 0.5f
+    for (i in 0 until higherWindowCount) {
+        val base = i * 4
+        if (cx >= higherWindowRects[base] && cx <= higherWindowRects[base + 2] &&
+            cy >= higherWindowRects[base + 1] && cy <= higherWindowRects[base + 3]
+        ) {
+            return true
+        }
+    }
+    return false
+}
 
 private const val TARGET_LOCK_ACQUIRE_THRESHOLD = 0.48f
 private const val TARGET_LOCK_RELEASE_THRESHOLD = 0.24f
@@ -59,7 +84,13 @@ internal class TargetRectSnapshot(
         val h = b - t
         if (w <= 1f || h <= 1f) return false
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-        if (w > TARGET_SNAP_MAX_WIDTH_DP * safeDensity || h > TARGET_SNAP_MAX_HEIGHT_DP * safeDensity) {
+        val wDp = w / safeDensity
+        val hDp = h / safeDensity
+        val shortDp = minOf(wDp, hDp)
+        val longDp = maxOf(wDp, hDp)
+        val fitsCompact = wDp <= TARGET_SNAP_MAX_WIDTH_DP && hDp <= TARGET_SNAP_MAX_HEIGHT_DP
+        val fitsSlimBar = shortDp <= TARGET_SNAP_SLIM_MAX_SHORT_DP && longDp <= TARGET_SNAP_SLIM_MAX_LONG_DP
+        if (!fitsCompact && !fitsSlimBar) {
             return false
         }
         val rectArea = w * h
@@ -314,7 +345,13 @@ internal class TargetIntentPredictor(
                 val toCy = cy - cursorY
                 val distCenter = hypot(toCx, toCy)
                 val minDimDp = snapshot.minDim[i] / safeDensity
-                val fittsWeight = (44f / minDimDp.coerceIn(18f, 110f)).coerceIn(0.45f, 1.85f)
+                // 方向感知有效宽度：沿细长条/全宽行垂直接近时按窄边计难，沿长边横向滑过时减轻干扰
+                val effectiveDimDp = if (hasDir) {
+                    (rectW * abs(dirX) + rectH * abs(dirY)) / safeDensity
+                } else {
+                    minDimDp
+                }
+                val fittsWeight = (44f / effectiveDimDp.coerceIn(18f, 160f)).coerceIn(0.32f, 1.85f)
                 val leafWeight = if (snapshot.hasSmallerChild[i]) 0.30f else 1.0f
 
                 if (distPx <= 0.001f) {
@@ -429,7 +466,12 @@ internal class TargetIntentPredictor(
 
         val prox = (1f - distPx / (34f * safeDensity)).coerceIn(0f, 1f)
         val minDimDp = snapshot.minDim[li] / safeDensity
-        val fittsGainFactor = (44f / minDimDp.coerceIn(22f, 100f)).coerceIn(0.55f, 1.25f)
+        val effectiveDimDp = if (hasDir) {
+            (rectW * abs(dirX) + rectH * abs(dirY)) / safeDensity
+        } else {
+            minDimDp
+        }
+        val fittsGainFactor = (44f / effectiveDimDp.coerceIn(22f, 160f)).coerceIn(0.35f, 1.25f)
         val assist = (lockConfidence * homingFactor * prox * retention * fittsGainFactor).coerceIn(0f, 1f)
 
         // 运动空间扩大（Motor-Space Expansion）：压低有效 CD Gain，使触控板物理宽度 W_e 放大

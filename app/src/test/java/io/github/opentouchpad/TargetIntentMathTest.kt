@@ -27,9 +27,21 @@ class TargetIntentMathTest {
         val snap = TargetRectSnapshot()
         snap.beginBuild()
         val screenAreaPx = 400f * 800f * density * density
-        // Oversized width (>240dp) and huge screen-area fraction rejected
-        assertFalse(snap.addRect(0f, 0f, 300f * density, 50f * density, density, screenAreaPx))
+        // Oversized giant card (320x220dp) and huge screen-area fraction rejected
+        assertFalse(snap.addRect(0f, 0f, 320f * density, 220f * density, density, screenAreaPx))
         assertFalse(snap.addRect(0f, 0f, 150f * density, 150f * density, density, 100f * 100f * density * density))
+        // Slim full-width bar (360x48dp) and tall narrow slider (36x240dp) accepted
+        val slim = TargetRectSnapshot()
+        slim.beginBuild()
+        assertTrue(slim.addRect(10f * density, 20f * density, 370f * density, 68f * density, density, screenAreaPx))
+        assertTrue(slim.addRect(340f * density, 100f * density, 376f * density, 340f * density, density, screenAreaPx))
+        slim.finishBuild()
+        assertEquals(2, slim.count)
+        // Window occlusion helper accurately detects lower-window controls under higher dialogs
+        val higherWindows = floatArrayOf(100f, 100f, 300f, 300f)
+        assertFalse(isRectOccludedByWindowBounds(120f, 120f, 160f, 160f, higherWindows, 0))
+        assertTrue(isRectOccludedByWindowBounds(120f, 120f, 160f, 160f, higherWindows, 1))
+        assertFalse(isRectOccludedByWindowBounds(320f, 120f, 360f, 160f, higherWindows, 1))
         // Capacity limit respected
         val tiny = TargetRectSnapshot(capacity = 1)
         tiny.beginBuild()
@@ -218,6 +230,42 @@ class TargetIntentMathTest {
             switcher.step(254f * density, 216f * density, 1f, 0f, 40f, 0f, dt, density, snap, out = out)
         }
         assertEquals("Deliberately entering second button must switch lock cleanly", 1, out.lockedIndex)
+    }
+
+    @Test
+    fun directionalFittsBrakesVerticallyOnFullWidthSlimBarWhileGlidingLightlyHorizontally() {
+        val snap = buildSnapshot(floatArrayOf(20f, 200f, 380f, 240f)) // 360x40dp slim full-width row/input
+        val dt = 1f / 120f
+
+        // 1. Vertical approach across the 40dp narrow axis -> strong precision braking
+        val vertPredictor = TargetIntentPredictor()
+        val vertOut = TargetStepResult()
+        var y = 175f * density
+        var minVertGain = 1f
+        for (i in 0 until 60) {
+            val speed = 80f
+            vertPredictor.step(200f * density, y, 0f, speed * dt * density, 0f, speed, dt, density, snap, out = vertOut)
+            if (vertOut.insideLocked) minVertGain = minOf(minVertGain, vertOut.gainApplied)
+            y += vertOut.dy
+        }
+
+        // 2. Horizontal glide along the 360dp wide axis inside the bar -> noticeably lighter braking
+        val horizPredictor = TargetIntentPredictor()
+        val horizOut = TargetStepResult()
+        var x = 60f * density
+        var minHorizGain = 1f
+        for (i in 0 until 60) {
+            val speed = 80f
+            horizPredictor.step(x, 220f * density, speed * dt * density, 0f, speed, 0f, dt, density, snap, out = horizOut)
+            if (horizOut.insideLocked) minHorizGain = minOf(minHorizGain, horizOut.gainApplied)
+            x += horizOut.dx
+        }
+
+        assertTrue("Vertical landing on 40dp slim bar should decelerate firmly, minVertGain=$minVertGain", minVertGain < 0.72f)
+        assertTrue(
+            "Horizontal glide along 360dp wide bar should stay lighter than vertical landing ($minHorizGain vs $minVertGain)",
+            minHorizGain > minVertGain + 0.12f,
+        )
     }
 
     @Test
