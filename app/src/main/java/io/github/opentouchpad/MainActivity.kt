@@ -708,7 +708,7 @@ class MainActivity : Activity() {
             scope = scope,
             cardId = "accessibility_assist",
             title = getString(R.string.assist_title),
-            iconResId = R.drawable.ic_lu_pointer,
+            iconResId = R.drawable.ic_lu_person_standing,
             onToggle = onToggle,
             controllers = scope.bindings.cardControllers,
         ) {
