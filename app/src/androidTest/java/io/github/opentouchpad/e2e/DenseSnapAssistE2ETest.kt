@@ -864,9 +864,14 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
 
             instrumentation.runOnMainSync {
+                service.moveCursorForTest(4f * d, 4f * d)
                 service.moveCursorForTest(listRowRect.right - 36f * d, listRowRect.centerY)
             }
             SystemClock.sleep(80L)
+            assertTrue(
+                "listRow must highlight before rim brake test",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), listRowRect) },
+            )
             val rimStartX = snapshotOnMain(service).cursorX
             val rimFingerDx = slopPx + 4f * d
             openLoopSwipe(service, fingerDx = rimFingerDx, fingerDy = 0f, frames = 14, frameSleepMs = 24L)

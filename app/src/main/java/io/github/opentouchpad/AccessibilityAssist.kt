@@ -87,6 +87,8 @@ internal class AccessibilityAssist(
     private var firstDirtyUptimeMs: Long = 0L
     private var pendingReleaseSnapDeadlineMs: Long = 0L
     private var pendingReleaseSnapIdleMs: Long = 0L
+    private var pendingReleaseSnapX: Float = Float.NaN
+    private var pendingReleaseSnapY: Float = Float.NaN
     private var centerSnapAnim: ValueAnimator? = null
     private var scanExecutor: ExecutorService? = null
     private var scanInFlight = false
@@ -154,8 +156,7 @@ internal class AccessibilityAssist(
             clickRadiusDp = prefs.assistSnapClickRadiusDp,
             showHighlight = prefs.assistSnapHighlight,
         )
-        cancelCenterSnap()
-        clearPendingReleaseSnap()
+        cancelPendingSnap()
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -224,23 +225,30 @@ internal class AccessibilityAssist(
         }
     }
 
+    internal fun cancelPendingSnap() {
+        cancelCenterSnap()
+        clearPendingReleaseSnap()
+    }
+
     private fun clearPendingReleaseSnap() {
         pendingReleaseSnapDeadlineMs = 0L
         pendingReleaseSnapIdleMs = 0L
+        pendingReleaseSnapX = Float.NaN
+        pendingReleaseSnapY = Float.NaN
     }
 
     private fun tryConsumePendingReleaseSnap(keepIfRescanPending: Boolean): Boolean {
         val deadline = pendingReleaseSnapDeadlineMs
         if (deadline <= 0L) return false
-        if (fingerDown || blocked || !active() || !snapConfig.snapEnabled || busy()) {
-            clearPendingReleaseSnap()
-            return false
-        }
-        if (SystemClock.uptimeMillis() > deadline) {
-            clearPendingReleaseSnap()
-            return false
-        }
         val (x, y) = position()
+        val movedAway = pendingReleaseSnapX.isFinite() && pendingReleaseSnapY.isFinite() &&
+            hypot(x - pendingReleaseSnapX, y - pendingReleaseSnapY) > 2f * density
+        if (fingerDown || blocked || !active() || !snapConfig.snapEnabled || busy() ||
+            SystemClock.uptimeMillis() > deadline || movedAway
+        ) {
+            clearPendingReleaseSnap()
+            return false
+        }
         val settle = snapState.resolveReleaseSnapPoint(
             x = x,
             y = y,
@@ -914,8 +922,7 @@ internal class AccessibilityAssist(
         dtSec: Float = 0.016f,
         sensitivity: Float = SNAP_BASELINE_SENSITIVITY,
     ): Pair<Float, Float> {
-        cancelCenterSnap()
-        clearPendingReleaseSnap()
+        cancelPendingSnap()
         if (!enabled("snap") || dragging || blocked) {
             if (dragging || blocked) clearSnapHighlight()
             return dx to dy
@@ -947,8 +954,7 @@ internal class AccessibilityAssist(
 
     /** Resolves click-time near-miss edge snap (WYSIWYG with the active target highlight). */
     fun resolveClickPoint(x: Float, y: Float): ClickSnapOutcome {
-        cancelCenterSnap()
-        clearPendingReleaseSnap()
+        cancelPendingSnap()
         if (!enabled("snap") || blocked || !active()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
@@ -1010,8 +1016,7 @@ internal class AccessibilityAssist(
     }
 
     fun touchDown() {
-        cancelCenterSnap()
-        clearPendingReleaseSnap()
+        cancelPendingSnap()
         movedPxSinceTouchDown = 0f
         lastAdjustUptimeMs = 0L
         snapState.beginTouch()
@@ -1058,6 +1063,8 @@ internal class AccessibilityAssist(
                 if (asyncScanning && !enabled("talkback") && (scanInFlight || targetsDirty)) {
                     pendingReleaseSnapDeadlineMs = now + PENDING_RELEASE_SNAP_WINDOW_MS
                     pendingReleaseSnapIdleMs = idleMs
+                    pendingReleaseSnapX = x
+                    pendingReleaseSnapY = y
                     if (targetsDirty && !scanInFlight) {
                         triggerTargetScan(force = false)
                     }
@@ -1240,6 +1247,7 @@ internal class AccessibilityAssist(
                 val (x, y) = position()
                 val current = candidates.indexOfFirst { it.contains(x, y) }
                 val bounds = candidates[(current + 1) % candidates.size]
+                cancelPendingSnap()
                 move(bounds.centerX - x, bounds.centerY - y)
             }
             "dwell_toggle" -> prefs.setFeatureEnabled("dwell", !enabled("dwell"))

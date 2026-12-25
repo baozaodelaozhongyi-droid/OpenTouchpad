@@ -3764,6 +3764,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal val twoFingerGuideForTest get() = gestureDispatch.previewOverlay.guide
 
     internal fun moveCursorForTest(x: Float, y: Float) {
+        assist?.cancelPendingSnap()
         cursorX = x.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
         cursorY = y.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
         updateCursor(immediate = true)
