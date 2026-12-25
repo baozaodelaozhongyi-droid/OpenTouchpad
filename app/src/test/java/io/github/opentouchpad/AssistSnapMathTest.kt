@@ -1247,5 +1247,20 @@ class AssistSnapMathTest {
         val pillParallelState = MutableSnapAssistState()
         val (pillParX, pillParY) = pillParallelState.adjustStep(pill.left + 20f * d, pill.bottom + 6f * d, 3f * d, 0f, 140f, 1f, 0.016f, d, pillSnap, false, cfgDef)
         assertTrue("Horizontal 90 deg parallel glide below wide pill must pull upward into pill (step=$pillParX,$pillParY)", pillParallelState.lastApproachSteerPx > 1f * d && pillParY < -1.5f * d && pillParX < 3f * d)
+
+        // 9. Even at 100% strength & 20dp capture radius, steadily pushing outward (165..180 deg) from 1dp outside
+        //    an elongated pill exerts strong magnetic resistance without reversing controls or trapping on the edge.
+        val cfgFull = AssistSnapConfig.fromSettings(100, 75, 20, 16)
+        val escapeState = MutableSnapAssistState()
+        escapeState.beginTouch()
+        var ex = pill.centerX
+        var ey = pill.top - 1f * d
+        repeat(24) {
+            val (sx, sy) = escapeState.adjustStep(ex, ey, 1.5f * d, -6f * d, 140f, 1f, 0.040f, d, pillSnap, false, cfgFull)
+            assertTrue("Steep outward exit (~166 deg) at 100% must keep advancing upward instead of reversing into pill (sy=$sy)", sy < 0f)
+            ex += sx
+            ey += sy
+        }
+        assertTrue("Sustained outward push at 100% must escape capture zone cleanly (dist=${(pill.top - ey) / d}dp)", pill.top - ey > 20f * d)
     }
 }

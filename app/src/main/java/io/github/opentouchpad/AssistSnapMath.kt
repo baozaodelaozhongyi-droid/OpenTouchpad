@@ -316,6 +316,7 @@ private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTERED_STEER_SCALE = 0.20f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
+private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
 private const val SNAP_RELEASE_DECEL_TAU_SEC = 0.018f
 private const val SNAP_RELEASE_IDLE_TAU_MS = 35f
 private const val SNAP_RELEASE_PAUSE_MS = 80L
@@ -1288,7 +1289,8 @@ internal class MutableSnapAssistState {
                             val origStepY = stepY
                             // Singularity-free radial/tangential decomposition across all 360 deg:
                             // damps tangential fly-by velocity, redirects it toward the anchor, and
-                            // applies omnidirectional magnetic pull without 180 deg flip discontinuities.
+                            // applies omnidirectional magnetic pull without 180 deg flip discontinuities
+                            // or >100% radial reversal traps on a target's outer edge.
                             val vPar = stepX * ux + stepY * uy
                             val vPerpX = stepX - vPar * ux
                             val vPerpY = stepY - vPar * uy
@@ -1296,7 +1298,17 @@ internal class MutableSnapAssistState {
                             val bendFrac = (effectiveMaxBend * commonScale).coerceIn(0f, 0.75f)
                             val steerRatio = effectiveMaxSteer * commonScale
                             val maxPullFrac = if (config.snapToCenter) 0.70f else 0.60f
-                            val pullMag = min(stepLen * steerRatio + vPerpLen * bendFrac, toAnchorDist * maxPullFrac)
+                            val rawPull = stepLen * steerRatio + vPerpLen * bendFrac
+                            val pullCap = if (vPar < 0f) {
+                                min(
+                                    rawPull,
+                                    (-vPar) * SNAP_MAX_OPPOSING_RADIAL_DRAG +
+                                        (stepLen + vPar) * (steerRatio + bendFrac),
+                                )
+                            } else {
+                                rawPull
+                            }
+                            val pullMag = min(pullCap, toAnchorDist * maxPullFrac)
                             stepX = (vPar + pullMag) * ux + vPerpX * (1f - bendFrac)
                             stepY = (vPar + pullMag) * uy + vPerpY * (1f - bendFrac)
                             lastApproachSteerPx = hypot(stepX - origStepX, stepY - origStepY)
