@@ -522,9 +522,10 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val startX = fingerX
             val startY = fingerY
             val downTime = SystemClock.uptimeMillis()
+            var eventTime = downTime
 
             instrumentation.runOnMainSync {
-                dispatchScreenTouch(padView, loc, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY)
+                dispatchScreenTouch(padView, loc, MotionEvent.ACTION_DOWN, downTime, eventTime, startX, startY)
             }
 
             var committed = false
@@ -534,8 +535,9 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     fingerX += dir * (2.4f * d)
                     if (abs(fingerX - startX) >= minCommitFingerPx) committed = true
                     SystemClock.sleep(16L)
+                    eventTime += 16L
                     instrumentation.runOnMainSync {
-                        dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(), fingerX, fingerY)
+                        dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, eventTime, fingerX, fingerY)
                     }
                 }
             }
@@ -543,6 +545,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             var stopStroke = false
             for (frame in 1..48) {
                 SystemClock.sleep(16L)
+                eventTime += 16L
                 instrumentation.runOnMainSync {
                     val cur = service.snapshotOverlayStateForTest()
                     val remX = targetX - cur.cursorX
@@ -572,15 +575,16 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     if (maxOf(abs(fingerX - startX), abs(fingerY - startY)) >= minCommitFingerPx) {
                         committed = true
                     }
-                    dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(), fingerX, fingerY)
+                    dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, eventTime, fingerX, fingerY)
                 }
                 if (stopStroke) break
             }
 
             SystemClock.sleep(16L)
+            eventTime += 16L
             val endAction = if (committed) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL
             instrumentation.runOnMainSync {
-                dispatchScreenTouch(padView, loc, endAction, downTime, SystemClock.uptimeMillis(), fingerX, fingerY)
+                dispatchScreenTouch(padView, loc, endAction, downTime, eventTime, fingerX, fingerY)
             }
             SystemClock.sleep(if (fast) 24L else 36L)
             if (!committed) return
