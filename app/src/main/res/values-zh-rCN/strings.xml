@@ -555,11 +555,11 @@
     <string name="set_assist_snap_highlight">显示目标高亮边框</string>
     <string name="set_assist_snap_highlight_hint">开启后在可点击目标周围显示柔光边框与边缘捕获提示；关闭后仅隐藏高亮框，吸附、减速与点击纠偏仍正常生效。默认开启。</string>
     <string name="set_assist_snap_center">自动吸附到目标中心</string>
-    <string name="set_assist_snap_center_hint">开启后，首次低速靠近或停在按钮、图标等紧凑目标上并松手时，光标会平滑滑向目标中心（宽列表行仅纵向居中）；吸附一次后大幅降低拖拽阻力且不再回拉，方便在方形大文件夹等大目标内自由点选角落应用。快滑穿越与向外移出自动释放。默认关闭。</string>
+    <string name="set_assist_snap_center_hint">开启后，首次低速经过或停在按钮、图标等紧凑目标附近或内部并松手时，光标会平滑滑向目标中心（宽列表行仅纵向居中）；吸附一次后大幅降低拖拽阻力且不再回拉，方便在方形大文件夹等大目标内自由点选角落应用。快滑穿越保持 1:1 透传。默认关闭。</string>
     <string name="set_assist_snap_strength">吸附强度</string>
-    <string name="set_assist_snap_strength_hint">控制低速朝目标靠近时的磁吸引导力度（离开与平行移动零回拉，快滑 1:1 透传）。</string>
+    <string name="set_assist_snap_strength_hint">控制低速进入捕获半径后的全向磁吸与转向引导力度（不限制偏航角度，快滑 1:1 透传）。</string>
     <string name="set_assist_snap_brake">减速幅度</string>
-    <string name="set_assist_snap_brake_hint">控制指针进入可点击目标内部时的稳态减速比例（向外移出瞬时释放 90% 阻力）。</string>
+    <string name="set_assist_snap_brake_hint">控制低速在可点击目标内部移动时的稳态减速比例（任意移动方向均保持生效，快滑 1:1 透传）。</string>
     <string name="set_assist_snap_capture_radius">捕获半径</string>
     <string name="set_assist_snap_capture_radius_hint">控制目标外侧触发低速磁吸引导的最大范围（自动限制在不侵占相邻控件的空白区内）。</string>
     <string name="set_assist_snap_click_radius">纠偏半径</string>

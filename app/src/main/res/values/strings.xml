@@ -558,11 +558,11 @@
     <string name="set_assist_snap_highlight">Show target highlight border</string>
     <string name="set_assist_snap_highlight_hint">Shows a glowing outline around clickable targets and edge-capture readiness. Turning this off hides the outline only while keeping snap, deceleration, and click correction active. On by default.</string>
     <string name="set_assist_snap_center">Snap cursor to target center</string>
-    <string name="set_assist_snap_center_hint">When enabled, slow approaches and finger lifts near or inside compact targets smoothly pull the cursor to center once (wide list rows center vertically only). After snapping once, drag drops sharply and center pullback stops until you leave the target, making corner icons inside large folders easy to tap. Fast sweeps and outward exits stay unconstrained. Off by default.</string>
+    <string name="set_assist_snap_center_hint">When enabled, slow movement and finger lifts near or inside compact targets smoothly pull the cursor to center once (wide list rows center vertically only). After snapping once, drag drops sharply and center pullback stops until you leave the target, making corner icons inside large folders easy to tap. Fast sweeps pass through 1:1. Off by default.</string>
     <string name="set_assist_snap_strength">Snap strength</string>
-    <string name="set_assist_snap_strength_hint">Controls low-speed approach magnetic pull toward targets (zero pullback on exit or parallel motion; 1:1 fast sweeps).</string>
+    <string name="set_assist_snap_strength_hint">Controls low-speed omnidirectional magnetic pull and steering within the capture radius (unrestricted heading angle; 1:1 fast sweeps).</string>
     <string name="set_assist_snap_brake">Deceleration</string>
-    <string name="set_assist_snap_brake_hint">Controls max pointer slowdown while aiming inside clickable targets (releases 90% immediately when moving outward).</string>
+    <string name="set_assist_snap_brake_hint">Controls max pointer slowdown while moving slowly inside clickable targets (applies in all directions; 1:1 fast sweeps).</string>
     <string name="set_assist_snap_capture_radius">Capture radius</string>
     <string name="set_assist_snap_capture_radius_hint">Max exterior whitespace distance where low-speed magnetic pull engages (automatically clamped below half the gap to neighbors).</string>
     <string name="set_assist_snap_click_radius">Click correction radius</string>

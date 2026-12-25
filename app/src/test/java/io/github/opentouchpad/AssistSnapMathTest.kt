@@ -321,15 +321,22 @@ class AssistSnapMathTest {
         assertNull(stateC.updateHover(target.left - 3f * d, target.centerY, d, snapshot, active = true, config = zeroClick).target)
         assertEquals(target, stateC.updateHover(target.centerX, target.centerY, d, snapshot, active = true, config = zeroClick).target?.rect)
 
-        // 5. Moving AWAY or PARALLEL never pulls back even at max 100% strength & 24dp capture!
+        // 5. Unrestricted 360-degree yaw angle: moving AWAY (180 deg) or PARALLEL (90 deg) inside capture radius
+        //    engages smooth omnidirectional magnetic pull & bend, while 0% strength stays strictly zero.
         val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
         val sLeave = MutableSnapAssistState()
         val leave = sLeave.adjustStep(target.right + 3f * d, target.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
-        assertEquals(2f, leave.first, 0.0001f)
-        assertEquals(0f, sLeave.lastApproachSteerPx, 0.0001f)
+        assertTrue("Moving away inside capture radius must pull toward target (dx=${leave.first})", leave.first < 2f)
+        assertEquals("Pure 180 deg radial motion must not drift sideways", 0f, leave.second, 0.0001f)
+        assertTrue(sLeave.lastApproachSteerPx > 0f)
         val parallel = sLeave.adjustStep(target.centerX, target.bottom + 4f * d, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
-        assertEquals(2f, parallel.first, 0.0001f)
-        assertEquals(0f, sLeave.lastApproachSteerPx, 0.0001f)
+        assertTrue("Parallel pass inside capture radius must pull upward toward target (dy=${parallel.second})", parallel.second < 0f)
+        assertTrue("Parallel pass must damp tangential fly-by speed (dx=${parallel.first})", parallel.first < 2f)
+        assertTrue(sLeave.lastApproachSteerPx > 0f)
+        val cfgZeroStr = AssistSnapConfig.fromSettings(0, 0, 24, 24)
+        val sZero = MutableSnapAssistState()
+        assertEquals(2f to 0f, sZero.adjustStep(target.right + 3f * d, target.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgZeroStr))
+        assertEquals(0f, sZero.lastApproachSteerPx, 0.0001f)
     }
 
     @Test
@@ -342,7 +349,7 @@ class AssistSnapMathTest {
         val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24, 24)
         val cfgDef = AssistSnapConfig.DEFAULT
 
-        // Even at max 80% brake, outward exit near rim releases 90% -> > 88% speed!
+        // Even near the rim moving outward, inside deceleration stays fully engaged without exit release (80% brake -> ~0.20x speed).
         val exitState = MutableSnapAssistState()
         repeat(8) {
             exitState.adjustStep(isolatedPlus.centerX, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax)
@@ -351,7 +358,7 @@ class AssistSnapMathTest {
         repeat(8) {
             exitDx = exitState.adjustStep(isolatedPlus.right - 3f, isolatedPlus.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgMax).first
         }
-        assertTrue("Exit intent near rim must release 80% braking (got ${exitDx / 2f}x)", exitDx / 2f > 0.88f)
+        assertTrue("Outward motion near rim must retain full 80% braking without exit release (got ${exitDx / 2f}x)", exitDx / 2f in 0.18f..0.24f)
 
         // Non-stacking with slow pointer ballistics (0.18x stays 1.0x extra; 0.85x floors at 45% brake = 0.55x).
         val lowState = MutableSnapAssistState()
@@ -474,16 +481,18 @@ class AssistSnapMathTest {
                 hypot(compact.centerX - (insideX + offDx), compact.centerY - (insideY + offDy)),
         )
 
-        // Inside compact button near rim: a tiny 1-frame lift-jitter (< 6dp) must NOT prematurely latch snap-once,
-        // while deliberate outward travel (>= 6dp) suppresses center pull and latches snap-once.
+        // Inside compact button near rim: a tiny 1-frame lift-jitter (< 6dp) pulls omnidirectionally without
+        // prematurely latching snap-once, while deliberate outward travel (>= 6dp) latches snap-once and stops center pull.
         val rimX = compact.right - 2f * d
         stateOn.adjustStep(rimX, compact.centerY, 1.5f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
-        assertEquals(0f, stateOn.lastApproachSteerPx, 0.0001f)
+        assertTrue("Unlatched snapToCenter must pull toward center regardless of yaw angle", stateOn.lastApproachSteerPx > 0f)
         assertNull(stateOn.centeredTargetRect)
         repeat(4) {
             stateOn.adjustStep(rimX, compact.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         }
         assertEquals(compact, stateOn.centeredTargetRect)
+        stateOn.adjustStep(rimX, compact.centerY, 2f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
+        assertEquals("After snap-once latch, inside center pull stops", 0f, stateOn.lastApproachSteerPx, 0.0001f)
 
         // Fresh approach outside compact button: snapToCenter boosts steer even at 0% strength slider,
         // and smoothed stroke direction survives a tiny noisy thumb-lift frame right before release.
@@ -516,9 +525,13 @@ class AssistSnapMathTest {
         stateOn.adjustStep(compact.left - 30f * d, compact.centerY, -4f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         assertNull(stateOn.centeredTargetRect)
 
-        // Moving away from compact button outside its edge must NOT yank back on finger lift.
+        // Unrestricted 360-degree release snap: even moving slowly away outside the compact button's edge
+        // still settles cleanly to center on finger lift when within capture/click radius.
         stateOn.adjustStep(approachX, compact.centerY, -3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
-        assertNull(stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgOn))
+        val releaseAfterAway = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgOn)
+        assertNotNull(releaseAfterAway)
+        assertEquals(compact.centerX, releaseAfterAway!!.first, 0.01f)
+        assertEquals(compact.centerY, releaseAfterAway.second, 0.01f)
 
         // Fresh visit inside compact button off-center: release snap centers; already centered (< 1.5dp): returns null.
         val freshInside = MutableSnapAssistState()
@@ -693,8 +706,7 @@ class AssistSnapMathTest {
         assertNotNull("Natural deceleration over final frames must allow center snap despite lagging EMA speed", afterDecel)
         assertEquals(compact.centerX, afterDecel!!.first, 0.01f)
 
-        // 4. Tangential stop inside the glowing exterior halo (and diagonal approach to wide row) snaps to center,
-        //    while moving genuinely away outside the halo still refuses pullback.
+        // 4. Tangential stop inside the glowing exterior halo (and diagonal glide near wide row) snaps to center.
         val tangential = MutableSnapAssistState()
         tangential.beginTouch()
         repeat(4) {
@@ -1096,9 +1108,9 @@ class AssistSnapMathTest {
         assertTrue("Vertical approach to left end of wide pill must pull straight upward (step=$pillStep)", pillState.lastApproachSteerPx > 1f * d && pillStep.second < -4f * d)
         assertEquals("Vertical approach to wide pill must not drift sideways", 0f, pillStep.first, 0.01f)
 
-        // 4. Inside-target length-preserving directional bend when snapToCenter=false:
-        //    rotates off-center horizontal entry toward vertical centerline while preserving exact braked speed,
-        //    and stays strictly 0 when strength=0 or moving outward.
+        // 4. Inside-target length-preserving omnidirectional directional bend when snapToCenter=false:
+        //    rotates off-center horizontal motion toward vertical centerline both entering AND past midline near rim
+        //    while preserving exact braked speed, and stays strictly 0 when strength=0.
         val latState = MutableSnapAssistState()
         val offY = icon.top + 6f * d
         val (latDx, latDy) = latState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
@@ -1108,8 +1120,9 @@ class AssistSnapMathTest {
         val (_, zeroLatDy) = zeroStrengthState.adjustStep(icon.left + 8f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef.copy(strengthPercent = 0))
         assertEquals(0f, zeroLatDy, 0.0001f)
         val exitLatState = MutableSnapAssistState()
-        val (_, exitLatDy) = exitLatState.adjustStep(icon.right - 4f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
-        assertEquals(0f, exitLatDy, 0.0001f)
+        val (exitLatDx, exitLatDy) = exitLatState.adjustStep(icon.right - 4f * d, offY, 3f * d, 0f, 120f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("Off-center motion past midline near rim must also bend toward vertical centerline (dy=$exitLatDy)", exitLatDy > 0.15f * d)
+        assertEquals("Omnidirectional inside bend must preserve exact braked step length", 3f * d * exitLatState.currentGain, hypot(exitLatDx, exitLatDy), 0.01f)
 
         // 4b. Exterior rotational direction bend turns a grazing near-miss (7dp above top edge) into a clean hit
         //     at default 60% strength, while 0% strength stays unbent and misses.
@@ -1204,17 +1217,35 @@ class AssistSnapMathTest {
         }
         assertTrue("2.8x normal aiming grazing 7dp above icon must bend into target", hitAt28x || icon.contains(hx, hy))
 
-        // 8. Full forward hemisphere (0..~89 deg) engages magnetic bend & pull even on wide 80 deg glancing angles,
-        //    while exact 90 deg parallel passes and moving away remain strictly zero.
+        // 8. Fully unrestricted 360-degree yaw angle engages smooth magnetic bend & pull across all angles:
+        //    wide 80 deg glancing, exact 90 deg parallel, 135 deg diagonal away, near-180 deg (no sideways kink),
+        //    and exact 180 deg radial away (no flip singularity), while parallel passes along elongated pills also pull in.
         val wideAngleState = MutableSnapAssistState()
         val wideDx = 0.52f * d // cos(~80 deg) ≈ 0.174 toward icon center from left
         val wideDy = 2.95f * d
         val (wideStepX, _) = wideAngleState.adjustStep(icon.left - 6f * d, icon.centerY, wideDx, wideDy, 150f, 1f, 0.016f, d, iconSnap, false, cfgDef)
-        assertTrue("Wide ~80 deg forward-hemisphere approach must engage bend & pull (steer=${wideAngleState.lastApproachSteerPx})", wideAngleState.lastApproachSteerPx > 0.5f * d && wideStepX > wideDx)
+        assertTrue("Wide ~80 deg glancing approach must engage bend & pull (steer=${wideAngleState.lastApproachSteerPx})", wideAngleState.lastApproachSteerPx > 0.5f * d && wideStepX > wideDx)
+
         val exactParallelState = MutableSnapAssistState()
         val (parStepX, parStepY) = exactParallelState.adjustStep(icon.left - 6f * d, icon.centerY, 0f, 3f * d, 150f, 1f, 0.016f, d, iconSnap, false, cfgDef)
-        assertEquals("Exact 90 deg parallel motion must stay strictly zero steer", 0f, exactParallelState.lastApproachSteerPx, 0.0001f)
-        assertEquals(0f, parStepX, 0.0001f)
-        assertEquals(3f * d, parStepY, 0.0001f)
+        assertTrue("Exact 90 deg parallel pass must engage bend & pull toward icon (step=$parStepX,$parStepY)", exactParallelState.lastApproachSteerPx > 1f * d && parStepX > 1.5f * d && parStepY < 3f * d)
+
+        val awayDiagState = MutableSnapAssistState()
+        val (diagStepX, diagStepY) = awayDiagState.adjustStep(icon.left - 6f * d, icon.centerY, -2.12f * d, 2.12f * d, 150f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("135 deg diagonal-away pass must engage omnidirectional pull & tangential damping", awayDiagState.lastApproachSteerPx > 1f * d && diagStepX > -2.12f * d && diagStepY < 2.12f * d)
+
+        val near180State = MutableSnapAssistState()
+        val near180Dy = 0.26f * d // ~175 deg away from icon center
+        val (n180StepX, n180StepY) = near180State.adjustStep(icon.left - 6f * d, icon.centerY, -2.99f * d, near180Dy, 150f, 1f, 0.016f, d, iconSnap, false, AssistSnapConfig.fromSettings(100, 80, 12, 12))
+        assertTrue("Near-180 deg at 100% strength must stay smooth with damped sideways component (step=$n180StepX,$n180StepY)", n180StepX > -2.99f * d && n180StepY in 0f..near180Dy)
+
+        val exact180State = MutableSnapAssistState()
+        val (awayStepX, awayStepY) = exact180State.adjustStep(icon.left - 6f * d, icon.centerY, -3f * d, 0f, 150f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("Exact 180 deg motion away must apply smooth radial pull toward icon", exact180State.lastApproachSteerPx > 1f * d && awayStepX > -3f * d)
+        assertEquals("Exact 180 deg motion must have zero sideways deflection", 0f, awayStepY, 0.0001f)
+
+        val pillParallelState = MutableSnapAssistState()
+        val (pillParX, pillParY) = pillParallelState.adjustStep(pill.left + 20f * d, pill.bottom + 6f * d, 3f * d, 0f, 140f, 1f, 0.016f, d, pillSnap, false, cfgDef)
+        assertTrue("Horizontal 90 deg parallel glide below wide pill must pull upward into pill (step=$pillParX,$pillParY)", pillParallelState.lastApproachSteerPx > 1f * d && pillParY < -1.5f * d && pillParX < 3f * d)
     }
 }
