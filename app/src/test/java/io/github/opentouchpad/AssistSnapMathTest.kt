@@ -1203,5 +1203,18 @@ class AssistSnapMathTest {
             hy += sy
         }
         assertTrue("2.8x normal aiming grazing 7dp above icon must bend into target", hitAt28x || icon.contains(hx, hy))
+
+        // 8. Full forward hemisphere (0..~89 deg) engages magnetic bend & pull even on wide 80 deg glancing angles,
+        //    while exact 90 deg parallel passes and moving away remain strictly zero.
+        val wideAngleState = MutableSnapAssistState()
+        val wideDx = 0.52f * d // cos(~80 deg) ≈ 0.174 toward icon center from left
+        val wideDy = 2.95f * d
+        val (wideStepX, _) = wideAngleState.adjustStep(icon.left - 6f * d, icon.centerY, wideDx, wideDy, 150f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertTrue("Wide ~80 deg forward-hemisphere approach must engage bend & pull (steer=${wideAngleState.lastApproachSteerPx})", wideAngleState.lastApproachSteerPx > 0.5f * d && wideStepX > wideDx)
+        val exactParallelState = MutableSnapAssistState()
+        val (parStepX, parStepY) = exactParallelState.adjustStep(icon.left - 6f * d, icon.centerY, 0f, 3f * d, 150f, 1f, 0.016f, d, iconSnap, false, cfgDef)
+        assertEquals("Exact 90 deg parallel motion must stay strictly zero steer", 0f, exactParallelState.lastApproachSteerPx, 0.0001f)
+        assertEquals(0f, parStepX, 0.0001f)
+        assertEquals(3f * d, parStepY, 0.0001f)
     }
 }

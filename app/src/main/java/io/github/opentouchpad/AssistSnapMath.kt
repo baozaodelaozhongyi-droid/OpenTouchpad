@@ -90,8 +90,8 @@ internal data class AssistSnapConfig(
                 showHighlight = showHighlight,
                 maxInsideBrake = b / 100f,
                 maxApproachSteer = 1.35f * st,
-                approachCosMin = 0.50f - 0.30f * st,
-                approachCosFull = 0.88f - 0.25f * st,
+                approachCosMin = 0.02f,
+                approachCosFull = 0.30f - 0.12f * st,
                 maxCaptureRadiusDp = cap.toFloat(),
                 maxClickRadiusDp = clk.toFloat(),
                 gapRadiusRatio = 0.42f + 0.07f * activityT,
@@ -1179,7 +1179,7 @@ internal class MutableSnapAssistState {
                 speedWeight > 0.001f &&
                 stepLen > 1e-4f &&
                 toAnchorDist > centerArrivalPx &&
-                motionDotToAnchor > 0.25f
+                motionDotToAnchor > 0.02f
             ) {
                 // Optional center-seeking pull inside compact targets:
                 // - Only engages BEFORE the first center snap on this visit (!alreadyCentered);
@@ -1190,7 +1190,7 @@ internal class MutableSnapAssistState {
                 val remDist = hypot(remX, remY)
                 if (remDist > 1e-3f) {
                     val strengthFactor = 0.35f + 0.65f * (config.strengthPercent / 100f)
-                    val dirWeight = smoothRamp(motionDotToAnchor, 0.25f, 0.80f)
+                    val dirWeight = smoothRamp(motionDotToAnchor, 0.02f, 0.30f)
                     val insideSteerRatio = 0.75f * strengthFactor * speedWeight * exitFactor *
                         dirWeight * target.sizeFactor * target.densityFactor
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
@@ -1222,7 +1222,7 @@ internal class MutableSnapAssistState {
                         if (latDist > 1.5f * safeDensity) {
                             val remDist = hypot(remX, remY)
                             val dotToAim = (along / remDist).coerceIn(0f, 1f)
-                            val dirWeight = smoothRamp(dotToAim, 0.20f, 0.75f)
+                            val dirWeight = smoothRamp(dotToAim, 0.02f, 0.25f)
                             if (dirWeight > 0.001f) {
                                 val st = config.strengthPercent / 100f
                                 val bendFrac = (
