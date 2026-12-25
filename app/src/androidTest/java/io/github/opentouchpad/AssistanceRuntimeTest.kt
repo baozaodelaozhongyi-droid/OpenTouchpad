@@ -113,6 +113,8 @@ class AssistanceRuntimeTest {
         var active = true
         var gestureBusy = false
         var pos = 150f to 150f
+        var expectedSnapX = 150f
+        var expectedSnapY = 150f
         var clicks = 0
         var moves = 0
         var sensorRotation = Surface.ROTATION_0
@@ -200,30 +202,38 @@ class AssistanceRuntimeTest {
                 controller.onSensorChanged(event)
                 controller.suspend()
                 active = true
-                // Exercise default center-snap once, then verify corner re-aim inside same target does not yank back.
+                // Exercise default 60% strength-scaled release snap (80% pull toward center) once,
+                // then verify corner re-aim inside same target does not yank back.
                 controller.refresh()
                 pos = 102f to 104f
                 controller.touchDown()
                 val (adjX, adjY) = controller.adjust(16f, 12f, false, cursorSpeedDpPerSec = 20f)
                 pos = pos.first + adjX to pos.second + adjY
+                val frac = AssistSnapConfig.fromSettings(
+                    strengthPercent = prefs.assistSnapStrength,
+                    brakePercent = prefs.assistSnapBrake,
+                    radiusDp = prefs.assistSnapRadiusDp,
+                ).releaseCenterPullFraction
+                expectedSnapX = pos.first + (150f - pos.first) * frac
+                expectedSnapY = pos.second + (150f - pos.second) * frac
                 controller.touchUp()
             }
             val settleDeadline = SystemClock.uptimeMillis() + 1_200L
             while (SystemClock.uptimeMillis() < settleDeadline) {
                 var settled = false
                 instrumentation.runOnMainSync {
-                    settled = kotlin.math.abs(pos.first - 150f) <= 2f && kotlin.math.abs(pos.second - 150f) <= 2f
+                    settled = kotlin.math.abs(pos.first - expectedSnapX) <= 2f && kotlin.math.abs(pos.second - expectedSnapY) <= 2f
                 }
                 if (settled) break
                 SystemClock.sleep(30)
             }
             instrumentation.runOnMainSync {
                 val controller = requireNotNull(assist)
-                assertEquals(150f, pos.first, 2f)
-                assertEquals(150f, pos.second, 2f)
+                assertEquals(expectedSnapX, pos.first, 2f)
+                assertEquals(expectedSnapY, pos.second, 2f)
                 // Re-aim toward bottom-left corner inside the same target and lift: must stay at corner!
                 controller.touchDown()
-                val (outX, outY) = controller.adjust(-28f, 28f, false, cursorSpeedDpPerSec = 20f)
+                val (outX, outY) = controller.adjust(-28f, 34f, false, cursorSpeedDpPerSec = 20f)
                 pos = pos.first + outX to pos.second + outY
                 controller.touchUp()
             }
