@@ -96,6 +96,7 @@ class TouchpadGestureEngineTest {
         var lastAdjustSpeedDpPerSec: Float = -1f
         var lastAdjustBallisticsMul: Float = -1f
         var lastAdjustDtSec: Float = -1f
+        var lastAdjustSensitivity: Float = -1f
         override fun adjustCursorStep(
             dx: Float,
             dy: Float,
@@ -103,10 +104,12 @@ class TouchpadGestureEngineTest {
             cursorSpeedDpPerSec: Float,
             ballisticsMultiplier: Float,
             dtSec: Float,
+            sensitivity: Float,
         ): Pair<Float, Float>? {
             lastAdjustSpeedDpPerSec = cursorSpeedDpPerSec
             lastAdjustBallisticsMul = ballisticsMultiplier
             lastAdjustDtSec = dtSec
+            lastAdjustSensitivity = sensitivity
             return adjustedStep
         }
         override var twoFinger: TwoFingerSession? = null
@@ -799,6 +802,7 @@ class TouchpadGestureEngineTest {
         assertTrue("Expected positive cursor speed in dp/s, got ${host.lastAdjustSpeedDpPerSec}", host.lastAdjustSpeedDpPerSec > 100f)
         assertTrue("Expected finite ballistics multiplier, got ${host.lastAdjustBallisticsMul}", host.lastAdjustBallisticsMul in 0.49f..2.5f)
         assertEquals(0.016f, host.lastAdjustDtSec, 0.001f)
+        assertEquals(1.5f, host.lastAdjustSensitivity, 0.001f)
         engine.onTouchUp(clock.nowNs, 340f, 1500f)
     }
 

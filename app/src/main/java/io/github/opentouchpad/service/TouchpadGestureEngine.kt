@@ -2,6 +2,7 @@ package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CURSOR_EDGE_NONE
 import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
+import io.github.opentouchpad.SNAP_BASELINE_SENSITIVITY
 import io.github.opentouchpad.CursorEdgeHapticTracker
 import io.github.opentouchpad.DragLockPadUpOutcome
 import io.github.opentouchpad.MutablePointerBallisticsState
@@ -108,6 +109,7 @@ internal interface TouchpadGestureHost {
         cursorSpeedDpPerSec: Float = 0f,
         ballisticsMultiplier: Float = 1f,
         dtSec: Float = 0.016f,
+        sensitivity: Float = SNAP_BASELINE_SENSITIVITY,
     ): Pair<Float, Float>? = null
     fun onEdgeHapticTick()
     fun onHapticLatch()
@@ -587,6 +589,7 @@ internal class TouchpadGestureEngine(
                 cursorSpeedDpPerSec = cursorSpeedDpPerSec,
                 ballisticsMultiplier = gain,
                 dtSec = dtSec,
+                sensitivity = prefs.sensitivity,
             )
         } else null
         val stepX = adjusted?.first ?: rawStepX

@@ -327,6 +327,8 @@ private const val SNAP_RELEASE_IDLE_TAU_MS = 35f
 private const val SNAP_RELEASE_PAUSE_MS = 80L
 internal const val SNAP_NEIGHBOR_GAP_DP = 32f
 internal const val SNAP_CLICK_INSET_DP = 4f
+internal const val SNAP_BASELINE_SENSITIVITY = 1.4f
+internal const val SNAP_MAX_SENSITIVITY_SPEED_SCALE = 2.5f
 private const val SNAP_CLICK_CENTER_BLEND = 0.30f
 private const val SNAP_DEDUP_TOLERANCE_DP = 2f
 private const val SNAP_CONTAIN_TOLERANCE_DP = 2f
@@ -334,6 +336,16 @@ private const val SNAP_HYSTERESIS_BIAS_DP = 1.2f
 private const val SNAP_GAIN_ENGAGE_TAU_SEC = 0.014f
 private const val SNAP_GAIN_RELEASE_TAU_SEC = 0.016f
 private const val SNAP_OWN_WINDOW_SUPPRESS_MS = 350L
+
+/**
+ * Scales velocity gates upward for high touchpad sensitivity (`> 1.4x`, capped at `2.5x`)
+ * so aiming vs. fast-flick thresholds track human finger velocity rather than penalizing
+ * high-sensitivity one-handed setups (`2.0x..4.0x`). Low sensitivities (`<= 1.4x`) keep `1.0x`.
+ */
+internal fun computeSnapSensitivitySpeedScale(sensitivity: Float): Float {
+    if (!sensitivity.isFinite()) return 1f
+    return (sensitivity / SNAP_BASELINE_SENSITIVITY).coerceIn(1f, SNAP_MAX_SENSITIVITY_SPEED_SCALE)
+}
 
 internal enum class SnapWindowEventReaction {
     IGNORE,
@@ -1014,6 +1026,7 @@ internal class MutableSnapAssistState {
         snapshot: SnapTargetSnapshot,
         dragging: Boolean,
         config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
+        sensitivity: Float = SNAP_BASELINE_SENSITIVITY,
     ): Pair<Float, Float> {
         lastApproachSteerPx = 0f
         if (!x.isFinite() || !y.isFinite() || !dx.isFinite() || !dy.isFinite()) {
@@ -1025,7 +1038,12 @@ internal class MutableSnapAssistState {
             return dx to dy
         }
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-        val speedDp = if (cursorSpeedDpPerSec.isFinite()) cursorSpeedDpPerSec.coerceAtLeast(0f) else 0f
+        val sensScale = computeSnapSensitivitySpeedScale(sensitivity)
+        val speedDp = if (cursorSpeedDpPerSec.isFinite()) {
+            (cursorSpeedDpPerSec / sensScale).coerceAtLeast(0f)
+        } else {
+            0f
+        }
         lastSpeedDpPerSec = speedDp
         val stepLenRaw = hypot(dx, dy)
         if (stepLenRaw > 1e-4f) {
@@ -1033,7 +1051,7 @@ internal class MutableSnapAssistState {
             recentDirDy = recentDirDy * 0.65f + dy
         }
         val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.1f) else 0.016f
-        val instSpeedDp = (stepLenRaw / safeDensity) / safeDt
+        val instSpeedDp = (stepLenRaw / (safeDensity * sensScale)) / safeDt
         if (!hasReleaseSpeed) {
             releaseSpeedDpPerSec = speedDp
             hasReleaseSpeed = true

@@ -1165,5 +1165,43 @@ class AssistSnapMathTest {
         assertEquals(SnapWindowEventReaction.IGNORE, classifySnapWindowsChangedEvent(hasWindowChangesApi = false, hasLifecycleChange = false, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 40L))
         assertEquals(SnapWindowEventReaction.INVALIDATE_KEEP_CACHE, classifySnapWindowsChangedEvent(hasWindowChangesApi = false, hasLifecycleChange = false, msSinceOwnWindowMutation = 100L, msSinceOwnBoundsMutation = 900L))
         assertEquals(SnapWindowEventReaction.INVALIDATE_AND_CLEAR, classifySnapWindowsChangedEvent(hasWindowChangesApi = false, hasLifecycleChange = false, msSinceOwnWindowMutation = 900L, msSinceOwnBoundsMutation = 900L))
+
+        // 7. Sensitivity-adaptive speed scaling preserves full aiming feel at 2.8x (and up to 4.0x)
+        //    while keeping genuine fast flicks 1:1 and never shrinking thresholds below 1.4x.
+        assertEquals(1f, computeSnapSensitivitySpeedScale(Float.NaN), 0.0001f)
+        assertEquals(1f, computeSnapSensitivitySpeedScale(0.8f), 0.0001f)
+        assertEquals(1f, computeSnapSensitivitySpeedScale(1.4f), 0.0001f)
+        assertEquals(2f, computeSnapSensitivitySpeedScale(2.8f), 0.0001f)
+        assertEquals(SNAP_MAX_SENSITIVITY_SPEED_SCALE, computeSnapSensitivitySpeedScale(4.0f), 0.0001f)
+
+        // At 2.8x sensitivity, 120 dp/s finger speed = 336 dp/s cursor speed (previously nearly dead!):
+        // must still get full inside braking and grazing directional bend, while 380 dp/s finger flick (1064 dp/s cursor) passes 1:1.
+        val hiSensBrake = MutableSnapAssistState()
+        hiSensBrake.beginTouch()
+        repeat(8) {
+            hiSensBrake.adjustStep(icon.centerX, icon.centerY, 5.4f * d, 0f, 336f, 1f, 0.016f, d, iconSnap, false, cfgDef, sensitivity = 2.8f)
+        }
+        assertTrue("2.8x normal aiming (336 dp/s cursor = 120 dp/s finger) must engage full braking (gain=${hiSensBrake.currentGain})", hiSensBrake.currentGain < 0.60f)
+
+        val hiSensFlick = MutableSnapAssistState()
+        val flickStep = hiSensFlick.adjustStep(icon.centerX, icon.centerY, 17f * d, 0f, 1064f, 1f, 0.016f, d, iconSnap, false, cfgDef, sensitivity = 2.8f)
+        assertEquals("2.8x fast finger flick (1064 dp/s cursor) must stay 1:1", 17f * d, flickStep.first, 0.001f)
+        assertNull(hiSensFlick.highlightedTarget)
+
+        val hiSensGraze = MutableSnapAssistState()
+        hiSensGraze.beginTouch()
+        var hx = icon.left - 16f * d
+        var hy = icon.top - 7f * d
+        var hitAt28x = false
+        repeat(20) {
+            if (icon.contains(hx, hy)) {
+                hitAt28x = true
+                return@repeat
+            }
+            val (sx, sy) = hiSensGraze.adjustStep(hx, hy, 2.8f * d, 0f, 336f, 1f, 1f / 120f, d, iconSnap, false, cfgDef, sensitivity = 2.8f)
+            hx += sx
+            hy += sy
+        }
+        assertTrue("2.8x normal aiming grazing 7dp above icon must bend into target", hitAt28x || icon.contains(hx, hy))
     }
 }

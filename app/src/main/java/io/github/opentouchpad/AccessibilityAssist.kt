@@ -913,6 +913,7 @@ internal class AccessibilityAssist(
         cursorSpeedDpPerSec: Float = 0f,
         ballisticsMultiplier: Float = 1f,
         dtSec: Float = 0.016f,
+        sensitivity: Float = SNAP_BASELINE_SENSITIVITY,
     ): Pair<Float, Float> {
         cancelCenterSnap()
         clearPendingReleaseSnap()
@@ -936,6 +937,7 @@ internal class AccessibilityAssist(
             snapshot = scanResult.snapSnapshot,
             dragging = false,
             config = snapConfig,
+            sensitivity = sensitivity,
         )
         notifySnapHighlight(
             snapState.highlightedTarget,

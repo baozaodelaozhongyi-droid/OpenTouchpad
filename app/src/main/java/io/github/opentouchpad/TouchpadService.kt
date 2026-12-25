@@ -785,6 +785,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 cursorSpeedDpPerSec: Float,
                 ballisticsMultiplier: Float,
                 dtSec: Float,
+                sensitivity: Float,
             ): Pair<Float, Float>? =
                 assist?.takeIf { it.enabled("snap") }?.adjust(
                     dx = dx,
@@ -793,6 +794,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     cursorSpeedDpPerSec = cursorSpeedDpPerSec,
                     ballisticsMultiplier = ballisticsMultiplier,
                     dtSec = dtSec,
+                    sensitivity = sensitivity,
                 )
             override fun onTapClick() = tapOrDouble()
             override fun onLongPressAtCursor() =
