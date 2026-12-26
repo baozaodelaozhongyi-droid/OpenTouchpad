@@ -1006,4 +1006,72 @@ class TargetIntentMathTest {
         assertTrue("Slow micro-adjustment must retain braking, gain=${out.gainApplied}", out.gainApplied < 0.72f)
         assertTrue("Slow micro-adjustment must retain positive terminalLockBoost, boost=${microPredictor.terminalLockBoost}", microPredictor.terminalLockBoost > 0.1f)
     }
+
+    @Test
+    fun curvedCornerSkimSuppressesGrabWhileStraightEdgeAimStillEngages() {
+        val snap = buildSnapshot(floatArrayOf(100f, 100f, 132f, 132f))
+        val dt = 1f / 120f
+        val speedDp = 115f
+        val out = TargetStepResult()
+
+        // 1. Arc-length parameterized circular tangent skim: center (116, 62.5), radius 40dp,
+        //    sweeping symmetrically -65..+65 deg with apex (116, 102.5) dipping 2.5dp inside top edge.
+        val centerX = 116f
+        val centerY = 62.5f
+        val radius = 40f
+        val startAngle = Math.toRadians(-65.0).toFloat()
+        val endAngle = Math.toRadians(65.0).toFloat()
+        val startRawX = centerX + radius * kotlin.math.sin(startAngle)
+        val startRawY = centerY + radius * kotlin.math.cos(startAngle)
+        assertFalse("Arc must start outside button", snap.containsPoint(0, startRawX * density, startRawY * density))
+
+        val curvePredictor = TargetIntentPredictor()
+        var cx = startRawX * density
+        var cy = startRawY * density
+        var prevRawX = startRawX
+        var prevRawY = startRawY
+        var theta = startAngle
+        var rawEntered = false
+        var minCurvedGain = 1f
+        while (theta < endAngle) {
+            val remAng = endAngle - theta
+            val stepAng = speedDp * dt / radius
+            val isLast = remAng <= 1.5f * stepAng
+            val dAng = if (isLast) remAng else stepAng
+            val stepDt = (dAng * radius / speedDp).coerceIn(0.0015f, 0.10f)
+            theta = if (isLast) endAngle else theta + dAng
+            val rawX = centerX + radius * kotlin.math.sin(theta)
+            val rawY = centerY + radius * kotlin.math.cos(theta)
+            if (snap.containsPoint(0, rawX * density, rawY * density)) rawEntered = true
+            val rawDxPx = (rawX - prevRawX) * density
+            val rawDyPx = (rawY - prevRawY) * density
+            val vx = rawDxPx / (stepDt * density)
+            val vy = rawDyPx / (stepDt * density)
+            curvePredictor.step(cx, cy, rawDxPx, rawDyPx, vx, vy, stepDt, density, snap, out = out)
+            minCurvedGain = minOf(minCurvedGain, out.gainApplied)
+            cx += out.dx
+            cy += out.dy
+            prevRawX = rawX
+            prevRawY = rawY
+        }
+        assertTrue("Arc raw trajectory must skim through top edge", rawEntered)
+        assertFalse("Arc must finish outside button", snap.containsPoint(0, prevRawX * density, prevRawY * density))
+        assertTrue("Curved tangent skim at 115dp/s must avoid heavy braking, minCurvedGain=$minCurvedGain", minCurvedGain > 0.85f)
+
+        // 2. Causal control: straight approach 3dp inside the same top edge at identical 115dp/s.
+        val straightPredictor = TargetIntentPredictor()
+        var sx = 60f * density
+        var sy = 103f * density
+        var minStraightGain = 1f
+        for (i in 0 until 65) {
+            val stepPx = speedDp * dt * density
+            straightPredictor.step(sx, sy, stepPx, 0f, speedDp, 0f, dt, density, snap, out = out)
+            if (out.lockedIndex == 0 && out.insideLocked) {
+                minStraightGain = minOf(minStraightGain, out.gainApplied)
+            }
+            sx += out.dx
+            sy += out.dy
+        }
+        assertTrue("Straight edge aim at 115dp/s must still brake firmly inside button, minStraightGain=$minStraightGain", minStraightGain < 0.72f)
+    }
 }

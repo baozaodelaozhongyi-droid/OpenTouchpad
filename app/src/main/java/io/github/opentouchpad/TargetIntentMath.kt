@@ -52,18 +52,23 @@ private const val DECEL_SPEED_CUTOFF_LOW_DP = 265f
 private const val DECEL_SPEED_CUTOFF_HIGH_DP = 400f
 private const val HEADING_FAST_TAU_SEC = 0.018f
 private const val HEADING_SLOW_TAU_SEC = 0.065f
+private const val HEADING_LONG_TAU_SEC = 0.220f
 private const val HEADING_VOL_ATTACK_TAU_SEC = 0.020f
 private const val HEADING_VOL_DECAY_TAU_SEC = 0.140f
 private const val TURN_CHORD_LOW = 0.065f
 private const val TURN_CHORD_HIGH = 0.19f
+private const val LONG_TURN_CHORD_LOW = 0.20f
+private const val LONG_TURN_CHORD_HIGH = 0.44f
 private const val SHARP_TURN_DOT_THRESHOLD = 0.30f
 private const val MODERATE_SHARP_TURN_DOT = 0.55f
 private const val DIR_DIVERGE_DOT_LOW = 0.72f
 private const val DIR_DIVERGE_DOT_HIGH = 0.90f
-private const val CURVE_SPEED_GATE_LOW_DP = 65f
-private const val CURVE_SPEED_GATE_HIGH_DP = 115f
+private const val CURVE_SPEED_GATE_LOW_DP = 58f
+private const val CURVE_SPEED_GATE_HIGH_DP = 102f
 private const val GLANCE_EXIT_TIME_LOW_SEC = 0.04f
 private const val GLANCE_EXIT_TIME_HIGH_SEC = 0.14f
+private const val EDGE_GLANCE_DEPTH_LOW = 0.15f
+private const val EDGE_GLANCE_DEPTH_HIGH = 0.50f
 private const val LOCK_TURN_ESCAPE_DOT = 0.80f
 private const val LOCK_TURN_MIN_SPEED_DP = 45f
 private const val PRED_HORIZON_MAX_SEC = 0.38f
@@ -251,6 +256,8 @@ internal class TargetIntentPredictor(
     private var fastDirY = 0f
     private var slowDirX = 0f
     private var slowDirY = 0f
+    private var longDirX = 0f
+    private var longDirY = 0f
     private var hasPrevDir = false
     private var headingVol = 0f
     private var lockDirX = 0f
@@ -315,6 +322,8 @@ internal class TargetIntentPredictor(
         fastDirY = 0f
         slowDirX = 0f
         slowDirY = 0f
+        longDirX = 0f
+        longDirY = 0f
         hasPrevDir = false
         headingVol = 0f
         predDistDp = 0f
@@ -591,17 +600,25 @@ internal class TargetIntentPredictor(
                 if (!outside) {
                     val needRayExit = (downstreamGateActive && !snapshot.hasSmallerChild[i] && i != bestPredLeafIdx && speed > 95f) ||
                         curveEffect > 0.15f
-                    var iExitDp = 0f
+                    var iExitS = 0f
                     if (needRayExit) {
                         val hitS = intersectRayRect(cursorX, cursorY, rayDirX, rayDirY, directRayLenPx, l, t, r, b)
-                        iExitDp = if (hitS >= 0f) rayExitS / safeDensity else 0f
+                        iExitS = if (hitS >= 0f) rayExitS else 0f
                     }
+                    val iExitDp = iExitS / safeDensity
                     if (downstreamGateActive && !snapshot.hasSmallerChild[i] && i != bestPredLeafIdx && speed > 95f) {
                         predDownstreamSuppress = computeDownstreamSuppress(
                             iExitDp, iExitDp * 0.5f, bestPredLeafEntryDp, bestPredLeafCenterDp, bestPredLeafScore,
                         )
                     }
-                    val insideCurveScale = computeCurveSuppress(curveEffect, speed, outside = false, iExitDp, 0f)
+                    val insideCurveScale = computeCurveSuppress(
+                        curveEffect, speed, outside = false, iExitDp, 0f,
+                        if (curveEffect > 0.15f && iExitS > 0f) {
+                            computeRayInteriorDepth(cursorX, cursorY, rayDirX, rayDirY, 0f, iExitS, l, t, r, b)
+                        } else {
+                            0f
+                        },
+                    )
                     val holdOutwardSec = if (i == escapeTargetIndex) outwardDurationSec else 0f
                     val leaveFactor = computeInsideRetention(
                         cursorX, cursorY, cx, cy, rectW, rectH,
@@ -617,7 +634,14 @@ internal class TargetIntentPredictor(
                     } else {
                         val entryDp = if (rayIntersects) rayClosestS / safeDensity else 0f
                         val exitDp = if (rayIntersects) rayExitS / safeDensity else 0f
-                        val outsideCurveScale = computeCurveSuppress(curveEffect, speed, outside = true, exitDp, entryDp)
+                        val interiorDepth = if (curveEffect > 0.15f && rayIntersects) {
+                            computeRayInteriorDepth(cursorX, cursorY, rayDirX, rayDirY, rayClosestS, rayExitS, l, t, r, b)
+                        } else {
+                            0f
+                        }
+                        val outsideCurveScale = computeCurveSuppress(
+                            curveEffect, speed, outside = true, exitDp, entryDp, interiorDepth,
+                        )
                         if (outsideCurveScale <= 0.01f) {
                             likelihood = 0f
                             forceZeroBelief = true
@@ -879,6 +903,8 @@ internal class TargetIntentPredictor(
         fastDirY = dirY
         slowDirX = dirX
         slowDirY = dirY
+        longDirX = dirX
+        longDirY = dirY
         hasPrevDir = true
         if (prevLocked < 0) return false
         if (inPrevNow) latchTurnEscape(prevLocked, dirX, dirY)
@@ -942,12 +968,33 @@ internal class TargetIntentPredictor(
         }
     }
 
+    private fun computeRayInteriorDepth(
+        cursorX: Float,
+        cursorY: Float,
+        rayDirX: Float,
+        rayDirY: Float,
+        entryS: Float,
+        exitS: Float,
+        l: Float,
+        t: Float,
+        r: Float,
+        b: Float,
+    ): Float {
+        val midS = 0.5f * (entryS + exitS)
+        val midX = cursorX + rayDirX * midS
+        val midY = cursorY + rayDirY * midS
+        val edgeMarginPx = minOf(minOf(midX - l, r - midX), minOf(midY - t, b - midY)).coerceAtLeast(0f)
+        val halfMinDimPx = (0.5f * minOf(r - l, b - t)).coerceAtLeast(1f)
+        return (edgeMarginPx / halfMinDimPx).coerceIn(0f, 1f)
+    }
+
     private fun computeCurveSuppress(
         curveEffect: Float,
         speed: Float,
         outside: Boolean,
         rayExitDp: Float,
         rayEntryDp: Float,
+        interiorDepth: Float,
     ): Float {
         if (curveEffect <= 0.001f) return 1f
         val base = if (outside) {
@@ -957,8 +1004,9 @@ internal class TargetIntentPredictor(
         }
         val chordDp = maxOf(0f, rayExitDp - rayEntryDp)
         val exitTimeSec = chordDp / maxOf(20f, speed)
+        val interiorAim = smoothRamp(interiorDepth, EDGE_GLANCE_DEPTH_LOW, EDGE_GLANCE_DEPTH_HIGH)
         val glanceScale = 1f - smoothRamp(curveEffect, 0.15f, 0.45f) *
-            (1f - smoothRamp(exitTimeSec, GLANCE_EXIT_TIME_LOW_SEC, GLANCE_EXIT_TIME_HIGH_SEC))
+            (1f - smoothRamp(exitTimeSec, GLANCE_EXIT_TIME_LOW_SEC, GLANCE_EXIT_TIME_HIGH_SEC) * interiorAim)
         return (base * glanceScale).coerceIn(0f, 1f)
     }
 
@@ -980,12 +1028,15 @@ internal class TargetIntentPredictor(
             fastDirY = dirY
             slowDirX = dirX
             slowDirY = dirY
+            longDirX = dirX
+            longDirY = dirY
             headingVol = 0f
             hasPrevDir = true
             return 0f
         }
         val fAlpha = computeVrrEmaAlpha(dt, HEADING_FAST_TAU_SEC)
         val sAlpha = computeVrrEmaAlpha(dt, HEADING_SLOW_TAU_SEC)
+        val lAlpha = computeVrrEmaAlpha(dt, HEADING_LONG_TAU_SEC)
         var fx = fastDirX + (dirX - fastDirX) * fAlpha
         var fy = fastDirY + (dirY - fastDirY) * fAlpha
         val fMag = hypot(fx, fy)
@@ -1006,15 +1057,32 @@ internal class TargetIntentPredictor(
             sx = dirX
             sy = dirY
         }
+        var lx = longDirX + (dirX - longDirX) * lAlpha
+        var ly = longDirY + (dirY - longDirY) * lAlpha
+        val lMag = hypot(lx, ly)
+        if (lMag > 1e-4f) {
+            lx /= lMag
+            ly /= lMag
+        } else {
+            lx = dirX
+            ly = dirY
+        }
         fastDirX = fx
         fastDirY = fy
         slowDirX = sx
         slowDirY = sy
-        val turnChord = hypot(fx - sx, fy - sy)
-        // Fast attack + slower decay preserves curvature uncertainty across S-curve inflection points.
-        val volTau = if (turnChord >= headingVol) HEADING_VOL_ATTACK_TAU_SEC else HEADING_VOL_DECAY_TAU_SEC
-        headingVol += (turnChord - headingVol) * computeVrrEmaAlpha(dt, volTau)
-        return smoothRamp(maxOf(turnChord, headingVol), TURN_CHORD_LOW, TURN_CHORD_HIGH)
+        longDirX = lx
+        longDirY = ly
+        val shortChord = hypot(fx - sx, fy - sy)
+        val longChord = hypot(fx - lx, fy - ly)
+        // Combine short-window turn rate with long-window arc deflection so low/mid-speed S-curve inflections stay suppressed.
+        val turnVol = maxOf(
+            smoothRamp(shortChord, TURN_CHORD_LOW, TURN_CHORD_HIGH),
+            smoothRamp(longChord, LONG_TURN_CHORD_LOW, LONG_TURN_CHORD_HIGH),
+        )
+        val volTau = if (turnVol >= headingVol) HEADING_VOL_ATTACK_TAU_SEC else HEADING_VOL_DECAY_TAU_SEC
+        headingVol += (turnVol - headingVol) * computeVrrEmaAlpha(dt, volTau)
+        return maxOf(turnVol, headingVol).coerceIn(0f, 1f)
     }
 
     private fun updateEndpointPrediction(speed: Float, decelDpPerSec2: Float, turnInstability: Float) {
