@@ -1666,4 +1666,255 @@ class TargetIntentMathTest {
         }
         assertTrue("Slowing inside downstream child must brake firmly, minChildGain=$minChildGain", minChildGain < 0.72f)
     }
+
+    @Test
+    fun noisyGapAndEdgeGrazeStayFreeWhilePairedSlightMissesStillLockAndBrake() {
+        val out = TargetStepResult()
+        val jitterFactors = floatArrayOf(0.78f, 1.19f, 0.84f, 1.22f, 0.93f, 1.11f, 0.81f, 1.15f)
+        val wobbleFreqHz = 12.0
+
+        // 1. Symmetric 8dp gap pass with ±6 deg 12Hz wobble and ±22% dt jitter across refresh rates & densities.
+        for (d in listOf(1f, 2f, 3.5f)) {
+            val gapSnap = TargetRectSnapshot().apply {
+                beginBuild()
+                val areaPx = 400f * 800f * d * d
+                addRect(200f * d, 160f * d, 232f * d, 192f * d, d, areaPx)
+                addRect(200f * d, 200f * d, 232f * d, 232f * d, d, areaPx)
+                finishBuild()
+            }
+            for (fps in listOf(60, 90, 120, 240)) {
+                val p = TargetIntentPredictor()
+                val dtBase = 1f / fps
+                var x = 162f * d
+                var y = 196f * d
+                var rawY = 196f * d
+                var tSec = 0.0
+                var i = 0
+                while (x <= 240f * d && i < fps * 2) {
+                    val dt = (dtBase * jitterFactors[i % jitterFactors.size]).coerceIn(0.0015f, 0.10f)
+                    val ang = Math.toRadians(6.0 * kotlin.math.sin(2.0 * Math.PI * wobbleFreqHz * tSec))
+                    val dxu = kotlin.math.cos(ang).toFloat()
+                    val dyu = kotlin.math.sin(ang).toFloat()
+                    val stepPx = 80f * dt * d
+                    rawY += dyu * stepPx
+                    p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 80f, dyu * 80f, dt, d, gapSnap, out = out)
+                    assertEquals("Noisy 8dp gap pass (${fps}Hz d=$d i=$i) must not lock", -1, out.lockedIndex)
+                    assertEquals("Noisy 8dp gap pass (${fps}Hz d=$d i=$i) must keep gain 1.0", 1f, out.gainApplied, 0.0001f)
+                    x += out.dx
+                    y += out.dy
+                    tSec += dt
+                    i++
+                }
+                val latDriftDp = abs(y - rawY) / d
+                assertTrue("Noisy 8dp gap pass (${fps}Hz d=$d) must have negligible drift, got ${latDriftDp}dp", latDriftDp < 0.25f)
+            }
+        }
+
+        // 2. Parallel 6.0dp edge graze with ±6 deg 12Hz wobble and ±22% dt jitter stays free at 0 deg and 45 deg.
+        val singleSnap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val dt120 = 1f / 120f
+        for (fps in listOf(60, 90, 120, 240)) {
+            val p = TargetIntentPredictor()
+            val dtBase = 1f / fps
+            var x = 165f * density
+            var y = 194f * density
+            var rawY = 194f * density
+            var tSec = 0.0
+            var i = 0
+            while (x <= 238f * density && i < fps * 2) {
+                val dt = (dtBase * jitterFactors[i % jitterFactors.size]).coerceIn(0.0015f, 0.10f)
+                val ang = Math.toRadians(6.0 * kotlin.math.sin(2.0 * Math.PI * wobbleFreqHz * tSec))
+                val dxu = kotlin.math.cos(ang).toFloat()
+                val dyu = kotlin.math.sin(ang).toFloat()
+                val stepPx = 75f * dt * density
+                rawY += dyu * stepPx
+                p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 75f, dyu * 75f, dt, density, singleSnap, out = out)
+                assertEquals("Noisy 6dp edge graze (${fps}Hz i=$i) must not lock", -1, out.lockedIndex)
+                assertEquals("Noisy 6dp edge graze (${fps}Hz i=$i) must stay unbraked", 1f, out.gainApplied, 0.0001f)
+                x += out.dx
+                y += out.dy
+                tSec += dt
+                i++
+            }
+            assertTrue("Noisy 6dp edge graze (${fps}Hz) must not drift laterally", abs(y - rawY) / density < 0.25f)
+        }
+
+        // 45-deg diagonal parallel graze 6.0dp outside top-right corner (232, 200) with ±6 deg 12Hz wobble.
+        run {
+            val p = TargetIntentPredictor()
+            val invSqrt2 = (1.0 / kotlin.math.sqrt(2.0)).toFloat()
+            val missDp = 6.0f
+            val baseStartX = 232f + missDp * invSqrt2 - 35f * invSqrt2
+            val baseStartY = 200f - missDp * invSqrt2 - 35f * invSqrt2
+            var x = baseStartX * density
+            var y = baseStartY * density
+            var tSec = 0.0
+            for (i in 0 until 120) {
+                val dt = (dt120 * jitterFactors[i % jitterFactors.size]).coerceIn(0.0015f, 0.10f)
+                val ang = Math.toRadians(45.0 + 6.0 * kotlin.math.sin(2.0 * Math.PI * wobbleFreqHz * tSec))
+                val dxu = kotlin.math.cos(ang).toFloat()
+                val dyu = kotlin.math.sin(ang).toFloat()
+                val stepPx = 75f * dt * density
+                p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 75f, dyu * 75f, dt, density, singleSnap, out = out)
+                assertEquals("Diagonal noisy 6dp graze (i=$i) must not lock", -1, out.lockedIndex)
+                assertEquals("Diagonal noisy 6dp graze (i=$i) must stay unbraked", 1f, out.gainApplied, 0.0001f)
+                x += out.dx
+                y += out.dy
+                tSec += dt
+            }
+        }
+
+        // 3. Brief 2-frame +14 deg noise blip at 105dp/s while 6.2dp above edge clips the raw/fast ray shallowly
+        //    but must not trigger a false lock or pull into the button.
+        run {
+            val p = TargetIntentPredictor()
+            var x = 160f * density
+            var y = 193.8f * density
+            var rawY = y
+            val c14 = kotlin.math.cos(Math.toRadians(14.0)).toFloat()
+            val s14 = kotlin.math.sin(Math.toRadians(14.0)).toFloat()
+            for (i in 0 until 40) {
+                val (dxu, dyu) = if (i in 8..9) c14 to s14 else 1f to 0f
+                val stepPx = 105f * dt120 * density
+                rawY += dyu * stepPx
+                p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 105f, dyu * 105f, dt120, density, singleSnap, out = out)
+                assertEquals("Shallow 2-frame noise corner graze (i=$i) must not lock", -1, out.lockedIndex)
+                assertEquals("Shallow 2-frame noise corner graze (i=$i) must stay unbraked", 1f, out.gainApplied, 0.0001f)
+                x += out.dx
+                y += out.dy
+            }
+            assertTrue("Shallow blip graze must not introduce lateral pull", abs(y - rawY) / density < 0.25f)
+        }
+
+        // 4. Paired positive controls under the exact same ±6 deg 12Hz wobble and ±22% dt jitter:
+        //    (a) 4dp slight-miss on standalone 32x32dp target must enter and brake.
+        for (fps in listOf(60, 90, 120, 240)) {
+            val p = TargetIntentPredictor()
+            val dtBase = 1f / fps
+            var x = 170f * density
+            var y = 196f * density
+            var entered = false
+            var minGainInside = 1f
+            var tSec = 0.0
+            var i = 0
+            while (tSec < 0.62 && i < fps * 2) {
+                val dt = (dtBase * jitterFactors[i % jitterFactors.size]).coerceIn(0.0015f, 0.10f)
+                val ang = Math.toRadians(6.0 * kotlin.math.sin(2.0 * Math.PI * wobbleFreqHz * tSec))
+                val dxu = kotlin.math.cos(ang).toFloat()
+                val dyu = kotlin.math.sin(ang).toFloat()
+                val stepPx = 80f * dt * density
+                p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 80f, dyu * 80f, dt, density, singleSnap, out = out)
+                x += out.dx
+                y += out.dy
+                if (singleSnap.containsPoint(0, x, y)) entered = true
+                if (out.insideLocked) minGainInside = minOf(minGainInside, out.gainApplied)
+                tSec += dt
+                i++
+            }
+            assertTrue("Noisy 4dp slight-miss (${fps}Hz) must still enter target (y=${y / density})", entered)
+            assertTrue("Noisy 4dp slight-miss (${fps}Hz) must still brake inside target, minGain=$minGainInside", minGainInside < 0.72f)
+        }
+
+        //    (b) Neighbor competition (8dp gap, 2.5dp miss from intended B and 5.5dp from neighbor A) with wobble.
+        run {
+            val nbrSnap = buildSnapshot(
+                floatArrayOf(200f, 160f, 232f, 192f), // neighbor A
+                floatArrayOf(200f, 200f, 232f, 232f), // intended B
+            )
+            val idxA = (0 until nbrSnap.count).first { abs(nbrSnap.top[it] - 160f * density) < 0.5f }
+            val idxB = (0 until nbrSnap.count).first { abs(nbrSnap.top[it] - 200f * density) < 0.5f }
+            val p = TargetIntentPredictor()
+            var x = 170f * density
+            var y = 197.5f * density
+            var enteredB = false
+            var minGainInB = 1f
+            var tSec = 0.0
+            for (i in 0 until 75) {
+                val dt = (dt120 * jitterFactors[i % jitterFactors.size]).coerceIn(0.0015f, 0.10f)
+                val ang = Math.toRadians(6.0 * kotlin.math.sin(2.0 * Math.PI * wobbleFreqHz * tSec))
+                val dxu = kotlin.math.cos(ang).toFloat()
+                val dyu = kotlin.math.sin(ang).toFloat()
+                val stepPx = 80f * dt * density
+                p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 80f, dyu * 80f, dt, density, nbrSnap, out = out)
+                assertTrue("Noisy 2.5dp neighbor-miss (i=$i) must not lock wrong neighbor A", out.lockedIndex != idxA)
+                x += out.dx
+                y += out.dy
+                if (nbrSnap.containsPoint(idxB, x, y)) enteredB = true
+                if (out.lockedIndex == idxB && out.insideLocked) minGainInB = minOf(minGainInB, out.gainApplied)
+                tSec += dt
+            }
+            assertTrue("Noisy 2.5dp neighbor-miss must enter intended B (y=${y / density})", enteredB)
+            assertTrue("Noisy 2.5dp neighbor-miss must brake inside B, minGain=$minGainInB", minGainInB < 0.72f)
+        }
+    }
+
+    @Test
+    fun slightPullReleasesOnAwayDriftAndInvalidationClearsRawSteerReference() {
+        val snap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. After slight-miss lock pulls cursor closer, drifting upward away from the edge must release without entering.
+        val p = TargetIntentPredictor()
+        var x = 165f * density
+        var y = 196f * density
+        for (i in 0 until 28) {
+            val stepPx = 80f * dt * density
+            p.step(x, y, stepPx, 0f, 80f, 0f, dt, density, snap, out = out)
+            x += out.dx
+            y += out.dy
+        }
+        assertTrue("Precondition: slight-miss lock must have pulled cursor closer (y=${y / density})", y > 196.5f * density)
+
+        val cUp = kotlin.math.cos(Math.toRadians(-10.0)).toFloat()
+        val sUp = kotlin.math.sin(Math.toRadians(-10.0)).toFloat()
+        var entered = false
+        for (i in 0 until 16) {
+            val stepPx = 80f * dt * density
+            p.step(x, y, cUp * stepPx, sUp * stepPx, cUp * 80f, sUp * 80f, dt, density, snap, out = out)
+            x += out.dx
+            y += out.dy
+            if (snap.containsPoint(0, x, y)) entered = true
+        }
+        assertFalse("Drifting away after slight pull must not drag cursor into button", entered)
+        assertEquals("Drifting away after slight pull must release lock", -1, out.lockedIndex)
+        assertEquals("Drifting away after slight pull must leave gain at 1.0", 1f, out.gainApplied, 0.0001f)
+
+        // 2. Reset/invalidation clears accumulated raw lateral offset so subsequent episodes match a fresh predictor.
+        fun runFreshMiss(predictor: TargetIntentPredictor): Pair<Float, Float> {
+            val stepOut = TargetStepResult()
+            var rx = 170f * density
+            var ry = 196f * density
+            var minG = 1f
+            for (i in 0 until 70) {
+                val stepPx = 80f * dt * density
+                predictor.step(rx, ry, stepPx, 0f, 80f, 0f, dt, density, snap, out = stepOut)
+                rx += stepOut.dx
+                ry += stepOut.dy
+                if (stepOut.insideLocked) minG = minOf(minG, stepOut.gainApplied)
+            }
+            return (ry / density) to minG
+        }
+
+        val (refY, refMinG) = runFreshMiss(TargetIntentPredictor())
+        val reused = TargetIntentPredictor()
+        var sx = 165f * density
+        var sy = 196f * density
+        for (i in 0 until 28) {
+            reused.step(sx, sy, 80f * dt * density, 0f, 80f, 0f, dt, density, snap, out = out)
+            sx += out.dx
+            sy += out.dy
+        }
+        assertTrue("Precondition: reused predictor must accumulate lateral pull before reset", sy > 196.5f * density)
+        reused.onTargetsInvalidated()
+        val (invY, invMinG) = runFreshMiss(reused)
+        assertEquals("onTargetsInvalidated must clear raw steer reference", refY, invY, 0.001f)
+        assertEquals("onTargetsInvalidated must match fresh minGain", refMinG, invMinG, 0.001f)
+
+        reused.onStrokeEnd()
+        reused.onStrokeStart()
+        val (strokeY, strokeMinG) = runFreshMiss(reused)
+        assertEquals("onStrokeStart/End must clear raw steer reference", refY, strokeY, 0.001f)
+        assertEquals("onStrokeStart/End must match fresh minGain", refMinG, strokeMinG, 0.001f)
+    }
 }
