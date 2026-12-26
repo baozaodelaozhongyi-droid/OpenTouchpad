@@ -970,4 +970,40 @@ class TargetIntentMathTest {
         assertTrue("S-curve must finish inside intended target (x=${x / density}, y=${y / density})", snap.containsPoint(targetIdx, x, y))
         assertTrue("S-curve landing inside intended target must brake, minTargetGain=$minTargetGain", minTargetGain < 0.72f)
     }
+
+    @Test
+    fun frameOneModerateTurnReleasesBrakingWhileSlowMicroAdjustStaysLocked() {
+        val snap = buildSnapshot(floatArrayOf(100f, 100f, 148f, 148f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Lock while moving horizontally at 80dp/s inside target, then deflect 48 deg on a single frame at 90dp/s.
+        val turnPredictor = TargetIntentPredictor()
+        for (i in 0 until 10) {
+            turnPredictor.step(118f * density, 124f * density, 80f * dt * density, 0f, 80f, 0f, dt, density, snap, out = out)
+        }
+        assertEquals("Precondition: must lock inside target before turn", 0, out.lockedIndex)
+        val ang48 = Math.toRadians(48.0)
+        val tx = kotlin.math.cos(ang48).toFloat()
+        val ty = kotlin.math.sin(ang48).toFloat()
+        val turnStep = 90f * dt * density
+        turnPredictor.step(126f * density, 124f * density, tx * turnStep, ty * turnStep, tx * 90f, ty * 90f, dt, density, snap, out = out)
+        assertEquals("Frame 1 of 48-deg deliberate turn must immediately drop drag", 1f, out.gainApplied, 0.0001f)
+        assertEquals("Frame 1 of 48-deg deliberate turn must clear terminalLockBoost", 0f, turnPredictor.terminalLockBoost, 0.0001f)
+
+        // 2. Slow 30dp/s 60-deg micro-adjustment inside target must preserve lock and steady braking.
+        val microPredictor = TargetIntentPredictor()
+        for (i in 0 until 6) {
+            microPredictor.step(120f * density, 124f * density, 30f * dt * density, 0f, 30f, 0f, dt, density, snap, out = out)
+        }
+        assertEquals(0, out.lockedIndex)
+        val ang60 = Math.toRadians(60.0)
+        val mx = kotlin.math.cos(ang60).toFloat()
+        val my = kotlin.math.sin(ang60).toFloat()
+        val microStep = 30f * dt * density
+        microPredictor.step(122f * density, 124f * density, mx * microStep, my * microStep, mx * 30f, my * 30f, dt, density, snap, out = out)
+        assertEquals("Slow micro-adjustment inside target must stay locked", 0, out.lockedIndex)
+        assertTrue("Slow micro-adjustment must retain braking, gain=${out.gainApplied}", out.gainApplied < 0.72f)
+        assertTrue("Slow micro-adjustment must retain positive terminalLockBoost, boost=${microPredictor.terminalLockBoost}", microPredictor.terminalLockBoost > 0.1f)
+    }
 }

@@ -194,9 +194,11 @@ class TargetIntentLandingBenchmarkTest {
         check(total in 1200..2000) { "Split size $total outside 1200..2000" }
         println("$tag [META] seed=0x${java.lang.Long.toHexString(seed)} total=$total pos=1360 neg=240 area=480x800 fps=60,90,120,240 d=1.0..3.5 dtJitter=+-22% G12=mid(170..220)+hi(250..480)")
         println("$tag [DEFS] help=!raw&hit harm=raw&!hit brk=inIntended&locked&gain<=0.72(0.88) wLock=nonExemptWrongLock wBrk=wLock&gain<0.96 attr=negLat>0.25 G05_exempt=initialWhile_sMid<=switchS")
+        val byGroup = HashMap<String, List<Res>>(GROUPS.size)
         for (g in GROUPS) {
             val rs = ArrayList<Res>(g.n)
             for (i in 0 until g.n) rs.add(eval(buildCase(g.id, i, rng), predictor, out, buf, rng))
+            byGroup[g.id] = rs
             if (g.neg) {
                 negAll.addAll(rs)
                 printNeg(tag, g.id, rs)
@@ -213,6 +215,40 @@ class TargetIntentLandingBenchmarkTest {
                 "wLock=${pct(all.count { it.wLock }, all.size)} wBrk=${pct(all.count { it.wBrk }, all.size)} " +
                 "negAttr=${pct(negAll.count { it.attr }, negAll.size)} avgLat=${f2(mean(all) { it.lat })}",
         )
+        if (name == "DEV") {
+            val posHit = posAll.count { it.hit }
+            val posBrk = posAll.count { it.brk }
+            val posHelp = posAll.count { !it.raw && it.hit }
+            val posHarm = posAll.count { it.raw && !it.hit }
+            val posWLock = posAll.count { it.wLock }
+            val posWBrk = posAll.count { it.wBrk }
+            val negWBrk = negAll.count { it.wBrk }
+            val negAttr = negAll.count { it.attr }
+            check(posHit >= 1290) { "DEV posHit $posHit < 1290" }
+            check(posBrk >= 1280) { "DEV posBrk $posBrk < 1280" }
+            check(posHarm <= 62) { "DEV posHarm $posHarm > 62" }
+            check(posHelp >= 230) { "DEV posHelp $posHelp < 230" }
+            check(posWLock <= 270) { "DEV posWLock $posWLock > 270" }
+            check(posWBrk <= 220) { "DEV posWBrk $posWBrk > 220" }
+            check(negWBrk <= 6) { "DEV negWBrk $negWBrk > 6" }
+            check(negAttr <= 5) { "DEV negAttr $negAttr > 5" }
+            val g01 = byGroup.getValue("G01_slow_small")
+            val g02 = byGroup.getValue("G02_mid_pass_to_rear")
+            val g04 = byGroup.getValue("G04_s_curve_avoid")
+            val g05 = byGroup.getValue("G05_turn_switch")
+            val g07 = byGroup.getValue("G07_dense_keyboard")
+            val g08 = byGroup.getValue("G08_neighbor_miss")
+            val g09 = byGroup.getValue("G09_neighbor_overshoot")
+            val g12 = byGroup.getValue("G12_neg_steady_pass")
+            check(g01.count { it.hit } >= 139 && g01.count { it.brk } >= 139) { "DEV G01 regression" }
+            check(g02.count { it.hit } >= 196 && g02.count { it.brk } >= 195 && g02.count { it.wBrk } <= 24) { "DEV G02 regression" }
+            check(g04.count { it.hit } >= 85 && g04.count { it.wBrk } <= 85) { "DEV G04 regression" }
+            check(g05.count { it.hit } >= 131 && g05.count { it.wBrk } <= 67) { "DEV G05 regression" }
+            check(g07.count { it.hit } >= 133 && g07.count { it.brk } >= 131 && g07.count { it.wBrk } <= 12) { "DEV G07 regression" }
+            check(g08.count { it.hit } >= 112) { "DEV G08 regression" }
+            check(g09.count { it.hit } >= 118) { "DEV G09 regression" }
+            check(g12.count { it.wLock } <= 2 && g12.count { it.wBrk } <= 2) { "DEV G12 regression" }
+        }
     }
 
     private fun buildCase(id: String, idx: Int, rng: Random): Case {
