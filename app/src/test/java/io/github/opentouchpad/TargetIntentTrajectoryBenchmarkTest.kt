@@ -105,28 +105,17 @@ class TargetIntentTrajectoryBenchmarkTest {
         printCases("NEG_ATTRACT", s4.filter { it.maxDriftDp > 0.25f })
         printCases("NEG_BRAKE", s4.filter { it.minGainAll < 0.96f })
 
-        // Conservative per-group regression guards (evaluated after printing full diagnostics).
-        assertTrue("S1 hit regressed: ${s1.count { it.hit }}/${s1.size}", s1.count { it.hit } >= 28)
-        assertTrue("S1 brake regressed: ${s1.count { it.brake }}/${s1.size}", s1.count { it.brake } >= 28)
-        assertTrue("S1 wrongLock regressed: ${s1.count { it.wrongLock }}/${s1.size}", s1.count { it.wrongLock } <= 4)
-        assertTrue("S1 wrongDrift regressed: ${s1.maxOf { it.maxWrongDriftDp }}", s1.maxOf { it.maxWrongDriftDp } <= 2.0f)
+        // Pin verified d4cb366 benchmark levels with diagnostic failing case names (evaluated after printing summaries).
+        assertTrue("Positive hit failed: ${pos.filter { !it.hit }.map { it.name }}", pos.all { it.hit })
+        assertTrue("Positive brake failed: ${pos.filter { !it.brake }.map { it.name }}", pos.all { it.brake })
+        assertTrue("Positive wrongLock failed: ${pos.filter { it.wrongLock }.map { it.name }}", pos.none { it.wrongLock })
+        assertTrue("S1 wrongDrift regressed: ${s1.maxOf { it.maxWrongDriftDp }}", s1.maxOf { it.maxWrongDriftDp } <= 0.001f)
+        assertTrue("S2 wrongBrake failed: ${s2.filter { it.wrongBrake }.map { it.name }}", s2.none { it.wrongBrake })
+        assertTrue("S2 wrongEnd failed: ${s2.filter { it.wrongEnd }.map { it.name }}", s2.none { it.wrongEnd })
 
-        assertTrue("S2 hit regressed: ${s2.count { it.hit }}/${s2.size}", s2.count { it.hit } == s2.size)
-        assertTrue("S2 brake regressed: ${s2.count { it.brake }}/${s2.size}", s2.count { it.brake } >= 22)
-        assertTrue("S2 wrongBrake regressed: ${s2.count { it.wrongBrake }}/${s2.size}", s2.count { it.wrongBrake } <= 2)
-        assertTrue("S2 wrongEnd regressed: ${s2.count { it.wrongEnd }}/${s2.size}", s2.count { it.wrongEnd } == 0)
-
-        assertTrue("S3 hit regressed: ${s3.count { it.hit }}/${s3.size}", s3.count { it.hit } == s3.size)
-        assertTrue("S3 brake regressed: ${s3.count { it.brake }}/${s3.size}", s3.count { it.brake } >= 22)
-        assertTrue("S3 wrongLock regressed: ${s3.count { it.wrongLock }}/${s3.size}", s3.count { it.wrongLock } == 0)
-
-        assertTrue("S4 falseAttract regressed: ${s4.count { it.maxDriftDp > 0.25f }}/${s4.size}", s4.count { it.maxDriftDp > 0.25f } == 0)
-        assertTrue("S4 falseBrake regressed: ${s4.count { it.minGainAll < 0.96f }}/${s4.size}", s4.count { it.minGainAll < 0.96f } == 0)
-        assertTrue("S4 falseLock regressed: ${s4.count { it.anyLock }}/${s4.size}", s4.count { it.anyLock } == 0)
-
-        assertTrue("S5 hit regressed: ${s5.count { it.hit }}/${s5.size}", s5.count { it.hit } == s5.size)
-        assertTrue("S5 brake regressed: ${s5.count { it.brake }}/${s5.size}", s5.count { it.brake } == s5.size)
-        assertTrue("S5 wrongLock regressed: ${s5.count { it.wrongLock }}/${s5.size}", s5.count { it.wrongLock } == 0)
+        assertTrue("S4 falseAttract failed: ${s4.filter { it.maxDriftDp > 0.25f }.map { it.name }}", s4.none { it.maxDriftDp > 0.25f })
+        assertTrue("S4 falseBrake failed: ${s4.filter { it.minGainAll < 0.96f }.map { it.name }}", s4.none { it.minGainAll < 0.96f })
+        assertTrue("S4 falseLock failed: ${s4.filter { it.anyLock }.map { it.name }}", s4.none { it.anyLock })
     }
 
     private fun s1Specs(): List<Spec> {

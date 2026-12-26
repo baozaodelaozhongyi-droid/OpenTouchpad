@@ -215,7 +215,8 @@ internal class TargetIntentPredictor(
     private val beliefs = FloatArray(maxTargets)
     private val posteriors = FloatArray(maxTargets)
     private var seenGeneration = -1
-    private var prevSpeedDp = 0f
+    private var fastSpeedDp = 0f
+    private var slowSpeedDp = 0f
     private var hasPrevSpeed = false
     private var smoothedAccelDpPerSec2 = 0f
     private var lastHomingFactor = 0f
@@ -263,7 +264,8 @@ internal class TargetIntentPredictor(
     }
 
     private fun resetKinematics() {
-        prevSpeedDp = 0f
+        fastSpeedDp = 0f
+        slowSpeedDp = 0f
         hasPrevSpeed = false
         smoothedAccelDpPerSec2 = 0f
     }
@@ -374,19 +376,22 @@ internal class TargetIntentPredictor(
             speed = stepSpeed
         }
 
-        // Track time-normalized deceleration trend even during high-speed passthrough.
-        // Clamping per-frame acceleration resists isolated 60Hz dips while decaying stale flick drops during cruise.
+        // Smooth speed into fast/slow envelopes before differentiating so small alternating speed noise
+        // cannot saturate per-frame acceleration clamps and cancel out sustained deceleration.
         if (hasPrevSpeed) {
-            val instAccel = ((speed - prevSpeedDp) / dt).coerceIn(-450f, 450f)
-            smoothedAccelDpPerSec2 += (instAccel - smoothedAccelDpPerSec2) * computeVrrEmaAlpha(dt, 0.075f)
+            fastSpeedDp += (speed - fastSpeedDp) * computeVrrEmaAlpha(dt, 0.010f)
+            slowSpeedDp += (speed - slowSpeedDp) * computeVrrEmaAlpha(dt, 0.028f)
+            val instAccel = ((fastSpeedDp - slowSpeedDp) / 0.018f).coerceIn(-340f, 340f)
+            smoothedAccelDpPerSec2 += (instAccel - smoothedAccelDpPerSec2) * computeVrrEmaAlpha(dt, 0.045f)
         } else {
+            fastSpeedDp = speed
+            slowSpeedDp = speed
             smoothedAccelDpPerSec2 = 0f
             hasPrevSpeed = true
         }
-        prevSpeedDp = speed
 
         val slowFactor = 1f - smoothRamp(speed, 110f, 225f)
-        val decelFactor = smoothRamp(-smoothedAccelDpPerSec2, 120f, 280f) * (1f - smoothRamp(speed, 265f, 400f))
+        val decelFactor = smoothRamp(-smoothedAccelDpPerSec2, 130f, 260f) * (1f - smoothRamp(speed, 265f, 400f))
         val homingFactor = maxOf(slowFactor, decelFactor).coerceIn(0f, 1f)
         if (homingFactor < 0.05f) {
             clearLock()

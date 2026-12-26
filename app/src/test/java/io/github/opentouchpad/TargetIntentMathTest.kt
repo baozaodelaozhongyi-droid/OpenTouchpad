@@ -726,4 +726,89 @@ class TargetIntentMathTest {
             tx += out.dx
         }
     }
+
+    @Test
+    fun noisyDeceleratingApproachBrakesInsideTargetWhileNoisyCruiseStaysFree() {
+        val snap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val out = TargetStepResult()
+        val jitterAngleRad = Math.toRadians(1.2)
+        val cosJitter = kotlin.math.cos(jitterAngleRad).toFloat()
+        val sinJitter = kotlin.math.sin(jitterAngleRad).toFloat()
+
+        for (fps in listOf(60, 120, 240)) {
+            val dt = 1f / fps
+            for (phase in listOf(1f, -1f)) {
+                // 1. Sustained deceleration (~320 - 270*t) with alternating ±8dp/s noise and ±1.2 deg wobble.
+                // Braking is only counted while speed >= 225dp/s (strictly outside the slow-speed regime).
+                val decelPredictor = TargetIntentPredictor()
+                var dx = 135f * density
+                var dy = 216f * density
+                var tSec = 0f
+                var sawLockFast = false
+                var minGainInsideFast = 1f
+                var step = 0
+                while (dx <= 224f * density && tSec < 0.40f && step < fps) {
+                    val sign = if (step % 2 == 0) phase else -phase
+                    val speedDp = (320f - 270f * tSec) + sign * 8f
+                    val stepPx = speedDp * dt * density
+                    val dirX = cosJitter
+                    val dirY = sign * sinJitter
+                    decelPredictor.step(
+                        dx, dy,
+                        dirX * stepPx, dirY * stepPx,
+                        dirX * speedDp, dirY * speedDp,
+                        dt, density, snap, out = out,
+                    )
+                    if (speedDp >= 225f) {
+                        if (out.lockedIndex == 0 && out.confidence >= 0.48f) {
+                            sawLockFast = true
+                        }
+                        if (out.insideLocked) {
+                            minGainInsideFast = minOf(minGainInsideFast, out.gainApplied)
+                        }
+                    }
+                    dx += out.dx
+                    dy += out.dy
+                    tSec += dt
+                    step++
+                }
+                assertTrue(
+                    "Noisy deceleration (${fps}Hz, phase=$phase) must lock before slow regime",
+                    sawLockFast,
+                )
+                assertTrue(
+                    "Noisy deceleration (${fps}Hz, phase=$phase) must brake inside target while >=225dp/s, minGain=$minGainInsideFast",
+                    minGainInsideFast < 0.72f,
+                )
+
+                // 2. Comparable noisy steady cruise (260 ± 8dp/s) with identical wobble must stay free.
+                val cruisePredictor = TargetIntentPredictor()
+                var cx = 135f * density
+                var cy = 216f * density
+                var cStep = 0
+                while (cx <= 224f * density && cStep < fps) {
+                    val sign = if (cStep % 2 == 0) phase else -phase
+                    val speedDp = 260f + sign * 8f
+                    val stepPx = speedDp * dt * density
+                    val dirX = cosJitter
+                    val dirY = sign * sinJitter
+                    cruisePredictor.step(
+                        cx, cy,
+                        dirX * stepPx, dirY * stepPx,
+                        dirX * speedDp, dirY * speedDp,
+                        dt, density, snap, out = out,
+                    )
+                    assertEquals("Noisy cruise (${fps}Hz, phase=$phase) must not lock", -1, out.lockedIndex)
+                    assertEquals("Noisy cruise (${fps}Hz, phase=$phase) must not brake", 1f, out.gainApplied, 0.0001f)
+                    cx += out.dx
+                    cy += out.dy
+                    cStep++
+                }
+                assertTrue(
+                    "Noisy cruise (${fps}Hz, phase=$phase) must pass target end",
+                    cx > 224f * density,
+                )
+            }
+        }
+    }
 }
