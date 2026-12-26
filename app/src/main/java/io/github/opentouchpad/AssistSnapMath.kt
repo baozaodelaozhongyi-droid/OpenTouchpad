@@ -1104,6 +1104,7 @@ internal class MutableSnapAssistState {
         }
         val effectiveSpeedDp = releaseSpeedDpPerSec
         val speedWeight = 1f - smoothRamp(effectiveSpeedDp, config.speedFullDpPerSec, config.speedCutoffDpPerSec)
+        val minGainAllowed = (1f - config.maxInsideBrake * speedWeight).coerceIn(0f, 1f)
 
         // 1. Inside a target: velocity-gated full deceleration across all directions + omnidirectional guidance.
         val insideAim = resolveSnapAim(
@@ -1135,12 +1136,13 @@ internal class MutableSnapAssistState {
             highlightedTarget = null
             highlightedInside = false
             lockedTarget = null
-            releaseGain(safeDt)
+            releaseGain(safeDt, minGainAllowed)
             return (dx * currentGain) to (dy * currentGain)
         }
 
         var stepX: Float
         var stepY: Float
+        var appliedGuidance = false
         if (insideAim.target != null && insideAim.inside) {
             val target = insideAim.target
             lockedTarget = target
@@ -1214,7 +1216,7 @@ internal class MutableSnapAssistState {
             } else {
                 1f
             }
-            stepGain(desiredGain, safeDt)
+            stepGain(desiredGain, safeDt, minGainAllowed)
             stepX = dx * currentGain
             stepY = dy * currentGain
 
@@ -1246,9 +1248,11 @@ internal class MutableSnapAssistState {
                     val insideSteerRatio = 0.75f * strengthFactor * speedWeight *
                         target.sizeFactor * target.densityFactor * dirScale * transitPullScale
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
-                    lastApproachSteerPx = pullMag
-                    stepX += (remX / remDist) * pullMag
-                    stepY += (remY / remDist) * pullMag
+                    if (pullMag > 0f) {
+                        stepX += (remX / remDist) * pullMag
+                        stepY += (remY / remDist) * pullMag
+                        appliedGuidance = true
+                    }
                 }
             }
         } else {
@@ -1256,7 +1260,7 @@ internal class MutableSnapAssistState {
             awayTravelPx = 0f
             awayTravelTargetRect = null
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = null)
-            releaseGain(safeDt)
+            releaseGain(safeDt, minGainAllowed)
             stepX = dx * currentGain
             stepY = dy * currentGain
 
@@ -1316,8 +1320,6 @@ internal class MutableSnapAssistState {
                                 1f
                             }
                             val transitPullScale = (1f - transitSuppression).coerceIn(0f, 1f)
-                            val origStepX = stepX
-                            val origStepY = stepY
                             // Singularity-free radial/tangential decomposition across all 360 deg:
                             // damps tangential fly-by velocity, redirects it toward the center anchor, and
                             // applies omnidirectional magnetic pull without 180 deg flip discontinuities
@@ -1350,7 +1352,9 @@ internal class MutableSnapAssistState {
                             val pullMag = min(pullCap, toAnchorDist * 0.70f)
                             stepX = (vPar + pullMag) * ux + vPerpX * (1f - bendFrac)
                             stepY = (vPar + pullMag) * uy + vPerpY * (1f - bendFrac)
-                            lastApproachSteerPx = hypot(stepX - origStepX, stepY - origStepY)
+                            if (pullMag > 0f || bendFrac > 0f) {
+                                appliedGuidance = true
+                            }
                         }
                     } else {
                         lockedTarget = null
@@ -1362,6 +1366,25 @@ internal class MutableSnapAssistState {
             if (!engagedExteriorTarget) {
                 decayTransitInWhitespace(x, y, safeDt, safeDensity)
             }
+        }
+
+        // Guarantee net displacement along the raw input direction retains at least
+        // (1 - SNAP_MAX_OPPOSING_RADIAL_DRAG) of the unbraked finger step for both inside
+        // and outside guidance, adding back only the parallel deficit while keeping perpendicular pull.
+        if (appliedGuidance && stepLenRaw > 1e-4f) {
+            val baseStepX = dx * currentGain
+            val baseStepY = dy * currentGain
+            val invStepLen = 1f / stepLenRaw
+            val dirX = dx * invStepLen
+            val dirY = dy * invStepLen
+            val fwdProj = stepX * dirX + stepY * dirY
+            val minFwdProj = stepLenRaw * (1f - SNAP_MAX_OPPOSING_RADIAL_DRAG)
+            if (fwdProj < minFwdProj) {
+                val corr = minFwdProj - fwdProj
+                stepX += corr * dirX
+                stepY += corr * dirY
+            }
+            lastApproachSteerPx = hypot(stepX - baseStepX, stepY - baseStepY)
         }
 
         if (config.showHighlight) {
@@ -1529,14 +1552,19 @@ internal class MutableSnapAssistState {
         return speedDpPerSec * exp(-safeIdle.toFloat() / SNAP_RELEASE_IDLE_TAU_MS)
     }
 
-    private fun releaseGain(dtSec: Float) {
-        stepGain(1f, dtSec)
+    private fun releaseGain(dtSec: Float, minGain: Float) {
+        stepGain(1f, dtSec, minGain)
         if (currentGain > 0.995f) currentGain = 1f
     }
 
-    private fun stepGain(desiredGain: Float, dtSec: Float) {
+    private fun stepGain(desiredGain: Float, dtSec: Float, minGain: Float) {
+        if (minGain >= 1f) {
+            currentGain = 1f
+            return
+        }
         val tau = if (desiredGain >= currentGain) SNAP_GAIN_RELEASE_TAU_SEC else SNAP_GAIN_ENGAGE_TAU_SEC
         val alpha = computeVrrEmaAlpha(dtSec, tau)
         currentGain += (desiredGain - currentGain) * alpha
+        if (currentGain < minGain) currentGain = minGain
     }
 }

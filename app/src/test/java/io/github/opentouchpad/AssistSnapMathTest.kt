@@ -2,6 +2,7 @@ package io.github.opentouchpad
 
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1455,5 +1456,154 @@ class AssistSnapMathTest {
         // Approaching distant isolated button after open space restores full exterior pull
         mixedState.adjustStep(isolatedFar.left - 6f * d, isolatedFar.centerY, 2.5f * d, 0f, 140f, 1f, 0.016f, d, mixedSnap, false, cfgDef)
         assertTrue("Isolated button after open whitespace must regain full magnetic pull (steer=${mixedState.lastApproachSteerPx})", mixedState.lastApproachSteerPx > 1f * d)
+    }
+
+    private fun prewarmBrakedInside(
+        state: MutableSnapAssistState, target: SnapRect, snapshot: SnapTargetSnapshot,
+        d: Float, dt: Float, cfg: AssistSnapConfig,
+    ): Float {
+        state.reset()
+        state.beginTouch()
+        val dx = 25f * d * dt
+        // Start outside target so touchOriginInsideRect stays null and away-travel will not latch.
+        state.adjustStep(target.left - 30f * d, target.centerY, dx, 0f, 25f, 1f, dt, d, snapshot, false, cfg)
+        repeat((0.25f / dt).toInt() + 10) {
+            state.adjustStep(target.centerX, target.centerY, dx, 0f, 25f, 1f, dt, d, snapshot, false, cfg)
+        }
+        assertEquals(1f - cfg.maxInsideBrake, state.currentGain, 0.02f)
+        assertNull(state.centeredTargetRect)
+        return state.currentGain
+    }
+
+    @Test
+    fun heavyBrakeInsideAndObliqueOutsideKeepRawProjectionFloorAndGuidance() {
+        val configs = listOf(AssistSnapConfig.DEFAULT, AssistSnapConfig.fromSettings(100, 80, 24))
+        val envs = listOf(2f to (1f / 60f), 2.75f to (1f / 120f))
+        val minFwdFraction = 0.20f
+        val invSqrt2 = sqrt(0.5f)
+        val (cos135, sin135) = -invSqrt2 to invSqrt2
+
+        for ((d, dt) in envs) {
+            val icon = dpRect(100, 120, 48, 48, d)
+            val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+            val stepLen = 3f * d
+            for (cfg in configs) {
+                // Multi-frame inside-to-outside exit with accumulated positions (touch started outside -> no latch).
+                for ((dirX, dirY) in listOf(cos135 to sin135, -1f to 0f)) {
+                    val (dx, dy) = stepLen * dirX to stepLen * dirY
+                    val s = MutableSnapAssistState()
+                    prewarmBrakedInside(s, icon, snap, d, dt, cfg)
+                    var x = icon.left + 8f * d
+                    var y = icon.centerY
+                    var exited = false
+                    var escaped = false
+                    for (frame in 0 until 180) {
+                        val (sx, sy) = s.adjustStep(x, y, dx, dy, 25f, 1f, dt, d, snap, false, cfg)
+                        val fwdProj = sx * dirX + sy * dirY
+                        assertTrue("fwdProj=$fwdProj below 20% raw (d=$d, dt=$dt, s=${cfg.strengthPercent}, f=$frame)", fwdProj >= minFwdFraction * stepLen - 1e-4f)
+                        assertEquals(hypot(sx - dx * s.currentGain, sy - dy * s.currentGain), s.lastApproachSteerPx, 1e-4f)
+                        if (frame == 0 && dirY != 0f) {
+                            assertTrue("Inside oblique exit must keep inward lateral pull", (sx + sy) * invSqrt2 > 0.5f * d)
+                        } else if (frame == 0) {
+                            assertEquals(0f, sy, 1e-4f)
+                        }
+                        x += sx
+                        y += sy
+                        if (!icon.contains(x, y)) exited = true
+                        if (icon.distanceTo(x, y) > cfg.maxOuterRadiusDp * d) {
+                            escaped = true
+                            break
+                        }
+                    }
+                    assertTrue("Must exit target and escape outer radius (d=$d, dt=$dt, s=${cfg.strengthPercent})", exited && escaped)
+                }
+
+                // Pure tangential (90 deg) inside pull stays active while meeting raw 20% floor.
+                val sTan = MutableSnapAssistState()
+                prewarmBrakedInside(sTan, icon, snap, d, dt, cfg)
+                val (tanX, tanY) = sTan.adjustStep(icon.left + 8f * d, icon.centerY, 0f, stepLen, 25f, 1f, dt, d, snap, false, cfg)
+                assertTrue(tanX > 0.5f * d && tanY >= minFwdFraction * stepLen - 1e-4f && tanY <= stepLen * sTan.currentGain + 1e-4f)
+                assertEquals(hypot(tanX, tanY - stepLen * sTan.currentGain), sTan.lastApproachSteerPx, 1e-4f)
+
+                // Outside oblique (135 deg) exit from pre-braked state keeps raw 20% floor, lateral guidance & exact steer.
+                val sOut = MutableSnapAssistState()
+                prewarmBrakedInside(sOut, icon, snap, d, dt, cfg)
+                val (dx135, dy135) = stepLen * cos135 to stepLen * sin135
+                val (outX, outY) = sOut.adjustStep(icon.left - 2f * d, icon.centerY, dx135, dy135, 40f, 1f, dt, d, snap, false, cfg)
+                assertTrue(outX * cos135 + outY * sin135 >= minFwdFraction * stepLen - 1e-4f)
+                assertTrue("Outside oblique exit must keep inward lateral pull", (outX + outY) * invSqrt2 > 0.5f * d)
+                assertEquals(hypot(outX - dx135 * sOut.currentGain, outY - dy135 * sOut.currentGain), sOut.lastApproachSteerPx, 1e-4f)
+            }
+        }
+    }
+
+    @Test
+    fun cutoffHideBrakeOffAndSlowRecoveryBehaveCleanly() {
+        val configs = listOf(
+            AssistSnapConfig.DEFAULT,
+            AssistSnapConfig.fromSettings(100, 80, 24),
+            AssistSnapConfig.fromSettings(0, 80, 12),
+        )
+        val envs = listOf(2f to (1f / 60f), 2.75f to (1f / 120f))
+
+        for ((d, dt) in envs) {
+            val icon = dpRect(100, 120, 48, 48, d)
+            val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+            val (inX, outX, dxSlow) = Triple(icon.left + 4f * d, icon.right + 1f * d, 25f * d * dt)
+
+            for (cfg in configs) {
+                fun checkOneToOne(x: Float, speed: Float, expectTarget: SnapRect?) {
+                    val s = MutableSnapAssistState()
+                    prewarmBrakedInside(s, icon, snap, d, dt, cfg)
+                    val dx = speed * d * dt
+                    val (sx, sy) = s.adjustStep(x, icon.centerY, dx, 0f, speed, 1f, dt, d, snap, false, cfg)
+                    assertEquals(dx, sx, 0f)
+                    assertEquals(0f, sy, 0f)
+                    assertEquals(1f, s.currentGain, 0f)
+                    assertEquals(0f, s.lastApproachSteerPx, 0f)
+                    assertEquals(expectTarget, s.highlightedTarget?.rect)
+                }
+
+                val midBand = (cfg.speedCutoffDpPerSec + cfg.highlightHideSpeedDpPerSec) * 0.5f
+                val hideSpeed = cfg.highlightHideSpeedDpPerSec + 60f
+                checkOneToOne(inX, cfg.speedCutoffDpPerSec, icon)
+                checkOneToOne(outX, cfg.speedCutoffDpPerSec, icon)
+                checkOneToOne(inX, midBand, icon)
+                checkOneToOne(outX, midBand, null)
+                checkOneToOne(inX, hideSpeed, null)
+                checkOneToOne(outX, hideSpeed, null)
+
+                // Turning brake OFF clears residual gain immediately inside and outside.
+                val cfgBrakeOff = AssistSnapConfig.fromSettings(cfg.strengthPercent, 0, cfg.radiusDp, cfg.showHighlight)
+                val sOff = MutableSnapAssistState()
+                prewarmBrakedInside(sOff, icon, snap, d, dt, cfg)
+                val offIn = sOff.adjustStep(icon.left + 8f * d, icon.centerY, dxSlow, 0f, 25f, 1f, dt, d, snap, false, cfgBrakeOff)
+                assertEquals(1f, sOff.currentGain, 0f)
+                if (cfgBrakeOff.snapEnabled) assertTrue(offIn.first > dxSlow) else assertEquals(dxSlow, offIn.first, 0f)
+                prewarmBrakedInside(sOff, icon, snap, d, dt, cfg)
+                val offOut = sOff.adjustStep(icon.right + 30f * d, icon.centerY, dxSlow, 0f, 25f, 1f, dt, d, snap, false, cfgBrakeOff)
+                assertEquals(1f, sOff.currentGain, 0f)
+                assertEquals(dxSlow, offOut.first, 0f)
+                assertEquals(0f, offOut.second, 0f)
+
+                // Slowing back down after fast sweep smoothly re-engages brake and preserves release-snap rules.
+                val sRec = MutableSnapAssistState()
+                val preFastGain = prewarmBrakedInside(sRec, icon, snap, d, dt, cfg)
+                val dxCut = cfg.speedCutoffDpPerSec * d * dt
+                sRec.adjustStep(inX, icon.centerY, dxCut, 0f, cfg.speedCutoffDpPerSec, 1f, dt, d, snap, false, cfg)
+                assertEquals(1f, sRec.currentGain, 0f)
+                if (cfg.snapEnabled) assertNull(sRec.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, 0L))
+                sRec.adjustStep(icon.centerX, icon.centerY, dxSlow, 0f, 25f, 1f, dt, d, snap, false, cfg)
+                assertTrue("gain=${sRec.currentGain}, pre=$preFastGain", sRec.currentGain > preFastGain + 0.10f && sRec.currentGain < 0.99f)
+                repeat((0.35f / dt).toInt() + 10) {
+                    sRec.adjustStep(icon.centerX, icon.centerY, dxSlow, 0f, 25f, 1f, dt, d, snap, false, cfg)
+                }
+                assertEquals(1f - cfg.maxInsideBrake, sRec.currentGain, 0.02f)
+                if (cfg.snapEnabled) {
+                    sRec.adjustStep(inX, icon.centerY, dxCut, 0f, cfg.speedCutoffDpPerSec, 1f, dt, d, snap, false, cfg)
+                    assertNotNull(sRec.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, 80L))
+                }
+            }
+        }
     }
 }
