@@ -1935,7 +1935,11 @@ class TargetIntentMathTest {
         val cUp = kotlin.math.cos(Math.toRadians(-10.0)).toFloat()
         val sUp = kotlin.math.sin(Math.toRadians(-10.0)).toFloat()
 
-        fun pullAndDrift(snap: TargetRectSnapshot, startYDp: Float): Pair<TargetIntentPredictor, Pair<Float, Float>> {
+        fun pullAndDrift(
+            snap: TargetRectSnapshot,
+            startYDp: Float,
+            expectedLockAfterDrift: Int,
+        ): Pair<TargetIntentPredictor, Pair<Float, Float>> {
             val p = TargetIntentPredictor()
             var x = 165f * density
             var y = startYDp * density
@@ -1951,13 +1955,13 @@ class TargetIntentMathTest {
                 x += out.dx
                 y += out.dy
             }
-            assertEquals("Precondition: away drift must veto lower target", -1, out.lockedIndex)
+            assertEquals("Precondition: away drift lock mismatch", expectedLockAfterDrift, out.lockedIndex)
             return p to (x to y)
         }
 
         // 1. Re-approaching the same vetoed target must promptly clear the veto, re-lock, and brake inside.
         val singleSnap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
-        val (sameP, samePos) = pullAndDrift(singleSnap, 196f)
+        val (sameP, samePos) = pullAndDrift(singleSnap, 196f, expectedLockAfterDrift = -1)
         var sx = samePos.first
         var sy = samePos.second
         val dxDown = kotlin.math.cos(Math.toRadians(40.0)).toFloat()
@@ -1981,7 +1985,7 @@ class TargetIntentMathTest {
             floatArrayOf(200f, 200f, 232f, 232f),
         )
         val idxA = (0 until nbrSnap.count).first { abs(nbrSnap.top[it] - 160f * density) < 0.5f }
-        val (nbrP, nbrPos) = pullAndDrift(nbrSnap, 197.5f)
+        val (nbrP, nbrPos) = pullAndDrift(nbrSnap, 197.5f, expectedLockAfterDrift = idxA)
         var nx = nbrPos.first
         var ny = nbrPos.second
         val tx = 216f * density - nx
