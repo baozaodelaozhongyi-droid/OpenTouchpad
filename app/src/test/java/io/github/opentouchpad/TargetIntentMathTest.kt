@@ -1549,4 +1549,121 @@ class TargetIntentMathTest {
             assertTrue("Control ($label) must preserve braking, gain=${out.gainApplied}", out.gainApplied < 0.72f)
         }
     }
+
+    @Test
+    fun multiFrameTurnAndSpeedPulsePreserveEscapeUntilExitAndUnclippedNestedChordWorks() {
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val boxSnap = buildSnapshot(floatArrayOf(100f, 100f, 144f, 144f))
+
+        // 1. 45-deg then 90-deg two-frame turn followed by continuous 80dp/s inside the same rect must stay escaped,
+        //    and re-entering after exiting must engage normally again.
+        val turn90 = TargetIntentPredictor()
+        var x = 114f * density
+        var y = 114f * density
+        for (i in 0 until 8) {
+            turn90.step(x, y, 50f * dt * density, 0f, 50f, 0f, dt, density, boxSnap, out = out)
+            x += out.dx
+            y += out.dy
+        }
+        assertEquals("Precondition: must lock inside button before 45->90 turn", 0, out.lockedIndex)
+        val c45 = kotlin.math.cos(Math.toRadians(45.0)).toFloat()
+        val s45 = kotlin.math.sin(Math.toRadians(45.0)).toFloat()
+        var steps = 0
+        while (boxSnap.containsPoint(0, x, y) && steps++ < 90) {
+            val (dxu, dyu) = if (steps == 1) c45 to s45 else 0f to 1f
+            val stepPx = 80f * dt * density
+            turn90.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 80f, dyu * 80f, dt, density, boxSnap, out = out)
+            assertEquals("45->90 turn must stay unlocked inside button (step=$steps)", -1, out.lockedIndex)
+            assertEquals("45->90 turn must stay unbraked inside button (step=$steps)", 1f, out.gainApplied, 0.0001f)
+            assertEquals(0f, turn90.terminalLockBoost, 0.0001f)
+            x += out.dx
+            y += out.dy
+        }
+        assertTrue("Cursor must exit bottom edge after 45->90 turn (y=${y / density})", y > 144f * density)
+        // Re-entering upward from outside must lock and brake again.
+        var reenterMinGain = 1f
+        for (i in 0 until 20) {
+            val stepPx = -45f * dt * density
+            turn90.step(x, y, 0f, stepPx, 0f, -45f, dt, density, boxSnap, out = out)
+            if (out.lockedIndex == 0 && out.insideLocked) reenterMinGain = minOf(reenterMinGain, out.gainApplied)
+            y += out.dy
+        }
+        assertTrue("Re-entering button after exiting must brake normally, minGain=$reenterMinGain", reenterMinGain < 0.72f)
+
+        // 2. Escape at 45 deg, brief high-speed pulse while still inside, then slow to 75dp/s along escape must not re-lock;
+        //    reversing back inside the rect must release escape and re-engage braking.
+        val pulse = TargetIntentPredictor()
+        var px = 112f * density
+        var py = 112f * density
+        for (i in 0 until 8) {
+            pulse.step(px, py, 45f * dt * density, 0f, 45f, 0f, dt, density, boxSnap, out = out)
+            px += out.dx
+            py += out.dy
+        }
+        assertEquals("Precondition: must lock before pulse escape", 0, out.lockedIndex)
+        var pSteps = 0
+        while (boxSnap.containsPoint(0, px, py) && pSteps++ < 90) {
+            val speed = if (pSteps in 2..3) 320f else 75f
+            val stepPx = speed * dt * density
+            pulse.step(px, py, c45 * stepPx, s45 * stepPx, c45 * speed, s45 * speed, dt, density, boxSnap, out = out)
+            assertEquals("Escape must survive high-speed pulse (step=$pSteps, speed=$speed)", -1, out.lockedIndex)
+            assertEquals("Escape must stay unbraked after pulse (step=$pSteps)", 1f, out.gainApplied, 0.0001f)
+            assertEquals(0f, pulse.terminalLockBoost, 0.0001f)
+            px += out.dx
+            py += out.dy
+        }
+        assertFalse("Cursor must exit rect after post-pulse escape", boxSnap.containsPoint(0, px, py))
+
+        val reaim = TargetIntentPredictor()
+        var rx = 122f * density
+        var ry = 122f * density
+        for (i in 0 until 8) {
+            reaim.step(rx, ry, 45f * dt * density, 0f, 45f, 0f, dt, density, boxSnap, out = out)
+            rx += out.dx
+            ry += out.dy
+        }
+        reaim.step(rx, ry, c45 * 75f * dt * density, s45 * 75f * dt * density, c45 * 75f, s45 * 75f, dt, density, boxSnap, out = out)
+        assertEquals(-1, out.lockedIndex)
+        var reaimMinGain = 1f
+        for (i in 0 until 15) {
+            val stepPx = 45f * dt * density
+            reaim.step(rx, ry, -c45 * stepPx, -s45 * stepPx, -c45 * 45f, -s45 * 45f, dt, density, boxSnap, out = out)
+            if (out.lockedIndex == 0 && out.insideLocked) reaimMinGain = minOf(reaimMinGain, out.gainApplied)
+            rx += out.dx
+            ry += out.dy
+        }
+        assertTrue("Reversing back inside button must clear turn-escape and brake, minGain=$reaimMinGain", reaimMinGain < 0.72f)
+
+        // 3. Downstream child entering only 2dp inside directRayLenPx (55.5dp at 100dp/s) must still use unclipped chord
+        //    so the front sibling is bypassed instead of misclassified as a corner graze.
+        val chordSnap = buildSnapshot(
+            floatArrayOf(10f, 100f, 200f, 200f), // enclosing card
+            floatArrayOf(40f, 136f, 68f, 164f), // front sibling 28x28dp
+            floatArrayOf(99.5f, 134f, 131.5f, 166f), // rear child entering 53.5dp ahead of x=46 (2dp inside directRay=55.5dp)
+        )
+        val sibIdx = (0 until chordSnap.count).first { abs(chordSnap.left[it] - 40f * density) < 0.5f }
+        val childIdx = (0 until chordSnap.count).first { abs(chordSnap.left[it] - 99.5f * density) < 0.5f }
+        val pass = TargetIntentPredictor()
+        var cx = 46f * density
+        val cy = 150f * density
+        var minSibGain = 1f
+        var minChildGain = 1f
+        var cSteps = 0
+        while (cx < 115f * density && cSteps++ < 150) {
+            val stepPx = 100f * dt * density
+            pass.step(cx, cy, stepPx, 0f, 100f, 0f, dt, density, chordSnap, out = out)
+            if (out.lockedIndex == sibIdx) minSibGain = minOf(minSibGain, out.gainApplied)
+            if (out.lockedIndex == childIdx && out.insideLocked) minChildGain = minOf(minChildGain, out.gainApplied)
+            cx += out.dx
+        }
+        assertTrue("Front sibling must bypass when downstream child barely enters directRay, minSibGain=$minSibGain", minSibGain > 0.96f)
+        assertTrue("Cursor must reach downstream child (x=${cx / density})", chordSnap.containsPoint(childIdx, cx, cy))
+        for (i in 0 until 20) {
+            pass.step(cx, cy, 45f * dt * density, 0f, 45f, 0f, dt, density, chordSnap, out = out)
+            if (out.lockedIndex == childIdx && out.insideLocked) minChildGain = minOf(minChildGain, out.gainApplied)
+            cx += out.dx
+        }
+        assertTrue("Slowing inside downstream child must brake firmly, minChildGain=$minChildGain", minChildGain < 0.72f)
+    }
 }
