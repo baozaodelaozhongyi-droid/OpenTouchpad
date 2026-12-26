@@ -1074,4 +1074,347 @@ class TargetIntentMathTest {
         }
         assertTrue("Straight edge aim at 115dp/s must still brake firmly inside button, minStraightGain=$minStraightGain", minStraightGain < 0.72f)
     }
+
+    private data class LinearRunStats(
+        val endXDp: Float,
+        val minFirstGain: Float,
+        val minSecondGain: Float,
+        val lockedSecond: Boolean,
+    )
+
+    private fun runLinearDecelHorizontal(
+        snap: TargetRectSnapshot,
+        d: Float,
+        fps: Int,
+        startXDp: Float,
+        endXDp: Float,
+        yDp: Float,
+        startSpeedDp: Float,
+        endSpeedDp: Float,
+        firstIdx: Int,
+        secondIdx: Int,
+        requireInsideSecond: Boolean = true,
+    ): LinearRunStats {
+        val predictor = TargetIntentPredictor()
+        val out = TargetStepResult()
+        val dt = 1f / fps
+        var x = startXDp * d
+        val y = yDp * d
+        var rawX = startXDp
+        var minFirstGain = 1f
+        var minSecondGain = 1f
+        var lockedSecond = false
+        var guard = 0
+        while (rawX < endXDp && guard++ < fps * 4) {
+            val frac = ((rawX - startXDp) / (endXDp - startXDp)).coerceIn(0f, 1f)
+            val speed = startSpeedDp + (endSpeedDp - startSpeedDp) * frac
+            val stepDp = minOf(speed * dt, endXDp - rawX)
+            val stepDt = (stepDp / speed).coerceIn(0.0015f, 0.10f)
+            predictor.step(x, y, stepDp * d, 0f, speed, 0f, stepDt, d, snap, out = out)
+            if (out.lockedIndex == firstIdx) minFirstGain = minOf(minFirstGain, out.gainApplied)
+            if (out.lockedIndex == secondIdx) {
+                lockedSecond = true
+                if (!requireInsideSecond || out.insideLocked) {
+                    minSecondGain = minOf(minSecondGain, out.gainApplied)
+                }
+            }
+            x += out.dx
+            rawX += stepDp
+        }
+        return LinearRunStats(x / d, minFirstGain, minSecondGain, lockedSecond)
+    }
+
+    @Test
+    fun nestedCardYieldsToForwardChildWhileBlankSpaceAndUnrelatedLeafStillWork() {
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Nested card (170x100dp) with inner child button (32x32dp) ahead on path, decelerating 140 -> 40dp/s.
+        val nestedSnap = buildSnapshot(
+            floatArrayOf(20f, 100f, 190f, 200f), // parent card
+            floatArrayOf(132f, 134f, 164f, 166f), // child leaf button
+        )
+        val childIdx = (0 until nestedSnap.count).first { !nestedSnap.hasSmallerChild[it] }
+        val cardIdx = (0 until nestedSnap.count).first { nestedSnap.hasSmallerChild[it] }
+        assertEquals("Child must record enclosing card as parent", cardIdx, nestedSnap.parentIndex[childIdx])
+
+        val traverse = runLinearDecelHorizontal(
+            nestedSnap, density, 120, 10f, 148f, 150f, 140f, 40f, cardIdx, childIdx,
+        )
+        assertTrue("Parent card must yield without braking while traversing toward child, minCardGain=${traverse.minFirstGain}", traverse.minFirstGain > 0.96f)
+        assertTrue("Cursor must reach inner child button (x=${traverse.endXDp})", nestedSnap.containsPoint(childIdx, traverse.endXDp * density, 150f * density))
+        assertTrue("Inner child button must lock and brake firmly, minChildGain=${traverse.minSecondGain}", traverse.minSecondGain < 0.72f)
+
+        // 2. Locked parent releases promptly when cursor accelerates toward its true forward child.
+        val handoff = TargetIntentPredictor()
+        var hx = 36f * density
+        val hy = 150f * density
+        for (i in 0 until 20) {
+            handoff.step(hx, hy, 42f * dt * density, 0f, 42f, 0f, dt, density, nestedSnap, out = out)
+            hx += out.dx
+        }
+        assertEquals("Precondition: slow blank-space aim must lock parent card", cardIdx, out.lockedIndex)
+        var releasedCard = false
+        for (i in 0 until 10) {
+            handoff.step(hx, hy, 95f * dt * density, 0f, 95f, 0f, dt, density, nestedSnap, out = out)
+            if (out.lockedIndex != cardIdx) {
+                releasedCard = true
+                break
+            }
+            hx += out.dx
+        }
+        assertTrue("Locked parent card must release promptly when heading toward child", releasedCard)
+
+        // 3. Escaping a child button while remaining inside the parent card must not snap onto high-drag parent.
+        val escapeChild = TargetIntentPredictor()
+        var ex = 148f * density
+        for (i in 0 until 10) {
+            escapeChild.step(ex, hy, 35f * dt * density, 0f, 35f, 0f, dt, density, nestedSnap, out = out)
+            ex += out.dx
+        }
+        assertEquals("Precondition: must lock inside child before escaping", childIdx, out.lockedIndex)
+        for (i in 0 until 10) {
+            escapeChild.step(ex, hy, -35f * dt * density, 0f, -35f, 0f, dt, density, nestedSnap, out = out)
+            assertTrue("Escaping child inside parent must stay inside parent", nestedSnap.containsPoint(cardIdx, ex, hy))
+            assertEquals("Escaping child must not hand lock to parent card", -1, out.lockedIndex)
+            assertEquals("Escaping child must pass freely without parent drag", 1f, out.gainApplied, 0.0001f)
+            assertEquals(0f, escapeChild.terminalLockBoost, 0.0001f)
+            ex += out.dx
+        }
+
+        // 4. Slow blank-space aim with an off-path true child AND an unrelated leaf strictly outside card
+        //    within directRayLenPx (but outside lookaheadPx) must still relax and lock the parent card.
+        val unrelatedSnap = buildSnapshot(
+            floatArrayOf(20f, 100f, 110f, 200f), // parent card (90x100dp)
+            floatArrayOf(68f, 106f, 94f, 132f), // true child off the y=172 path (>=40dp away)
+            floatArrayOf(116f, 156f, 146f, 188f), // unrelated leaf strictly outside card, ahead on ray
+        )
+        val unrelatedCardIdx = (0 until unrelatedSnap.count).first { abs(unrelatedSnap.left[it] - 20f * density) < 0.5f }
+        val trueOffPathChildIdx = (0 until unrelatedSnap.count).first { abs(unrelatedSnap.top[it] - 106f * density) < 0.5f }
+        val unrelatedLeafIdx = (0 until unrelatedSnap.count).first { abs(unrelatedSnap.left[it] - 116f * density) < 0.5f }
+        assertEquals("Off-path inner button must belong to card", unrelatedCardIdx, unrelatedSnap.parentIndex[trueOffPathChildIdx])
+        assertEquals("Outside leaf must not inherit unrelated card as parent", -1, unrelatedSnap.parentIndex[unrelatedLeafIdx])
+        val unrelatedAim = TargetIntentPredictor()
+        var ux = 71.4f * density
+        val uy = 172f * density
+        val speed45 = 45f
+        val lookaheadDp = 36f + speed45 * 0.075f // 39.375dp
+        val directRayDp = lookaheadDp + speed45 * 0.12f // 44.775dp
+        var sawUnrelatedCardLock = false
+        var minUnrelatedCardGain = 1f
+        for (i in 0 until 12) {
+            val distToUnrelatedDp = unrelatedSnap.distanceToRect(unrelatedLeafIdx, ux, uy) / density
+            assertTrue(
+                "Precondition: unrelated leaf must sit between lookahead ($lookaheadDp) and directRay ($directRayDp), got $distToUnrelatedDp",
+                distToUnrelatedDp > lookaheadDp && distToUnrelatedDp <= directRayDp,
+            )
+            unrelatedAim.step(ux, uy, speed45 * dt * density, 0f, speed45, 0f, dt, density, unrelatedSnap, out = out)
+            if (out.lockedIndex == unrelatedCardIdx && out.insideLocked) {
+                sawUnrelatedCardLock = true
+                minUnrelatedCardGain = minOf(minUnrelatedCardGain, out.gainApplied)
+            }
+            ux += out.dx
+        }
+        assertTrue("Unrelated leaf inside directRay must not suppress card blank-space aim", sawUnrelatedCardLock)
+        assertTrue("Card blank-space aim with unrelated leaf outside must brake, minGain=$minUnrelatedCardGain", minUnrelatedCardGain < 0.92f)
+
+        // 5. Very slow micro-aim in blank space far upstream of a true child must still lock the parent card.
+        val slowBlank = TargetIntentPredictor()
+        var sx = 28f * density
+        val sy = 150f * density
+        var sawSlowBlankLock = false
+        var minSlowBlankGain = 1f
+        for (i in 0 until 60) {
+            slowBlank.step(sx, sy, 42f * dt * density, 0f, 42f, 0f, dt, density, nestedSnap, out = out)
+            if (out.lockedIndex == cardIdx && out.insideLocked) {
+                sawSlowBlankLock = true
+                minSlowBlankGain = minOf(minSlowBlankGain, out.gainApplied)
+            }
+            sx += out.dx
+        }
+        assertTrue("Very slow blank-space micro-aim far from child must still lock parent card", sawSlowBlankLock)
+        assertTrue("Very slow blank-space micro-aim must still brake on parent card, minGain=$minSlowBlankGain", minSlowBlankGain < 0.92f)
+    }
+
+    @Test
+    fun hardStopOnFrontButtonIsNotStolenByRearAndSteadyMidCruiseStaysFree() {
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Hard deceleration (260 -> 40dp/s over 71dp, >340dp/s^2) aimed at front button with rear 8dp behind.
+        val pairSnap = buildSnapshot(
+            floatArrayOf(55f, 200f, 87f, 232f), // front 32x32dp
+            floatArrayOf(95f, 198f, 131f, 234f), // rear 36x36dp
+        )
+        val frontIdx = (0 until pairSnap.count).first { abs(pairSnap.left[it] - 55f * density) < 0.5f }
+        val rearIdx = (0 until pairSnap.count).first { abs(pairSnap.left[it] - 95f * density) < 0.5f }
+        val hardStop = runLinearDecelHorizontal(
+            pairSnap, density, 120, 0f, 71f, 216f, 260f, 40f, frontIdx, rearIdx, requireInsideSecond = false,
+        )
+        assertTrue("Hard stop at front button must finish inside front (x=${hardStop.endXDp})", pairSnap.containsPoint(frontIdx, hardStop.endXDp * density, 216f * density))
+        assertTrue("Hard stop at front button must brake firmly on front, minFrontGain=${hardStop.minFirstGain}", hardStop.minFirstGain < 0.72f)
+        assertFalse("Rear button must not steal lock during hard stop on front", hardStop.lockedSecond)
+        assertTrue("Rear button must not brake hard stop on front, minRearGain=${hardStop.minSecondGain}", hardStop.minSecondGain > 0.96f)
+
+        // 2. Cruise at 150dp/s across a standalone small button with zero deceleration must stay unlocked and unbraked.
+        val singleSnap = buildSnapshot(floatArrayOf(120f, 200f, 152f, 232f))
+        val cruise = TargetIntentPredictor()
+        var cx = 80f * density
+        while (cx <= 170f * density) {
+            val speed = 150f
+            val stepPx = speed * dt * density
+            cruise.step(cx, 216f * density, stepPx, 0f, speed, 0f, dt, density, singleSnap, out = out)
+            assertEquals("Steady 150dp/s cruise must not lock", -1, out.lockedIndex)
+            assertEquals("Steady 150dp/s cruise must stay unbraked", 1f, out.gainApplied, 0.0001f)
+            cx += out.dx
+        }
+    }
+
+    @Test
+    fun staleHintVelocityOnReversalPreservesTurnEscapeAtModerateSpeedAndTremor() {
+        val snap = buildSnapshot(floatArrayOf(100f, 100f, 140f, 140f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Reversal at 35dp/s (below LOCK_TURN_MIN_SPEED_DP=45) with opposing stale hint velocity (120, 0).
+        val moderate = TargetIntentPredictor()
+        var x = 115f * density
+        val y = 120f * density
+        for (i in 0 until 10) {
+            val stepPx = 35f * dt * density
+            moderate.step(x, y, stepPx, 0f, 35f, 0f, dt, density, snap, out = out)
+            x += out.dx
+        }
+        assertEquals("Precondition: must lock inside button before reversal", 0, out.lockedIndex)
+        assertTrue("Precondition: terminal lock boost active before reversal", moderate.terminalLockBoost > 0.1f)
+
+        var stepCount = 0
+        while (x >= 100f * density && stepCount++ < 120) {
+            val stepPx = -35f * dt * density
+            // First reversal frame carries opposing stale smoothed velocity; subsequent frames align leftward.
+            val hintVx = if (stepCount == 1) 120f else -35f
+            moderate.step(x, y, stepPx, 0f, hintVx, 0f, dt, density, snap, out = out)
+            assertEquals("Reversal against stale hint at 35dp/s must stay unlocked (step=$stepCount)", -1, out.lockedIndex)
+            assertEquals("Reversal against stale hint at 35dp/s must stay unbraked (step=$stepCount)", 1f, out.gainApplied, 0.0001f)
+            assertEquals(0f, moderate.terminalLockBoost, 0.0001f)
+            x += out.dx
+        }
+        assertTrue("Cursor must cleanly exit left edge after stale-hint reversal (x=${x / density})", x < 100f * density)
+
+        // 2. Reversal at 60dp/s with tremorConfidence=0.32 (between 0.30 and 0.35) against opposing stale hint velocity.
+        val tremorRev = TargetIntentPredictor()
+        var tx = 115f * density
+        for (i in 0 until 10) {
+            val stepPx = 35f * dt * density
+            tremorRev.step(tx, y, stepPx, 0f, 35f, 0f, dt, density, snap, tremorConfidence = 0.20f, out = out)
+            tx += out.dx
+        }
+        assertEquals("Precondition: must lock before tremor reversal", 0, out.lockedIndex)
+        val revPx = -60f * dt * density
+        tremorRev.step(tx, y, revPx, 0f, 120f, 0f, dt, density, snap, tremorConfidence = 0.32f, out = out)
+        assertEquals("Reversal at tremor=0.32 against stale hint must release lock on frame 1", -1, out.lockedIndex)
+        assertEquals("Reversal at tremor=0.32 against stale hint must pass freely on frame 1", 1f, out.gainApplied, 0.0001f)
+        assertEquals(0f, tremorRev.terminalLockBoost, 0.0001f)
+    }
+
+    @Test
+    fun lowMidSpeedSCurveSuppressesSmallDistractorsWhileStraightSlowAimStillBrakes() {
+        val snap = buildSnapshot(
+            floatArrayOf(32f, 136f, 56f, 160f), // small 24x24dp distractor grazed at first crest (44, 158)
+            floatArrayOf(120f, 200f, 144f, 224f), // small 24x24dp distractor grazed at second trough (132, 202)
+            floatArrayOf(158f, 166f, 194f, 198f), // intended target
+        )
+        val d1Idx = (0 until snap.count).first { abs(snap.left[it] - 32f * density) < 0.5f }
+        val d2Idx = (0 until snap.count).first { abs(snap.left[it] - 120f * density) < 0.5f }
+        val targetIdx = (0 until snap.count).first { abs(snap.left[it] - 158f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+
+        var x = 0f
+        var y = 180f * density
+        var prevRawX = 0f
+        var prevRawY = 180f
+        var s = 0f
+        val approxLen = 205f
+        var rawEnteredD1 = false
+        var rawEnteredD2 = false
+        var minDistractorGain = 1f
+        var minTargetGain = 1f
+        while (s < 1f) {
+            val speed = if (s <= 0.55f) 125f else 125f + (35f - 125f) * ((s - 0.55f) / 0.45f)
+            val rem = 1f - s
+            val stepDs = speed * dt / approxLen
+            val isLast = rem <= 1.5f * stepDs
+            val ds = if (isLast) rem else stepDs
+            val stepDt = (ds * approxLen / speed).coerceIn(0.0015f, 0.10f)
+            s = if (isLast) 1f else s + ds
+            val rawX = 176f * s
+            val rawY = 180f - 22f * kotlin.math.sin(2.0 * Math.PI * s).toFloat()
+            if (snap.containsPoint(d1Idx, rawX * density, rawY * density)) rawEnteredD1 = true
+            if (snap.containsPoint(d2Idx, rawX * density, rawY * density)) rawEnteredD2 = true
+            val rawDxPx = (rawX - prevRawX) * density
+            val rawDyPx = (rawY - prevRawY) * density
+            val vx = rawDxPx / (stepDt * density)
+            val vy = rawDyPx / (stepDt * density)
+            predictor.step(x, y, rawDxPx, rawDyPx, vx, vy, stepDt, density, snap, out = out)
+            if (out.lockedIndex >= 0 && out.lockedIndex != targetIdx) {
+                minDistractorGain = minOf(minDistractorGain, out.gainApplied)
+            }
+            if (out.lockedIndex == targetIdx && out.insideLocked) {
+                minTargetGain = minOf(minTargetGain, out.gainApplied)
+            }
+            x += out.dx
+            y += out.dy
+            prevRawX = rawX
+            prevRawY = rawY
+        }
+        assertTrue("S-curve raw path must graze first crest distractor", rawEnteredD1)
+        assertTrue("S-curve raw path must graze second trough distractor", rawEnteredD2)
+        assertTrue("Low/mid-speed S-curve must avoid braking on small distractors, minDistractorGain=$minDistractorGain", minDistractorGain > 0.85f)
+        assertTrue("Low/mid-speed S-curve must reach intended target (x=${x / density}, y=${y / density})", snap.containsPoint(targetIdx, x, y))
+        assertTrue("Low/mid-speed S-curve landing inside target must brake, minTargetGain=$minTargetGain", minTargetGain < 0.72f)
+
+        // Straight slow control into the same 24x24dp button size must still brake firmly.
+        val smallSnap = buildSnapshot(floatArrayOf(100f, 154f, 124f, 178f))
+        val straight = TargetIntentPredictor()
+        var sx = 72f * density
+        val sy = 166f * density
+        var minStraightGain = 1f
+        for (i in 0 until 75) {
+            val stepPx = 85f * dt * density
+            straight.step(sx, sy, stepPx, 0f, 85f, 0f, dt, density, smallSnap, out = out)
+            if (out.lockedIndex == 0 && out.insideLocked) {
+                minStraightGain = minOf(minStraightGain, out.gainApplied)
+            }
+            sx += out.dx
+        }
+        assertTrue("Straight 85dp/s aim into 24dp button must still brake firmly, minStraightGain=$minStraightGain", minStraightGain < 0.72f)
+    }
+
+    @Test
+    fun nestedParentYieldStaysConsistentAcrossRefreshRatesAndDensities() {
+        for (d in listOf(1f, 2f, 3f)) {
+            val snap = TargetRectSnapshot().apply {
+                beginBuild()
+                val areaPx = 400f * 800f * d * d
+                addRect(20f * d, 100f * d, 190f * d, 200f * d, d, areaPx)
+                addRect(132f * d, 134f * d, 164f * d, 166f * d, d, areaPx)
+                finishBuild()
+            }
+            val childIdx = (0 until snap.count).first { !snap.hasSmallerChild[it] }
+            val cardIdx = (0 until snap.count).first { snap.hasSmallerChild[it] }
+            val travels = listOf(60, 120, 240).map { fps ->
+                val stats = runLinearDecelHorizontal(
+                    snap, d, fps, 10f, 148f, 150f, 160f, 45f, cardIdx, childIdx,
+                )
+                assertTrue("Card must yield at ${fps}Hz d=$d, minCardGain=${stats.minFirstGain}", stats.minFirstGain > 0.96f)
+                assertTrue("Cursor must reach child at ${fps}Hz d=$d (x=${stats.endXDp})", snap.containsPoint(childIdx, stats.endXDp * d, 150f * d))
+                assertTrue("Child must brake at ${fps}Hz d=$d, minChildGain=${stats.minSecondGain}", stats.minSecondGain < 0.72f)
+                stats.endXDp - 10f
+            }
+            assertTrue("60Hz vs 120Hz travel mismatch at d=$d (${travels[0]} vs ${travels[1]})", abs(travels[0] - travels[1]) < 3.5f)
+            assertTrue("120Hz vs 240Hz travel mismatch at d=$d (${travels[1]} vs ${travels[2]})", abs(travels[1] - travels[2]) < 3.5f)
+        }
+    }
 }
