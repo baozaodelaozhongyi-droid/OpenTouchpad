@@ -1596,7 +1596,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     )
                 ) {
                     SnapWindowEventReaction.IGNORE -> Unit
-                    SnapWindowEventReaction.INVALIDATE_KEEP_CACHE -> assist?.invalidateTargets(clearHighlight = false)
+                    SnapWindowEventReaction.INVALIDATE_KEEP_CACHE -> assist?.invalidateTargets(keepCache = true)
                     SnapWindowEventReaction.INVALIDATE_AND_CLEAR -> assist?.invalidateTargets(clearHighlight = true)
                 }
             } else {

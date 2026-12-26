@@ -195,10 +195,11 @@ internal class AccessibilityAssist(
         if (fingerDown && enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun invalidateTargets(immediate: Boolean = false, clearHighlight: Boolean = false) {
+    fun invalidateTargets(immediate: Boolean = false, clearHighlight: Boolean = false, keepCache: Boolean = false) {
         targetsDirty = true
         targetBounds = null
-        if (clearHighlight || snapState.predictIntent) {
+        // Re-check our own overlay mutations without breaking the stroke that showed the overlay.
+        if (clearHighlight || (snapState.predictIntent && !keepCache)) {
             // A scan already in flight may still reference the previous window.
             scanGeneration++
             scanResult = TargetScanResult.EMPTY

@@ -379,7 +379,8 @@ class AssistanceRuntimeTest {
 
                 // Pin lastScan inside the 150ms throttle window deterministically and invalidate targets
                 lastScanField.setLong(controller, SystemClock.uptimeMillis())
-                currentBounds = Rect(500, 500, 600, 600)
+                // Both positions must fit the 320px-wide mdpi emulator. Off-screen nodes are filtered.
+                currentBounds = Rect(100, 260, 200, 360)
                 controller.invalidateTargets()
                 assertEquals(0f, controller.targetLockBoost, 0.0001f)
                 assertEquals("Throttled dirty snapshot must pass through without re-locking", 1f to 1f, controller.adjust(1f, 1f, false))
@@ -388,7 +389,7 @@ class AssistanceRuntimeTest {
                 // Move past throttle deterministically; old rect is gone and new rect locks after cursor moves there
                 lastScanField.setLong(controller, SystemClock.uptimeMillis() - 200L)
                 assertEquals("Old position should stay unbraked after target moved", 1f to 1f, controller.adjust(1f, 1f, false))
-                pos = 550f to 550f
+                pos = currentBounds.exactCenterX() to currentBounds.exactCenterY()
                 assertTrue("Refreshed target should brake normally at new position", controller.adjust(1f, 1f, false).first < 1f)
             } finally {
                 controller.dispose()

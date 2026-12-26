@@ -1167,6 +1167,39 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             glideCursorViaPad(service, tile15.centerX, tile15.centerY, sensitivity, fast = true)
             glideCursorViaPad(service, tile19.centerX, tile19.centerY, sensitivity, fast = true)
 
+            // Switch policies live on the same button used for the omnidirectional exit above.
+            updateHud(arena, 100, "PREDICTION + TREMOR · EXIT AND RETURN")
+            prefs.assistSnapPrediction = true
+            prefs.setFeatureEnabled("tremor", true)
+            applySnapSliders(prefs, service, strength = 100, brake = 45, radiusDp = 16)
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 4f * d, plusRect.centerY)
+                service.refreshAssistTargetsForTest()
+            }
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
+                rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
+            })
+            openLoopSwipe(service, fingerDx = -9f * d, fingerDy = 0f, frames = 12, frameSleepMs = 24L)
+            SystemClock.sleep(200L)
+            assertTrue(
+                "Predictive snap must let a deliberate exit clear the + button",
+                snapshotOnMain(service).cursorX < plusRect.left - 12f * d,
+            )
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 14f * d, plusRect.centerY)
+            }
+            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
+                rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
+            })
+            openLoopSwipe(service, fingerDx = 12f * d, fingerDy = 0f, frames = 16, frameSleepMs = 24L)
+            assertTrue(
+                "A steady return with tremor stabilization enabled should settle on the predicted + button",
+                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                    val cur = snapshotOnMain(service)
+                    hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d &&
+                        rectsClose(service.snapHighlightRectForTest(), plusRect)
+                },
+            )
             updateHud(arena, 100, "SLIDER 0-100% & ALL TARGETS PASSED!")
             SystemClock.sleep(280L)
             instrumentation.runOnMainSync {

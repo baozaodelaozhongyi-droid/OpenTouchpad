@@ -62,7 +62,8 @@ Assign any of the four modes to separate panel buttons (mutually exclusive with 
 
 ### Opt-In Accessibility Assistance
 Located under **Accessibility assistance** (all off by default, designed for limited-mobility and alternative-input scenarios):
-- **Target snap and deceleration** near small clickable controls (via accessibility nodes)
+- **Target snap and deceleration** uses accessibility nodes to highlight controls, slow the pointer and help with near misses. Tune the strength, braking and outer radius independently. With **Predict the intended target** enabled by default under snap, moving away cancels the pull. Turn it off for low-speed attraction from all directions.
+- **Adaptive tremor stabilization** can run independently. With predictive snap, a confident lock steadies the pointer inside a small control. On lift the filter corrects any final shake before the cursor settles toward the target center.
 - **Auto-click on hover** (rest a finger on the pad to click after a configurable delay)
 - **Edge relay dragging** during Drag Lock for long drags across large screens
 - **Tilt fine adjustment** & **Adaptive panel position** (via gravity sensor / accelerometer)

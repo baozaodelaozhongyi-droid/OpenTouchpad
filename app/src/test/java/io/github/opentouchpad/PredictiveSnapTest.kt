@@ -89,6 +89,22 @@ class PredictiveSnapTest {
     }
 
     @Test
+    fun centerPullCannotUndoBrakingAndBriefTremorReversalsHoldWithoutDrift() {
+        val state = MutableSnapAssistState(predictIntent = true)
+        val (dx, dy) = state.move(102f, 106f, 1f, config = AssistSnapConfig.DEFAULT)
+        assertTrue(dx > 0f && dy > 0f)
+        assertTrue(hypot(dx, dy) <= state.currentGain + 0.0001f)
+        assertTrue(state.currentGain < 1f)
+        val pause = SnapMotion(vxDpPerSec = 0f, vyDpPerSec = 0f, dtSec = 0.016f, tremorConfidence = 0.8f)
+        repeat(2) { frame ->
+            assertEquals(0f to 0f, state.adjustMotion(103f, 106f, 0f, 0f, pause, 1f, targets, full))
+            assertEquals(frame == 0, state.targetLockBoost > 0f)
+        }
+        state.endTouch()
+        assertEquals(0f, state.targetLockBoost, 0f)
+    }
+
+    @Test
     fun exteriorSteerStaysBoundedAndDoesNotCrossNarrowGaps() {
         val state = MutableSnapAssistState(predictIntent = true)
         var lateral = 0f

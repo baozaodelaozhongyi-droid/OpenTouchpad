@@ -13,6 +13,11 @@ class ConfigBackupCodecTest {
         val settings = mapOf(
             "assist_dwell" to true,
             "assist_tremor" to true,
+            "assist_snap" to true,
+            AssistSnapConfig.KEY_PREDICTION to false,
+            AssistSnapConfig.KEY_STRENGTH to 80,
+            AssistSnapConfig.KEY_RADIUS to 16,
+            AssistSnapConfig.KEY_BRAKE to 55,
             "assist_gyro" to false,
             "assistDwellDelay" to 2400,
             "assistTremorStrength" to 80,

@@ -1174,7 +1174,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         if (predictor != null) {
             val index = candidate?.intentIndex ?: -1
             val exterior = candidate != null && !motionAim.inside && index >= 0 && config.snapEnabled
-            val steer = if (exterior && candidate != null && candidate.rect != centeredTargetRect) {
+            val steer = if (exterior && candidate.rect != centeredTargetRect) {
                 val seam = computeDirectionalSeamWidthDp(candidate, x, y, safeDensity, snapshot.allClickables)
                 candidate.densityFactor * smoothRamp(seam, SNAP_SEAM_SILENCE_DP, SNAP_SEAM_FULL_DP) *
                     (config.strengthPercent / AssistSnapConfig.DEFAULT_STRENGTH.toFloat()) *
@@ -1223,7 +1223,10 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         if (candidate != null && motionAim.inside) {
             val target = candidate
             val aimWeight = if (predictIntent) prediction.assistance else 1f
-            lockedTarget = if (aimWeight > 0f) target else null
+            // A tremor reversal can have a zero-length step while the predictor briefly holds its lock.
+            val holding = stepLenRaw <= 1e-5f && predictor?.insideLockedTarget == true &&
+                predictor.lockedIndex == target.intentIndex && (config.snapEnabled || config.maxInsideBrake > 0f)
+            lockedTarget = if (aimWeight > 0f || holding) target else null
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = target.rect)
             recordTargetEngagement(target, safeDt, effectiveSpeedDp, safeDensity)
             val stepLen = stepLenRaw
@@ -1332,6 +1335,15 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     if (pullMag > 0f) {
                         stepX += (remX / remDist) * pullMag
                         stepY += (remY / remDist) * pullMag
+                        if (predictIntent) {
+                            // Steer without adding speed back along the approach direction.
+                            val limit = stepLen * currentGain
+                            val length = hypot(stepX, stepY)
+                            if (length > limit) {
+                                stepX *= limit / length
+                                stepY *= limit / length
+                            }
+                        }
                         appliedGuidance = true
                     }
                 }
@@ -1344,7 +1356,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = null)
             val engaged = candidate != null && prediction.lockedIndex >= 0 && config.snapEnabled
             lockedTarget = if (engaged) candidate else null
-            if (engaged && candidate != null) {
+            if (engaged) {
                 recordTargetEngagement(candidate, safeDt, effectiveSpeedDp, safeDensity)
             } else {
                 decayTransitInWhitespace(x, y, safeDt, safeDensity)
