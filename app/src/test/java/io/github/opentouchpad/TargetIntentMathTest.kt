@@ -498,7 +498,9 @@ class TargetIntentMathTest {
         widePredictor.step(wx, wy, 0.5f * density, 0f, 30f, 0f, dt, density, wideSnap, out = out)
         assertTrue("Precondition: wide button should lock at center", widePredictor.terminalLockBoost > 0.1f)
         var sawReleaseInside = false
-        while (wx <= 280f * density) {
+        var wideSteps = 0
+        while (wx <= 280f * density && wideSteps < 180) {
+            wideSteps++
             val stepPx = 75f * dt * density
             widePredictor.step(wx, wy, stepPx, 0f, 75f, 0f, dt, density, wideSnap, out = out)
             if (sawReleaseInside) {
@@ -510,6 +512,7 @@ class TargetIntentMathTest {
             }
             wx += out.dx
         }
+        assertTrue("Wide button exit must actually clear right edge (wx=${wx / density}, steps=$wideSteps)", wx > 280f * density)
         assertTrue("Exiting 80dp wide button at 75dp/s must release before reaching edge", sawReleaseInside)
         // After leaving past right edge, re-entering must engage normally again
         widePredictor.step(284f * density, wy, 75f * dt * density, 0f, 75f, 0f, dt, density, wideSnap, out = out)

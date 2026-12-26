@@ -95,6 +95,10 @@ internal class MutablePointerTremorFilter {
     private var totalResSpeed = 0f
     private var resEfficiencyRatio = 1f
     private var stillTimeSec = 0f
+    private var prevRawVx = 0f
+    private var prevRawVy = 0f
+    private var hasPrevRawVel = false
+    private var calmMoveSec = 0f
     private var lowEnergy = 0f
     private var tremorEnergy = 0f
 
@@ -193,6 +197,10 @@ internal class MutablePointerTremorFilter {
         totalResSpeed = 0f
         resEfficiencyRatio = 1f
         stillTimeSec = 0f
+        prevRawVx = 0f
+        prevRawVy = 0f
+        hasPrevRawVel = false
+        calmMoveSec = 0f
         lowEnergy = 0f
         tremorEnergy = 0f
     }
@@ -270,19 +278,37 @@ internal class MutablePointerTremorFilter {
             return
         }
 
-        // 1. 非周期尖峰限幅：仅抑制反向剧烈抽搐、活跃震颤期尖峰或极端异常跳变，保留短程同向快移
+        // 1. 非周期尖峰限幅：仅抑制反向剧烈抽搐、活跃震颤期尖峰或极端异常跳变，保留直线起步与同向快移
         val envAlpha = computeVrrEmaAlpha(dt, 0.080f)
         val prevEnv = speedEnvDp
         val spikeCap = maxOf(prevEnv * 3.2f, 280f - 100f * strength)
         val opposesTrend = vx * lowVx + vy * lowVy < 0f
         if (instSpeed > spikeCap && (opposesTrend || tremorConfidence > 0.35f || instSpeed > 1400f)) {
-            val dampedSpeed = spikeCap + (instSpeed - spikeCap) * (1f - 0.72f * strength)
+            val dampCoeff = if (opposesTrend && instSpeed > spikeCap * 1.5f) 0.96f else 0.72f
+            val dampedSpeed = spikeCap + (instSpeed - spikeCap) * (1f - dampCoeff * strength)
             val ratio = dampedSpeed / instSpeed
             vx *= ratio
             vy *= ratio
         }
         val clampedSpeed = hypot(vx, vy)
         speedEnvDp += (clampedSpeed - speedEnvDp) * envAlpha
+
+        // 连续低速低加速度同向微调检测（区分震颤后主动微调与震颤过零瞬态）
+        if (hasPrevRawVel && clampedSpeed in 0.5f..55f) {
+            val prevRawSpeed = hypot(prevRawVx, prevRawVy)
+            val accelDp = hypot(vx - prevRawVx, vy - prevRawVy) / dt
+            if (prevRawSpeed in 0.5f..55f && vx * prevRawVx + vy * prevRawVy > 0f && accelDp <= 900f) {
+                calmMoveSec = (calmMoveSec + dt).coerceAtMost(0.5f)
+            } else {
+                calmMoveSec = 0f
+            }
+        } else {
+            calmMoveSec = 0f
+        }
+        prevRawVx = vx
+        prevRawVy = vy
+        hasPrevRawVel = true
+        val calmFactor = smoothRamp(calmMoveSec, 0.006f, 0.050f)
 
         // 2. 路径直度（Efficiency Ratio）与双极点低频趋势分离（~2.9 Hz 拐点）
         val winAlpha = computeVrrEmaAlpha(dt, 0.160f)
@@ -373,7 +399,9 @@ internal class MutablePointerTremorFilter {
         tremorConfidence = (tremorConfidence + (rawConf - tremorConfidence) * confAlpha).coerceIn(0f, 1f)
 
         // 同相残差限幅抵消：仅移除与实际残差同向且不超过残差幅值的预测分量，杜绝反相振铃
-        val cancelGain = (0.55f + 0.45f * strength).coerceIn(0f, 1f) * smoothRamp(tremorConfidence, 0.12f, 0.50f)
+        val calmAtten = 1f - calmFactor
+        val cancelGain = (0.55f + 0.45f * strength).coerceIn(0f, 1f) *
+            smoothRamp(tremorConfidence, 0.12f, 0.50f) * calmAtten
         val cancelX = if (resVx * predVx > 0f) {
             val mag = minOf(abs(cancelGain * predVx), abs(resVx))
             if (resVx > 0f) mag else -mag
@@ -391,9 +419,22 @@ internal class MutablePointerTremorFilter {
 
         // 残余低通融合：纯净主动移动零低通透传，活跃震颤时加深以吸收宽带残余抖动
         val confGate = smoothRamp(tremorConfidence, 0.10f, 0.45f)
-        val lowBlend = (strength * confGate * (0.04f + 0.72f * tremorConfidence)).coerceIn(0f, 0.85f)
+        val lowBlend = (strength * confGate * calmAtten * (0.04f + 0.72f * tremorConfidence)).coerceIn(0f, 0.85f)
         var outVx = notchVx + (lowVx - notchVx) * lowBlend
         var outVy = notchVy + (lowVy - notchVy) * lowBlend
+
+        // 震颤后低速微调防护：不误伤高速/混合震颤，避免旧低通或陷波残留将主动微调拉向反向
+        val lowSpeed = hypot(lowVx, lowVy)
+        val protectSlowTransition = calmMoveSec > 0f ||
+            (clampedSpeed <= 45f && lowSpeed <= 55f && efficiencyRatio < 0.50f)
+        if (protectSlowTransition) {
+            if (outVx * vx < 0f) outVx = 0f
+            if (outVy * vy < 0f) outVy = 0f
+            if (calmMoveSec > 0f) {
+                if (vx == 0f) outVx = 0f
+                if (vy == 0f) outVy = 0f
+            }
+        }
 
         // 5. 与目标预测引擎双向耦合：进入高置信度目标内吸收终端意图震颤，但保留明确单向脱离通道
         if (lockBoost > 0f) {

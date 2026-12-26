@@ -308,6 +308,44 @@ class TremorFilterMathTest {
             filter.step(10f * dtSec * density, 0f, dtNs, density, strengthPercent = 80)
             assertTrue("Post-tremor forward slow drift must never swing backward on frame $i: ${filter.dx}", filter.dx >= 0f)
         }
+
+        // 5. Non-X-positive slow micro-adjustments after tremor with varied initial phases advance cleanly without back-swing
+        filter.reset()
+        var prevRawY = 6f * sin(1.1).toFloat()
+        for (i in 1..120) {
+            val rawY = 6f * sin(2.0 * PI * 5.5 * (i * dtSec) + 1.1).toFloat()
+            filter.step(0f, (rawY - prevRawY) * density, dtNs, density, strengthPercent = 80)
+            prevRawY = rawY
+        }
+        var sumDyDp = 0f
+        for (i in 1..40) {
+            filter.step(0f, -10f * dtSec * density, dtNs, density, strengthPercent = 80)
+            assertTrue("Post-tremor -Y slow drift must not swing positive on frame $i: ${filter.dy}", filter.dy <= 0f)
+            sumDyDp += filter.dy / density
+        }
+        assertTrue("Post-tremor -Y slow drift must advance meaningfully, got $sumDyDp dp", sumDyDp < -2.5f)
+
+        filter.reset()
+        var prevDiagX = 4f * sin(2.3).toFloat()
+        var prevDiagY = 4f * sin(2.3 + 0.7).toFloat()
+        for (i in 1..120) {
+            val angle = 2.0 * PI * 6.5 * (i * dtSec) + 2.3
+            val rawX = 4f * sin(angle).toFloat()
+            val rawY = 4f * sin(angle + 0.7).toFloat()
+            filter.step((rawX - prevDiagX) * density, (rawY - prevDiagY) * density, dtNs, density, strengthPercent = 80)
+            prevDiagX = rawX
+            prevDiagY = rawY
+        }
+        var sumDiagXDp = 0f
+        var sumDiagYDp = 0f
+        for (i in 1..40) {
+            filter.step(8f * dtSec * density, -8f * dtSec * density, dtNs, density, strengthPercent = 80)
+            assertTrue("Post-tremor diagonal drift must not swing -X on frame $i: ${filter.dx}", filter.dx >= 0f)
+            assertTrue("Post-tremor diagonal drift must not swing +Y on frame $i: ${filter.dy}", filter.dy <= 0f)
+            sumDiagXDp += filter.dx / density
+            sumDiagYDp += filter.dy / density
+        }
+        assertTrue("Post-tremor diagonal drift must advance on X/Y, got ($sumDiagXDp, $sumDiagYDp) dp", sumDiagXDp > 1.8f && sumDiagYDp < -1.8f)
     }
 
     @Test
