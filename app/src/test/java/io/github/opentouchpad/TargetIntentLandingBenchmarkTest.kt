@@ -177,6 +177,13 @@ class TargetIntentLandingBenchmarkTest {
         val lat: Float,
         val minGIn: Float,
         val minGAll: Float,
+        val g10Sub: String = "",
+        val wBrkParent: Boolean = false,
+        val wBrkSibOrRear: Boolean = false,
+        val wBrkOther: Boolean = false,
+        val g05StraddleWBrk: Boolean = false,
+        val g05AfterInitWBrk: Boolean = false,
+        val g05AfterOtherWBrk: Boolean = false,
     )
 
     @Test fun evaluateDevTrajectories() = runSplit("DEV", DEV_SEED)
@@ -248,7 +255,23 @@ class TargetIntentLandingBenchmarkTest {
             check(g08.count { it.hit } >= 112) { "DEV G08 regression" }
             check(g09.count { it.hit } >= 118) { "DEV G09 regression" }
             check(g12.count { it.wLock } <= 2 && g12.count { it.wBrk } <= 2) { "DEV G12 regression" }
+            printDevDiagnostics(tag, byGroup.getValue("G10_front_and_nested"), g05)
         }
+    }
+
+    private fun printDevDiagnostics(tag: String, g10: List<Res>, g05: List<Res>) {
+        fun g10Fmt(sub: String): String {
+            val rs = g10.filter { it.g10Sub == sub }
+            return "$sub(n=${rs.size} harm=${rs.count { it.raw && !it.hit }} " +
+                "wBrk=${rs.count { it.wBrk }}[p=${rs.count { it.wBrkParent }},s=${rs.count { it.wBrkSibOrRear }},o=${rs.count { it.wBrkOther }}])"
+        }
+        println("$tag [DIAG_G10] ${g10Fmt("front")} ${g10Fmt("nested_solo")} ${g10Fmt("nested_sib")}")
+        val straddleOnly = g05.count { it.wBrk && it.g05StraddleWBrk && !it.g05AfterInitWBrk && !it.g05AfterOtherWBrk }
+        println(
+            "$tag [DIAG_G05] wBrk=${g05.count { it.wBrk }} straddleOnly=$straddleOnly " +
+                "afterTurnInit=${g05.count { it.g05AfterInitWBrk }} afterTurnOther=${g05.count { it.g05AfterOtherWBrk }} " +
+                "harm=${g05.count { it.raw && !it.hit }}",
+        )
     }
 
     private fun buildCase(id: String, idx: Int, rng: Random): Case {
@@ -625,6 +648,23 @@ class TargetIntentLandingBenchmarkTest {
 
         val intendedPx = c.intended?.let { toPx(it) }
         val initialPx = c.initial?.let { toPx(it) }
+        val nestedParentPx = c.nestedParent?.let { toPx(it) }
+        val g10Sub = if (!c.label.startsWith("G10_front_and_nested_")) {
+            ""
+        } else if (c.nestedParent == null) {
+            "front"
+        } else if (c.rects.size > 2) {
+            "nested_sib"
+        } else {
+            "nested_solo"
+        }
+        val g10RearOrSibPx = if (g10Sub == "front") {
+            toPx(c.rects[1])
+        } else if (g10Sub == "nested_sib") {
+            c.rects.firstOrNull { it != c.nestedParent && it != c.intended }?.let { toPx(it) }
+        } else {
+            null
+        }
         val nomDt = 1f / c.fps
         val useAlt = rng.nextFloat() < 0.30f
         val lonPh = if (rng.nextBoolean()) 0 else 1
@@ -645,6 +685,12 @@ class TargetIntentLandingBenchmarkTest {
         var hasHint = false
         var wLock = false
         var wBrk = false
+        var wBrkParent = false
+        var wBrkSibOrRear = false
+        var wBrkOther = false
+        var g05StraddleWBrk = false
+        var g05AfterInitWBrk = false
+        var g05AfterOtherWBrk = false
         var minGIn = 1f
         var minGAll = 1f
         var cumLat = 0f
@@ -746,7 +792,26 @@ class TargetIntentLandingBenchmarkTest {
                     if (inBefore && out.insideLocked) minGIn = minOf(minGIn, out.gainApplied)
                 } else if (!exempt) {
                     wLock = true
-                    if (out.gainApplied < 0.96f) wBrk = true
+                    if (out.gainApplied < 0.96f) {
+                        wBrk = true
+                        if (g10Sub.isNotEmpty()) {
+                            when {
+                                nestedParentPx != null && nestedParentPx.matches(snap, out.lockedIndex) -> wBrkParent = true
+                                g10RearOrSibPx != null && g10RearOrSibPx.matches(snap, out.lockedIndex) -> wBrkSibOrRear = true
+                                else -> wBrkOther = true
+                            }
+                        }
+                        if (initialPx != null) {
+                            val straddle = sPrev <= c.switchS && s > c.switchS
+                            if (straddle) {
+                                g05StraddleWBrk = true
+                            } else if (initialPx.matches(snap, out.lockedIndex)) {
+                                g05AfterInitWBrk = true
+                            } else {
+                                g05AfterOtherWBrk = true
+                            }
+                        }
+                    }
                 }
             }
             prevRawX = rx
@@ -772,7 +837,12 @@ class TargetIntentLandingBenchmarkTest {
         }
         val rawHit = intendedPx != null && intendedPx.contains(prevRawX, prevRawY)
         val hit = intendedPx != null && intendedPx.contains(x, y)
-        return Res(hit, rawHit, intendedPx != null && minGIn <= c.brakeMax, wLock, wBrk, intendedPx == null && cumLat > 0.25f, cumLat, minGIn, minGAll)
+        return Res(
+            hit, rawHit, intendedPx != null && minGIn <= c.brakeMax, wLock, wBrk,
+            intendedPx == null && cumLat > 0.25f, cumLat, minGIn, minGAll,
+            g10Sub, wBrkParent, wBrkSibOrRear, wBrkOther,
+            g05StraddleWBrk, g05AfterInitWBrk, g05AfterOtherWBrk,
+        )
     }
 
     private fun printPos(tag: String, id: String, rs: List<Res>) {

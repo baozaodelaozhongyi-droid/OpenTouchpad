@@ -1417,4 +1417,34 @@ class TargetIntentMathTest {
             assertTrue("120Hz vs 240Hz travel mismatch at d=$d (${travels[1]} vs ${travels[2]})", abs(travels[1] - travels[2]) < 3.5f)
         }
     }
+
+    @Test
+    fun nestedCardSiblingPassReachesChildWhileHardStopOnSiblingStaysLocal() {
+        val snap = buildSnapshot(
+            floatArrayOf(20f, 100f, 190f, 200f), // enclosing card
+            floatArrayOf(42f, 136f, 70f, 164f), // front sibling 28x28dp
+            floatArrayOf(114f, 134f, 146f, 166f), // rear child 32x32dp
+        )
+        val sibIdx = (0 until snap.count).first { abs(snap.left[it] - 42f * density) < 0.5f }
+        val childIdx = (0 until snap.count).first { abs(snap.left[it] - 114f * density) < 0.5f }
+        val cardIdx = (0 until snap.count).first { snap.hasSmallerChild[it] }
+
+        // 1. Slow long deceleration across card and front sibling toward rear child must reach and brake on child.
+        val pass = runLinearDecelHorizontal(
+            snap, density, 120, 10f, 130f, 150f, 165f, 40f, sibIdx, childIdx,
+        )
+        assertTrue("Cursor must reach rear child after passing front sibling (x=${pass.endXDp})", snap.containsPoint(childIdx, pass.endXDp * density, 150f * density))
+        assertTrue("Front sibling must avoid heavy braking during slow pass to rear child, minSibGain=${pass.minFirstGain}", pass.minFirstGain > 0.72f)
+        assertTrue("Rear child must lock and brake firmly, minChildGain=${pass.minSecondGain}", pass.minSecondGain < 0.72f)
+
+        // 2. Hard deceleration aimed directly at the front sibling inside the same card must stop on sibling without rear theft.
+        val stopFront = runLinearDecelHorizontal(
+            snap, density, 120, 10f, 56f, 150f, 180f, 40f, sibIdx, childIdx, requireInsideSecond = false,
+        )
+        assertTrue("Hard stop at front sibling must finish inside sibling (x=${stopFront.endXDp})", snap.containsPoint(sibIdx, stopFront.endXDp * density, 150f * density))
+        assertTrue("Hard stop at front sibling must brake firmly on sibling, minSibGain=${stopFront.minFirstGain}", stopFront.minFirstGain < 0.72f)
+        assertFalse("Rear child must not steal lock during hard stop on front sibling", stopFront.lockedSecond)
+        assertEquals("Front sibling must belong to enclosing card", cardIdx, snap.parentIndex[sibIdx])
+        assertEquals("Rear child must belong to enclosing card", cardIdx, snap.parentIndex[childIdx])
+    }
 }
