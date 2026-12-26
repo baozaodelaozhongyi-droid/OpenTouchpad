@@ -811,4 +811,163 @@ class TargetIntentMathTest {
             }
         }
     }
+
+    @Test
+    fun mediumCruiseOverFrontButtonPassesThroughAndDecelToRearLocksRear() {
+        val snap = buildSnapshot(
+            floatArrayOf(140f, 200f, 176f, 236f),
+            floatArrayOf(188f, 202f, 220f, 234f),
+        )
+        val frontIdx = (0 until snap.count).first { abs(snap.left[it] - 140f * density) < 0.5f }
+        val rearIdx = (0 until snap.count).first { abs(snap.left[it] - 188f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Steady 180dp/s pass across both buttons must stay unlocked and unbraked.
+        val cruise = TargetIntentPredictor()
+        var cx = 100f * density
+        while (cx <= 230f * density) {
+            val stepPx = 180f * dt * density
+            cruise.step(cx, 218f * density, stepPx, 0f, 180f, 0f, dt, density, snap, out = out)
+            assertEquals("Steady 180dp/s pass must not lock", -1, out.lockedIndex)
+            assertEquals("Steady 180dp/s pass must stay unbraked", 1f, out.gainApplied, 0.0001f)
+            cx += out.dx
+        }
+
+        // 2. Cruise at 180dp/s across front button, then decelerate to 48dp/s into rear small button.
+        val aimRear = TargetIntentPredictor()
+        var x = 100f * density
+        val y = 218f * density
+        var minFrontGain = 1f
+        var minRearGain = 1f
+        val rawEndX = 204f * density
+        var rawX = 100f * density
+        val cruiseEndX = 174f * density
+        while (rawX < rawEndX) {
+            val speed = if (rawX <= cruiseEndX) {
+                180f
+            } else {
+                val frac = ((rawX - cruiseEndX) / (rawEndX - cruiseEndX)).coerceIn(0f, 1f)
+                180f + (48f - 180f) * frac
+            }
+            val stepPx = minOf(speed * dt * density, rawEndX - rawX)
+            val stepDt = stepPx / (speed * density)
+            val inFront = snap.containsPoint(frontIdx, x, y)
+            val inRear = snap.containsPoint(rearIdx, x, y)
+            aimRear.step(x, y, stepPx, 0f, speed, 0f, stepDt, density, snap, out = out)
+            if (inFront && out.lockedIndex == frontIdx) minFrontGain = minOf(minFrontGain, out.gainApplied)
+            if (inRear && out.lockedIndex == rearIdx && out.insideLocked) minRearGain = minOf(minRearGain, out.gainApplied)
+            x += out.dx
+            rawX += stepPx
+        }
+        assertTrue("Front button must not brake hard while aiming at rear, minFrontGain=$minFrontGain", minFrontGain > 0.96f)
+        assertTrue("Cursor must reach rear button after passing front button (x=${x / density})", snap.containsPoint(rearIdx, x, y))
+        assertTrue("Rear small button must still brake firmly, minRearGain=$minRearGain", minRearGain < 0.72f)
+    }
+
+    @Test
+    fun deliberateTurnInsideButtonReleasesWithoutRelockAndAllowsReaim() {
+        val snap = buildSnapshot(
+            floatArrayOf(100f, 100f, 144f, 144f), // target A (44x44dp)
+            floatArrayOf(134f, 162f, 182f, 210f), // target B (48x48dp)
+        )
+        val idxA = (0 until snap.count).first { abs(snap.top[it] - 100f * density) < 0.5f }
+        val idxB = (0 until snap.count).first { abs(snap.top[it] - 162f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+
+        // Establish lock while entering target A horizontally at 45dp/s.
+        var x = 116f * density
+        var y = 122f * density
+        for (i in 0 until 6) {
+            val stepPx = 45f * dt * density
+            predictor.step(x, y, stepPx, 0f, 45f, 0f, dt, density, snap, out = out)
+            x += out.dx
+        }
+        assertEquals("Precondition: must lock inside target A", idxA, out.lockedIndex)
+
+        // Deliberately turn 60 deg downward-right at 105dp/s toward target B, then slow inside B.
+        val ang = Math.toRadians(60.0)
+        val dxUnit = kotlin.math.cos(ang).toFloat()
+        val dyUnit = kotlin.math.sin(ang).toFloat()
+        var releasedInsideA = false
+        var relockedInsideA = false
+        var brakedInB = false
+        for (i in 0 until 120) {
+            val speed = if (i < 60) 105f else 55f
+            val stepPx = speed * dt * density
+            val wasInA = snap.containsPoint(idxA, x, y)
+            predictor.step(x, y, dxUnit * stepPx, dyUnit * stepPx, dxUnit * speed, dyUnit * speed, dt, density, snap, out = out)
+            if (wasInA) {
+                if (!releasedInsideA && out.lockedIndex == -1) {
+                    releasedInsideA = true
+                } else if (releasedInsideA && out.lockedIndex == idxA) {
+                    relockedInsideA = true
+                }
+            }
+            if (snap.containsPoint(idxB, x, y) && out.lockedIndex == idxB && out.insideLocked && out.gainApplied < 0.72f) {
+                brakedInB = true
+            }
+            x += out.dx
+            y += out.dy
+            if (y > 195f * density) break
+        }
+        assertTrue("Sustained 60-deg turn must release target A while still inside", releasedInsideA)
+        assertFalse("Escaped target A must not immediately re-lock before exit", relockedInsideA)
+        assertTrue("Re-aiming into target B after turn must lock and brake", brakedInB)
+    }
+
+    @Test
+    fun sCurveWeaveAroundDistractorsAvoidsSevereDistractorBrakingAndLandsTarget() {
+        val snap = buildSnapshot(
+            floatArrayOf(34f, 182f, 66f, 214f), // distractor 1 (below chord)
+            floatArrayOf(96f, 146f, 128f, 178f), // distractor 2 (above chord)
+            floatArrayOf(158f, 166f, 194f, 198f), // intended target
+        )
+        val targetIdx = (0 until snap.count).first { abs(snap.left[it] - 158f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+
+        var x = 0f
+        var y = 180f * density
+        var prevRawX = 0f
+        var prevRawY = 180f
+        var s = 0f
+        val approxLen = 205f
+        var minDistractorGain = 1f
+        var minTargetGain = 1f
+        while (s < 1f) {
+            val speed = if (s <= 0.55f) 165f else 165f + (45f - 165f) * ((s - 0.55f) / 0.45f)
+            val rem = 1f - s
+            val stepDs = speed * dt / approxLen
+            val isLast = rem <= 1.5f * stepDs
+            val ds = if (isLast) rem else stepDs
+            val stepDt = (ds * approxLen / speed).coerceIn(0.0015f, 0.10f)
+            s = if (isLast) 1f else s + ds
+            val rawX = 176f * s
+            val rawY = 180f - 22f * kotlin.math.sin(2.0 * Math.PI * s).toFloat()
+            val rawDxPx = (rawX - prevRawX) * density
+            val rawDyPx = (rawY - prevRawY) * density
+            val stepSpeed = hypot(rawDxPx, rawDyPx) / (stepDt * density)
+            val vx = rawDxPx / (stepDt * density)
+            val vy = rawDyPx / (stepDt * density)
+            predictor.step(x, y, rawDxPx, rawDyPx, vx, vy, stepDt, density, snap, out = out)
+            if (out.lockedIndex >= 0 && out.lockedIndex != targetIdx) {
+                minDistractorGain = minOf(minDistractorGain, out.gainApplied)
+            }
+            if (out.lockedIndex == targetIdx && out.insideLocked) {
+                minTargetGain = minOf(minTargetGain, out.gainApplied)
+            }
+            x += out.dx
+            y += out.dy
+            prevRawX = rawX
+            prevRawY = rawY
+            assertTrue("Raw curve step speed must stay positive", stepSpeed > 10f)
+        }
+        assertTrue("S-curve distractors must avoid severe wrong braking, minDistractorGain=$minDistractorGain", minDistractorGain > 0.85f)
+        assertTrue("S-curve must finish inside intended target (x=${x / density}, y=${y / density})", snap.containsPoint(targetIdx, x, y))
+        assertTrue("S-curve landing inside intended target must brake, minTargetGain=$minTargetGain", minTargetGain < 0.72f)
+    }
 }
