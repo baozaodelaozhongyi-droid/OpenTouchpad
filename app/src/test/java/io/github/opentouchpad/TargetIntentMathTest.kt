@@ -1873,16 +1873,18 @@ class TargetIntentMathTest {
         val cUp = kotlin.math.cos(Math.toRadians(-10.0)).toFloat()
         val sUp = kotlin.math.sin(Math.toRadians(-10.0)).toFloat()
         var entered = false
+        val trace = StringBuilder()
         for (i in 0 until 16) {
             val stepPx = 80f * dt * density
             p.step(x, y, cUp * stepPx, sUp * stepPx, cUp * 80f, sUp * 80f, dt, density, snap, out = out)
             x += out.dx
             y += out.dy
             if (snap.containsPoint(0, x, y)) entered = true
+            trace.append("[$i:l=${out.lockedIndex},y=${"%.2f".format(y / density)},g=${"%.2f".format(out.gainApplied)}]")
         }
         assertFalse("Drifting away after slight pull must not drag cursor into button", entered)
         assertEquals(
-            "Drifting away after slight pull must release lock (x=${x / density} y=${y / density} conf=${out.confidence} gain=${out.gainApplied})",
+            "Drifting away after slight pull must release lock (x=${x / density} y=${y / density} conf=${out.confidence} gain=${out.gainApplied} trace=$trace)",
             -1,
             out.lockedIndex,
         )
@@ -1924,5 +1926,80 @@ class TargetIntentMathTest {
         val (strokeY, strokeMinG) = runFreshMiss(reused)
         assertEquals("onStrokeStart/End must clear raw steer reference", refY, strokeY, 0.001f)
         assertEquals("onStrokeStart/End must match fresh minGain", refMinG, strokeMinG, 0.001f)
+    }
+
+    @Test
+    fun steerVetoAllowsReapproachToSameTargetAndSwitchingToNeighbor() {
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val cUp = kotlin.math.cos(Math.toRadians(-10.0)).toFloat()
+        val sUp = kotlin.math.sin(Math.toRadians(-10.0)).toFloat()
+
+        fun pullAndDrift(snap: TargetRectSnapshot, startYDp: Float): Pair<TargetIntentPredictor, Pair<Float, Float>> {
+            val p = TargetIntentPredictor()
+            var x = 165f * density
+            var y = startYDp * density
+            for (i in 0 until 28) {
+                p.step(x, y, 80f * dt * density, 0f, 80f, 0f, dt, density, snap, out = out)
+                x += out.dx
+                y += out.dy
+            }
+            assertTrue("Precondition: slight pull must shift toward lower target (y=${y / density})", y > (startYDp + 0.5f) * density)
+            for (i in 0 until 16) {
+                val stepPx = 80f * dt * density
+                p.step(x, y, cUp * stepPx, sUp * stepPx, cUp * 80f, sUp * 80f, dt, density, snap, out = out)
+                x += out.dx
+                y += out.dy
+            }
+            assertEquals("Precondition: away drift must veto lower target", -1, out.lockedIndex)
+            return p to (x to y)
+        }
+
+        // 1. Re-approaching the same vetoed target must promptly clear the veto, re-lock, and brake inside.
+        val singleSnap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val (sameP, samePos) = pullAndDrift(singleSnap, 196f)
+        var sx = samePos.first
+        var sy = samePos.second
+        val dxDown = kotlin.math.cos(Math.toRadians(40.0)).toFloat()
+        val dyDown = kotlin.math.sin(Math.toRadians(40.0)).toFloat()
+        var enteredSame = false
+        var minSameGain = 1f
+        for (i in 0 until 55) {
+            val stepPx = 55f * dt * density
+            sameP.step(sx, sy, dxDown * stepPx, dyDown * stepPx, dxDown * 55f, dyDown * 55f, dt, density, singleSnap, out = out)
+            sx += out.dx
+            sy += out.dy
+            if (singleSnap.containsPoint(0, sx, sy)) enteredSame = true
+            if (out.lockedIndex == 0 && out.insideLocked) minSameGain = minOf(minSameGain, out.gainApplied)
+        }
+        assertTrue("Re-approaching vetoed target must enter (x=${sx / density}, y=${sy / density})", enteredSame)
+        assertTrue("Re-approaching vetoed target must brake inside, minGain=$minSameGain", minSameGain < 0.72f)
+
+        // 2. Veto on lower target B must not freeze switching onto upper neighbor A.
+        val nbrSnap = buildSnapshot(
+            floatArrayOf(200f, 160f, 232f, 192f),
+            floatArrayOf(200f, 200f, 232f, 232f),
+        )
+        val idxA = (0 until nbrSnap.count).first { abs(nbrSnap.top[it] - 160f * density) < 0.5f }
+        val (nbrP, nbrPos) = pullAndDrift(nbrSnap, 197.5f)
+        var nx = nbrPos.first
+        var ny = nbrPos.second
+        val tx = 216f * density - nx
+        val ty = 176f * density - ny
+        val tMag = hypot(tx, ty).coerceAtLeast(1f)
+        val ux = tx / tMag
+        val uy = ty / tMag
+        var enteredA = false
+        var minGainA = 1f
+        for (i in 0 until 75) {
+            val stepPx = 55f * dt * density
+            nbrP.step(nx, ny, ux * stepPx, uy * stepPx, ux * 55f, uy * 55f, dt, density, nbrSnap, out = out)
+            nx += out.dx
+            ny += out.dy
+            if (nbrSnap.containsPoint(idxA, nx, ny)) enteredA = true
+            if (out.lockedIndex == idxA && out.insideLocked) minGainA = minOf(minGainA, out.gainApplied)
+        }
+        assertTrue("Veto on B must not block entering upper neighbor A (x=${nx / density}, y=${ny / density})", enteredA)
+        assertTrue("Switching to upper neighbor A must lock and brake inside, minGain=$minGainA", minGainA < 0.72f)
     }
 }
