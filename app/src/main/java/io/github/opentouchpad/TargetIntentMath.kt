@@ -44,14 +44,19 @@ private const val TARGET_BACKGROUND_PRIOR = 0.22f
 private const val OFF_RAY_MAX_MISS_DP = 5.4f
 private const val NOISE_GRAZE_SLOW_DOT_THRESHOLD = 0.955f
 private const val NOISE_GRAZE_DEPTH_THRESHOLD = 0.35f
-private const val GAP_FLANK_MAX_MISS_DP = 7.0f
+private const val GAP_FLANK_MAX_MISS_DP = 6.2f
 private const val GAP_FLANK_LON_SLACK_DP = 6.0f
-private const val GAP_AMBIGUITY_DIFF_LOW_DP = 1.4f
-private const val GAP_AMBIGUITY_DIFF_HIGH_DP = 2.3f
+private const val GAP_AMBIGUITY_DIFF_LOW_DP = 0.9f
+private const val GAP_AMBIGUITY_DIFF_HIGH_DP = 1.65f
 private const val RAW_STEER_SHIFT_MAX_DP = 10f
 private const val RAW_STEER_DECAY_UNLOCKED_TAU_SEC = 0.09f
 private const val RAW_STEER_DECAY_IDLE_TAU_SEC = 0.14f
 private const val RAW_STEER_SHIFT_EPS_SQ = 0.0025f
+private const val STEER_OPPOSE_MIN_SHIFT_DP = 0.8f
+private const val STEER_OPPOSE_FAST_DOT = -0.08f
+private const val STEER_OPPOSE_SLOW_DOT = -0.03f
+private const val STEER_OPPOSE_CONFIRM_SEC = 0.035f
+private const val STEER_VETO_HOLD_SEC = 0.25f
 private const val PARENT_BASE_LEAF_WEIGHT = 0.30f
 private const val PARENT_RELAXED_LEAF_WEIGHT = 0.78f
 private const val SLOW_HOMING_SPEED_LOW_DP = 108f
@@ -329,6 +334,11 @@ internal class TargetIntentPredictor(
     // Bounded cumulative lateral displacement (dp) injected by our own steering during the active homing episode.
     private var rawSteerShiftDpX = 0f
     private var rawSteerShiftDpY = 0f
+    private var steerOpposeSec = 0f
+    private var steerVetoTargetIdx = -1
+    private var steerVetoHoldSec = 0f
+    private var steerVetoAxisX = 0f
+    private var steerVetoAxisY = 0f
     private var lastHomingFactor = 0f
     private var lastLockRetention = 0f
     private var outwardDurationSec = 0f
@@ -407,6 +417,11 @@ internal class TargetIntentPredictor(
     private fun clearRawSteerShift() {
         rawSteerShiftDpX = 0f
         rawSteerShiftDpY = 0f
+        steerOpposeSec = 0f
+        steerVetoTargetIdx = -1
+        steerVetoHoldSec = 0f
+        steerVetoAxisX = 0f
+        steerVetoAxisY = 0f
     }
 
     private fun decayRawSteerShift(dt: Float, tauSec: Float) {
@@ -622,6 +637,10 @@ internal class TargetIntentPredictor(
         val steadyRefX = if (hasRawSteerShift) cursorX - rawSteerShiftDpX * safeDensity else cursorX
         val steadyRefY = if (hasRawSteerShift) cursorY - rawSteerShiftDpY * safeDensity else cursorY
         val fastSlowDot = rayDirX * slowDirX + rayDirY * slowDirY
+        val avoidAwayBlend = maxOf(
+            smoothRamp(turnInstability, 0.20f, 0.35f),
+            smoothRamp(1f - fastSlowDot, 0.025f, 0.045f),
+        )
         val steadyFastShrink = (1f - decelRel) * smoothRamp(speed, 90f, 130f)
         val unstableShrink = smoothRamp(turnInstability, 0.15f, 0.45f)
         val effOffRayMaxMissDp = (OFF_RAY_MAX_MISS_DP - 1.4f * maxOf(steadyFastShrink, unstableShrink))
@@ -634,6 +653,9 @@ internal class TargetIntentPredictor(
             cursorX, cursorY, steadyRefX, steadyRefY, dirX, dirY, rayDirX, rayDirY, slowDirX, slowDirY,
             speed, safeDensity, lookaheadPx, directRayLenPx, maxRayLenPx, passReachDp, allowPassScan,
             invSigmaLonSq, snapshot, count,
+        )
+        val holdShiftDecay = updateSteerOpposition(
+            cursorX, cursorY, steadyRefX, steadyRefY, rayDirX, rayDirY, slowDirX, slowDirY, dt, snapshot, count,
         )
         val downstreamGateActive = (
             speed > 130f || decelRel > 0.25f || (speed > 95f && kinWeight > 0.25f)
@@ -668,6 +690,9 @@ internal class TargetIntentPredictor(
                 likelihood = 0f
                 forceZeroBelief = true
             } else if (!outside && i == escapeTargetIndex && escapeActive) {
+                likelihood = 0f
+                forceZeroBelief = true
+            } else if (i == steerVetoTargetIdx) {
                 likelihood = 0f
                 forceZeroBelief = true
             } else {
@@ -757,10 +782,14 @@ internal class TargetIntentPredictor(
                                 missDp = steadyMissDp
                             }
                         }
-                    } else if (!steadyIntersects && steadyCached >= 0f &&
-                        (i != lockedIndex || steadyMissDp > effOffRayMaxMissDp)
-                    ) {
-                        missDp = maxOf(missDp, steadyMissDp)
+                    } else if (!steadyIntersects && steadyCached >= 0f) {
+                        if (i == lockedIndex && steadyMissDp <= effOffRayMaxMissDp) {
+                            // Keep converging cursor progress on a stable locked target unless actively turning away.
+                            missDp = if (avoidAwayBlend > 0f) maxOf(missDp, steadyMissDp) else minOf(missDp, steadyMissDp)
+                        } else {
+                            // Favor steady unsteered clearance on ordinary off-ray candidates; blend toward max only when turning away.
+                            missDp = steadyMissDp + (maxOf(missDp, steadyMissDp) - steadyMissDp) * avoidAwayBlend
+                        }
                     }
                     val parent = snapshot.parentIndex[i]
                     val needPassExit = allowPassScan && !snapshot.hasSmallerChild[i] && parent in 0 until count && fastIntersects
@@ -922,7 +951,9 @@ internal class TargetIntentPredictor(
             hasLockDir = false
             lastHomingFactor = 0f
             lastLockRetention = 0f
-            decayRawSteerShift(dt, RAW_STEER_DECAY_UNLOCKED_TAU_SEC)
+            if (!holdShiftDecay) {
+                decayRawSteerShift(dt, RAW_STEER_DECAY_UNLOCKED_TAU_SEC)
+            }
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
@@ -1225,6 +1256,97 @@ internal class TargetIntentPredictor(
         val edgeMarginPx = minOf(minOf(midX - l, r - midX), minOf(midY - t, b - midY)).coerceAtLeast(0f)
         val halfMinDimPx = (0.5f * minOf(r - l, b - t)).coerceAtLeast(1f)
         return (edgeMarginPx / halfMinDimPx).coerceIn(0f, 1f)
+    }
+
+    private fun updateSteerOpposition(
+        cursorX: Float,
+        cursorY: Float,
+        steadyRefX: Float,
+        steadyRefY: Float,
+        fastDirX: Float,
+        fastDirY: Float,
+        slowDirX: Float,
+        slowDirY: Float,
+        dt: Float,
+        snapshot: TargetRectSnapshot,
+        count: Int,
+    ): Boolean {
+        val shiftSq = rawSteerShiftDpX * rawSteerShiftDpX + rawSteerShiftDpY * rawSteerShiftDpY
+        if (shiftSq < STEER_OPPOSE_MIN_SHIFT_DP * STEER_OPPOSE_MIN_SHIFT_DP) {
+            steerOpposeSec = 0f
+            steerVetoTargetIdx = -1
+            steerVetoHoldSec = 0f
+            return false
+        }
+        // If already vetoed, keep checking opposition against the latched lateral axis until re-approach or entry.
+        if (steerVetoTargetIdx >= 0) {
+            val vi = steerVetoTargetIdx
+            val fastDotV = fastDirX * steerVetoAxisX + fastDirY * steerVetoAxisY
+            val slowDotV = slowDirX * steerVetoAxisX + slowDirY * steerVetoAxisY
+            val opposing = fastDotV < STEER_OPPOSE_FAST_DOT && slowDotV < STEER_OPPOSE_SLOW_DOT
+            if (vi >= count || snapshot.containsPoint(vi, cursorX, cursorY) ||
+                (fastDotV > 0.06f && slowDotV > 0.02f)
+            ) {
+                steerVetoTargetIdx = -1
+                steerVetoHoldSec = 0f
+                steerOpposeSec = 0f
+                return false
+            }
+            if (opposing) {
+                steerVetoHoldSec = STEER_VETO_HOLD_SEC
+            } else {
+                steerVetoHoldSec = (steerVetoHoldSec - dt).coerceAtLeast(0f)
+                if (steerVetoHoldSec <= 0f) {
+                    steerVetoTargetIdx = -1
+                    steerOpposeSec = 0f
+                    return false
+                }
+            }
+            return opposing
+        }
+
+        val li = lockedIndex
+        if (li !in 0 until count || snapshot.containsPoint(li, cursorX, cursorY)) {
+            steerOpposeSec = 0f
+            return false
+        }
+        // Project S orthogonal to lockDir so subsequent steering along a drifted heading cannot rotate S away from the opposition check.
+        var perpSX = rawSteerShiftDpX
+        var perpSY = rawSteerShiftDpY
+        if (hasLockDir) {
+            val alongLock = perpSX * lockDirX + perpSY * lockDirY
+            perpSX -= alongLock * lockDirX
+            perpSY -= alongLock * lockDirY
+        }
+        val perpMag = hypot(perpSX, perpSY)
+        if (perpMag < STEER_OPPOSE_MIN_SHIFT_DP) {
+            steerOpposeSec = 0f
+            return false
+        }
+        val ax = perpSX / perpMag
+        val ay = perpSY / perpMag
+        val fastDotA = fastDirX * ax + fastDirY * ay
+        val slowDotA = slowDirX * ax + slowDirY * ay
+        val opposing = fastDotA < STEER_OPPOSE_FAST_DOT && slowDotA < STEER_OPPOSE_SLOW_DOT
+        val cx = (snapshot.left[li] + snapshot.right[li]) * 0.5f
+        val cy = (snapshot.top[li] + snapshot.bottom[li]) * 0.5f
+        val pushedTowardLi = (cx - steadyRefX) * ax + (cy - steadyRefY) * ay > 0f
+        val steadyOutward = leafSteadyMissDp[li] >= 0f
+        if (opposing && pushedTowardLi && steadyOutward) {
+            steerOpposeSec += dt
+            if (steerOpposeSec >= STEER_OPPOSE_CONFIRM_SEC) {
+                steerVetoTargetIdx = li
+                steerVetoHoldSec = STEER_VETO_HOLD_SEC
+                steerVetoAxisX = ax
+                steerVetoAxisY = ay
+                steerOpposeSec = 0f
+                clearActiveLock()
+                return true
+            }
+        } else {
+            steerOpposeSec = (steerOpposeSec - dt * 2f).coerceAtLeast(0f)
+        }
+        return opposing && pushedTowardLi
     }
 
     private fun computeBilateralFlankScale(
