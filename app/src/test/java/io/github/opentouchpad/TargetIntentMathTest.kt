@@ -551,4 +551,179 @@ class TargetIntentMathTest {
         assertTrue("60Hz vs 120Hz mdpi 48dp/s slight-miss correction should align ($y60 vs $y120)", abs(y60 - y120) < 1.5f)
         assertTrue("120Hz vs 240Hz mdpi 48dp/s slight-miss correction should align ($y120 vs $y240)", abs(y120 - y240) < 1.5f)
     }
+
+    @Test
+    fun snapshotDeduplicatesExactRectsWithoutConsumingCapacityAndPreservesDistinctNeighbors() {
+        val snap = TargetRectSnapshot(capacity = 2)
+        val screenAreaPx = 400f * 800f * density * density
+        snap.beginBuild()
+        // Adding exact duplicates of rect A must succeed without consuming extra slots.
+        for (i in 0 until 5) {
+            assertTrue(snap.addRect(100f * density, 100f * density, 132f * density, 132f * density, density, screenAreaPx))
+        }
+        assertEquals(1, snap.count)
+        // A 1px-shifted distinct neighbor must be kept in the second slot.
+        assertTrue(snap.addRect(100f * density + 1f, 100f * density, 132f * density + 1f, 132f * density, density, screenAreaPx))
+        assertEquals(2, snap.count)
+        // Repeating an existing rect still succeeds when full, while a new distinct rect is rejected.
+        assertTrue(snap.addRect(100f * density, 100f * density, 132f * density, 132f * density, density, screenAreaPx))
+        assertFalse(snap.addRect(200f * density, 100f * density, 232f * density, 132f * density, density, screenAreaPx))
+        snap.finishBuild()
+        assertEquals(2, snap.count)
+    }
+
+    @Test
+    fun steadyMidHighCruisePassesFreelyWithoutLockOrDrag() {
+        val snap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+        var x = 135f * density
+        for (i in 0 until 60) {
+            val speedDp = 260f
+            val stepPx = speedDp * dt * density
+            predictor.step(x, 216f * density, stepPx, 0f, speedDp, 0f, dt, density, snap, out = out)
+            assertEquals("Steady 260dp/s cruise must not lock", -1, out.lockedIndex)
+            assertEquals("Steady 260dp/s cruise must stay unbraked", 1f, out.gainApplied, 0.0001f)
+            x += out.dx
+        }
+    }
+
+    @Test
+    fun fastFlickThenCruiseSingleDipAndInvalidationLeaveNoStaleBraking() {
+        val snap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val out = TargetStepResult()
+
+        // 1. Across 60/120/240Hz: fast 600dp/s flick -> 200ms steady 280dp/s cruise -> continue straight across target.
+        for (fps in listOf(60, 120, 240)) {
+            val predictor = TargetIntentPredictor()
+            val dt = 1f / fps
+            var x = 86f * density
+            val flickSteps = (0.08f * fps).toInt().coerceAtLeast(1)
+            for (i in 0 until flickSteps) {
+                val stepPx = 600f * dt * density
+                predictor.step(x, 216f * density, stepPx, 0f, 600f, 0f, dt, density, snap, out = out)
+                x += out.dx
+            }
+            val cruiseSteps = (0.20f * fps).toInt().coerceAtLeast(1)
+            for (i in 0 until cruiseSteps) {
+                val stepPx = 280f * dt * density
+                predictor.step(x, 216f * density, stepPx, 0f, 280f, 0f, dt, density, snap, out = out)
+                x += out.dx
+            }
+            var guard = 0
+            while (x <= 240f * density && guard++ < fps) {
+                val stepPx = 280f * dt * density
+                predictor.step(x, 216f * density, stepPx, 0f, 280f, 0f, dt, density, snap, out = out)
+                assertEquals("Post-flick cruise at ${fps}Hz must not lock", -1, out.lockedIndex)
+                assertEquals("Post-flick cruise at ${fps}Hz must stay unbraked", 1f, out.gainApplied, 0.0001f)
+                x += out.dx
+            }
+            assertTrue("Post-flick cruise at ${fps}Hz must exit past target (x=${x / density})", x > 232f * density)
+        }
+
+        // 2. Single isolated 60Hz speed dip during steady 280dp/s pass must not trigger braking.
+        val dipPredictor = TargetIntentPredictor()
+        val dt60 = 1f / 60f
+        var dx = 185f * density
+        for (i in 0 until 12) {
+            val speedDp = if (i == 3) 220f else 280f
+            val stepPx = speedDp * dt60 * density
+            dipPredictor.step(dx, 216f * density, stepPx, 0f, speedDp, 0f, dt60, density, snap, out = out)
+            assertEquals("Isolated 60Hz dip must not lock", -1, out.lockedIndex)
+            assertEquals("Isolated 60Hz dip must not brake", 1f, out.gainApplied, 0.0001f)
+            dx += out.dx
+        }
+
+        // 3. Target invalidation, generation bump, and invalid/empty input clear stale deceleration trend.
+        val dt120 = 1f / 120f
+        fun primeDecel(p: TargetIntentPredictor, s: TargetRectSnapshot = snap) {
+            for (i in 0 until 24) {
+                val speedDp = 320f - i * 4f
+                p.step(160f * density, 216f * density, speedDp * dt120 * density, 0f, speedDp, 0f, dt120, density, s, out = out)
+            }
+        }
+        val checkPass = { p: TargetIntentPredictor, s: TargetRectSnapshot, label: String ->
+            p.step(216f * density, 216f * density, 280f * dt120 * density, 0f, 280f, 0f, dt120, density, s, out = out)
+            assertEquals("$label must clear stale lock", -1, out.lockedIndex)
+            assertEquals("$label must clear stale braking", 1f, out.gainApplied, 0.0001f)
+        }
+
+        // Control predictor proves primeDecel measurably carries stale lock/braking when not reset.
+        val controlPredictor = TargetIntentPredictor()
+        primeDecel(controlPredictor)
+        controlPredictor.step(216f * density, 216f * density, 280f * dt120 * density, 0f, 280f, 0f, dt120, density, snap, out = out)
+        assertEquals("Control without reset must retain stale lock", 0, out.lockedIndex)
+        assertTrue("Control without reset must retain stale braking (gain=${out.gainApplied})", out.gainApplied < 0.80f)
+
+        val invPredictor = TargetIntentPredictor()
+        primeDecel(invPredictor)
+        invPredictor.onTargetsInvalidated()
+        checkPass(invPredictor, snap, "onTargetsInvalidated")
+
+        val genSnap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val prevGen = genSnap.generation
+        val genPredictor = TargetIntentPredictor()
+        primeDecel(genPredictor, genSnap)
+        genSnap.beginBuild()
+        assertTrue(genSnap.addRect(200f * density, 200f * density, 232f * density, 232f * density, density, 400f * 800f * density * density))
+        genSnap.finishBuild()
+        assertTrue("finishBuild must increment snapshot generation", genSnap.generation > prevGen)
+        checkPass(genPredictor, genSnap, "generation bump")
+
+        val emptyPredictor = TargetIntentPredictor()
+        primeDecel(emptyPredictor)
+        emptyPredictor.step(216f * density, 216f * density, 1f, 0f, 200f, 0f, dt120, density, TargetRectSnapshot(), out = out)
+        checkPass(emptyPredictor, snap, "empty snapshot")
+
+        val nanPredictor = TargetIntentPredictor()
+        primeDecel(nanPredictor)
+        nanPredictor.step(Float.NaN, 216f * density, 1f, 0f, 200f, 0f, dt120, density, snap, out = out)
+        checkPass(nanPredictor, snap, "invalid input")
+    }
+
+    @Test
+    fun approachingLockReleasesCleanlyOnSuddenOrthogonalTurn() {
+        val snap = buildSnapshot(
+            floatArrayOf(104f, 100f, 216f, 148f),
+            floatArrayOf(104f, 150f, 132f, 178f),
+        )
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+        var x = 80f * density
+        var y = 124f * density
+        for (i in 0 until 20) {
+            val stepPx = 120f * dt * density
+            predictor.step(x, y, stepPx, 0f, 120f, 0f, dt, density, snap, out = out)
+            x += out.dx
+            y += out.dy
+        }
+        assertTrue("Precondition: approaching straight into large button must establish lock", out.lockedIndex >= 0)
+
+        val turnStep = -120f * dt * density
+        predictor.step(x, y, 0f, turnStep, 120f, 0f, dt, density, snap, out = out)
+        assertEquals("Sudden orthogonal turn must release lock", -1, out.lockedIndex)
+        assertEquals("Sudden orthogonal turn must pass freely", 1f, out.gainApplied, 0.0001f)
+        assertEquals(0f, out.dx, 0.0001f)
+        assertEquals(turnStep, out.dy, 0.0001f)
+    }
+
+    @Test
+    fun pureTangentialPassCloseToEdgeStaysFree() {
+        val snap = buildSnapshot(floatArrayOf(52f, 36f, 84f, 68f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+        var tx = 54f * density
+        val ty = 32.8f * density // 3.2dp parallel outside top edge
+        for (i in 0 until 30) {
+            val stepPx = 70f * dt * density
+            predictor.step(tx, ty, stepPx, 0f, 70f, 0f, dt, density, snap, out = out)
+            assertEquals("Pure tangential glide beside edge must not lock", -1, out.lockedIndex)
+            assertEquals("Pure tangential glide beside edge must keep gain 1.0", 1f, out.gainApplied, 0.0001f)
+            assertEquals(0f, out.dy, 0.0001f)
+            tx += out.dx
+        }
+    }
 }

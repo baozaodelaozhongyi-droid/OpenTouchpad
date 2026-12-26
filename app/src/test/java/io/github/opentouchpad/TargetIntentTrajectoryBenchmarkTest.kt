@@ -104,6 +104,29 @@ class TargetIntentTrajectoryBenchmarkTest {
         printCases("NEG_LOCK", s4.filter { it.anyLock })
         printCases("NEG_ATTRACT", s4.filter { it.maxDriftDp > 0.25f })
         printCases("NEG_BRAKE", s4.filter { it.minGainAll < 0.96f })
+
+        // Conservative per-group regression guards (evaluated after printing full diagnostics).
+        assertTrue("S1 hit regressed: ${s1.count { it.hit }}/${s1.size}", s1.count { it.hit } >= 28)
+        assertTrue("S1 brake regressed: ${s1.count { it.brake }}/${s1.size}", s1.count { it.brake } >= 28)
+        assertTrue("S1 wrongLock regressed: ${s1.count { it.wrongLock }}/${s1.size}", s1.count { it.wrongLock } <= 4)
+        assertTrue("S1 wrongDrift regressed: ${s1.maxOf { it.maxWrongDriftDp }}", s1.maxOf { it.maxWrongDriftDp } <= 2.0f)
+
+        assertTrue("S2 hit regressed: ${s2.count { it.hit }}/${s2.size}", s2.count { it.hit } == s2.size)
+        assertTrue("S2 brake regressed: ${s2.count { it.brake }}/${s2.size}", s2.count { it.brake } >= 22)
+        assertTrue("S2 wrongBrake regressed: ${s2.count { it.wrongBrake }}/${s2.size}", s2.count { it.wrongBrake } <= 2)
+        assertTrue("S2 wrongEnd regressed: ${s2.count { it.wrongEnd }}/${s2.size}", s2.count { it.wrongEnd } == 0)
+
+        assertTrue("S3 hit regressed: ${s3.count { it.hit }}/${s3.size}", s3.count { it.hit } == s3.size)
+        assertTrue("S3 brake regressed: ${s3.count { it.brake }}/${s3.size}", s3.count { it.brake } >= 22)
+        assertTrue("S3 wrongLock regressed: ${s3.count { it.wrongLock }}/${s3.size}", s3.count { it.wrongLock } == 0)
+
+        assertTrue("S4 falseAttract regressed: ${s4.count { it.maxDriftDp > 0.25f }}/${s4.size}", s4.count { it.maxDriftDp > 0.25f } == 0)
+        assertTrue("S4 falseBrake regressed: ${s4.count { it.minGainAll < 0.96f }}/${s4.size}", s4.count { it.minGainAll < 0.96f } == 0)
+        assertTrue("S4 falseLock regressed: ${s4.count { it.anyLock }}/${s4.size}", s4.count { it.anyLock } == 0)
+
+        assertTrue("S5 hit regressed: ${s5.count { it.hit }}/${s5.size}", s5.count { it.hit } == s5.size)
+        assertTrue("S5 brake regressed: ${s5.count { it.brake }}/${s5.size}", s5.count { it.brake } == s5.size)
+        assertTrue("S5 wrongLock regressed: ${s5.count { it.wrongLock }}/${s5.size}", s5.count { it.wrongLock } == 0)
     }
 
     private fun s1Specs(): List<Spec> {
@@ -121,9 +144,15 @@ class TargetIntentTrajectoryBenchmarkTest {
     }
 
     private fun s2Specs(): List<Spec> {
-        val front = r(56f, -16f, 88f, 16f); val rear8 = r(96f, -16f, 128f, 16f); val rear14 = r(102f, -16f, 134f, 16f)
-        val card = r(40f, -44f, 200f, 44f); val innerDeep = r(116f, -16f, 148f, 16f); val innerFront = r(58f, -16f, 90f, 16f)
-        val cCard = r(44f, -36f, 196f, 36f); val cFront = r(64f, -16f, 96f, 16f); val cRear = r(116f, -16f, 148f, 16f)
+        val front = r(56f, -16f, 88f, 16f)
+        val rear8 = r(96f, -16f, 128f, 16f)
+        val rear14 = r(102f, -16f, 134f, 16f)
+        val card = r(40f, -44f, 200f, 44f)
+        val innerDeep = r(116f, -16f, 148f, 16f)
+        val innerFront = r(58f, -16f, 90f, 16f)
+        val cCard = r(44f, -36f, 196f, 36f)
+        val cFront = r(64f, -16f, 96f, 16f)
+        val cRear = r(116f, -16f, 148f, 16f)
         return listOf(
             Spec("s2_inline_front_g8", listOf(front, rear8), 0f, 0f, 72f, 240f, 50f, intended = front),
             Spec("s2_inline_rear_g14", listOf(front, rear14), 0f, 0f, 122f, 280f, 50f, cruise = 0.72f, intended = rear14),
@@ -135,8 +164,10 @@ class TargetIntentTrajectoryBenchmarkTest {
     }
 
     private fun s3Specs(): List<Spec> {
-        val small = r(64f, -16f, 96f, 16f); val neighbor = r(64f, 22f, 96f, 54f)
-        val card = r(20f, -44f, 160f, 44f); val large = r(64f, -24f, 172f, 24f)
+        val small = r(64f, -16f, 96f, 16f)
+        val neighbor = r(64f, 22f, 96f, 54f)
+        val card = r(20f, -44f, 160f, 44f)
+        val large = r(64f, -24f, 172f, 24f)
         return listOf(
             Spec("s3_dup2_small", listOf(small, small), 0f, 0f, 80f, 260f, 50f, intended = small),
             Spec("s3_dup3_small", listOf(small, small, small), 0f, 0f, 80f, 260f, 50f, intended = small),
@@ -148,7 +179,8 @@ class TargetIntentTrajectoryBenchmarkTest {
     }
 
     private fun s4Specs(): List<Spec> {
-        val btn = listOf(r(40f, -16f, 72f, 16f)); val slim = listOf(r(40f, -120f, 80f, 120f))
+        val btn = listOf(r(40f, -16f, 72f, 16f))
+        val slim = listOf(r(40f, -120f, 80f, 120f))
         val bar = listOf(r(32f, -18f, 68f, 18f), r(78f, -18f, 114f, 18f), r(124f, -18f, 160f, 18f))
         val gap12 = listOf(r(36f, -38f, 68f, -6f), r(36f, 6f, 68f, 38f), r(80f, -38f, 112f, -6f), r(80f, 6f, 112f, 38f))
         val gap10 = listOf(r(36f, -37f, 68f, -5f), r(36f, 5f, 68f, 37f))
@@ -170,8 +202,10 @@ class TargetIntentTrajectoryBenchmarkTest {
     }
 
     private fun s5Specs(): List<Spec> {
-        val btn = r(64f, -16f, 96f, 16f); val micro = r(68f, -14f, 96f, 14f)
-        val slim = r(36f, -180f, 76f, 180f); val diag = r(52f, 36f, 84f, 68f) // corner (84,36) is ~3.2dp off 30-deg ray from (28,0)
+        val btn = r(64f, -16f, 96f, 16f)
+        val micro = r(68f, -14f, 96f, 14f)
+        val slim = r(36f, -180f, 76f, 180f)
+        val diag = r(52f, 36f, 84f, 68f) // corner (84,36) is ~3.2dp off 30-deg ray from (28,0)
         return listOf(
             Spec("s5_miss_p3.5", listOf(btn), 34f, 19.5f, 46f, 75f, intended = btn),
             Spec("s5_miss_n4.0", listOf(btn), 34f, -20f, 46f, 55f, intended = btn),
@@ -188,7 +222,10 @@ class TargetIntentTrajectoryBenchmarkTest {
         profiles.flatMap { p -> specs.map { runSpec(it, p, predictor, out) } }
 
     private fun runSpec(s: Spec, p: Profile, predictor: TargetIntentPredictor, out: TargetStepResult): CaseResult {
-        val d = p.density; val dt = 1f / p.fps; val o = p.orient; val name = "${s.name}_${p.tag}"
+        val d = p.density
+        val dt = 1f / p.fps
+        val o = p.orient
+        val name = "${s.name}_${p.tag}"
         val snap = TargetRectSnapshot().apply {
             beginBuild()
             for (lr in s.rects) {
@@ -205,10 +242,20 @@ class TargetIntentTrajectoryBenchmarkTest {
         val rad = s.angleDeg * PI / 180.0
         val dirX = cos(rad).toFloat() * o.ux + sin(rad).toFloat() * o.px
         val dirY = cos(rad).toFloat() * o.uy + sin(rad).toFloat() * o.py
-        val startX = sx(s.startU, s.startV, o) * d; val startY = sy(s.startU, s.startV, o) * d
-        var x = startX; var y = startY; var traveled = 0f; var steps = 0; var lastLock = -1
-        var anyLock = false; var wrongLock = false; var wrongBrake = false
-        var minGainAll = 1f; var minGainIn = 1f; var maxDriftDp = 0f; var maxWrongDriftDp = 0f
+        val startX = sx(s.startU, s.startV, o) * d
+        val startY = sy(s.startU, s.startV, o) * d
+        var x = startX
+        var y = startY
+        var traveled = 0f
+        var steps = 0
+        var lastLock = -1
+        var anyLock = false
+        var wrongLock = false
+        var wrongBrake = false
+        var minGainAll = 1f
+        var minGainIn = 1f
+        var maxDriftDp = 0f
+        var maxWrongDriftDp = 0f
 
         predictor.reset()
         predictor.onStrokeStart()
@@ -233,7 +280,9 @@ class TargetIntentTrajectoryBenchmarkTest {
             assertTrue("$label: gain range (${out.gainApplied})", out.gainApplied in 0.379f..1.001f)
             assertTrue("$label: conf range (${out.confidence})", out.confidence in -0.001f..1.001f)
 
-            x += out.dx; y += out.dy; traveled += stepDp
+            x += out.dx
+            y += out.dy
+            traveled += stepDp
             assertTrue("$label: non-finite cursor", x.isFinite() && y.isFinite())
 
             val driftDp = abs((x - startX) * -dirY + (y - startY) * dirX) / d
@@ -275,8 +324,10 @@ class TargetIntentTrajectoryBenchmarkTest {
     private fun sx(u: Float, v: Float, o: Orient) = originXDp + u * o.ux + v * o.px
     private fun sy(u: Float, v: Float, o: Orient) = originYDp + u * o.uy + v * o.py
     private fun toPx(lr: LocalRect, o: Orient, d: Float): ScreenRectPx {
-        val x1 = sx(lr.uMin, lr.vMin, o) * d; val y1 = sy(lr.uMin, lr.vMin, o) * d
-        val x2 = sx(lr.uMax, lr.vMax, o) * d; val y2 = sy(lr.uMax, lr.vMax, o) * d
+        val x1 = sx(lr.uMin, lr.vMin, o) * d
+        val y1 = sy(lr.uMin, lr.vMin, o) * d
+        val x2 = sx(lr.uMax, lr.vMax, o) * d
+        val y2 = sy(lr.uMax, lr.vMax, o) * d
         return ScreenRectPx(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))
     }
     private fun fmt(v: Float) = String.format(java.util.Locale.US, "%.3f", v)

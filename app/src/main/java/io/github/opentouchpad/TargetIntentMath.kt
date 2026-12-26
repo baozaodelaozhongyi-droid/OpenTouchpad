@@ -41,6 +41,9 @@ private const val TARGET_LOCK_ACQUIRE_THRESHOLD = 0.48f
 private const val TARGET_LOCK_RELEASE_THRESHOLD = 0.24f
 private const val TARGET_LOCK_SWITCH_MARGIN = 0.16f
 private const val TARGET_BACKGROUND_PRIOR = 0.22f
+private const val OFF_RAY_MAX_MISS_DP = 5.4f
+private const val PARENT_BASE_LEAF_WEIGHT = 0.30f
+private const val PARENT_RELAXED_LEAF_WEIGHT = 0.78f
 
 /**
  * 屏幕可点击控件的平坦几何快照（无文本、无 Android 对象引用、热路径零分配）。
@@ -79,7 +82,6 @@ internal class TargetRectSnapshot(
         density: Float,
         screenAreaPx: Float = 0f,
     ): Boolean {
-        if (count >= capacity) return false
         if (!l.isFinite() || !t.isFinite() || !r.isFinite() || !b.isFinite()) return false
         val w = r - l
         val h = b - t
@@ -98,6 +100,13 @@ internal class TargetRectSnapshot(
         if (screenAreaPx > 1f && rectArea > screenAreaPx * TARGET_SNAP_MAX_SCREEN_AREA_FRACTION) {
             return false
         }
+        // Deduplicate exact identical bounds before consuming capacity so duplicate accessibility nodes cannot dilute posteriors.
+        for (i in 0 until count) {
+            if (left[i] == l && top[i] == t && right[i] == r && bottom[i] == b) {
+                return true
+            }
+        }
+        if (count >= capacity) return false
         val idx = count++
         left[idx] = l
         top[idx] = t
@@ -206,7 +215,9 @@ internal class TargetIntentPredictor(
     private val beliefs = FloatArray(maxTargets)
     private val posteriors = FloatArray(maxTargets)
     private var seenGeneration = -1
-    private var peakSpeedDp = 0f
+    private var prevSpeedDp = 0f
+    private var hasPrevSpeed = false
+    private var smoothedAccelDpPerSec2 = 0f
     private var lastHomingFactor = 0f
     private var lastLockRetention = 0f
     private var outwardDurationSec = 0f
@@ -237,22 +248,29 @@ internal class TargetIntentPredictor(
 
     fun reset() {
         clearLock()
-        peakSpeedDp = 0f
+        resetKinematics()
         seenGeneration = -1
     }
 
     fun onStrokeStart() {
         clearLock()
-        peakSpeedDp = 0f
+        resetKinematics()
     }
 
     fun onStrokeEnd() {
         clearLock()
-        peakSpeedDp = 0f
+        resetKinematics()
+    }
+
+    private fun resetKinematics() {
+        prevSpeedDp = 0f
+        hasPrevSpeed = false
+        smoothedAccelDpPerSec2 = 0f
     }
 
     fun onTargetsInvalidated() {
         clearLock()
+        resetKinematics()
     }
 
     fun clearLock() {
@@ -293,6 +311,7 @@ internal class TargetIntentPredictor(
             snapshot.count <= 0
         ) {
             clearLock()
+            resetKinematics()
             out.setPassthrough(
                 if (stepDxPx.isFinite()) stepDxPx else 0f,
                 if (stepDyPx.isFinite()) stepDyPx else 0f,
@@ -302,6 +321,7 @@ internal class TargetIntentPredictor(
 
         if (seenGeneration != snapshot.generation) {
             clearLock()
+            resetKinematics()
             seenGeneration = snapshot.generation
         }
 
@@ -327,6 +347,7 @@ internal class TargetIntentPredictor(
                 stopDurationSec <= 0.025f && hintSpeed <= 80f
             if (!keepTremorHold) {
                 clearLock()
+                resetKinematics()
             }
             out.setPassthrough(stepDxPx, stepDyPx)
             return
@@ -342,7 +363,7 @@ internal class TargetIntentPredictor(
             if (dirDot < 0.30f) {
                 speed = stepSpeed
                 if (dirDot < 0f) {
-                    peakSpeedDp = stepSpeed
+                    resetKinematics()
                 }
             } else if (stepSpeed >= hintSpeed) {
                 speed = stepSpeed
@@ -353,15 +374,19 @@ internal class TargetIntentPredictor(
             speed = stepSpeed
         }
 
-        // 更新峰值速度与 Fitts 两阶段（弹道冲刺 vs 减速微瞄）因子
-        if (speed > peakSpeedDp) {
-            peakSpeedDp = speed
+        // Track time-normalized deceleration trend even during high-speed passthrough.
+        // Clamping per-frame acceleration resists isolated 60Hz dips while decaying stale flick drops during cruise.
+        if (hasPrevSpeed) {
+            val instAccel = ((speed - prevSpeedDp) / dt).coerceIn(-450f, 450f)
+            smoothedAccelDpPerSec2 += (instAccel - smoothedAccelDpPerSec2) * computeVrrEmaAlpha(dt, 0.075f)
         } else {
-            peakSpeedDp = maxOf(speed, peakSpeedDp * exp(-dt / 0.45f))
+            smoothedAccelDpPerSec2 = 0f
+            hasPrevSpeed = true
         }
-        val slowFactor = 1f - smoothRamp(speed, 130f, 360f)
-        val decelRatio = if (peakSpeedDp > 160f) (1f - speed / peakSpeedDp).coerceIn(0f, 1f) else 0f
-        val decelFactor = smoothRamp(decelRatio, 0.15f, 0.55f) * (1f - smoothRamp(speed, 240f, 400f))
+        prevSpeedDp = speed
+
+        val slowFactor = 1f - smoothRamp(speed, 110f, 225f)
+        val decelFactor = smoothRamp(-smoothedAccelDpPerSec2, 120f, 280f) * (1f - smoothRamp(speed, 265f, 400f))
         val homingFactor = maxOf(slowFactor, decelFactor).coerceIn(0f, 1f)
         if (homingFactor < 0.05f) {
             clearLock()
@@ -370,6 +395,11 @@ internal class TargetIntentPredictor(
         }
 
         val lookaheadPx = (36f + (speed * 0.075f).coerceAtMost(64f)) * safeDensity
+        val directRayLenPx = lookaheadPx + (speed * 0.12f).coerceAtMost(28f) * safeDensity
+        val offRayAimFactor = maxOf(
+            1f - smoothRamp(speed, 85f, 130f),
+            decelFactor * (1f - smoothRamp(speed, 110f, 175f)),
+        ).coerceIn(0f, 1f)
         val alphaUp = computeVrrEmaAlpha(dt, 0.045f)
         val alphaDown = computeVrrEmaAlpha(dt, 0.028f)
         val count = snapshot.count.coerceAtMost(beliefs.size)
@@ -396,6 +426,37 @@ internal class TargetIntentPredictor(
                     }
                 }
             }
+        }
+
+        // O(n) zero-alloc leaf pre-pass using squared-distance early screening and slab-only ray entry distance.
+        val directRayLenSq = directRayLenPx * directRayLenPx
+        var nearestLeafDistSq = Float.POSITIVE_INFINITY
+        var nearestDirectLeafDistPx = Float.POSITIVE_INFINITY
+        for (i in 0 until count) {
+            if (snapshot.hasSmallerChild[i]) continue
+            val l = snapshot.left[i]
+            val t = snapshot.top[i]
+            val r = snapshot.right[i]
+            val b = snapshot.bottom[i]
+            val ex = cursorX - cursorX.coerceIn(l, r)
+            val ey = cursorY - cursorY.coerceIn(t, b)
+            val distSq = ex * ex + ey * ey
+            if (distSq < nearestLeafDistSq) nearestLeafDistSq = distSq
+            if (distSq <= 1e-6f) {
+                nearestDirectLeafDistPx = 0f
+            } else if (distSq <= directRayLenSq) {
+                val entryS = intersectRayRect(cursorX, cursorY, dirX, dirY, directRayLenPx, l, t, r, b)
+                if (entryS >= 0f && entryS < nearestDirectLeafDistPx) {
+                    nearestDirectLeafDistPx = entryS
+                }
+            }
+        }
+        val parentRelaxGate = if (nearestDirectLeafDistPx > directRayLenPx) {
+            val nearestLeafDistDp = if (nearestLeafDistSq.isFinite()) sqrt(nearestLeafDistSq) / safeDensity else Float.POSITIVE_INFINITY
+            smoothRamp(nearestLeafDistDp, 18f, 36f) *
+                (1f - smoothRamp(speed, 70f, 110f)) * homingFactor
+        } else {
+            0f
         }
 
         var sumBelief = 0f
@@ -428,7 +489,15 @@ internal class TargetIntentPredictor(
                 // 方向感知有效宽度（椭圆投影，45° 旋转不变）：沿细长条垂直接近按窄边计难，沿长边横向滑过减轻干扰
                 val effectiveDimDp = hypot(rectW * dirX, rectH * dirY) / safeDensity
                 val fittsWeight = (44f / effectiveDimDp.coerceIn(18f, 160f)).coerceIn(0.42f, 1.85f)
-                val leafWeight = if (snapshot.hasSmallerChild[i]) 0.30f else 1.0f
+                val leafWeight = if (snapshot.hasSmallerChild[i]) {
+                    if (!outside) {
+                        PARENT_BASE_LEAF_WEIGHT + (PARENT_RELAXED_LEAF_WEIGHT - PARENT_BASE_LEAF_WEIGHT) * parentRelaxGate
+                    } else {
+                        PARENT_BASE_LEAF_WEIGHT
+                    }
+                } else {
+                    1.0f
+                }
 
                 if (!outside) {
                     val holdOutwardSec = if (i == escapeTargetIndex) outwardDurationSec else 0f
@@ -440,9 +509,9 @@ internal class TargetIntentPredictor(
                 } else {
                     computeRayToRect(cursorX, cursorY, dirX, dirY, lookaheadPx, l, t, r, b)
                     val missDp = rayMissPx / safeDensity
-                    if (!rayIntersects && (missDp > 9.0f || approachCos < 0.45f)) {
+                    if (!rayIntersects && (missDp > OFF_RAY_MAX_MISS_DP || approachCos < 0.25f || offRayAimFactor < 0.02f)) {
                         likelihood = 0f
-                        if (missDp > 9.0f) forceZeroBelief = true
+                        if (missDp > OFF_RAY_MAX_MISS_DP || offRayAimFactor < 0.02f) forceZeroBelief = true
                     } else {
                         val distNorm = distPx / (32f * safeDensity)
                         val distScore = exp(-distNorm * distNorm)
@@ -450,7 +519,7 @@ internal class TargetIntentPredictor(
                             1f
                         } else {
                             val margin = missDp / 5.0f
-                            exp(-margin * margin)
+                            exp(-margin * margin) * offRayAimFactor
                         }
                         val approachReduction = if (rayIntersects) {
                             1f
@@ -460,9 +529,16 @@ internal class TargetIntentPredictor(
                         val alignScore = if (rayIntersects) {
                             smoothRamp(approachCos, 0.25f, 0.80f)
                         } else {
-                            smoothRamp(approachCos, 0.45f, 0.90f) * smoothRamp(approachReduction, 0.45f, 0.85f)
+                            val cosFloor = 0.45f - 0.20f * smoothRamp(approachReduction, 0.50f, 0.80f)
+                            smoothRamp(approachCos, cosFloor, 0.88f) * smoothRamp(approachReduction, 0.45f, 0.85f)
                         }
-                        likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight
+                        val directSuppress = if (!rayIntersects && nearestDirectLeafDistPx < Float.POSITIVE_INFINITY) {
+                            val extraTimeSec = (nearestDirectLeafDistPx - distPx) / (maxOf(20f, speed) * safeDensity)
+                            smoothRamp(extraTimeSec, 0.08f, 0.28f)
+                        } else {
+                            1f
+                        }
+                        likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight * directSuppress
                     }
                 }
             }
@@ -600,7 +676,8 @@ internal class TargetIntentPredictor(
                     val perpX = -dirY
                     val perpY = dirX
                     val latErr = (safeX - predX) * perpX + (safeY - predY) * perpY
-                    val steerScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist * (1f - smoothRamp(speed, 130f, 260f))
+                    val steerScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist *
+                        (1f - smoothRamp(speed, 130f, 260f)) * offRayAimFactor
                     val rawLatSteer = latErr * steerScale
                     val maxByGain = stepMag * sqrt(maxOf(0f, 1f - gain * gain))
                     val maxSteer = minOf(stepMag * 0.32f, maxByGain, abs(latErr))
@@ -619,6 +696,43 @@ internal class TargetIntentPredictor(
         out.gainApplied = gain
     }
 
+    /** Zero-alloc 2D ray-segment vs AABB slab intersection; returns entry distance in [0, maxLen], or -1f on miss. */
+    private fun intersectRayRect(
+        ox: Float,
+        oy: Float,
+        dx: Float,
+        dy: Float,
+        maxLen: Float,
+        l: Float,
+        t: Float,
+        r: Float,
+        b: Float,
+    ): Float {
+        var tMin = 0f
+        var tMax = maxLen
+        if (abs(dx) < 1e-6f) {
+            if (ox < l || ox > r) return -1f
+        } else {
+            val inv = 1f / dx
+            val t1 = (l - ox) * inv
+            val t2 = (r - ox) * inv
+            tMin = maxOf(tMin, minOf(t1, t2))
+            tMax = minOf(tMax, maxOf(t1, t2))
+            if (tMin > tMax) return -1f
+        }
+        if (abs(dy) < 1e-6f) {
+            if (oy < t || oy > b) return -1f
+        } else {
+            val inv = 1f / dy
+            val t1 = (t - oy) * inv
+            val t2 = (b - oy) * inv
+            tMin = maxOf(tMin, minOf(t1, t2))
+            tMax = minOf(tMax, maxOf(t1, t2))
+            if (tMin > tMax) return -1f
+        }
+        return tMin
+    }
+
     /** 零分配 2D 射线线段到 AABB 的精确相交与最近距离计算（结果写入私有复用字段）。 */
     private fun computeRayToRect(
         ox: Float,
@@ -631,34 +745,10 @@ internal class TargetIntentPredictor(
         r: Float,
         b: Float,
     ) {
-        var tMin = 0f
-        var tMax = maxLen
-        var canHit = true
-        if (abs(dx) < 1e-6f) {
-            if (ox < l || ox > r) canHit = false
-        } else {
-            val inv = 1f / dx
-            val t1 = (l - ox) * inv
-            val t2 = (r - ox) * inv
-            tMin = maxOf(tMin, minOf(t1, t2))
-            tMax = minOf(tMax, maxOf(t1, t2))
-            if (tMin > tMax) canHit = false
-        }
-        if (canHit) {
-            if (abs(dy) < 1e-6f) {
-                if (oy < t || oy > b) canHit = false
-            } else {
-                val inv = 1f / dy
-                val t1 = (t - oy) * inv
-                val t2 = (b - oy) * inv
-                tMin = maxOf(tMin, minOf(t1, t2))
-                tMax = minOf(tMax, maxOf(t1, t2))
-                if (tMin > tMax) canHit = false
-            }
-        }
-        if (canHit) {
+        val hitS = intersectRayRect(ox, oy, dx, dy, maxLen, l, t, r, b)
+        if (hitS >= 0f) {
             rayIntersects = true
-            rayClosestS = tMin
+            rayClosestS = hitS
             rayMissPx = 0f
             return
         }
