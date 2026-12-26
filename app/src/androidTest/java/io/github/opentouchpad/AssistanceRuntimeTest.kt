@@ -311,6 +311,50 @@ class AssistanceRuntimeTest {
     }
 
     @Test
+    fun dirtySnapshotDoesNotRelockDuringScanThrottleAndRefreshesAfterThrottle() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        var currentBounds = Rect(100, 100, 200, 200)
+        var pos = 150f to 150f
+        instrumentation.runOnMainSync {
+            prefs.setFeatureEnabled("snap", true)
+            val service = AssistService(context, false) {
+                isClickable = true
+                setBoundsInScreen(Rect(currentBounds))
+            }
+            val controller = AccessibilityAssist(
+                service, prefs, { true }, { pos },
+                { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+            )
+            try {
+                val lastScanField = AccessibilityAssist::class.java.getDeclaredField("lastScan").apply { isAccessible = true }
+                controller.refresh()
+                assertTrue("Initial valid snapshot should lock and brake inside target", controller.adjust(1f, 1f, false).first < 1f)
+                assertTrue("Initial lock should expose terminal boost", controller.targetLockBoost > 0.1f)
+
+                // Pin lastScan inside the 150ms throttle window deterministically and invalidate targets
+                lastScanField.setLong(controller, SystemClock.uptimeMillis())
+                currentBounds = Rect(500, 500, 600, 600)
+                controller.invalidateTargets()
+                assertEquals(0f, controller.targetLockBoost, 0.0001f)
+                assertEquals("Throttled dirty snapshot must pass through without re-locking", 1f to 1f, controller.adjust(1f, 1f, false))
+                assertEquals(0f, controller.targetLockBoost, 0.0001f)
+
+                // Move past throttle deterministically; old rect is gone and new rect locks after cursor moves there
+                lastScanField.setLong(controller, SystemClock.uptimeMillis() - 200L)
+                assertEquals("Old position should stay unbraked after target moved", 1f to 1f, controller.adjust(1f, 1f, false))
+                pos = 550f to 550f
+                assertTrue("Refreshed target should brake normally at new position", controller.adjust(1f, 1f, false).first < 1f)
+            } finally {
+                controller.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
     fun tileLifecycleHandlesMissingQuickSettingsTileAndClickFallbacks() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tile = TestTileService(context)

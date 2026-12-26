@@ -3,6 +3,7 @@ package io.github.opentouchpad
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 // ───────────────────────── 贝叶斯运动学目标意图预测 + 运动空间命中区扩大（零 android.* / 热路径零分配） ─────────────────────────
 
@@ -206,6 +207,18 @@ internal class TargetIntentPredictor(
     private val posteriors = FloatArray(maxTargets)
     private var seenGeneration = -1
     private var peakSpeedDp = 0f
+    private var lastHomingFactor = 0f
+    private var lastLockRetention = 0f
+    private var outwardDurationSec = 0f
+    private var escapeTargetIndex = -1
+    private var escapeDirX = 0f
+    private var escapeDirY = 0f
+    private var escapeActive = false
+    private var stopDurationSec = 0f
+    private var rayIntersects = false
+    private var rayClosestS = 0f
+    private var rayMissPx = 0f
+    private var rayBestDistSq = 0f
 
     var lockedIndex: Int = -1
         private set
@@ -217,7 +230,7 @@ internal class TargetIntentPredictor(
     /** 提供给震颤滤波器的反向耦合强度：光标高置信度停留在锁定目标内时增强终端稳态阻尼。 */
     val terminalLockBoost: Float
         get() = if (lockedIndex >= 0 && insideLockedTarget && lockConfidence >= 0.45f) {
-            smoothRamp(lockConfidence, 0.45f, 0.85f)
+            smoothRamp(lockConfidence, 0.45f, 0.85f) * lastHomingFactor * lastLockRetention
         } else {
             0f
         }
@@ -248,6 +261,18 @@ internal class TargetIntentPredictor(
         lockedIndex = -1
         lockConfidence = 0f
         insideLockedTarget = false
+        lastHomingFactor = 0f
+        lastLockRetention = 0f
+        clearEscapeLatch()
+        stopDurationSec = 0f
+    }
+
+    private fun clearEscapeLatch() {
+        escapeTargetIndex = -1
+        escapeDirX = 0f
+        escapeDirY = 0f
+        escapeActive = false
+        outwardDurationSec = 0f
     }
 
     fun step(
@@ -283,10 +308,50 @@ internal class TargetIntentPredictor(
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
         val dt = if (dtSec.isFinite()) dtSec.coerceIn(0.0015f, 0.10f) else 0.016f
         val safeTremor = if (tremorConfidence.isFinite()) tremorConfidence.coerceIn(0f, 1f) else 0f
-        val vx = if (velXDpPerSec.isFinite()) velXDpPerSec else (stepDxPx / safeDensity) / dt
-        val vy = if (velYDpPerSec.isFinite()) velYDpPerSec else (stepDyPx / safeDensity) / dt
-        val speed = hypot(vx, vy)
         val stepMag = hypot(stepDxPx, stepDyPx)
+        val rawStepVx = (stepDxPx / safeDensity) / dt
+        val rawStepVy = (stepDyPx / safeDensity) / dt
+        val stepSpeed = hypot(rawStepVx, rawStepVy)
+        val hasHintVel = velXDpPerSec.isFinite() && velYDpPerSec.isFinite()
+        val hintVx = if (hasHintVel) velXDpPerSec else rawStepVx
+        val hintVy = if (hasHintVel) velYDpPerSec else rawStepVy
+        val hintSpeed = hypot(hintVx, hintVy)
+
+        // 密度/采样率无关停步保护：避免陈旧平滑速度在无真实位移时继续锁定、刹车或输出终端增强
+        if (stepMag <= 1e-5f || stepSpeed <= 0.5f) {
+            stopDurationSec += dt
+            val insideCur = lockedIndex in 0 until snapshot.count &&
+                snapshot.containsPoint(lockedIndex, cursorX, cursorY)
+            // 仅在目标内伴随震颤且处于极短换向波峰帧时暂留锁定，防止终端耦合逐帧闪烁
+            val keepTremorHold = insideCur && safeTremor >= 0.15f &&
+                stopDurationSec <= 0.025f && hintSpeed <= 80f
+            if (!keepTremorHold) {
+                clearLock()
+            }
+            out.setPassthrough(stepDxPx, stepDyPx)
+            return
+        }
+        stopDurationSec = 0f
+
+        // 始终以真实步向作为几何与正交纠偏基准；低速真实反向同样丢弃陈旧提示速度
+        val dirX = stepDxPx / stepMag
+        val dirY = stepDyPx / stepMag
+        val speed: Float
+        if (hasHintVel && hintSpeed > 12f) {
+            val dirDot = (rawStepVx * hintVx + rawStepVy * hintVy) / (stepSpeed * hintSpeed)
+            if (dirDot < 0.30f) {
+                speed = stepSpeed
+                if (dirDot < 0f) {
+                    peakSpeedDp = stepSpeed
+                }
+            } else if (stepSpeed >= hintSpeed) {
+                speed = stepSpeed
+            } else {
+                speed = stepSpeed * 0.65f + hintSpeed * 0.35f
+            }
+        } else {
+            speed = stepSpeed
+        }
 
         // 更新峰值速度与 Fitts 两阶段（弹道冲刺 vs 减速微瞄）因子
         if (speed > peakSpeedDp) {
@@ -296,30 +361,42 @@ internal class TargetIntentPredictor(
         }
         val slowFactor = 1f - smoothRamp(speed, 130f, 360f)
         val decelRatio = if (peakSpeedDp > 160f) (1f - speed / peakSpeedDp).coerceIn(0f, 1f) else 0f
-        val decelFactor = smoothRamp(decelRatio, 0.15f, 0.55f) * (1f - smoothRamp(speed, 260f, 480f))
+        val decelFactor = smoothRamp(decelRatio, 0.15f, 0.55f) * (1f - smoothRamp(speed, 240f, 400f))
         val homingFactor = maxOf(slowFactor, decelFactor).coerceIn(0f, 1f)
-
-        val hasDir: Boolean
-        val dirX: Float
-        val dirY: Float
-        if (speed > 12f) {
-            hasDir = true
-            dirX = vx / speed
-            dirY = vy / speed
-        } else if (stepMag > 0.25f) {
-            hasDir = true
-            dirX = stepDxPx / stepMag
-            dirY = stepDyPx / stepMag
-        } else {
-            hasDir = false
-            dirX = 0f
-            dirY = 0f
+        if (homingFactor < 0.05f) {
+            clearLock()
+            out.setPassthrough(stepDxPx, stepDyPx)
+            return
         }
 
         val lookaheadPx = (36f + (speed * 0.075f).coerceAtMost(64f)) * safeDensity
         val alphaUp = computeVrrEmaAlpha(dt, 0.045f)
         val alphaDown = computeVrrEmaAlpha(dt, 0.028f)
         val count = snapshot.count.coerceAtMost(beliefs.size)
+
+        // 独立维护外移脱离门闩：避免在同一大目标内锁释放后因计时清零而再次锁定并重新发黏
+        if (escapeTargetIndex >= 0) {
+            if (escapeTargetIndex >= count || !snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)) {
+                clearEscapeLatch()
+            } else {
+                val ecx = (snapshot.left[escapeTargetIndex] + snapshot.right[escapeTargetIndex]) * 0.5f
+                val ecy = (snapshot.top[escapeTargetIndex] + snapshot.bottom[escapeTargetIndex]) * 0.5f
+                val outwardDot = (cursorX - ecx) * dirX + (cursorY - ecy) * dirY
+                val alignEscape = dirX * escapeDirX + dirY * escapeDirY
+                if (outwardDot <= 0f || alignEscape < 0.25f || safeTremor >= 0.35f) {
+                    clearEscapeLatch()
+                } else if (!escapeActive) {
+                    if (speed > 55f) {
+                        outwardDurationSec = (outwardDurationSec + dt).coerceAtMost(0.5f)
+                        if (outwardDurationSec >= 0.24f) {
+                            escapeActive = true
+                        }
+                    } else {
+                        outwardDurationSec = (outwardDurationSec - dt * 2f).coerceAtLeast(0f)
+                    }
+                }
+            }
+        }
 
         var sumBelief = 0f
         for (i in 0 until count) {
@@ -332,51 +409,58 @@ internal class TargetIntentPredictor(
             val toNx = nearX - cursorX
             val toNy = nearY - cursorY
             val distPx = hypot(toNx, toNy)
+            val outside = distPx > 0.001f
+            val approachCos = if (outside) (dirX * toNx + dirY * toNy) / distPx else 1f
 
+            var forceZeroBelief = false
             val likelihood: Float
-            if (distPx > lookaheadPx) {
+            if (distPx > lookaheadPx || (outside && approachCos < 0.15f)) {
                 likelihood = 0f
+                forceZeroBelief = true
+            } else if (!outside && i == escapeTargetIndex && escapeActive) {
+                likelihood = 0f
+                forceZeroBelief = true
             } else {
                 val cx = (l + r) * 0.5f
                 val cy = (t + b) * 0.5f
                 val rectW = r - l
                 val rectH = b - t
-                val toCx = cx - cursorX
-                val toCy = cy - cursorY
-                val distCenter = hypot(toCx, toCy)
-                val minDimDp = snapshot.minDim[i] / safeDensity
                 // 方向感知有效宽度（椭圆投影，45° 旋转不变）：沿细长条垂直接近按窄边计难，沿长边横向滑过减轻干扰
-                val effectiveDimDp = if (hasDir) {
-                    hypot(rectW * dirX, rectH * dirY) / safeDensity
-                } else {
-                    minDimDp
-                }
+                val effectiveDimDp = hypot(rectW * dirX, rectH * dirY) / safeDensity
                 val fittsWeight = (44f / effectiveDimDp.coerceIn(18f, 160f)).coerceIn(0.42f, 1.85f)
                 val leafWeight = if (snapshot.hasSmallerChild[i]) 0.30f else 1.0f
 
-                if (distPx <= 0.001f) {
+                if (!outside) {
+                    val holdOutwardSec = if (i == escapeTargetIndex) outwardDurationSec else 0f
                     val leaveFactor = computeInsideRetention(
                         cursorX, cursorY, cx, cy, rectW, rectH,
-                        hasDir, dirX, dirY, speed, safeTremor,
+                        dirX, dirY, speed, safeTremor, holdOutwardSec,
                     )
-                    likelihood = leaveFactor * fittsWeight * leafWeight
+                    likelihood = leaveFactor * fittsWeight * leafWeight * homingFactor
                 } else {
-                    val alignNear = if (hasDir) (dirX * toNx + dirY * toNy) / distPx else 0.5f
-                    val alignCenter = if (hasDir && distCenter > 1f) (dirX * toCx + dirY * toCy) / distCenter else alignNear
-                    val bestAlign = maxOf(alignNear, alignCenter)
-                    if (hasDir && bestAlign <= 0.15f) {
+                    computeRayToRect(cursorX, cursorY, dirX, dirY, lookaheadPx, l, t, r, b)
+                    val missDp = rayMissPx / safeDensity
+                    if (!rayIntersects && (missDp > 9.0f || approachCos < 0.45f)) {
                         likelihood = 0f
+                        if (missDp > 9.0f) forceZeroBelief = true
                     } else {
-                        val alignScore = if (hasDir) smoothRamp(bestAlign, 0.15f, 0.85f) else 0.5f
                         val distNorm = distPx / (32f * safeDensity)
                         val distScore = exp(-distNorm * distNorm)
-                        val lateralScore = if (hasDir) {
-                            val perpPx = abs(toCx * (-dirY) + toCy * dirX)
-                            val halfSpan = 0.5f * (rectW * abs(dirY) + rectH * abs(dirX))
-                            val lateralMargin = (perpPx - halfSpan).coerceAtLeast(0f) / (18f * safeDensity)
-                            exp(-lateralMargin * lateralMargin)
-                        } else {
+                        val lateralScore = if (rayIntersects) {
                             1f
+                        } else {
+                            val margin = missDp / 5.0f
+                            exp(-margin * margin)
+                        }
+                        val approachReduction = if (rayIntersects) {
+                            1f
+                        } else {
+                            ((distPx - rayMissPx) / distPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        }
+                        val alignScore = if (rayIntersects) {
+                            smoothRamp(approachCos, 0.25f, 0.80f)
+                        } else {
+                            smoothRamp(approachCos, 0.45f, 0.90f) * smoothRamp(approachReduction, 0.45f, 0.85f)
                         }
                         likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight
                     }
@@ -385,7 +469,9 @@ internal class TargetIntentPredictor(
 
             // 光标已在小目标内部且低速稳态微调时允许首帧即建立置信度，避免微调起步滞后
             val cur = beliefs[i]
-            val next = if (distPx <= 0.001f && likelihood > 0.35f && homingFactor > 0.5f && cur < likelihood) {
+            val next = if (forceZeroBelief) {
+                0f
+            } else if (!outside && likelihood > 0.35f && homingFactor > 0.5f && cur < likelihood) {
                 maxOf(cur + (likelihood - cur) * alphaUp, likelihood * 0.78f)
             } else {
                 val a = if (likelihood >= cur) alphaUp else alphaDown
@@ -429,6 +515,8 @@ internal class TargetIntentPredictor(
         if (lockedIndex < 0) {
             lockConfidence = 0f
             insideLockedTarget = false
+            lastHomingFactor = 0f
+            lastLockRetention = 0f
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
@@ -449,58 +537,78 @@ internal class TargetIntentPredictor(
         val inside = distPx <= 0.001f
         insideLockedTarget = inside
 
+        // 首次从目标内持续外推时绑定脱离门闩（即使后续锁被释放也不重置，直至离开或转向）
+        if (inside && escapeTargetIndex != li) {
+            val outwardDot = (cursorX - cx) * dirX + (cursorY - cy) * dirY
+            if (outwardDot > 0f && speed > 55f && safeTremor < 0.35f) {
+                escapeTargetIndex = li
+                escapeDirX = dirX
+                escapeDirY = dirY
+                escapeActive = false
+                outwardDurationSec = dt.coerceAtMost(0.5f)
+            }
+        }
+
         // 离开判断：目标外背离立即放行；目标内主动外推平滑放行
         val retention = if (inside) {
             computeInsideRetention(
                 cursorX, cursorY, cx, cy, rectW, rectH,
-                hasDir, dirX, dirY, speed, safeTremor,
+                dirX, dirY, speed, safeTremor,
+                if (li == escapeTargetIndex) outwardDurationSec else 0f,
             )
-        } else if (hasDir) {
+        } else {
             val toNx = nearX - cursorX
             val toNy = nearY - cursorY
             val align = (dirX * toNx + dirY * toNy) / distPx.coerceAtLeast(1f)
             smoothRamp(align, 0.15f, 0.70f)
-        } else {
-            1f
         }
+        lastHomingFactor = homingFactor
+        lastLockRetention = retention
 
-        val prox = (1f - distPx / (34f * safeDensity)).coerceIn(0f, 1f)
-        val minDimDp = snapshot.minDim[li] / safeDensity
-        val effectiveDimDp = if (hasDir) {
-            hypot(rectW * dirX, rectH * dirY) / safeDensity
-        } else {
-            minDimDp
-        }
+        val prox = if (inside) 1f else (1f - distPx / (32f * safeDensity)).coerceIn(0f, 1f)
+        val effectiveDimDp = hypot(rectW * dirX, rectH * dirY) / safeDensity
         val fittsGainFactor = (44f / effectiveDimDp.coerceIn(22f, 160f)).coerceIn(0.35f, 1.25f)
         val assist = (lockConfidence * homingFactor * prox * retention * fittsGainFactor).coerceIn(0f, 1f)
 
-        // 运动空间扩大（Motor-Space Expansion）：压低有效 CD Gain，使触控板物理宽度 W_e 放大
-        val gain = (1f - 0.58f * assist).coerceIn(0.38f, 1f)
+        // 目标外仅轻微渐进减速；进入目标后再执行完整运动空间扩大
+        val gain = if (inside) {
+            (1f - 0.58f * assist).coerceIn(0.38f, 1f)
+        } else {
+            (1f - 0.20f * assist).coerceIn(0.80f, 1f)
+        }
         var adjDx = stepDxPx * gain
         var adjDy = stepDyPx * gain
 
-        // dt 归一化、仅前向的柔和向心引导（绝不反向拉扯，且不主动脱离用户自身位移尺度）
-        if (!inside && assist > 0.08f && stepMag > 0.05f && speed < 260f) {
-            val toCx = cx - cursorX
-            val toCy = cy - cursorY
-            val steerScale = computeVrrEmaAlpha(dt, 0.22f) * assist * (1f - smoothRamp(speed, 110f, 260f))
-            var steerX = toCx * steerScale
-            var steerY = toCy * steerScale
-            // 仅保留与用户运动同向或正交（非反向）的分量
-            if (steerX * stepDxPx + steerY * stepDyPx < 0f) {
-                steerX = 0f
-                steerY = 0f
-            } else {
-                val steerMag = hypot(steerX, steerY)
-                val maxSteer = stepMag * 0.45f
-                if (steerMag > maxSteer && steerMag > 1e-4f) {
-                    val s = maxSteer / steerMag
-                    steerX *= s
-                    steerY *= s
+        // 目标外纯正交有界纠偏：瞄准局部安全内缩框（而非长条远处中心），零额外前推、零反向拉扯
+        if (!inside && lockConfidence >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
+            homingFactor > 0.08f && speed < 260f
+        ) {
+            val latProx = (1f - distPx / (42f * safeDensity)).coerceIn(0f, 1f)
+            val latAssist = (lockConfidence * homingFactor * latProx * retention * fittsGainFactor).coerceIn(0f, 1f)
+            if (latAssist > 0.05f) {
+                val insetX = minOf(rectW * 0.25f, 8f * safeDensity)
+                val insetY = minOf(rectH * 0.25f, 8f * safeDensity)
+                computeRayToRect(
+                    cursorX, cursorY, dirX, dirY, lookaheadPx,
+                    l + insetX, t + insetY, r - insetX, b - insetY,
+                )
+                if (!rayIntersects) {
+                    val predX = cursorX + dirX * rayClosestS
+                    val predY = cursorY + dirY * rayClosestS
+                    val safeX = predX.coerceIn(l + insetX, r - insetX)
+                    val safeY = predY.coerceIn(t + insetY, b - insetY)
+                    val perpX = -dirY
+                    val perpY = dirX
+                    val latErr = (safeX - predX) * perpX + (safeY - predY) * perpY
+                    val steerScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist * (1f - smoothRamp(speed, 130f, 260f))
+                    val rawLatSteer = latErr * steerScale
+                    val maxByGain = stepMag * sqrt(maxOf(0f, 1f - gain * gain))
+                    val maxSteer = minOf(stepMag * 0.32f, maxByGain, abs(latErr))
+                    val latSteer = rawLatSteer.coerceIn(-maxSteer, maxSteer)
+                    adjDx += perpX * latSteer
+                    adjDy += perpY * latSteer
                 }
             }
-            adjDx += steerX
-            adjDy += steerY
         }
 
         out.dx = adjDx
@@ -509,6 +617,94 @@ internal class TargetIntentPredictor(
         out.confidence = lockConfidence
         out.insideLocked = inside
         out.gainApplied = gain
+    }
+
+    /** 零分配 2D 射线线段到 AABB 的精确相交与最近距离计算（结果写入私有复用字段）。 */
+    private fun computeRayToRect(
+        ox: Float,
+        oy: Float,
+        dx: Float,
+        dy: Float,
+        maxLen: Float,
+        l: Float,
+        t: Float,
+        r: Float,
+        b: Float,
+    ) {
+        var tMin = 0f
+        var tMax = maxLen
+        var canHit = true
+        if (abs(dx) < 1e-6f) {
+            if (ox < l || ox > r) canHit = false
+        } else {
+            val inv = 1f / dx
+            val t1 = (l - ox) * inv
+            val t2 = (r - ox) * inv
+            tMin = maxOf(tMin, minOf(t1, t2))
+            tMax = minOf(tMax, maxOf(t1, t2))
+            if (tMin > tMax) canHit = false
+        }
+        if (canHit) {
+            if (abs(dy) < 1e-6f) {
+                if (oy < t || oy > b) canHit = false
+            } else {
+                val inv = 1f / dy
+                val t1 = (t - oy) * inv
+                val t2 = (b - oy) * inv
+                tMin = maxOf(tMin, minOf(t1, t2))
+                tMax = minOf(tMax, maxOf(t1, t2))
+                if (tMin > tMax) canHit = false
+            }
+        }
+        if (canHit) {
+            rayIntersects = true
+            rayClosestS = tMin
+            rayMissPx = 0f
+            return
+        }
+
+        rayIntersects = false
+        rayClosestS = 0f
+        rayBestDistSq = Float.POSITIVE_INFINITY
+        considerRayS(0f, maxLen, ox, oy, dx, dy, l, t, r, b)
+        considerRayS(maxLen, maxLen, ox, oy, dx, dy, l, t, r, b)
+        if (abs(dx) >= 1e-6f) {
+            considerRayS((l - ox) / dx, maxLen, ox, oy, dx, dy, l, t, r, b)
+            considerRayS((r - ox) / dx, maxLen, ox, oy, dx, dy, l, t, r, b)
+        }
+        if (abs(dy) >= 1e-6f) {
+            considerRayS((t - oy) / dy, maxLen, ox, oy, dx, dy, l, t, r, b)
+            considerRayS((b - oy) / dy, maxLen, ox, oy, dx, dy, l, t, r, b)
+        }
+        considerRayS((l - ox) * dx + (t - oy) * dy, maxLen, ox, oy, dx, dy, l, t, r, b)
+        considerRayS((r - ox) * dx + (t - oy) * dy, maxLen, ox, oy, dx, dy, l, t, r, b)
+        considerRayS((l - ox) * dx + (b - oy) * dy, maxLen, ox, oy, dx, dy, l, t, r, b)
+        considerRayS((r - ox) * dx + (b - oy) * dy, maxLen, ox, oy, dx, dy, l, t, r, b)
+        rayMissPx = sqrt(rayBestDistSq)
+    }
+
+    private fun considerRayS(
+        sRaw: Float,
+        maxLen: Float,
+        ox: Float,
+        oy: Float,
+        dx: Float,
+        dy: Float,
+        l: Float,
+        t: Float,
+        r: Float,
+        b: Float,
+    ) {
+        val s = sRaw.coerceIn(0f, maxLen)
+        val px = ox + dx * s
+        val py = oy + dy * s
+        val ex = px - px.coerceIn(l, r)
+        val ey = py - py.coerceIn(t, b)
+        val dSq = ex * ex + ey * ey
+        if (dSq < rayBestDistSq) {
+            rayBestDistSq = dSq
+            rayClosestS = s
+        }
     }
 
     /**
@@ -524,13 +720,12 @@ internal class TargetIntentPredictor(
         cy: Float,
         rectW: Float,
         rectH: Float,
-        hasDir: Boolean,
         dirX: Float,
         dirY: Float,
         speedDpPerSec: Float,
         tremorConfidence: Float,
+        outwardSec: Float,
     ): Float {
-        if (!hasDir) return 1f
         val fromCx = cursorX - cx
         val fromCy = cursorY - cy
         val outwardDot = fromCx * dirX + fromCy * dirY
@@ -542,6 +737,12 @@ internal class TargetIntentPredictor(
         val escapeSpeedHigh = 185f + 110f * tremorConfidence
         val speedEscape = smoothRamp(speedDpPerSec, escapeSpeedLow, escapeSpeedHigh)
         val posEscape = smoothRamp(outwardFrac, 0.25f, 0.90f)
-        return (1f - posEscape * (0.35f + 0.65f * speedEscape)).coerceIn(0f, 1f)
+        val sustainedEscape = if (tremorConfidence < 0.35f) {
+            smoothRamp(outwardSec, 0.08f, 0.24f) * (1f - tremorConfidence / 0.35f)
+        } else {
+            0f
+        }
+        val baseRetention = 1f - posEscape * (0.35f + 0.65f * speedEscape)
+        return (baseRetention * (1f - sustainedEscape)).coerceIn(0f, 1f)
     }
 }

@@ -2501,4 +2501,70 @@ class TouchpadGestureEngineTest {
         )
         engine.onTouchUp(tNs + stepNs, 300f, 1500f)
     }
+
+    @Test
+    fun coupledTremorAndPredictorReleaseCleanlyOnIntentionalExitAndZeroInputStop() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val density = 2f
+        val snapshot = TargetRectSnapshot().apply {
+            beginBuild()
+            addRect(588f, 1168f, 652f, 1232f, density, 1080f * 2400f)
+            finishBuild()
+        }
+        val predictor = TargetIntentPredictor()
+        val stepResult = TargetStepResult()
+        val host = FakeTouchpadGestureHost().apply {
+            this.density = density
+            sensitivity = 1.0f
+            cursorX = 620f
+            cursorY = 1200f
+            tremorEnabled = true
+            tremorStrengthPercent = 80
+        }
+        host.adjustHandler = { dx, dy, direct, vx, vy, dtSec, tremorConf ->
+            if (direct) {
+                null
+            } else {
+                predictor.step(host.cursorX, host.cursorY, dx, dy, vx, vy, dtSec, density, snapshot, tremorConf, stepResult)
+                host.targetLockBoost = predictor.terminalLockBoost
+                stepResult.dx to stepResult.dy
+            }
+        }
+        val engine = host.engine(scheduler, clock)
+
+        val startNs = clock.nowNs
+        engine.onTouchDown(0, 300f, 1500f, 200f, 200f, 400f, 400f, true, startNs)
+        var tNs = startNs
+        val stepNs = 8_333_333L
+        var lastRawX = 300f
+        for (i in 1..80) {
+            tNs += stepNs
+            lastRawX = 300f + (6f * sin(2.0 * PI * 5.5 * (i / 120.0)).toFloat()) * density
+            engine.onTouchMove(0, lastRawX, 1500f, lastRawX - 100f, 200f, tNs)
+        }
+        assertTrue("Precondition: lock boost active during tremor inside button", host.targetLockBoost > 0.1f)
+
+        // Hold completely still for 10 frames: cursor must not drift or ring
+        val cursorAtStop = host.cursorX
+        for (i in 1..10) {
+            tNs += stepNs
+            engine.onTouchMove(0, lastRawX, 1500f, lastRawX - 100f, 200f, tNs)
+            assertEquals("Zero-input hold must not drift on frame $i", cursorAtStop, host.cursorX, 0.0001f)
+        }
+        assertEquals("Stop must clear stale terminal lock boost", 0f, host.targetLockBoost, 0.0001f)
+
+        // Deliberate straight rightward exit at 180 dp/s must leave button cleanly and not roll back on lift
+        val exitStepPx = 180f * (1f / 120f) * density
+        for (i in 1..45) {
+            tNs += stepNs
+            lastRawX += exitStepPx
+            engine.onTouchMove(0, lastRawX, 1500f, lastRawX - 100f, 200f, tNs)
+        }
+        assertTrue("Deliberate exit must clear right edge (652px), got ${host.cursorX}", host.cursorX > 652f)
+        assertTrue("Terminal lock boost must release after exit, got ${host.targetLockBoost}", host.targetLockBoost < 0.05f)
+        val cursorBeforeUp = host.cursorX
+        engine.onTouchUp(tNs + stepNs, lastRawX, 1500f)
+        assertEquals("Release anchor must not roll back intentional exit", cursorBeforeUp, host.cursorX, 0.0001f)
+    }
 }

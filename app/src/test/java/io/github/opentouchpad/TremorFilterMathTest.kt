@@ -246,6 +246,195 @@ class TremorFilterMathTest {
         assertNull(filter.resolveReleaseAnchor(nowNs, 512f, 600f, density, strengthPercent = 80))
     }
 
+    @Test
+    fun zeroInputAfterTremorAndStraightMoveStopsWithoutDriftRingingOrStaleRecovery() {
+        val filter = MutablePointerTremorFilter()
+        val density = 2f
+        val dtSec = 1f / 120f
+        val dtNs = (dtSec * 1_000_000_000f).toLong()
+
+        // 1. Active 5.5Hz tremor then abrupt stop (30 frames of raw zero input)
+        var prevRaw = 0f
+        for (i in 1..120) {
+            val raw = 6f * sin(2.0 * PI * 5.5 * (i * dtSec)).toFloat()
+            filter.step((raw - prevRaw) * density, 0f, dtNs, density, strengthPercent = 80)
+            prevRaw = raw
+        }
+        assertTrue("Precondition: tremor confidence must be active", filter.tremorConfidence > 0.75f)
+        val travelAtStop = filter.netTravelDp
+        for (i in 1..30) {
+            filter.step(0f, 0f, dtNs, density, strengthPercent = 80)
+            assertEquals("Zero input after tremor must not drift or ring on frame $i", 0f, filter.dx, 0.0001f)
+            assertEquals(0f, filter.dy, 0.0001f)
+            assertEquals(0f, filter.voluntarySpeedDpPerSec, 0.0001f)
+            assertEquals(travelAtStop, filter.netTravelDp, 0.0001f)
+        }
+
+        // 2. Resuming a clean straight move after 0.25s stillness must have zero stale damping
+        var rawResume = 0f
+        var filtResume = 0f
+        for (i in 1..20) {
+            val stepPx = 150f * dtSec * density
+            filter.step(stepPx, 0f, dtNs, density, strengthPercent = 80)
+            rawResume += stepPx / density
+            filtResume += filter.dx / density
+            assertEquals(filter.voluntaryVxDpPerSec * dtSec, filter.dx / density, 0.001f)
+        }
+        assertTrue("Recovered confidence must remain clear: ${filter.tremorConfidence}", filter.tremorConfidence < 0.05f)
+        assertTrue("Resumed straight move must not lag from stale state: $rawResume vs $filtResume", abs(rawResume - filtResume) < 0.05f)
+
+        // 3. Abrupt stop after a fast straight move has zero inertia tail
+        filter.reset()
+        for (i in 1..20) {
+            filter.step(300f * dtSec * density, 0f, dtNs, density, strengthPercent = 80)
+        }
+        val travelAfterFast = filter.netTravelDp
+        for (i in 1..10) {
+            filter.step(0f, 0f, dtNs, density, strengthPercent = 80)
+            assertEquals(0f, filter.dx, 0.0001f)
+            assertEquals(0f, filter.voluntarySpeedDpPerSec, 0.0001f)
+            assertEquals(travelAfterFast, filter.netTravelDp, 0.0001f)
+        }
+
+        // 4. Slow steady drift immediately after active tremor must never ring opposite-phase
+        filter.reset()
+        prevRaw = 0f
+        for (i in 1..120) {
+            val raw = 6f * sin(2.0 * PI * 5.5 * (i * dtSec)).toFloat()
+            filter.step((raw - prevRaw) * density, 0f, dtNs, density, strengthPercent = 80)
+            prevRaw = raw
+        }
+        for (i in 1..40) {
+            filter.step(10f * dtSec * density, 0f, dtNs, density, strengthPercent = 80)
+            assertTrue("Post-tremor forward slow drift must never swing backward on frame $i: ${filter.dx}", filter.dx >= 0f)
+        }
+    }
+
+    @Test
+    fun fastStraightStartShortFlickAndBellReachPreserveFidelityAcrossSamplingRates() {
+        val density = 2f
+        for (fps in listOf(60, 120, 240)) {
+            val dtSec = 1f / fps
+            val dtNs = (dtSec * 1_000_000_000f).toLong()
+
+            // Fast straight start from rest
+            val startFilter = MutablePointerTremorFilter()
+            var rawDp = 0f
+            var filtDp = 0f
+            for (i in 1..(0.15f * fps).toInt()) {
+                val stepPx = 350f * dtSec * density
+                startFilter.step(stepPx, 0f, dtNs, density, strengthPercent = 80)
+                rawDp += stepPx / density
+                filtDp += startFilter.dx / density
+            }
+            assertTrue("Fast straight start at ${fps}Hz must preserve travel ($rawDp vs $filtDp)", abs(rawDp - filtDp) < 0.05f)
+            assertTrue("Fast straight start at ${fps}Hz must keep tremor confidence clear", startFilter.tremorConfidence < 0.05f)
+
+            // Short same-direction fast flick (750 dp/s) must not be clamped by spike limiter
+            val flickFilter = MutablePointerTremorFilter()
+            rawDp = 0f
+            filtDp = 0f
+            for (i in 1..(0.06f * fps).toInt()) {
+                val stepPx = 750f * dtSec * density
+                flickFilter.step(stepPx, 0f, dtNs, density, strengthPercent = 80)
+                rawDp += stepPx / density
+                filtDp += flickFilter.dx / density
+            }
+            assertTrue("Short same-direction fast flick at ${fps}Hz must not be over-damped ($rawDp vs $filtDp)", abs(rawDp - filtDp) < 0.05f)
+
+            // Realistic bell-curve reach and stop
+            val bellFilter = MutablePointerTremorFilter()
+            rawDp = 0f
+            filtDp = 0f
+            val bellSteps = (0.20f * fps).toInt()
+            for (i in 1..bellSteps) {
+                val t = (i - 0.5f) / bellSteps
+                val speed = 300f * sin(PI * t).toFloat()
+                val stepPx = speed * dtSec * density
+                bellFilter.step(stepPx, 0f, dtNs, density, strengthPercent = 80)
+                rawDp += stepPx / density
+                filtDp += bellFilter.dx / density
+            }
+            assertTrue("Bell-curve reach at ${fps}Hz must preserve displacement ($rawDp vs $filtDp)", abs(rawDp - filtDp) < 0.5f)
+            assertTrue("Bell-curve reach at ${fps}Hz must not false-trigger tremor: ${bellFilter.tremorConfidence}", bellFilter.tremorConfidence < 0.12f)
+
+            // Slow fine adjustment (15 dp/s) must pass through uncut
+            val slowFilter = MutablePointerTremorFilter()
+            rawDp = 0f
+            filtDp = 0f
+            for (i in 1..(0.30f * fps).toInt()) {
+                val stepPx = 15f * dtSec * density
+                slowFilter.step(stepPx, 0f, dtNs, density, strengthPercent = 80)
+                rawDp += stepPx / density
+                filtDp += slowFilter.dx / density
+            }
+            assertTrue("Slow fine adjustment at ${fps}Hz must not be cut ($rawDp vs $filtDp)", abs(rawDp - filtDp) < 0.05f)
+        }
+    }
+
+    @Test
+    fun mixedFastMoveWithTremorSuppressesOscillationAndReleaseAnchorPreservesIntentionalMove() {
+        val filter = MutablePointerTremorFilter()
+        val density = 2f
+        val fps = 120
+        val dtSec = 1f / fps
+        val dtNs = (dtSec * 1_000_000_000f).toLong()
+        val moveSpeed = 150f
+        val freqHz = 5.5f
+        val ampDp = 5f
+
+        var prevRawX = 0f
+        var filtX = 0f
+        val rawErr = ArrayList<Float>()
+        val filtErr = ArrayList<Float>()
+        for (i in 1..(fps * 3 / 2)) {
+            val t = i * dtSec
+            val trueX = moveSpeed * t
+            val rawX = trueX + ampDp * sin(2.0 * PI * freqHz * t).toFloat()
+            filter.step((rawX - prevRawX) * density, 0f, dtNs, density, strengthPercent = 60)
+            prevRawX = rawX
+            filtX += filter.dx / density
+            assertEquals(filter.voluntaryVxDpPerSec * dtSec, filter.dx / density, 0.001f)
+            if (t > 0.5f) {
+                rawErr += (rawX - trueX)
+                filtErr += (filtX - trueX)
+            }
+        }
+        val rawRms = rmsCentered(rawErr)
+        val filtRms = rmsCentered(filtErr)
+        assertTrue(
+            "Mixed fast sweep + tremor should still suppress shake clearly (${filtRms} vs ${rawRms})",
+            filtRms < rawRms * 0.65f,
+        )
+        assertTrue("Mixed fast sweep net travel should stay close to 225dp, got ${filter.netTravelDp}", filter.netTravelDp in 212f..230f)
+        assertTrue("Filtered position and netTravelDp must match", abs(filtX - filter.netTravelDp) < 0.05f)
+
+        // Release anchor must never undo an intentional monotonic straight move after tremor
+        filter.reset()
+        var nowNs = 2_000_000_000L
+        prevRawX = 0f
+        for (i in 1..100) {
+            val raw = 6f * sin(2.0 * PI * 5.5 * (i * dtSec)).toFloat()
+            filter.step((raw - prevRawX) * density, 0f, dtNs, density, strengthPercent = 80)
+            prevRawX = raw
+            nowNs += dtNs
+            filter.recordCursorAnchor(nowNs, 500f, 600f)
+        }
+        assertTrue(filter.tremorConfidence > 0.75f)
+        var curX = 500f
+        for (i in 1..12) {
+            val stepPx = 1.0f * density
+            filter.step(stepPx, 0f, dtNs, density, strengthPercent = 80)
+            curX += stepPx
+            nowNs += dtNs
+            filter.recordCursorAnchor(nowNs, curX, 600f)
+        }
+        assertNull(
+            "Release anchor must not roll back an intentional straight displacement",
+            filter.resolveReleaseAnchor(nowNs + 4_000_000L, curX, 600f, density, strengthPercent = 80),
+        )
+    }
+
     private fun rmsCentered(values: List<Float>): Float {
         if (values.isEmpty()) return 0f
         val mean = values.sum() / values.size

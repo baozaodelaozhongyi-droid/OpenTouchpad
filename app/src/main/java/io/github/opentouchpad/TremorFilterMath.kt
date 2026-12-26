@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -22,6 +23,8 @@ private const val TREMOR_MAX_OMEGA = TWO_PI_F * TREMOR_MAX_FREQ_HZ
 private const val TREMOR_INIT_OMEGA = TWO_PI_F * TREMOR_INIT_FREQ_HZ
 
 private const val TREMOR_PAUSE_NS = 120_000_000L
+private const val TREMOR_PAUSE_SEC = 0.120f
+private const val TREMOR_STILL_DECAY_DELAY_SEC = 0.025f
 private const val TREMOR_ANCHOR_CAPACITY = 16
 private const val TREMOR_ANCHOR_MIN_AGE_NS = 25_000_000L
 private const val TREMOR_ANCHOR_MAX_AGE_NS = 100_000_000L
@@ -87,6 +90,11 @@ internal class MutablePointerTremorFilter {
     private var netVx = 0f
     private var netVy = 0f
     private var totalSpeed = 0f
+    private var netResVx = 0f
+    private var netResVy = 0f
+    private var totalResSpeed = 0f
+    private var resEfficiencyRatio = 1f
+    private var stillTimeSec = 0f
     private var lowEnergy = 0f
     private var tremorEnergy = 0f
 
@@ -135,21 +143,29 @@ internal class MutablePointerTremorFilter {
 
     fun reset() {
         omega0 = TREMOR_INIT_OMEGA
-        phase = 0f
-        clearHarmonicWeights()
-        clearKinematics()
+        clearPauseState()
         cumDxDp = 0f
         cumDyDp = 0f
         anchorHead = 0
         anchorCount = 0
+        clearOutput()
+        netTravelDp = 0f
+    }
+
+    private fun clearOutput() {
         dx = 0f
         dy = 0f
         voluntaryVxDpPerSec = 0f
         voluntaryVyDpPerSec = 0f
         voluntarySpeedDpPerSec = 0f
-        efficiencyRatio = 1f
+    }
+
+    private fun clearPauseState() {
+        clearKinematics()
+        clearHarmonicWeights()
+        phase = 0f
         tremorConfidence = 0f
-        netTravelDp = 0f
+        efficiencyRatio = 1f
     }
 
     private fun clearHarmonicWeights() {
@@ -172,6 +188,11 @@ internal class MutablePointerTremorFilter {
         netVx = 0f
         netVy = 0f
         totalSpeed = 0f
+        netResVx = 0f
+        netResVy = 0f
+        totalResSpeed = 0f
+        resEfficiencyRatio = 1f
+        stillTimeSec = 0f
         lowEnergy = 0f
         tremorEnergy = 0f
     }
@@ -185,8 +206,7 @@ internal class MutablePointerTremorFilter {
         terminalLockBoost: Float = 0f,
     ) {
         if (!rawDxPx.isFinite() || !rawDyPx.isFinite()) {
-            dx = 0f
-            dy = 0f
+            clearOutput()
             return
         }
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
@@ -194,27 +214,68 @@ internal class MutablePointerTremorFilter {
         val lockBoost = if (terminalLockBoost.isFinite()) terminalLockBoost.coerceIn(0f, 1f) else 0f
 
         if (elapsedNs >= TREMOR_PAUSE_NS) {
-            clearKinematics()
-            clearHarmonicWeights()
-            tremorConfidence *= 0.4f
+            clearPauseState()
         }
         val dt = (elapsedNs / 1_000_000_000f).coerceIn(0.0015f, 0.25f)
+
+        // 零输入立即归零，杜绝 WFLC/低通在停手后自发漂移、振铃或惯性拖尾
+        if (rawDxPx == 0f && rawDyPx == 0f) {
+            stillTimeSec += dt
+            if (stillTimeSec >= TREMOR_PAUSE_SEC) {
+                clearPauseState()
+            } else {
+                phase += omega0 * dt
+                if (phase >= TWO_PI_F) {
+                    phase %= TWO_PI_F
+                }
+                val leakTau = if (stillTimeSec > TREMOR_STILL_DECAY_DELAY_SEC) 0.018f else 0.45f
+                val wDecay = exp(-dt / leakTau)
+                wx1s *= wDecay
+                wx1c *= wDecay
+                wx2s *= wDecay
+                wx2c *= wDecay
+                wy1s *= wDecay
+                wy1c *= wDecay
+                wy2s *= wDecay
+                wy2c *= wDecay
+                if (stillTimeSec > TREMOR_STILL_DECAY_DELAY_SEC) {
+                    val kinDecay = exp(-dt / 0.018f)
+                    lp1Vx *= kinDecay
+                    lp1Vy *= kinDecay
+                    lowVx *= kinDecay
+                    lowVy *= kinDecay
+                    speedEnvDp *= kinDecay
+                    netVx *= kinDecay
+                    netVy *= kinDecay
+                    totalSpeed *= kinDecay
+                    netResVx *= kinDecay
+                    netResVy *= kinDecay
+                    totalResSpeed *= kinDecay
+                    val eDecay = kinDecay * kinDecay
+                    lowEnergy *= eDecay
+                    tremorEnergy *= eDecay
+                    tremorConfidence *= exp(-dt / 0.040f)
+                }
+            }
+            clearOutput()
+            return
+        }
+        stillTimeSec = 0f
 
         var vx = (rawDxPx / safeDensity) / dt
         var vy = (rawDyPx / safeDensity) / dt
         val instSpeed = hypot(vx, vy)
         if (!instSpeed.isFinite()) {
-            dx = 0f
-            dy = 0f
+            clearOutput()
             return
         }
 
-        // 1. 非周期尖峰限幅：仅抑制反向剧烈抽搐或超高幅值异常尖峰，保留正常同向快甩
+        // 1. 非周期尖峰限幅：仅抑制反向剧烈抽搐、活跃震颤期尖峰或极端异常跳变，保留短程同向快移
         val envAlpha = computeVrrEmaAlpha(dt, 0.080f)
         val prevEnv = speedEnvDp
         val spikeCap = maxOf(prevEnv * 3.2f, 280f - 100f * strength)
         val opposesTrend = vx * lowVx + vy * lowVy < 0f
-        if (instSpeed > spikeCap && (opposesTrend || instSpeed > 650f || tremorConfidence > 0.35f)) {
+        if (instSpeed > spikeCap && (opposesTrend || tremorConfidence > 0.35f || instSpeed > 1400f)) {
             val dampedSpeed = spikeCap + (instSpeed - spikeCap) * (1f - 0.72f * strength)
             val ratio = dampedSpeed / instSpeed
             vx *= ratio
@@ -223,7 +284,7 @@ internal class MutablePointerTremorFilter {
         val clampedSpeed = hypot(vx, vy)
         speedEnvDp += (clampedSpeed - speedEnvDp) * envAlpha
 
-        // 2. 路径直度（Efficiency Ratio）与双极点低频趋势分离（~2.0 Hz 拐点）
+        // 2. 路径直度（Efficiency Ratio）与双极点低频趋势分离（~2.9 Hz 拐点）
         val winAlpha = computeVrrEmaAlpha(dt, 0.160f)
         netVx += (vx - netVx) * winAlpha
         netVy += (vy - netVy) * winAlpha
@@ -239,6 +300,19 @@ internal class MutablePointerTremorFilter {
 
         val resVx = vx - lowVx
         val resVy = vy - lowVy
+        val resSpeed = hypot(resVx, resVy)
+
+        // 残差直度（振荡判别）：稳定直线起步与短程同向加速的残差同向不反转，而叠加震颤时反复换向
+        val resAlpha = computeVrrEmaAlpha(dt, 0.190f)
+        netResVx += (resVx - netResVx) * resAlpha
+        netResVy += (resVy - netResVy) * resAlpha
+        totalResSpeed += (resSpeed - totalResSpeed) * resAlpha
+        resEfficiencyRatio = if (totalResSpeed > 6f) {
+            (hypot(netResVx, netResVy) / totalResSpeed).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val oscScore = 1f - smoothRamp(resEfficiencyRatio, 0.38f, 0.86f)
 
         // 3. 双谐波 WFLC 自适应陷波（仅追踪 3–12 Hz 周期残差）
         phase += omega0 * dt
@@ -263,7 +337,8 @@ internal class MutablePointerTremorFilter {
 
         val leak1 = exp(-dt / 0.45f)
         val leak2 = exp(-dt / 0.25f)
-        val mu1 = (dt * 18f).coerceIn(0.02f, 0.32f)
+        val learnGate = if (oscScore > 0.05f || tremorConfidence > 0.08f) 1f else 0.15f
+        val mu1 = (dt * 18f).coerceIn(0.02f, 0.32f) * learnGate
         val mu2 = mu1 * 0.25f
         val maxW1 = 600f
         val maxW2 = 250f
@@ -282,7 +357,7 @@ internal class MutablePointerTremorFilter {
         val wEnergy1 = wx1s * wx1s + wx1c * wx1c + wy1s * wy1s + wy1c * wy1c + 120f
         val grad = err1Vx * dPred1VxDPhi + err1Vy * dPred1VyDPhi
         val maxOmegaStep = 24f * dt
-        omega0 = (omega0 + (dt * 90f * grad / wEnergy1).coerceIn(-maxOmegaStep, maxOmegaStep))
+        omega0 = (omega0 + (dt * 90f * grad * learnGate / wEnergy1).coerceIn(-maxOmegaStep, maxOmegaStep))
             .coerceIn(TREMOR_MIN_OMEGA, TREMOR_MAX_OMEGA)
 
         // 4. 在线震颤置信度与混合输出
@@ -292,23 +367,37 @@ internal class MutablePointerTremorFilter {
 
         val ter = tremorEnergy / (lowEnergy + tremorEnergy + 120f)
         val erDrop = 1f - smoothRamp(efficiencyRatio, 0.35f, 0.92f)
-        val rawConf = (0.45f * erDrop + 0.55f * ter).coerceIn(0f, 1f)
+        val oscBonus = smoothRamp(oscScore, 0.68f, 0.96f) * 0.28f * ter
+        val rawConf = (oscScore * (0.35f * erDrop + 0.65f * ter) + oscBonus).coerceIn(0f, 1f)
         val confAlpha = computeVrrEmaAlpha(dt, if (rawConf > tremorConfidence) 0.080f else 0.180f)
         tremorConfidence = (tremorConfidence + (rawConf - tremorConfidence) * confAlpha).coerceIn(0f, 1f)
 
-        // WFLC 仅抵消零直流的周期残差，因此较高抵消系数几乎不引入额外跟随延迟
+        // 同相残差限幅抵消：仅移除与实际残差同向且不超过残差幅值的预测分量，杜绝反相振铃
         val cancelGain = (0.55f + 0.45f * strength).coerceIn(0f, 1f) * smoothRamp(tremorConfidence, 0.12f, 0.50f)
-        val notchVx = vx - cancelGain * predVx
-        val notchVy = vy - cancelGain * predVy
+        val cancelX = if (resVx * predVx > 0f) {
+            val mag = minOf(abs(cancelGain * predVx), abs(resVx))
+            if (resVx > 0f) mag else -mag
+        } else {
+            0f
+        }
+        val cancelY = if (resVy * predVy > 0f) {
+            val mag = minOf(abs(cancelGain * predVy), abs(resVy))
+            if (resVy > 0f) mag else -mag
+        } else {
+            0f
+        }
+        val notchVx = vx - cancelX
+        val notchVy = vy - cancelY
 
-        // 残余低通融合：稳定运动时极薄（近零延迟），活跃震颤时加深以吸收宽带残余抖动
-        val lowBlend = (strength * (0.04f + 0.72f * tremorConfidence)).coerceIn(0f, 0.85f)
+        // 残余低通融合：纯净主动移动零低通透传，活跃震颤时加深以吸收宽带残余抖动
+        val confGate = smoothRamp(tremorConfidence, 0.10f, 0.45f)
+        val lowBlend = (strength * confGate * (0.04f + 0.72f * tremorConfidence)).coerceIn(0f, 0.85f)
         var outVx = notchVx + (lowVx - notchVx) * lowBlend
         var outVy = notchVy + (lowVy - notchVy) * lowBlend
 
         // 5. 与目标预测引擎双向耦合：进入高置信度目标内吸收终端意图震颤，但保留明确单向脱离通道
         if (lockBoost > 0f) {
-            val clearDeparture = efficiencyRatio > 0.78f && netSpeed > 70f
+            val clearDeparture = efficiencyRatio > 0.78f && netSpeed > 70f && resEfficiencyRatio > 0.45f
             if (!clearDeparture) {
                 val damp = 1f - 0.68f * lockBoost * strength * (0.35f + 0.65f * tremorConfidence)
                 outVx *= damp
@@ -351,21 +440,48 @@ internal class MutablePointerTremorFilter {
         strengthPercent: Int,
     ): Pair<Float, Float>? {
         if (anchorCount == 0 || tremorConfidence < 0.35f) return null
+        if (efficiencyRatio > 0.72f || resEfficiencyRatio > 0.72f) return null
+        if (!currentX.isFinite() || !currentY.isFinite()) return null
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
         val strength = normalizeTremorStrengthPercent(strengthPercent) / 100f
         var sumX = 0f
         var sumY = 0f
         var matched = 0
+        var newX = 0f
+        var newY = 0f
+        var oldX = 0f
+        var oldY = 0f
         for (i in 0 until anchorCount) {
             val idx = (anchorHead - 1 - i + TREMOR_ANCHOR_CAPACITY) % TREMOR_ANCHOR_CAPACITY
             val age = nowNs - anchorTimeNs[idx]
             if (age in TREMOR_ANCHOR_MIN_AGE_NS..TREMOR_ANCHOR_MAX_AGE_NS) {
-                sumX += anchorX[idx]
-                sumY += anchorY[idx]
+                val ax = anchorX[idx]
+                val ay = anchorY[idx]
+                if (matched == 0) {
+                    newX = ax
+                    newY = ay
+                }
+                oldX = ax
+                oldY = ay
+                sumX += ax
+                sumY += ay
                 matched++
             }
         }
         if (matched == 0) return null
+        // 若回溯窗口内的锚点与抬手点呈明显同向递增位移，说明是有意直线移动而非原地抬手抖动
+        if (matched >= 2) {
+            val spanX = newX - oldX
+            val spanY = newY - oldY
+            val span = hypot(spanX, spanY)
+            val tailX = currentX - newX
+            val tailY = currentY - newY
+            val tail = hypot(tailX, tailY)
+            if (span >= 2f * safeDensity && tail >= 1f) {
+                val align = (spanX * tailX + spanY * tailY) / (span * tail)
+                if (align > 0.65f) return null
+            }
+        }
         val avgX = sumX / matched
         val avgY = sumY / matched
         val maxShiftPx = TREMOR_ANCHOR_MAX_SHIFT_DP * strength * safeDensity

@@ -301,4 +301,251 @@ class TargetIntentMathTest {
         assertEquals(-1, predictor.lockedIndex)
         assertTrue(hypot(out.dx, out.dy).isFinite())
     }
+
+    @Test
+    fun slimBarEdgeVerticalApproachHasZeroLongAxisDriftAndGuidesOutsideRimLocally() {
+        val snap = buildSnapshot(floatArrayOf(20f, 200f, 380f, 240f)) // 360x40dp slim bar, center x=200dp
+        val dt = 1f / 120f
+
+        // 1. Vertical approach near left edge (x=40dp, 160dp away from geometric center)
+        val insideEdgePredictor = TargetIntentPredictor()
+        val out = TargetStepResult()
+        val startX = 40f * density
+        var y = 175f * density
+        var minVertGain = 1f
+        for (i in 0 until 60) {
+            val stepPx = 80f * dt * density
+            insideEdgePredictor.step(startX, y, 0f, stepPx, 0f, 80f, dt, density, snap, out = out)
+            assertEquals("Vertical approach into slim bar safe span must not drift along long axis", 0f, out.dx, 0.0001f)
+            assertTrue("Approach must not push backward", out.dy >= 0f)
+            assertTrue("Approach must not add forward propulsion", out.dy <= stepPx + 0.001f)
+            if (out.insideLocked) minVertGain = minOf(minVertGain, out.gainApplied)
+            y += out.dy
+        }
+        assertTrue("Vertical landing on 40dp slim bar must brake firmly, minVertGain=$minVertGain", minVertGain < 0.72f)
+
+        // 2. Vertical approach 5dp outside the left rim nudges toward safe local edge, never center x=200dp
+        val rimPredictor = TargetIntentPredictor()
+        var rimX = 15f * density
+        var rimY = 175f * density
+        for (i in 0 until 60) {
+            val stepPx = 80f * dt * density
+            rimPredictor.step(rimX, rimY, 0f, stepPx, 0f, 80f, dt, density, snap, out = out)
+            assertTrue("Outside rim steering must not boost forward progress", out.dy <= stepPx + 0.001f)
+            assertTrue("Outside rim steering must never pull backward", out.dy >= 0f)
+            assertTrue("Outside step magnitude must remain bounded", hypot(out.dx, out.dy) <= stepPx + 0.001f)
+            rimX += out.dx
+            rimY += out.dy
+        }
+        val rimXDp = rimX / density
+        assertTrue("Outside left rim should gently guide inward off the edge, got ${rimXDp}dp", rimXDp > 16.5f)
+        assertTrue("Outside left rim must stay local instead of drifting toward center x=200dp, got ${rimXDp}dp", rimXDp <= 28.5f)
+
+        // 3. Parallel horizontal glide 5dp above the slim bar must pass freely
+        val parallelPredictor = TargetIntentPredictor()
+        var px = 80f * density
+        val py = 195f * density
+        for (i in 0 until 60) {
+            val stepPx = 80f * dt * density
+            parallelPredictor.step(px, py, stepPx, 0f, 80f, 0f, dt, density, snap, out = out)
+            assertEquals("Parallel glide outside slim bar must not lock", -1, out.lockedIndex)
+            assertEquals("Parallel glide must keep gain 1.0", 1f, out.gainApplied, 0.0001f)
+            assertEquals(stepPx, out.dx, 0.0001f)
+            assertEquals(0f, out.dy, 0.0001f)
+            px += out.dx
+        }
+    }
+
+    @Test
+    fun slowSmallTargetSlightMissGetsBoundedEffectiveCorrectionWithoutPrematureBraking() {
+        for (d in listOf(1f, 2f, 3f)) {
+            val snap = TargetRectSnapshot().apply {
+                beginBuild()
+                addRect(200f * d, 200f * d, 232f * d, 232f * d, d, 400f * 800f * d * d)
+                finishBuild()
+            }
+            val predictor = TargetIntentPredictor()
+            val out = TargetStepResult()
+            val dt = 1f / 120f
+            var x = 170f * d
+            var y = 196f * d // 4dp above top edge
+            var enteredInside = false
+            var minGainInside = 1f
+            for (i in 0 until 70) {
+                val stepPx = 80f * dt * d
+                val distPx = snap.distanceToRect(0, x, y)
+                predictor.step(x, y, stepPx, 0f, 80f, 0f, dt, d, snap, out = out)
+                if (distPx > 16f * d) {
+                    assertTrue("Must not brake heavily far outside target at d=$d (gain=${out.gainApplied})", out.gainApplied > 0.88f)
+                }
+                assertTrue("Forward projection must not exceed raw step at d=$d", out.dx <= stepPx + 0.001f)
+                assertTrue("Must never pull backward at d=$d", out.dx >= 0f)
+                assertTrue("Total corrected step must stay within raw step magnitude at d=$d", hypot(out.dx, out.dy) <= stepPx + 0.001f)
+                x += out.dx
+                y += out.dy
+                if (snap.containsPoint(0, x, y)) enteredInside = true
+                if (out.insideLocked) minGainInside = minOf(minGainInside, out.gainApplied)
+            }
+            assertTrue("Gentle bounded lateral correction should guide 4dp slight miss into 32dp target at d=$d (y=${y / d})", enteredInside)
+            assertTrue("Inside small target must still brake noticeably at d=$d (minGain=$minGainInside)", minGainInside < 0.72f)
+        }
+    }
+
+    @Test
+    fun tangentialPassStaleVelocityStopAndSuddenFlickReleaseLockAndBoost() {
+        val snap = buildSnapshot(floatArrayOf(200f, 200f, 232f, 232f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Tangential vertical pass 6dp left of button must not lock or brake
+        val tanPredictor = TargetIntentPredictor()
+        var ty = 255f * density
+        for (i in 0 until 70) {
+            val stepPx = -80f * dt * density
+            tanPredictor.step(194f * density, ty, 0f, stepPx, 0f, -80f, dt, density, snap, out = out)
+            assertEquals("Tangential pass 6dp beside button must not lock", -1, out.lockedIndex)
+            assertEquals(1f, out.gainApplied, 0.0001f)
+            assertEquals(0f, out.dx, 0.0001f)
+            assertEquals(0f, tanPredictor.terminalLockBoost, 0.0001f)
+            ty += out.dy
+        }
+
+        // 2. Stop with stale non-zero velocity drops lock and terminal boost
+        val predictor = TargetIntentPredictor()
+        predictor.step(216f * density, 216f * density, 0.5f * density, 0f, 30f, 0f, dt, density, snap, out = out)
+        assertTrue("Precondition: locked inside target should report positive boost", predictor.terminalLockBoost > 0.1f)
+        predictor.step(216f * density, 216f * density, 0f, 0f, 120f, 0f, dt, density, snap, out = out)
+        assertEquals(-1, out.lockedIndex)
+        assertEquals(1f, out.gainApplied, 0.0001f)
+        assertEquals(0f, predictor.terminalLockBoost, 0.0001f)
+
+        // 3. Sudden reversal against stale velocity releases lock immediately without braking
+        for (i in 0 until 8) {
+            predictor.step(190f * density, 216f * density, 1f * density, 0f, 60f, 0f, dt, density, snap, out = out)
+        }
+        val revStep = -2f * density
+        predictor.step(190f * density, 216f * density, revStep, 0f, 150f, 0f, dt, density, snap, out = out)
+        assertEquals("Reversal against stale velocity must pass through freely", 1f, out.gainApplied, 0.0001f)
+        assertEquals(revStep, out.dx, 0.0001f)
+        assertEquals(-1, out.lockedIndex)
+        assertEquals(0f, predictor.terminalLockBoost, 0.0001f)
+
+        // 4. Sudden orthogonal tangential turn against stale approaching velocity passes freely
+        for (i in 0 until 8) {
+            predictor.step(190f * density, 216f * density, 1f * density, 0f, 60f, 0f, dt, density, snap, out = out)
+        }
+        val tanStep = -2f * density
+        predictor.step(190f * density, 216f * density, 0f, tanStep, 150f, 0f, dt, density, snap, out = out)
+        assertEquals(1f, out.gainApplied, 0.0001f)
+        assertEquals(0f, out.dx, 0.0001f)
+        assertEquals(tanStep, out.dy, 0.0001f)
+        assertEquals(0f, predictor.terminalLockBoost, 0.0001f)
+
+        // 5. Sudden high-speed flick with stale slow velocity passes freely and clears boost
+        predictor.step(216f * density, 216f * density, 0.5f * density, 0f, 30f, 0f, dt, density, snap, out = out)
+        assertTrue(predictor.terminalLockBoost > 0.1f)
+        val fastStep = 450f * dt * density
+        predictor.step(216f * density, 216f * density, fastStep, 0f, 60f, 0f, dt, density, snap, out = out)
+        assertEquals(1f, out.gainApplied, 0.0001f)
+        assertEquals(fastStep, out.dx, 0.0001f)
+        assertEquals(-1, out.lockedIndex)
+        assertEquals(0f, predictor.terminalLockBoost, 0.0001f)
+
+        // 6. Very slow genuine reversal at mdpi/240Hz (<0.25px step) against stale opposing velocity must not brake
+        val mdpi = 1f
+        val dt240 = 1f / 240f
+        val mdpiSnap = TargetRectSnapshot().apply {
+            beginBuild()
+            addRect(200f, 200f, 232f, 232f, mdpi, 400f * 800f)
+            finishBuild()
+        }
+        val slowRevPredictor = TargetIntentPredictor()
+        for (i in 0 until 20) {
+            slowRevPredictor.step(192f, 216f, 0.25f, 0f, 60f, 0f, dt240, mdpi, mdpiSnap, out = out)
+        }
+        val tinyRevStep = -8f * dt240 // ~0.033px at mdpi/240Hz, 8dp/s genuine reversal
+        slowRevPredictor.step(192f, 216f, tinyRevStep, 0f, 150f, 0f, dt240, mdpi, mdpiSnap, out = out)
+        assertEquals("Ultra-slow real reversal against stale velocity must not brake", 1f, out.gainApplied, 0.0001f)
+        assertEquals(tinyRevStep, out.dx, 0.0001f)
+        assertEquals(-1, out.lockedIndex)
+        assertEquals(0f, slowRevPredictor.terminalLockBoost, 0.0001f)
+    }
+
+    @Test
+    fun sustainedModerateOutwardExitAndMultiRateSlightMissStayConsistent() {
+        val buttonSnap = buildSnapshot(floatArrayOf(200f, 200f, 240f, 240f))
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val exitPredictor = TargetIntentPredictor()
+        var x = 220f * density
+        val y = 220f * density
+        exitPredictor.step(x, y, 0.5f * density, 0f, 30f, 0f, dt, density, buttonSnap, out = out)
+        assertTrue(exitPredictor.terminalLockBoost > 0.1f)
+        for (i in 0 until 36) {
+            val stepPx = 95f * dt * density
+            exitPredictor.step(x, y, stepPx, 0f, 95f, 0f, dt, density, buttonSnap, out = out)
+            x += out.dx
+        }
+        assertTrue("Sustained deliberate outward push should release drag, gain=${out.gainApplied}", out.gainApplied > 0.90f)
+        assertTrue("Sustained deliberate outward push should release terminal boost, boost=${exitPredictor.terminalLockBoost}", exitPredictor.terminalLockBoost < 0.05f)
+
+        // Wide 80dp button exiting from center at 75dp/s must never re-lock/re-brake before leaving the edge,
+        // while re-entering afterwards must engage normally again.
+        val wideSnap = buildSnapshot(floatArrayOf(200f, 200f, 280f, 240f))
+        val widePredictor = TargetIntentPredictor()
+        var wx = 240f * density
+        val wy = 220f * density
+        widePredictor.step(wx, wy, 0.5f * density, 0f, 30f, 0f, dt, density, wideSnap, out = out)
+        assertTrue("Precondition: wide button should lock at center", widePredictor.terminalLockBoost > 0.1f)
+        var sawReleaseInside = false
+        while (wx <= 280f * density) {
+            val stepPx = 75f * dt * density
+            widePredictor.step(wx, wy, stepPx, 0f, 75f, 0f, dt, density, wideSnap, out = out)
+            if (sawReleaseInside) {
+                assertEquals("Once escaped inside wide button, must not re-lock before exiting (wx=${wx / density})", -1, out.lockedIndex)
+                assertEquals("Once escaped inside wide button, must not re-brake before exiting (wx=${wx / density})", 1f, out.gainApplied, 0.0001f)
+                assertEquals(0f, widePredictor.terminalLockBoost, 0.0001f)
+            } else if (out.gainApplied > 0.99f && out.lockedIndex == -1) {
+                sawReleaseInside = true
+            }
+            wx += out.dx
+        }
+        assertTrue("Exiting 80dp wide button at 75dp/s must release before reaching edge", sawReleaseInside)
+        // After leaving past right edge, re-entering must engage normally again
+        widePredictor.step(284f * density, wy, 75f * dt * density, 0f, 75f, 0f, dt, density, wideSnap, out = out)
+        widePredictor.step(276f * density, wy, -75f * dt * density, 0f, -75f, 0f, dt, density, wideSnap, out = out)
+        assertTrue("Re-entering wide button after exiting must brake normally again, gain=${out.gainApplied}", out.gainApplied < 0.85f)
+
+        // mdpi (1f) at 48dp/s across 60/120/240Hz (stepPx = 0.20px at 240Hz) must all correct into 32dp target consistently
+        val mdpi = 1f
+        val mdpiSmallSnap = TargetRectSnapshot().apply {
+            beginBuild()
+            addRect(200f, 200f, 232f, 232f, mdpi, 400f * 800f)
+            finishBuild()
+        }
+        fun simulateMdpiMiss(fps: Int): Pair<Float, Boolean> {
+            val p = TargetIntentPredictor()
+            val stepOut = TargetStepResult()
+            val stepDt = 1f / fps
+            var sx = 170f
+            var sy = 196f
+            var entered = false
+            val steps = (0.95f * fps).toInt()
+            for (i in 0 until steps) {
+                p.step(sx, sy, 48f * stepDt * mdpi, 0f, 48f, 0f, stepDt, mdpi, mdpiSmallSnap, out = stepOut)
+                sx += stepOut.dx
+                sy += stepOut.dy
+                if (mdpiSmallSnap.containsPoint(0, sx, sy)) entered = true
+            }
+            return sy to entered
+        }
+        val (y60, entered60) = simulateMdpiMiss(60)
+        val (y120, entered120) = simulateMdpiMiss(120)
+        val (y240, entered240) = simulateMdpiMiss(240)
+        assertTrue("60Hz mdpi 48dp/s slight miss must enter target (y=$y60)", entered60)
+        assertTrue("120Hz mdpi 48dp/s slight miss must enter target (y=$y120)", entered120)
+        assertTrue("240Hz mdpi 48dp/s slight miss must enter target (y=$y240)", entered240)
+        assertTrue("60Hz vs 120Hz mdpi 48dp/s slight-miss correction should align ($y60 vs $y120)", abs(y60 - y120) < 1.5f)
+        assertTrue("120Hz vs 240Hz mdpi 48dp/s slight-miss correction should align ($y120 vs $y240)", abs(y120 - y240) < 1.5f)
+    }
 }

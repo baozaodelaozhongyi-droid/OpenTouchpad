@@ -258,8 +258,20 @@ internal class AccessibilityAssist(
         dtSec: Float = 0.016f,
         tremorConfidence: Float = 0f,
     ): Pair<Float, Float> {
-        if (!enabled("snap") || dragging) return dx to dy
+        if (!enabled("snap")) return dx to dy
+        if (dragging) {
+            if (targetPredictor.lockedIndex >= 0 || targetPredictor.lockConfidence > 0f) {
+                targetPredictor.clearLock()
+            }
+            return dx to dy
+        }
         scanTargets()
+        if (targetsDirty || targetSnapshot.count <= 0) {
+            if (targetPredictor.lockedIndex >= 0 || targetPredictor.lockConfidence > 0f) {
+                targetPredictor.onTargetsInvalidated()
+            }
+            return dx to dy
+        }
         val (x, y) = position()
         targetPredictor.step(
             cursorX = x,
