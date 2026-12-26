@@ -1340,6 +1340,7 @@ class TargetIntentMathTest {
         var rawEnteredD1 = false
         var rawEnteredD2 = false
         var minDistractorGain = 1f
+        var worstDistractorInfo = "none"
         var minTargetGain = 1f
         while (s < 1f) {
             val speed = if (s <= 0.55f) 125f else 125f + (35f - 125f) * ((s - 0.55f) / 0.45f)
@@ -1355,11 +1356,17 @@ class TargetIntentMathTest {
             if (snap.containsPoint(d2Idx, rawX * density, rawY * density)) rawEnteredD2 = true
             val rawDxPx = (rawX - prevRawX) * density
             val rawDyPx = (rawY - prevRawY) * density
+            val stepMag = hypot(rawDxPx, rawDyPx).coerceAtLeast(1e-5f)
             val vx = rawDxPx / (stepDt * density)
             val vy = rawDyPx / (stepDt * density)
             predictor.step(x, y, rawDxPx, rawDyPx, vx, vy, stepDt, density, snap, out = out)
             if (out.lockedIndex >= 0 && out.lockedIndex != targetIdx) {
-                minDistractorGain = minOf(minDistractorGain, out.gainApplied)
+                if (out.gainApplied < minDistractorGain) {
+                    minDistractorGain = out.gainApplied
+                    val label = if (out.lockedIndex == d1Idx) "d1" else if (out.lockedIndex == d2Idx) "d2" else "idx${out.lockedIndex}"
+                    worstDistractorInfo = "target=$label inside=${out.insideLocked} s=$s x=${x / density} y=${y / density} " +
+                        "dir=(${rawDxPx / stepMag},${rawDyPx / stepMag}) speed=${hypot(vx, vy)} gain=${out.gainApplied}"
+                }
             }
             if (out.lockedIndex == targetIdx && out.insideLocked) {
                 minTargetGain = minOf(minTargetGain, out.gainApplied)
@@ -1371,7 +1378,10 @@ class TargetIntentMathTest {
         }
         assertTrue("S-curve raw path must graze first crest distractor", rawEnteredD1)
         assertTrue("S-curve raw path must graze second trough distractor", rawEnteredD2)
-        assertTrue("Low/mid-speed S-curve must avoid braking on small distractors, minDistractorGain=$minDistractorGain", minDistractorGain > 0.85f)
+        assertTrue(
+            "Low/mid-speed S-curve must avoid braking on small distractors, minDistractorGain=$minDistractorGain ($worstDistractorInfo)",
+            minDistractorGain > 0.85f,
+        )
         assertTrue("Low/mid-speed S-curve must reach intended target (x=${x / density}, y=${y / density})", snap.containsPoint(targetIdx, x, y))
         assertTrue("Low/mid-speed S-curve landing inside target must brake, minTargetGain=$minTargetGain", minTargetGain < 0.72f)
 
@@ -1433,7 +1443,10 @@ class TargetIntentMathTest {
         val pass = runLinearDecelHorizontal(
             snap, density, 120, 10f, 130f, 150f, 165f, 40f, sibIdx, childIdx,
         )
-        assertTrue("Cursor must reach rear child after passing front sibling (x=${pass.endXDp})", snap.containsPoint(childIdx, pass.endXDp * density, 150f * density))
+        assertTrue(
+            "Cursor must reach rear child after passing front sibling (x=${pass.endXDp}, minFirstGain=${pass.minFirstGain}, minSecondGain=${pass.minSecondGain})",
+            snap.containsPoint(childIdx, pass.endXDp * density, 150f * density),
+        )
         assertTrue("Front sibling must avoid heavy braking during slow pass to rear child, minSibGain=${pass.minFirstGain}", pass.minFirstGain > 0.72f)
         assertTrue("Rear child must lock and brake firmly, minChildGain=${pass.minSecondGain}", pass.minSecondGain < 0.72f)
 
