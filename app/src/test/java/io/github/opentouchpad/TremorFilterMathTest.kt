@@ -2,6 +2,8 @@ package io.github.opentouchpad
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
@@ -471,6 +473,100 @@ class TremorFilterMathTest {
             "Release anchor must not roll back an intentional straight displacement",
             filter.resolveReleaseAnchor(nowNs + 4_000_000L, curX, 600f, density, strengthPercent = 80),
         )
+    }
+
+    @Test
+    fun lowAmplitudeFourHzCircularAndSingleAxisTremorsAreSuppressedWithoutDriftAcrossRates() {
+        val density = 2f
+        val freqHz = 4.0f
+        val ampDp = 1.0f
+        for (fps in listOf(60, 120, 240)) {
+            val dtSec = 1f / fps
+            val dtNs = (dtSec * 1_000_000_000f).toLong()
+            val totalSteps = (2.5f * fps).toInt()
+            val measureStart = fps // 1.0s settle; [1.0s..2.5s] spans exactly 6 full 4Hz cycles
+
+            // 1. 2D circular tremor (radius 1dp, 4Hz)
+            val circFilter = MutablePointerTremorFilter()
+            var prevRx = ampDp
+            var prevRy = 0f
+            var fx = 0f
+            var fy = 0f
+            val rawCircX = ArrayList<Float>()
+            val rawCircY = ArrayList<Float>()
+            val filtCircX = ArrayList<Float>()
+            val filtCircY = ArrayList<Float>()
+            for (i in 1..totalSteps) {
+                val angle = 2.0 * PI * freqHz * (i * dtSec)
+                val rx = ampDp * cos(angle).toFloat()
+                val ry = ampDp * sin(angle).toFloat()
+                circFilter.step((rx - prevRx) * density, (ry - prevRy) * density, dtNs, density, strengthPercent = 80)
+                prevRx = rx
+                prevRy = ry
+                fx += circFilter.dx / density
+                fy += circFilter.dy / density
+                if (i >= measureStart) {
+                    rawCircX += rx
+                    rawCircY += ry
+                    filtCircX += fx
+                    filtCircY += fy
+                }
+            }
+            val rawCircRms = rmsCentered2d(rawCircX, rawCircY)
+            val filtCircRms = rmsCentered2d(filtCircX, filtCircY)
+            val circAtten = 1f - filtCircRms / rawCircRms
+            val circDrift = hypot(filtCircX.last() - filtCircX.first(), filtCircY.last() - filtCircY.first())
+            assertTrue(
+                "2D 1dp/4Hz circular tremor at ${fps}Hz must attenuate >= 40%, got ${(circAtten * 100f)}%",
+                circAtten >= 0.40f,
+            )
+            assertTrue(
+                "2D 1dp/4Hz circular tremor at ${fps}Hz must not drift across 6 cycles, got $circDrift dp",
+                circDrift < 0.5f,
+            )
+
+            // 2. 1D single-axis tremor (amplitude 1dp, 4Hz)
+            val lineFilter = MutablePointerTremorFilter()
+            var prevLineX = 0f
+            var lineFx = 0f
+            val rawLineX = ArrayList<Float>()
+            val filtLineX = ArrayList<Float>()
+            for (i in 1..totalSteps) {
+                val rx = ampDp * sin(2.0 * PI * freqHz * (i * dtSec)).toFloat()
+                lineFilter.step((rx - prevLineX) * density, 0f, dtNs, density, strengthPercent = 80)
+                prevLineX = rx
+                lineFx += lineFilter.dx / density
+                if (i >= measureStart) {
+                    rawLineX += rx
+                    filtLineX += lineFx
+                }
+            }
+            val rawLineRms = rmsCentered(rawLineX)
+            val filtLineRms = rmsCentered(filtLineX)
+            val lineAtten = 1f - filtLineRms / rawLineRms
+            val lineDrift = abs(filtLineX.last() - filtLineX.first())
+            assertTrue(
+                "1D 1dp/4Hz tremor at ${fps}Hz must attenuate >= 40%, got ${(lineAtten * 100f)}%",
+                lineAtten >= 0.40f,
+            )
+            assertTrue(
+                "1D 1dp/4Hz tremor at ${fps}Hz must not drift across 6 cycles, got $lineDrift dp",
+                lineDrift < 0.5f,
+            )
+        }
+    }
+
+    private fun rmsCentered2d(xs: List<Float>, ys: List<Float>): Float {
+        if (xs.isEmpty() || xs.size != ys.size) return 0f
+        val meanX = xs.sum() / xs.size
+        val meanY = ys.sum() / ys.size
+        var sumSq = 0.0
+        for (i in xs.indices) {
+            val dx = (xs[i] - meanX).toDouble()
+            val dy = (ys[i] - meanY).toDouble()
+            sumSq += dx * dx + dy * dy
+        }
+        return sqrt(sumSq / xs.size).toFloat()
     }
 
     private fun rmsCentered(values: List<Float>): Float {

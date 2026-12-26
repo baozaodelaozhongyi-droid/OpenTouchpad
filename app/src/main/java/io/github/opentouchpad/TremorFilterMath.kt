@@ -293,11 +293,12 @@ internal class MutablePointerTremorFilter {
         val clampedSpeed = hypot(vx, vy)
         speedEnvDp += (clampedSpeed - speedEnvDp) * envAlpha
 
-        // 连续低速低加速度同向微调检测（区分震颤后主动微调与震颤过零瞬态）
+        // 连续低速稳定速度矢量检测：同时约束相对速度变化率（转向与变速），避免低幅圆周或往复震颤被误判为主动微调
         if (hasPrevRawVel && clampedSpeed in 0.5f..55f) {
             val prevRawSpeed = hypot(prevRawVx, prevRawVy)
-            val accelDp = hypot(vx - prevRawVx, vy - prevRawVy) / dt
-            if (prevRawSpeed in 0.5f..55f && vx * prevRawVx + vy * prevRawVy > 0f && accelDp <= 900f) {
+            val refSpeed = maxOf(clampedSpeed, prevRawSpeed)
+            val relVelChangeRate = hypot(vx - prevRawVx, vy - prevRawVy) / (dt * refSpeed)
+            if (prevRawSpeed in 0.5f..55f && vx * prevRawVx + vy * prevRawVy > 0f && relVelChangeRate <= 3.0f) {
                 calmMoveSec = (calmMoveSec + dt).coerceAtMost(0.5f)
             } else {
                 calmMoveSec = 0f
@@ -308,7 +309,7 @@ internal class MutablePointerTremorFilter {
         prevRawVx = vx
         prevRawVy = vy
         hasPrevRawVel = true
-        val calmFactor = smoothRamp(calmMoveSec, 0.006f, 0.050f)
+        val calmFactor = smoothRamp(calmMoveSec, 0.020f, 0.065f)
 
         // 2. 路径直度（Efficiency Ratio）与双极点低频趋势分离（~2.9 Hz 拐点）
         val winAlpha = computeVrrEmaAlpha(dt, 0.160f)
