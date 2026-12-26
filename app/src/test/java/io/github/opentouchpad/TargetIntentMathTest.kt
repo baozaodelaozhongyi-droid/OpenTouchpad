@@ -1698,7 +1698,11 @@ class TargetIntentMathTest {
                     val stepPx = 80f * dt * d
                     rawY += dyu * stepPx
                     p.step(x, y, dxu * stepPx, dyu * stepPx, dxu * 80f, dyu * 80f, dt, d, gapSnap, out = out)
-                    assertEquals("Noisy 8dp gap pass (${fps}Hz d=$d i=$i) must not lock", -1, out.lockedIndex)
+                    assertEquals(
+                        "Noisy 8dp gap pass (${fps}Hz d=$d i=$i x=${x / d} y=${y / d} rawY=${rawY / d} conf=${out.confidence} gain=${out.gainApplied}) must not lock",
+                        -1,
+                        out.lockedIndex,
+                    )
                     assertEquals("Noisy 8dp gap pass (${fps}Hz d=$d i=$i) must keep gain 1.0", 1f, out.gainApplied, 0.0001f)
                     x += out.dx
                     y += out.dy
@@ -1877,7 +1881,11 @@ class TargetIntentMathTest {
             if (snap.containsPoint(0, x, y)) entered = true
         }
         assertFalse("Drifting away after slight pull must not drag cursor into button", entered)
-        assertEquals("Drifting away after slight pull must release lock", -1, out.lockedIndex)
+        assertEquals(
+            "Drifting away after slight pull must release lock (x=${x / density} y=${y / density} conf=${out.confidence} gain=${out.gainApplied})",
+            -1,
+            out.lockedIndex,
+        )
         assertEquals("Drifting away after slight pull must leave gain at 1.0", 1f, out.gainApplied, 0.0001f)
 
         // 2. Reset/invalidation clears accumulated raw lateral offset so subsequent episodes match a fresh predictor.
