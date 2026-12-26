@@ -139,6 +139,8 @@ object ConfigBackupCodec {
         "assist_snap", "assist_tremor", "assist_dwell", "assist_relay", "assist_gyro",
         "assist_voice", "assist_switch", "assist_adaptive", "assist_advanced_haptics",
         "assist_gestures", "assist_talkback", "assist_recovery", "assist_gesture_two_finger",
+        AssistSnapConfig.KEY_SHOW_HIGHLIGHT,
+        AssistSnapConfig.KEY_PREDICTION,
         "dynamicColor",
         "pointerAccelEnabled",
         CursorTuning.DRAG_ONLY_KEY,
@@ -187,6 +189,9 @@ object ConfigBackupCodec {
     private val BOUNDED_INT_KEYS: Map<String, IntRange> = buildMap {
         put("assistDwellDelay", 500..4000)
         put("assistTremorStrength", TREMOR_STRENGTH_MIN_PERCENT..TREMOR_STRENGTH_MAX_PERCENT)
+        put(AssistSnapConfig.KEY_STRENGTH, AssistSnapConfig.MIN_STRENGTH..AssistSnapConfig.MAX_STRENGTH)
+        put(AssistSnapConfig.KEY_BRAKE, AssistSnapConfig.MIN_BRAKE..AssistSnapConfig.MAX_BRAKE)
+        put(AssistSnapConfig.KEY_RADIUS, AssistSnapConfig.MIN_RADIUS_DP..AssistSnapConfig.MAX_RADIUS_DP)
         for (slot in 0..3) put("assistKey_$slot", 0..Int.MAX_VALUE)
         put("settingsBgScrimPercent", SETTINGS_BG_SCRIM_MIN_PERCENT..SETTINGS_BG_SCRIM_MAX_PERCENT)
         put("touchpadBgFocusXPercent", 0..100)

@@ -553,8 +553,20 @@
     <string name="realtime_two_pending">Start above the pad. The default hold time is 250 ms unless you set a custom time. Drag to rotate or zoom. Your first movement sets the pinch direction. Lift and drag again to choose a new angle. Hold and drag to pan or anchor with only the hands visible. Turning this off restores gestures on release. Changing this switch exits the current mode.</string>
 
     <string name="assist_title">Accessibility assistance</string>
-    <string name="assist_snap">Predictive target snap</string>
-    <string name="assist_snap_hint">Predicts likely interactive controls (buttons, toggles, inputs and slim bars across active windows) from cursor direction and deceleration, widening their effective motor-space area while staying free when passing by or leaving. Depends on apps exposing accessibility nodes.</string>
+    <string name="assist_snap">Target snap and deceleration</string>
+    <string name="assist_snap_hint">Helps you aim at buttons, list rows and keyboard keys. Lift to move toward the center. Wide rows center vertically. Fast swipes pass through. Requires accessibility nodes from the app.</string>
+    <string name="set_assist_snap_prediction">Predict the intended target</string>
+    <string name="set_assist_snap_prediction_hint">Uses direction and deceleration to ease off when you turn, pass between controls or move away. Turn off for magnetic pull from any direction at low speed.</string>
+    <string name="set_assist_snap_highlight">Show target highlight border</string>
+    <string name="set_assist_snap_highlight_hint">Shows a glowing outline around clickable targets and edge-capture readiness. Turning this off hides the outline only while keeping center snap, deceleration, and click correction active. On by default.</string>
+    <string name="set_assist_snap_strength">Snap strength</string>
+    <string name="set_assist_snap_strength_hint">Adjusts guidance while moving and how far the cursor settles on lift. Lower values preserve your aim. Values of 80% or more center the cursor. Set to 0% to disable guidance and centering.</string>
+    <string name="set_assist_snap_brake">Deceleration</string>
+    <string name="set_assist_snap_brake_hint">Sets the maximum slowdown when aiming. Resistance eases after centering so you can fine-tune the landing point.</string>
+    <string name="set_assist_snap_radius">Outer assist radius</string>
+    <string name="set_assist_snap_radius_hint">Limits motion assistance, edge highlights, centering on lift and click correction outside a target. The radius shrinks between adjacent controls. Set to 0 dp for assistance inside targets only.</string>
+    <string name="assist_snap_off_percent">0% (Off)</string>
+    <string name="assist_snap_off_dp">0 dp (Off)</string>
     <string name="assist_tremor">Adaptive tremor stabilization</string>
     <string name="assist_tremor_hint">Adaptively suppresses 3–12 Hz hand tremor while preserving intentional low-frequency motion, protects taps from resting shake, and couples with target snap to steady cursor aiming inside small controls. Assistive input filter only, not a medical device.</string>
     <string name="assist_tremor_strength">Tremor stabilization strength</string>
@@ -582,12 +594,16 @@
     <string name="assist_haptics">Advanced haptic feedback</string>
     <string name="assist_haptics_hint">Light movement ticks, stronger target feedback and accelerating dwell pulses. Also requires the main haptic feedback switch.</string>
     <string name="assist_gestures">Recorded gesture shortcuts</string>
-    <string name="assist_gestures_hint">Record a single-stroke shape below. Assign a panel button to Draw shortcut, tap it and draw with one finger on the pad. Optional two-finger entry has a separate switch below.</string>
+    <string name="assist_gestures_hint">Record a single-stroke shape below (at least 40 dp to record, 16 dp on the pad to trigger; tap without dragging to cancel). Assign a panel button to Draw shortcut, tap it and draw with one finger on the pad. Optional two-finger entry has a separate switch below.</string>
     <string name="assist_draw_mode">Draw shortcut</string>
     <string name="assist_record">Record a gesture</string>
     <string name="assist_manage">Manage recorded gestures</string>
     <string name="assist_gesture_name">Gesture name</string>
-    <string name="assist_draw_gesture">Draw a single stroke, then save</string>
+    <string name="assist_draw_gesture">Draw a single stroke (≥ 40 dp), then save</string>
+    <string name="assist_draw_prompt">Draw a recorded shortcut on the touchpad</string>
+    <string name="assist_gesture_no_match">No matching gesture found</string>
+    <string name="assist_gesture_too_short">Stroke is too short (minimum 40 dp), please draw again</string>
+    <string name="assist_gestures_disabled_hint">Enable Recorded gesture shortcuts in settings first</string>
     <string name="assist_save">Save</string>
     <string name="assist_delete">Delete</string>
     <string name="assist_no_gestures">No gestures recorded yet.</string>
@@ -601,6 +617,6 @@
     <string name="assist_talkback">Screen reader focus assistance</string>
     <string name="assist_talkback_hint">Request accessibility focus on the element under the cursor so a screen reader can announce it. Depends on the target app and screen reader.</string>
     <string name="assist_two_finger_entry">Two-finger shortcut entry</string>
-    <string name="assist_two_finger_entry_hint">Enables shortcut drawing by placing two fingers on the pad when no two-finger or drag-lock mode is active. Off by default. You can also use the Draw shortcut button.</string>
+    <string name="assist_two_finger_entry_hint">Enables shortcut drawing by placing two fingers on the pad when no two-finger or drag-lock mode is active (draw directly or two-finger tap then draw with one finger). Off by default.</string>
     <string name="assist_permissions_hint">Offline voice requests microphone access when enabled. Haptics use vibration. Android also shows a physical-key filtering capability in accessibility authorization. External keys are handled only when switch input is enabled and the screen is unlocked.</string>
 </resources>

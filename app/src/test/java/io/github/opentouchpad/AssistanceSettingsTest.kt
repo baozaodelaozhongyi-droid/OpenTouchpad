@@ -19,6 +19,100 @@ class AssistanceSettingsTest {
             prefs.setFeatureEnabled(key, true)
             assertTrue(prefs.featureEnabled(key))
         }
+        assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
+        assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
+        assertEquals(AssistSnapConfig.DEFAULT_RADIUS_DP, prefs.assistSnapRadiusDp)
+        assertTrue(prefs.assistSnapHighlight)
+        assertTrue(prefs.assistSnapPrediction)
+        prefs.assistSnapPrediction = false
+        assertFalse(prefs.assistSnapPrediction)
+        assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(AssistSnapConfig.KEY_PREDICTION))
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_PREDICTION to 1)).isEmpty())
+
+        prefs.assistSnapHighlight = false
+        assertFalse(prefs.assistSnapHighlight)
+
+        prefs.assistSnapStrength = 140
+        assertEquals(100, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = -25
+        assertEquals(0, prefs.assistSnapStrength)
+        prefs.assistSnapStrength = 85
+
+        prefs.assistSnapBrake = 120
+        assertEquals(80, prefs.assistSnapBrake)
+        prefs.assistSnapBrake = -10
+        assertEquals(0, prefs.assistSnapBrake)
+        prefs.assistSnapBrake = 65
+
+        prefs.assistSnapRadiusDp = 99
+        assertEquals(24, prefs.assistSnapRadiusDp)
+        prefs.assistSnapRadiusDp = -5
+        assertEquals(0, prefs.assistSnapRadiusDp)
+        prefs.assistSnapRadiusDp = 18
+
+        val exported = prefs.exportPortableSnapshot()
+        assertEquals(false, exported[AssistSnapConfig.KEY_PREDICTION])
+        assertEquals(85, exported[AssistSnapConfig.KEY_STRENGTH])
+        assertEquals(65, exported[AssistSnapConfig.KEY_BRAKE])
+        assertEquals(18, exported[AssistSnapConfig.KEY_RADIUS])
+        assertEquals(false, exported[AssistSnapConfig.KEY_SHOW_HIGHLIGHT])
+
+        assertEquals(
+            mapOf(
+                AssistSnapConfig.KEY_STRENGTH to 75,
+                AssistSnapConfig.KEY_BRAKE to 80,
+                AssistSnapConfig.KEY_RADIUS to 24,
+                AssistSnapConfig.KEY_SHOW_HIGHLIGHT to false,
+            ),
+            ConfigBackupCodec.sanitizeEntries(
+                mapOf(
+                    AssistSnapConfig.KEY_STRENGTH to 75,
+                    AssistSnapConfig.KEY_BRAKE to 120,
+                    AssistSnapConfig.KEY_RADIUS to 40,
+                    AssistSnapConfig.KEY_SHOW_HIGHLIGHT to false,
+                ),
+            ),
+        )
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_STRENGTH to "invalid")).isEmpty())
+        assertTrue(ConfigBackupCodec.sanitizeEntries(mapOf(AssistSnapConfig.KEY_SHOW_HIGHLIGHT to 1)).isEmpty())
+        for (key in listOf(
+            AssistSnapConfig.KEY_STRENGTH,
+            AssistSnapConfig.KEY_BRAKE,
+            AssistSnapConfig.KEY_RADIUS,
+        )) {
+            assertEquals(PrefValueKind.INT, expectedPrefValueKind(key))
+        }
+        assertEquals(PrefValueKind.BOOLEAN, expectedPrefValueKind(AssistSnapConfig.KEY_SHOW_HIGHLIGHT))
+
+        // Legacy split capture/click radius preferences migrate cleanly into unified assistSnapRadiusDp.
+        val legacyBoth = StrictFakeSharedPreferences().apply {
+            edit().putInt("assistSnapCaptureRadiusDp", 18).putInt("assistSnapClickRadiusDp", 14).apply()
+        }
+        assertEquals(18, Prefs(legacyBoth).assistSnapRadiusDp)
+        assertFalse(legacyBoth.contains("assistSnapCaptureRadiusDp"))
+        assertFalse(legacyBoth.contains("assistSnapClickRadiusDp"))
+
+        val legacyClickOnly = StrictFakeSharedPreferences().apply {
+            edit().putInt("assistSnapClickRadiusDp", 20).apply()
+        }
+        assertEquals(20, Prefs(legacyClickOnly).assistSnapRadiusDp)
+        assertFalse(legacyClickOnly.contains("assistSnapClickRadiusDp"))
+
+        val legacyCaptureOnly = StrictFakeSharedPreferences().apply {
+            edit().putInt("assistSnapCaptureRadiusDp", 16).apply()
+        }
+        assertEquals(16, Prefs(legacyCaptureOnly).assistSnapRadiusDp)
+        assertFalse(legacyCaptureOnly.contains("assistSnapCaptureRadiusDp"))
+
+        val legacyWithNew = StrictFakeSharedPreferences().apply {
+            edit()
+                .putInt(AssistSnapConfig.KEY_RADIUS, 9)
+                .putInt("assistSnapCaptureRadiusDp", 22)
+                .apply()
+        }
+        assertEquals(9, Prefs(legacyWithNew).assistSnapRadiusDp)
+        assertFalse(legacyWithNew.contains("assistSnapCaptureRadiusDp"))
+
         assertFalse(prefs.gestureTwoFingerEntryEnabled)
         prefs.gestureTwoFingerEntryEnabled = true
         assertTrue(prefs.gestureTwoFingerEntryEnabled)
@@ -71,17 +165,24 @@ class AssistanceSettingsTest {
     }
 
     @Test
-    fun retiredAssistSmoothingKeyIsCleanedUpAndExcludedFromBackups() {
-        val storage = StrictFakeSharedPreferences(mapOf("assist_smoothing" to true, "assist_snap" to true))
+    fun retiredAssistKeysAreCleanedUpAndExcludedFromBackups() {
+        val storage = StrictFakeSharedPreferences(
+            mapOf("assist_smoothing" to true, "assistSnapCenter" to true, "assist_snap" to true),
+        )
         val prefs = Prefs(storage)
         assertFalse(storage.contains("assist_smoothing"))
+        assertFalse(storage.contains("assistSnapCenter"))
         assertFalse(prefs.featureEnabled("smoothing"))
         assertTrue(prefs.featureEnabled("snap"))
         assertFalse("assist_smoothing" in ConfigBackupCodec.PORTABLE_KEYS)
+        assertFalse("assistSnapCenter" in ConfigBackupCodec.PORTABLE_KEYS)
         assertNull(expectedPrefValueKind("assist_smoothing"))
+        assertNull(expectedPrefValueKind("assistSnapCenter"))
         assertEquals(
             mapOf("assist_snap" to true),
-            ConfigBackupCodec.sanitizeEntries(mapOf("assist_smoothing" to true, "assist_snap" to true)),
+            ConfigBackupCodec.sanitizeEntries(
+                mapOf("assist_smoothing" to true, "assistSnapCenter" to true, "assist_snap" to true),
+            ),
         )
     }
 }

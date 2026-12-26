@@ -217,6 +217,38 @@ class MainActivitySmokeTest {
             clickTag(scenario, "card_header_accessibility_assist")
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertTrue(prefs.featureEnabled("snap"))
+            assertTrue(prefs.assistSnapPrediction)
+            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_prediction))
+            assertFalse(prefs.assistSnapPrediction)
+            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_prediction))
+            assertTrue(prefs.assistSnapPrediction)
+            assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
+            assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
+            assertEquals(AssistSnapConfig.DEFAULT_RADIUS_DP, prefs.assistSnapRadiusDp)
+            assertTrue(prefs.assistSnapHighlight)
+            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_highlight))
+            assertFalse(prefs.assistSnapHighlight)
+            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_highlight))
+            assertTrue(prefs.assistSnapHighlight)
+            scenario.onActivity { activity ->
+                val card = requireNotNull(activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist"))
+                fun findSeek(titleRes: Int): android.widget.SeekBar {
+                    val expected = activity.getString(titleRes)
+                    fun walk(v: View): android.widget.SeekBar? {
+                        if (v is android.widget.SeekBar && v.contentDescription == expected) return v
+                        if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }
+                        return null
+                    }
+                    return requireNotNull(walk(card)) { "Missing slider for $expected" }
+                }
+                findSeek(R.string.set_assist_snap_strength).progress = 90
+                findSeek(R.string.set_assist_snap_brake).progress = 65
+                findSeek(R.string.set_assist_snap_radius).progress = 18
+            }
+            waitForIdle()
+            assertEquals(90, prefs.assistSnapStrength)
+            assertEquals(65, prefs.assistSnapBrake)
+            assertEquals(18, prefs.assistSnapRadiusDp)
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 

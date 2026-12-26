@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -202,6 +203,76 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val pageIndicatorRect = RectF()
+
+    /** 快捷轨迹绘制态的高亮描边与实时笔画颜色（跟随主题强调色）。 */
+    var shortcutStrokeColor: Int = 0xFFD97757.toInt()
+        set(value) {
+            if (field == value) return
+            field = value
+            if (shortcutArmed || shortcutTrailCount >= 2) invalidate()
+        }
+
+    private val shortcutGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val shortcutStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val shortcutArmedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val shortcutTrailPath = Path()
+    private val shortcutArmedRect = RectF()
+    private var shortcutArmed = false
+    private var shortcutTrailCount = 0
+    private var shortcutLastX = 0f
+    private var shortcutLastY = 0f
+
+    fun setShortcutArmed(armed: Boolean) {
+        if (shortcutArmed == armed) return
+        shortcutArmed = armed
+        invalidate()
+    }
+
+    fun beginShortcutTrail(x: Float, y: Float) {
+        shortcutTrailPath.rewind()
+        shortcutTrailPath.moveTo(x, y)
+        shortcutLastX = x
+        shortcutLastY = y
+        shortcutTrailCount = 1
+        invalidate()
+    }
+
+    fun appendShortcutTrail(x: Float, y: Float) {
+        if (shortcutTrailCount <= 0) {
+            beginShortcutTrail(x, y)
+            return
+        }
+        if (x == shortcutLastX && y == shortcutLastY) return
+        val midX = (shortcutLastX + x) * 0.5f
+        val midY = (shortcutLastY + y) * 0.5f
+        if (shortcutTrailCount == 1) {
+            shortcutTrailPath.lineTo(x, y)
+        } else {
+            shortcutTrailPath.quadTo(shortcutLastX, shortcutLastY, midX, midY)
+        }
+        shortcutLastX = x
+        shortcutLastY = y
+        shortcutTrailCount++
+        invalidate()
+    }
+
+    fun clearShortcutOverlay() {
+        val changed = shortcutArmed || shortcutTrailCount > 0
+        shortcutArmed = false
+        shortcutTrailCount = 0
+        shortcutTrailPath.rewind()
+        if (changed) invalidate()
+    }
 
     // 动态 3D 倾斜光影参数
     var tiltNormX: Float = 0f
@@ -667,70 +738,99 @@ class TouchpadSurfaceView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val clampedOpacity = opacityPercent.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT)
-        if (clampedOpacity <= 0) return
+        val hasShortcutOverlay = shortcutArmed || shortcutTrailCount >= 2
+        if (clampedOpacity <= 0 && !hasShortcutOverlay) return
         drawCountForTest++
 
         val density = resources.displayMetrics.density
-        if (density != cachedDensity) {
-            cachedDensity = density
-            surfaceShadersDirty = true
-            surfaceMatricesDirty = true
-        }
-        if (w != cachedW || h != cachedH) {
-            cachedW = w
-            cachedH = h
-            bgMatrixDirty = true
-            surfaceMatricesDirty = true
-            tiltShaderDirty = true
+        if (clampedOpacity > 0) {
+            if (density != cachedDensity) {
+                cachedDensity = density
+                surfaceShadersDirty = true
+                surfaceMatricesDirty = true
+            }
+            if (w != cachedW || h != cachedH) {
+                cachedW = w
+                cachedH = h
+                bgMatrixDirty = true
+                surfaceMatricesDirty = true
+                tiltShaderDirty = true
+            }
+
+            val fillAlpha = (255 * clampedOpacity / 100).coerceIn(0, 255)
+            val hasCustomBg = updateCustomBgShader(w, h, fillAlpha)
+            if (hasCustomBg != lastHasCustomBg) {
+                lastHasCustomBg = hasCustomBg
+                surfaceShadersDirty = true
+                surfaceMatricesDirty = true
+            }
+
+            if (surfaceShadersDirty) {
+                rebuildSurfaceShaders(hasCustomBg)
+                surfaceMatricesDirty = true
+            }
+            if (surfaceMatricesDirty) {
+                updateSurfaceMatricesAndGeometry(w, h, hasCustomBg)
+            }
+            if (tiltShaderDirty) {
+                rebuildTiltShader(w, h)
+            }
+
+            val r = cachedCornerRadius
+            // 1. 底色 / 自定义壁纸（全硬件圆角矩形绘制，零 clipPath 开销）
+            if (hasCustomBg) {
+                canvas.drawRoundRect(boundsRect, r, r, bitmapPaint)
+            } else {
+                canvas.drawRoundRect(boundsRect, r, r, surfacePaint)
+            }
+
+            // 2. 液态玻璃内部焦散光斑
+            if (drawCaustic) {
+                canvas.drawRoundRect(boundsRect, r, r, causticPaint)
+            }
+
+            // 3. 动态 3D 按压倾斜流光
+            if (drawTilt) {
+                canvas.drawRoundRect(boundsRect, r, r, tiltPaint)
+            }
+
+            // 4. 液态表面张力内高光弧
+            if (drawBevel) {
+                canvas.drawRoundRect(bevelRect, cachedBevelRadius, cachedBevelRadius, bevelPaint)
+            }
+
+            // 5. 外轮廓描边
+            canvas.drawRoundRect(strokeRect, cachedStrokeRadius, cachedStrokeRadius, strokePaint)
+
+            // 6. 极简页码指示器（多页时才画；预分配 Paint / RectF，零每帧分配，不拦截触摸）
+            if (pageCount > 1) drawPageIndicator(canvas, w, h, density)
         }
 
-        val fillAlpha = (255 * clampedOpacity / 100).coerceIn(0, 255)
-        val hasCustomBg = updateCustomBgShader(w, h, fillAlpha)
-        if (hasCustomBg != lastHasCustomBg) {
-            lastHasCustomBg = hasCustomBg
-            surfaceShadersDirty = true
-            surfaceMatricesDirty = true
+        // 7. 快捷轨迹绘制提示框与实时轨迹线（仅在绘制态开启时绘制，空闲期零开销）
+        if (hasShortcutOverlay) {
+            drawShortcutOverlay(canvas, w, h, density)
         }
+    }
 
-        if (surfaceShadersDirty) {
-            rebuildSurfaceShaders(hasCustomBg)
-            surfaceMatricesDirty = true
+    private fun drawShortcutOverlay(canvas: Canvas, w: Float, h: Float, density: Float) {
+        if (shortcutArmed) {
+            val borderW = 2f * density
+            val inset = borderW * 0.5f
+            val r = (cornerRadiusPx.coerceIn(0f, minOf(w, h) / 2f) - inset).coerceAtLeast(0f)
+            shortcutArmedPaint.strokeWidth = borderW
+            shortcutArmedPaint.color = replaceAlpha(shortcutStrokeColor, 185)
+            shortcutArmedRect.set(inset, inset, w - inset, h - inset)
+            canvas.drawRoundRect(shortcutArmedRect, r, r, shortcutArmedPaint)
         }
-        if (surfaceMatricesDirty) {
-            updateSurfaceMatricesAndGeometry(w, h, hasCustomBg)
-        }
-        if (tiltShaderDirty) {
-            rebuildTiltShader(w, h)
-        }
+        if (shortcutTrailCount >= 2) {
+            shortcutGlowPaint.strokeWidth = 7.5f * density
+            shortcutGlowPaint.color = replaceAlpha(shortcutStrokeColor, 72)
+            canvas.drawPath(shortcutTrailPath, shortcutGlowPaint)
 
-        val r = cachedCornerRadius
-        // 1. 底色 / 自定义壁纸（全硬件圆角矩形绘制，零 clipPath 开销）
-        if (hasCustomBg) {
-            canvas.drawRoundRect(boundsRect, r, r, bitmapPaint)
-        } else {
-            canvas.drawRoundRect(boundsRect, r, r, surfacePaint)
+            shortcutStrokePaint.strokeWidth = 3.2f * density
+            shortcutStrokePaint.color = replaceAlpha(shortcutStrokeColor, 235)
+            canvas.drawPath(shortcutTrailPath, shortcutStrokePaint)
         }
-
-        // 2. 液态玻璃内部焦散光斑
-        if (drawCaustic) {
-            canvas.drawRoundRect(boundsRect, r, r, causticPaint)
-        }
-
-        // 3. 动态 3D 按压倾斜流光
-        if (drawTilt) {
-            canvas.drawRoundRect(boundsRect, r, r, tiltPaint)
-        }
-
-        // 4. 液态表面张力内高光弧
-        if (drawBevel) {
-            canvas.drawRoundRect(bevelRect, cachedBevelRadius, cachedBevelRadius, bevelPaint)
-        }
-
-        // 5. 外轮廓描边
-        canvas.drawRoundRect(strokeRect, cachedStrokeRadius, cachedStrokeRadius, strokePaint)
-
-        // 6. 极简页码指示器（多页时才画；预分配 Paint / RectF，零每帧分配，不拦截触摸）
-        if (pageCount > 1) drawPageIndicator(canvas, w, h, density)
     }
 
     private fun drawPageIndicator(canvas: Canvas, w: Float, h: Float, density: Float) {

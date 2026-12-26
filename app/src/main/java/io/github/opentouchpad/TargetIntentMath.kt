@@ -273,6 +273,7 @@ internal class TargetStepResult {
     var confidence: Float = 0f
     var insideLocked: Boolean = false
     var gainApplied: Float = 1f
+    var assistance: Float = 0f
 
     fun setPassthrough(stepDx: Float, stepDy: Float) {
         dx = stepDx
@@ -281,6 +282,7 @@ internal class TargetStepResult {
         confidence = 0f
         insideLocked = false
         gainApplied = 1f
+        assistance = 0f
     }
 }
 
@@ -306,6 +308,7 @@ internal class TargetIntentPredictor(
     // Per-leaf steady unsteered ray cache: -1f = uncomputed, -2f = intersects/inside, >=0f = miss in dp.
     private val leafSteadyMissDp = FloatArray(maxTargets)
     private var seenGeneration = -1
+    private var seenSnapshot: TargetRectSnapshot? = null
     private var fastSpeedDp = 0f
     private var slowSpeedDp = 0f
     private var hasPrevSpeed = false
@@ -395,6 +398,7 @@ internal class TargetIntentPredictor(
         clearLock()
         resetKinematics()
         seenGeneration = -1
+        seenSnapshot = null
     }
 
     fun onStrokeStart() {
@@ -506,6 +510,10 @@ internal class TargetIntentPredictor(
         snapshot: TargetRectSnapshot,
         tremorConfidence: Float = 0f,
         out: TargetStepResult,
+        // Apply limits before accumulating lateral displacement for the unsteered reference.
+        steerIndex: Int = -1,
+        steerScale: Float = 1f,
+        outsideBrake: Float = 0.20f,
     ) {
         if (!cursorX.isFinite() || !cursorY.isFinite() ||
             !stepDxPx.isFinite() || !stepDyPx.isFinite() ||
@@ -520,7 +528,9 @@ internal class TargetIntentPredictor(
             return
         }
 
-        if (seenGeneration != snapshot.generation) {
+        // Worker scans publish new immutable objects, each initially at generation one.
+        if (seenSnapshot !== snapshot || seenGeneration != snapshot.generation) {
+            seenSnapshot = snapshot
             clearLock()
             resetKinematics()
             seenGeneration = snapshot.generation
@@ -1039,12 +1049,13 @@ internal class TargetIntentPredictor(
             val predOvershoot = maxOf(0f, predDistDp - distDp)
             val predGate = 1f - smoothRamp(predOvershoot, 20f, 48f) * predReliability
             val outsideBrakeScale = (nearGate * predGate).coerceIn(0f, 1f)
-            (1f - 0.20f * assist * outsideBrakeScale).coerceIn(0.80f, 1f)
+            (1f - outsideBrake * assist * outsideBrakeScale).coerceIn(0.80f, 1f)
         }
 
         // 目标外纯正交有界纠偏：保留微偏纠偏能力，由前向投影吸收总步长约束，零额外前推、零反向拉扯
         var latSteer = 0f
-        if (!inside && lockConfidence >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
+        if (!inside && steerScale > 0f && (steerIndex < 0 || steerIndex == li) &&
+            lockConfidence >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
             homingFactor > 0.08f && speed < 260f
         ) {
             val latProx = (1f - distPx / (42f * safeDensity)).coerceIn(0f, 1f)
@@ -1068,9 +1079,9 @@ internal class TargetIntentPredictor(
                     val perpX = -dirY
                     val perpY = dirX
                     val latErr = (safeX - predX) * perpX + (safeY - predY) * perpY
-                    val steerScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist *
+                    val guidanceScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist *
                         (1f - smoothRamp(speed, 130f, 260f)) * offRayAimFactor
-                    val rawLatSteer = latErr * steerScale
+                    val rawLatSteer = latErr * steerScale * guidanceScale
                     val maxSteer = minOf(stepMag * 0.32f, abs(latErr))
                     latSteer = rawLatSteer.coerceIn(-maxSteer, maxSteer)
                 }
@@ -1126,6 +1137,7 @@ internal class TargetIntentPredictor(
         out.confidence = lockConfidence
         out.insideLocked = inside
         out.gainApplied = appliedGain
+        out.assistance = assist
     }
 
     private fun checkSharpTurn(

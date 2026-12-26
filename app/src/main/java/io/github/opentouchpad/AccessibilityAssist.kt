@@ -2,13 +2,16 @@ package io.github.opentouchpad
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
 import android.app.KeyguardManager
-import android.content.Context
 import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.RegionIterator
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -23,12 +26,19 @@ import android.os.Vibrator
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.text.Spanned
+import android.text.style.ClickableSpan
+import android.util.DisplayMetrics
 import android.view.KeyEvent
 import android.view.Surface
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import java.util.ArrayDeque
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -44,17 +54,47 @@ internal class AccessibilityAssist(
     private val placePanel: (Int) -> Unit,
     private val rotation: () -> Int,
     private val busy: () -> Boolean = { false },
+    private val panelBounds: () -> SnapRect? = { null },
+    private val onSnapHighlightChanged: (SnapTarget?, Boolean) -> Unit = { _, _ -> },
+    private val allowOwnPackageScan: () -> Boolean = { false },
+    private val asyncScanning: Boolean = false,
+    private val screenBounds: () -> Pair<Int, Int> = { 0 to 0 },
 ) : SensorEventListener {
+    private data class TargetScanResult(
+        val snapSnapshot: SnapTargetSnapshot,
+        val targetRects: List<SnapRect>,
+        val clickableRects: List<SnapRect>,
+    ) {
+        companion object {
+            val EMPTY = TargetScanResult(SnapTargetSnapshot.EMPTY, emptyList(), emptyList())
+        }
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private val sensors = service.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val vibrator = service.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     private val targets = ArrayList<AccessibilityNodeInfo>()
     private val targetRects = java.util.IdentityHashMap<AccessibilityNodeInfo, Rect>()
-    private val clickableTargets = HashSet<AccessibilityNodeInfo>()
-    private val targetSnapshot = TargetRectSnapshot()
-    private val targetPredictor = TargetIntentPredictor()
-    private val targetStepResult = TargetStepResult()
-    private val higherWindowRects = FloatArray(32)
+    @Volatile private var scanResult = TargetScanResult.EMPTY
+    @Volatile private var defaultLauncherPkg: String? = null
+    @Volatile private var defaultLauncherResolved: Boolean = false
+    private var snapState = MutableSnapAssistState()
+    val targetLockBoost: Float get() = snapState.targetLockBoost
+    private var snapConfig: AssistSnapConfig = AssistSnapConfig.DEFAULT
+    private var lastNotifiedHighlightRect: SnapRect? = null
+    private var lastNotifiedEdgeCapture: Boolean = false
+    private var movedPxSinceTouchDown: Float = 0f
+    private var lastAdjustUptimeMs: Long = 0L
+    private var firstDirtyUptimeMs: Long = 0L
+    private var pendingReleaseSnapDeadlineMs: Long = 0L
+    private var pendingReleaseSnapIdleMs: Long = 0L
+    private var pendingReleaseSnapX: Float = Float.NaN
+    private var pendingReleaseSnapY: Float = Float.NaN
+    private var centerSnapAnim: ValueAnimator? = null
+    private var scanExecutor: ExecutorService? = null
+    private var scanInFlight = false
+    private var rescanPending = false
+    private var scanGeneration = 0
     private var targetsDirty = true
     private var lastScan = 0L
     private var focusedBounds: Rect? = null
@@ -89,19 +129,37 @@ internal class AccessibilityAssist(
             if (intent?.action == Intent.ACTION_USER_PRESENT) refresh()
         }
     }
+    private val debouncedScanRunnable = Runnable {
+        if (!disposed && active() && needsTargetScan()) {
+            triggerTargetScan(force = false)
+        }
+    }
     private val density get() = service.resources.displayMetrics.density
-    private val screenAreaPx: Float
-        get() = service.resources.displayMetrics.let { it.widthPixels.toFloat() * it.heightPixels.toFloat() }
-
-    val targetLockBoost: Float
-        get() = if (enabled("snap")) targetPredictor.terminalLockBoost else 0f
 
     fun enabled(key: String) = key in featureKeys
 
+    internal fun snapTargetCountForTest(): Int = scanResult.snapSnapshot.smallTargets.size
+    internal fun lastSnapSteerForTest(): Float = snapState.lastApproachSteerPx
+    internal fun currentSnapConfigForTest(): AssistSnapConfig = snapConfig
+
+    private fun needsTargetScan(): Boolean =
+        enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")
+
     fun refresh() {
         if (disposed) return
+        defaultLauncherResolved = false
         featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
+        val predict = enabled("snap") && prefs.assistSnapPrediction
+        if (snapState.predictIntent != predict) snapState = MutableSnapAssistState(predict)
+        snapState.invalidatePrediction()
+        snapConfig = AssistSnapConfig.fromSettings(
+            strengthPercent = prefs.assistSnapStrength,
+            brakePercent = prefs.assistSnapBrake,
+            radiusDp = prefs.assistSnapRadiusDp,
+            showHighlight = prefs.assistSnapHighlight,
+        )
+        cancelPendingSnap()
         if (!receiverRegistered && (enabled("voice") || enabled("gyro") || enabled("adaptive"))) {
             val filter = IntentFilter(Intent.ACTION_USER_PRESENT)
             if (Build.VERSION.SDK_INT >= 33) service.registerReceiver(unlockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -117,203 +175,838 @@ internal class AccessibilityAssist(
             edgeY = 0f
         }
         handler.removeCallbacks(dwellTick)
+        handler.removeCallbacks(debouncedScanRunnable)
         resetDwell()
-        invalidateTargets()
-        if (!enabled("snap") && !enabled("talkback") && !enabled("advanced_haptics") && !enabled("dwell")) clearTargets()
+        targetsDirty = true
+        targetBounds = null
+        if (!enabled("snap") || !snapConfig.showHighlight) {
+            clearSnapHighlight()
+        } else if (active() && !blocked) {
+            updateSnapHover()
+        }
+        if (!needsTargetScan()) {
+            clearTargets()
+        } else if (active()) {
+            triggerTargetScan(force = true)
+        }
         syncSensors()
         if (!enabled("voice") || !active() || !unlocked()) stopVoice()
         else if (recognizer == null && !voiceWanted && active() && unlocked()) startVoice()
         if (fingerDown && enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun invalidateTargets() {
+    fun invalidateTargets(immediate: Boolean = false, clearHighlight: Boolean = false) {
         targetsDirty = true
         targetBounds = null
-        targetPredictor.onTargetsInvalidated()
+        if (clearHighlight || snapState.predictIntent) {
+            // A scan already in flight may still reference the previous window.
+            scanGeneration++
+            scanResult = TargetScanResult.EMPTY
+            snapState.invalidatePrediction()
+            clearPendingReleaseSnap()
+        }
+        if (clearHighlight) {
+            cancelCenterSnap()
+            clearSnapHighlight()
+        }
+        if (disposed || !active() || !needsTargetScan()) return
+        if (asyncScanning && !enabled("talkback")) {
+            val now = SystemClock.uptimeMillis()
+            if (immediate) {
+                firstDirtyUptimeMs = 0L
+                handler.removeCallbacks(debouncedScanRunnable)
+                triggerTargetScan(force = true)
+            } else if (clearHighlight) {
+                firstDirtyUptimeMs = now
+                handler.removeCallbacks(debouncedScanRunnable)
+                handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+            } else {
+                if (firstDirtyUptimeMs == 0L) {
+                    firstDirtyUptimeMs = now
+                    handler.removeCallbacks(debouncedScanRunnable)
+                    handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+                } else if (now - firstDirtyUptimeMs < MAX_CONTENT_SCAN_DEFER_MS) {
+                    handler.removeCallbacks(debouncedScanRunnable)
+                    handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+                }
+            }
+        }
     }
 
-    @Suppress("DEPRECATION")
-    private fun clearTargets() {
-        targets.forEach { it.recycle() }
-        targets.clear()
-        targetRects.clear()
-        clickableTargets.clear()
-        targetSnapshot.clear()
-        targetPredictor.clearLock()
-        focusedBounds = null
+    internal fun cancelPendingSnap() {
+        cancelCenterSnap()
+        clearPendingReleaseSnap()
     }
 
-    @Suppress("DEPRECATION")
-    private fun isInteractiveNode(node: AccessibilityNodeInfo): Boolean {
-        if (node.isClickable || node.isCheckable || node.isEditable || node.isLongClickable) return true
-        val actions = node.actionList
-        for (i in 0 until actions.size) {
-            val id = actions[i].id
-            if (id == AccessibilityNodeInfo.ACTION_CLICK ||
-                id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
-            ) return true
+    private fun clearPendingReleaseSnap() {
+        pendingReleaseSnapDeadlineMs = 0L
+        pendingReleaseSnapIdleMs = 0L
+        pendingReleaseSnapX = Float.NaN
+        pendingReleaseSnapY = Float.NaN
+    }
+
+    private fun tryConsumePendingReleaseSnap(keepIfRescanPending: Boolean): Boolean {
+        val deadline = pendingReleaseSnapDeadlineMs
+        if (deadline <= 0L) return false
+        val (x, y) = position()
+        val movedAway = pendingReleaseSnapX.isFinite() && pendingReleaseSnapY.isFinite() &&
+            hypot(x - pendingReleaseSnapX, y - pendingReleaseSnapY) > 2f * density
+        if (fingerDown || blocked || !active() || !snapConfig.snapEnabled || busy() ||
+            SystemClock.uptimeMillis() > deadline || movedAway
+        ) {
+            clearPendingReleaseSnap()
+            return false
+        }
+        val settle = snapState.resolveReleaseSnapPoint(
+            x = x,
+            y = y,
+            density = density,
+            snapshot = scanResult.snapSnapshot,
+            config = snapConfig,
+            idleMs = pendingReleaseSnapIdleMs,
+        )
+        if (settle != null) {
+            clearPendingReleaseSnap()
+            animateCursorToCenter(settle.first, settle.second)
+            return true
+        }
+        if (!keepIfRescanPending) {
+            clearPendingReleaseSnap()
         }
         return false
     }
 
+    private fun clearSnapHighlight() {
+        snapState.reset()
+        notifySnapHighlight(null, edgeCapture = false)
+    }
+
+    private fun notifySnapHighlight(target: SnapTarget?, edgeCapture: Boolean) {
+        val nextRect = target?.rect
+        if (nextRect == lastNotifiedHighlightRect && edgeCapture == lastNotifiedEdgeCapture) return
+        lastNotifiedHighlightRect = nextRect
+        lastNotifiedEdgeCapture = edgeCapture
+        onSnapHighlightChanged(target, edgeCapture)
+    }
+
+    private fun updateSnapHover() {
+        if (!enabled("snap") || blocked || !active()) {
+            clearSnapHighlight()
+            return
+        }
+        val (x, y) = position()
+        val aim = snapState.updateHover(x, y, density, scanResult.snapSnapshot, active = true, config = snapConfig)
+        if (snapConfig.showHighlight) {
+            notifySnapHighlight(aim.target, edgeCapture = aim.target != null && !aim.inside)
+        } else {
+            notifySnapHighlight(null, edgeCapture = false)
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private fun scanTargets() {
+    private fun clearTargets() {
+        scanGeneration++
+        rescanPending = false
+        firstDirtyUptimeMs = 0L
+        lastScan = 0L
+        clearPendingReleaseSnap()
+        targets.forEach { it.recycle() }
+        targets.clear()
+        targetRects.clear()
+        scanResult = TargetScanResult.EMPTY
+        focusedBounds = null
+        clearSnapHighlight()
+    }
+
+    private fun ensureScanExecutor(): ExecutorService {
+        scanExecutor?.let { return it }
+        return Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "OpenTouchpad-A11yScan").apply { isDaemon = true }
+        }.also { scanExecutor = it }
+    }
+
+    private fun publishScan(result: TargetScanResult) {
+        val previous = scanResult.snapSnapshot
+        val next = result.snapSnapshot
+        // Keep the trajectory through periodic scans of an unchanged screen.
+        if (snapState.predictIntent && previous.smallTargets == next.smallTargets &&
+            previous.allClickables == next.allClickables
+        ) {
+            scanResult = result.copy(snapSnapshot = previous)
+        } else {
+            snapState.invalidatePrediction()
+            scanResult = result
+        }
+    }
+
+    private fun triggerTargetScan(force: Boolean) {
         val now = SystemClock.uptimeMillis()
-        if (!targetsDirty && now - lastScan < 1000) return
-        if (now - lastScan < 150) return
-        clearTargets()
+        if (!force && !targetsDirty && now - lastScan < 1000L) return
+        if (!force && now - lastScan < 150L) {
+            if (targetsDirty && asyncScanning && !enabled("talkback")) {
+                val remainingMs = (150L - (now - lastScan)).coerceAtLeast(16L)
+                handler.removeCallbacks(debouncedScanRunnable)
+                handler.postDelayed(debouncedScanRunnable, remainingMs)
+            }
+            return
+        }
+        if (!asyncScanning || enabled("talkback")) {
+            firstDirtyUptimeMs = 0L
+            scanTargetsSync(now)
+            return
+        }
+        if (scanInFlight) {
+            rescanPending = true
+            return
+        }
+        scanInFlight = true
+        targetsDirty = false
+        firstDirtyUptimeMs = 0L
+        lastScan = now
+        val generation = scanGeneration
+        val snapDensity = service.resources.displayMetrics.density
+        val (screenW, screenH) = resolveRealScreenSize()
+        val panelSnapRect = panelBounds()
+        val allowOwn = allowOwnPackageScan()
+        val ownPkg = service.packageName
+        val exec = runCatching { ensureScanExecutor() }.getOrNull() ?: run {
+            scanInFlight = false
+            return
+        }
+        runCatching {
+            exec.execute {
+                val result = collectTargetsOffThread(
+                    ownPkg = ownPkg,
+                    allowOwnPackage = allowOwn,
+                    density = snapDensity,
+                    screenW = screenW,
+                    screenH = screenH,
+                    panelRect = panelSnapRect,
+                )
+                handler.post {
+                    scanInFlight = false
+                    if (disposed) return@post
+                    val willRescan = rescanPending && active() && needsTargetScan()
+                    if (generation == scanGeneration && needsTargetScan()) {
+                        publishScan(result)
+                        if (enabled("snap") && active() && !blocked) {
+                            if (!tryConsumePendingReleaseSnap(keepIfRescanPending = willRescan)) {
+                                updateSnapHover()
+                            }
+                        }
+                    }
+                    if (rescanPending) {
+                        rescanPending = false
+                        if (active() && needsTargetScan()) {
+                            targetsDirty = true
+                            triggerTargetScan(force = false)
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            scanInFlight = false
+        }
+    }
+
+    private data class ScannedWindowRoot(
+        val root: AccessibilityNodeInfo,
+        val bounds: SnapRect,
+        val regionRects: List<SnapRect>,
+        val isIme: Boolean,
+        val isSystem: Boolean,
+        val isLauncher: Boolean,
+        val isFocusedOrActive: Boolean,
+    )
+
+    private data class ScanQueueItem(
+        val node: AccessibilityNodeInfo,
+        val rect: Rect,
+        val insideInteractiveImeKey: Boolean,
+    )
+
+    private fun resolveDefaultLauncherPackage(): String? = runCatching {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            service.packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            service.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        resolved?.activityInfo?.packageName?.takeIf { it.isNotBlank() && it != "android" }
+    }.getOrNull()
+
+    private fun resolveRealScreenSize(): Pair<Int, Int> {
+        val (providedW, providedH) = screenBounds()
+        if (providedW > 0 && providedH > 0) return providedW to providedH
+        val wm = runCatching { service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager }.getOrNull()
+        if (wm != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = runCatching { wm.maximumWindowMetrics.bounds }.getOrNull()
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } else {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                runCatching { wm.defaultDisplay?.getRealMetrics(dm) }
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    return dm.widthPixels to dm.heightPixels
+                }
+            }
+        }
+        val metrics = service.resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
+    }
+
+    @Suppress("DEPRECATION")
+    private fun collectInteractiveWindowRoots(
+        ownPkg: String,
+        allowOwnPackage: Boolean,
+        defaultLauncherPackage: String?,
+        density: Float,
+        screenW: Int,
+        screenH: Int,
+    ): List<ScannedWindowRoot> {
+        val out = ArrayList<ScannedWindowRoot>(4)
+        val minImeHeightPx = (48f * density).toInt().coerceAtLeast(1)
+        val rawWindows = runCatching { service.windows }.getOrNull().orEmpty()
+        if (rawWindows.isNotEmpty()) {
+            val ordered = rawWindows.sortedByDescending { runCatching { it.layer }.getOrDefault(0) }
+            val winRect = Rect()
+            for (w in ordered) {
+                val type = runCatching { w.type }.getOrDefault(-1)
+                val supported = type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+                    type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    type == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                    type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+                if (supported) {
+                    runCatching { w.getBoundsInScreen(winRect) }
+                    val isIme = type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                    val boundsValid = !winRect.isEmpty && (
+                        !isIme || isEffectiveImeBounds(
+                            winRect.left,
+                            winRect.top,
+                            winRect.right,
+                            winRect.bottom,
+                            minImeHeightPx,
+                        )
+                    )
+                    if (boundsValid) {
+                        val root = runCatching { w.root }.getOrNull()
+                        if (root != null) {
+                            val pkg = runCatching { root.packageName?.toString() }.getOrNull()
+                            if (!allowOwnPackage && pkg == ownPkg) {
+                                runCatching { root.recycle() }
+                            } else {
+                                val regionRects = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    val pieces = ArrayList<SnapRect>(4)
+                                    runCatching {
+                                        val region = Region()
+                                        w.getRegionInScreen(region)
+                                        if (!region.isEmpty) {
+                                            val iter = RegionIterator(region)
+                                            val piece = Rect()
+                                            var overflow = false
+                                            while (iter.next(piece)) {
+                                                if (pieces.size >= MAX_WINDOW_REGION_RECTS) {
+                                                    overflow = true
+                                                    break
+                                                }
+                                                if (!piece.isEmpty) {
+                                                    pieces.add(SnapRect(piece.left, piece.top, piece.right, piece.bottom))
+                                                }
+                                            }
+                                            if (overflow) pieces.clear()
+                                        }
+                                    }
+                                    pieces
+                                } else {
+                                    emptyList()
+                                }
+                                val isFocusedOrActive = runCatching { w.isFocused || w.isActive }.getOrDefault(false)
+                                out.add(
+                                    ScannedWindowRoot(
+                                        root = root,
+                                        bounds = SnapRect(winRect.left, winRect.top, winRect.right, winRect.bottom),
+                                        regionRects = regionRects,
+                                        isIme = isIme,
+                                        isSystem = type == AccessibilityWindowInfo.TYPE_SYSTEM,
+                                        isLauncher = isLauncherPackageName(pkg, defaultLauncherPackage),
+                                        isFocusedOrActive = isFocusedOrActive,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    runCatching { w.recycle() }
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            val activeRoot = runCatching { service.rootInActiveWindow }.getOrNull()
+            if (activeRoot != null) {
+                val pkg = runCatching { activeRoot.packageName?.toString() }.getOrNull()
+                if (!allowOwnPackage && pkg == ownPkg) {
+                    runCatching { activeRoot.recycle() }
+                } else {
+                    val fallbackBounds = if (screenW > 0 && screenH > 0) {
+                        SnapRect(0, 0, screenW, screenH)
+                    } else {
+                        val r = Rect().also { runCatching { activeRoot.getBoundsInScreen(it) } }
+                        SnapRect(r.left, r.top, r.right, r.bottom)
+                    }
+                    out.add(
+                        ScannedWindowRoot(
+                            root = activeRoot,
+                            bounds = fallbackBounds,
+                            regionRects = emptyList(),
+                            isIme = false,
+                            isSystem = false,
+                            isLauncher = isLauncherPackageName(pkg, defaultLauncherPackage),
+                            isFocusedOrActive = true,
+                        ),
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    @Suppress("DEPRECATION")
+    private fun nodeMatchesSnapInteractive(
+        node: AccessibilityNodeInfo,
+        inImeWindow: Boolean,
+        inLauncherWindow: Boolean,
+        childCount: Int,
+        insideInteractiveImeKey: Boolean,
+    ): Boolean {
+        val visibleEnabled = runCatching { node.isVisibleToUser && node.isEnabled }.getOrDefault(false)
+        if (!visibleEnabled) return false
+        if (runCatching { node.isClickable }.getOrDefault(false)) return true
+
+        var hasClickAction = false
+        var hasLongClickAction = false
+        var hasSetProgressAction = false
+        var hasExpandOrCollapseAction = false
+        var hasSetTextAction = false
+        var hasPressAndHoldAction = false
+        val setProgressId = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+        val pressAndHoldId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_PRESS_AND_HOLD.id
+        } else {
+            -1
+        }
+        runCatching {
+            for (act in node.actionList) {
+                when (act.id) {
+                    AccessibilityNodeInfo.ACTION_CLICK -> hasClickAction = true
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK -> hasLongClickAction = true
+                    setProgressId -> hasSetProgressAction = true
+                    AccessibilityNodeInfo.ACTION_EXPAND,
+                    AccessibilityNodeInfo.ACTION_COLLAPSE -> hasExpandOrCollapseAction = true
+                    AccessibilityNodeInfo.ACTION_SET_TEXT -> hasSetTextAction = true
+                    pressAndHoldId -> if (pressAndHoldId != -1) hasPressAndHoldAction = true
+                }
+            }
+        }
+
+        val checkable = runCatching { node.isCheckable }.getOrDefault(false)
+        val longClickable = hasLongClickAction || runCatching { node.isLongClickable }.getOrDefault(false)
+        val editable = hasSetTextAction || runCatching { node.isEditable }.getOrDefault(false)
+        val scrollable = runCatching { node.isScrollable }.getOrDefault(false)
+        val focusable = runCatching { node.isFocusable }.getOrDefault(false)
+        val className = runCatching { node.className?.toString() }.getOrNull()
+
+        val isSelectedTabOrNavItem = runCatching {
+            val itemInfo = node.collectionItemInfo
+            if (itemInfo != null && (node.isSelected || itemInfo.isSelected)) {
+                val hasRoleDesc = !node.extras.getCharSequence(ROLE_DESCRIPTION_KEY).isNullOrBlank()
+                focusable || hasRoleDesc
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+
+        val hasClickableSpan = if (isPlainTextClassName(className) || className?.endsWith("TextView") == true) {
+            runCatching {
+                val spanned = node.text as? Spanned
+                spanned != null && spanned.getSpans(0, spanned.length, ClickableSpan::class.java).isNotEmpty()
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        val hasImeContentDesc = if (inImeWindow) {
+            runCatching {
+                !node.contentDescription.isNullOrBlank() ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !node.tooltipText.isNullOrBlank())
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        val hasLabel = if (inImeWindow || (inLauncherWindow && focusable)) {
+            hasImeContentDesc || runCatching {
+                !node.text.isNullOrBlank() ||
+                    !node.contentDescription.isNullOrBlank() ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !node.tooltipText.isNullOrBlank())
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        return isSnapInteractiveNode(
+            isClickable = false,
+            hasClickAction = hasClickAction,
+            isCheckable = checkable,
+            isLongClickable = longClickable,
+            isEditable = editable,
+            isScrollable = scrollable,
+            hasLabel = hasLabel,
+            isLeaf = childCount == 0,
+            className = className,
+            inImeWindow = inImeWindow,
+            isFocusable = focusable,
+            inLauncherWindow = inLauncherWindow,
+            hasSetProgressAction = hasSetProgressAction,
+            hasExpandOrCollapseAction = hasExpandOrCollapseAction,
+            hasPressAndHoldAction = hasPressAndHoldAction,
+            isSelectedTabOrNavItem = isSelectedTabOrNavItem,
+            hasClickableSpan = hasClickableSpan,
+            hasImeContentDesc = hasImeContentDesc,
+            insideInteractiveImeKey = insideInteractiveImeKey,
+        )
+    }
+
+    private fun isCompletelyOffScreen(rect: Rect, screenW: Int, screenH: Int): Boolean {
+        if (screenW <= 0 || screenH <= 0 || rect.isEmpty) return false
+        return rect.right <= 0 || rect.left >= screenW || rect.bottom <= 0 || rect.top >= screenH
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scanWindowNodes(
+        windowRoots: List<ScannedWindowRoot>,
+        density: Float,
+        screenW: Int,
+        screenH: Int,
+        panelRect: SnapRect?,
+        includeTalkback: Boolean,
+        retainTalkbackNodes: Boolean,
+    ): TargetScanResult {
+        if (windowRoots.isEmpty()) return TargetScanResult.EMPTY
+        val windowLayers = ArrayList<SnapWindowLayer>(windowRoots.size)
+        val rawAllTargets = ArrayList<SnapRect>(64)
+        val rawAllClickables = ArrayList<SnapRect>(64)
+        val queue = ArrayDeque<ScanQueueItem>()
+        var totalVisited = 0
+        var totalRawInspected = 0
+
+        for (win in windowRoots) {
+            val winClickables = ArrayList<SnapRect>(32)
+            queue.clear()
+            val rootRect = Rect().also { runCatching { win.root.getBoundsInScreen(it) } }
+            queue.add(ScanQueueItem(win.root, rootRect, insideInteractiveImeKey = false))
+            var winVisited = 0
+            var winRawInspected = 0
+            while (queue.isNotEmpty()) {
+                val item = queue.removeFirst()
+                val node = item.node
+                val rect = item.rect
+                val withinBudget = winVisited < MAX_SCAN_NODES_PER_WINDOW && totalVisited < MAX_SCAN_NODES_TOTAL
+                var keptForTalkback = false
+                if (withinBudget) {
+                    winVisited++
+                    totalVisited++
+                    val offScreen = isCompletelyOffScreen(rect, screenW, screenH)
+                    val rawChildCount = if (offScreen) {
+                        0
+                    } else {
+                        runCatching { node.childCount }.getOrDefault(0)
+                    }
+                    val interactive = if (!offScreen && !rect.isEmpty) {
+                        nodeMatchesSnapInteractive(
+                            node = node,
+                            inImeWindow = win.isIme,
+                            inLauncherWindow = win.isLauncher,
+                            childCount = rawChildCount,
+                            insideInteractiveImeKey = item.insideInteractiveImeKey,
+                        )
+                    } else {
+                        false
+                    }
+                    val childInsideImeKey = item.insideInteractiveImeKey || (
+                        win.isIme && interactive && !rect.isEmpty &&
+                            isCompactImeKeyRect(SnapRect(rect.left, rect.top, rect.right, rect.bottom), density)
+                        )
+                    val maxChildren = rawChildCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
+                    for (i in 0 until maxChildren) {
+                        if (queue.size + winVisited >= MAX_SCAN_NODES_PER_WINDOW ||
+                            queue.size + totalVisited >= MAX_SCAN_NODES_TOTAL ||
+                            winRawInspected >= MAX_RAW_CHILDREN_PER_WINDOW ||
+                            totalRawInspected >= MAX_RAW_CHILDREN_TOTAL
+                        ) {
+                            break
+                        }
+                        val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                        winRawInspected++
+                        totalRawInspected++
+                        val childRect = Rect().also { runCatching { child.getBoundsInScreen(it) } }
+                        val childOffScreen = isCompletelyOffScreen(childRect, screenW, screenH)
+                        val skipChild = childOffScreen || runCatching {
+                            val visible = child.isVisibleToUser
+                            (!visible && (childRect.isEmpty || child.childCount == 0)) ||
+                                (childRect.isEmpty && child.childCount == 0)
+                        }.getOrDefault(false)
+                        if (skipChild) {
+                            runCatching { child.recycle() }
+                            continue
+                        }
+                        queue.add(ScanQueueItem(child, childRect, childInsideImeKey))
+                    }
+                    if (!offScreen && !rect.isEmpty) {
+                        val talkbackMatch = includeTalkback &&
+                            runCatching {
+                                node.isVisibleToUser && node.isEnabled &&
+                                    (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())
+                            }.getOrDefault(false)
+                        if (interactive || talkbackMatch) {
+                            val sr = SnapRect(rect.left, rect.top, rect.right, rect.bottom)
+                            rawAllTargets.add(sr)
+                            if (interactive) {
+                                winClickables.add(sr)
+                                rawAllClickables.add(sr)
+                            }
+                            if (retainTalkbackNodes) {
+                                targets.add(node)
+                                targetRects[node] = rect
+                                keptForTalkback = true
+                            }
+                        }
+                    }
+                }
+                if (!keptForTalkback) {
+                    runCatching { node.recycle() }
+                }
+            }
+            val occlusionRects = resolveWindowOcclusionRects(
+                windowBounds = win.bounds,
+                regionRects = win.regionRects,
+                rawClickables = winClickables,
+                isIme = win.isIme,
+                isSystem = win.isSystem,
+                isFocusedOrActive = win.isFocusedOrActive,
+                screenW = screenW,
+                screenH = screenH,
+            )
+            windowLayers.add(
+                SnapWindowLayer(
+                    windowBounds = win.bounds,
+                    rawClickables = winClickables,
+                    occludesLowerWindows = occlusionRects.isNotEmpty(),
+                    occlusionRects = occlusionRects,
+                ),
+            )
+        }
+
+        val snapshot = buildSnapTargetSnapshotFromWindows(
+            windowsTopToBottom = windowLayers,
+            density = density,
+            screenW = screenW,
+            screenH = screenH,
+            panelRect = panelRect,
+        )
+        return TargetScanResult(
+            snapSnapshot = snapshot,
+            targetRects = rawAllTargets,
+            clickableRects = rawAllClickables,
+        )
+    }
+
+    private fun cachedDefaultLauncherPackage(): String? {
+        if (!defaultLauncherResolved) {
+            defaultLauncherPkg = resolveDefaultLauncherPackage()
+            defaultLauncherResolved = true
+        }
+        return defaultLauncherPkg
+    }
+
+    private fun collectTargetsOffThread(
+        ownPkg: String,
+        allowOwnPackage: Boolean,
+        density: Float,
+        screenW: Int,
+        screenH: Int,
+        panelRect: SnapRect?,
+    ): TargetScanResult {
+        val windowRoots = collectInteractiveWindowRoots(
+            ownPkg = ownPkg,
+            allowOwnPackage = allowOwnPackage,
+            defaultLauncherPackage = cachedDefaultLauncherPackage(),
+            density = density,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        return scanWindowNodes(
+            windowRoots = windowRoots,
+            density = density,
+            screenW = screenW,
+            screenH = screenH,
+            panelRect = panelRect,
+            includeTalkback = false,
+            retainTalkbackNodes = false,
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scanTargetsSync(now: Long = SystemClock.uptimeMillis()) {
+        if (!targetsDirty && now - lastScan < 1000L) return
+        if (now - lastScan < 150L) return
+        targets.forEach { it.recycle() }
+        targets.clear()
+        targetRects.clear()
+        focusedBounds = null
         targetsDirty = false
         lastScan = now
 
-        val roots = ArrayList<Triple<AccessibilityNodeInfo, Rect, Boolean>>(4)
-        val windows = runCatching { service.windows }.getOrNull().orEmpty()
-        for (win in windows.sortedByDescending { it.layer }) {
-            val isApp = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
-            if (!isApp && win.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
-            val winRoot = runCatching { win.root }.getOrNull() ?: continue
-            if (winRoot.packageName?.toString() == service.packageName) {
-                winRoot.recycle()
-                continue
-            }
-            roots.add(Triple(winRoot, Rect().also { win.getBoundsInScreen(it) }, isApp))
-        }
-        if (roots.isEmpty()) {
-            val root = service.rootInActiveWindow ?: return
-            if (root.packageName?.toString() == service.packageName) {
-                root.recycle()
-                return
-            }
-            roots.add(Triple(root, Rect(), false))
-        }
-
-        targetSnapshot.beginBuild()
-        val areaPx = screenAreaPx
-        val d = density
-        val maxVisit = 1000
-        var visited = 0
-        var higherWinCount = 0
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-
-        for ((root, winBounds, occludesLower) in roots) {
-            if (visited >= maxVisit) {
-                root.recycle()
-                continue
-            }
-            var addedInWindow = 0
-            queue.add(root)
-            while (queue.isNotEmpty()) {
-                val node = queue.removeFirst()
-                if (++visited <= maxVisit) {
-                    for (i in 0 until node.childCount.coerceAtMost(120)) {
-                        if (queue.size + visited < maxVisit) node.getChild(i)?.let { queue.add(it) }
-                    }
-                }
-                val interactive = visited <= maxVisit && node.isVisibleToUser && node.isEnabled && isInteractiveNode(node)
-                val talkbackRelevant = visited <= maxVisit && node.isVisibleToUser && node.isEnabled &&
-                    enabled("talkback") && (node.isFocusable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())
-                if (interactive || talkbackRelevant) {
-                    val rect = Rect().also { node.getBoundsInScreen(it) }
-                    val occluded = higherWinCount > 0 && isRectOccludedByWindowBounds(
-                        rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(),
-                        higherWindowRects, higherWinCount,
-                    )
-                    if (occluded) {
-                        node.recycle()
-                    } else {
-                        addedInWindow++
-                        targets.add(node)
-                        targetRects[node] = rect
-                        if (interactive) {
-                            clickableTargets.add(node)
-                            targetSnapshot.addRect(
-                                rect.left.toFloat(), rect.top.toFloat(), rect.right.toFloat(), rect.bottom.toFloat(),
-                                d, areaPx,
-                            )
-                        }
-                    }
-                } else {
-                    node.recycle()
-                }
-            }
-            if (occludesLower && addedInWindow > 0 && !winBounds.isEmpty && higherWinCount * 4 + 3 < higherWindowRects.size) {
-                val base = higherWinCount * 4
-                higherWindowRects[base] = winBounds.left.toFloat()
-                higherWindowRects[base + 1] = winBounds.top.toFloat()
-                higherWindowRects[base + 2] = winBounds.right.toFloat()
-                higherWindowRects[base + 3] = winBounds.bottom.toFloat()
-                higherWinCount++
-            }
-        }
-        targetSnapshot.finishBuild()
+        val snapDensity = service.resources.displayMetrics.density
+        val (screenW, screenH) = resolveRealScreenSize()
+        val windowRoots = collectInteractiveWindowRoots(
+            ownPkg = service.packageName,
+            allowOwnPackage = allowOwnPackageScan(),
+            defaultLauncherPackage = cachedDefaultLauncherPackage(),
+            density = snapDensity,
+            screenW = screenW,
+            screenH = screenH,
+        )
+        val includeTalkback = enabled("talkback")
+        val result = scanWindowNodes(
+            windowRoots = windowRoots,
+            density = snapDensity,
+            screenW = screenW,
+            screenH = screenH,
+            panelRect = panelBounds(),
+            includeTalkback = includeTalkback,
+            retainTalkbackNodes = includeTalkback,
+        )
+        publishScan(result)
     }
 
     private fun nodeBounds(node: AccessibilityNodeInfo): Rect = targetRects.getValue(node)
+
+    private fun cancelCenterSnap() {
+        centerSnapAnim?.cancel()
+        centerSnapAnim = null
+    }
+
+    private fun animateCursorToCenter(targetX: Float, targetY: Float) {
+        cancelCenterSnap()
+        val (startX, startY) = position()
+        val totalDx = targetX - startX
+        val totalDy = targetY - startY
+        if (hypot(totalDx, totalDy) <= 1f) return
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            move(totalDx, totalDy)
+            return
+        }
+        var appliedX = 0f
+        var appliedY = 0f
+        centerSnapAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = CENTER_SNAP_ANIM_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                if (disposed || fingerDown || blocked || !active()) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
+                val frac = anim.animatedValue as Float
+                val nextX = totalDx * frac
+                val nextY = totalDy * frac
+                val stepDx = nextX - appliedX
+                val stepDy = nextY - appliedY
+                appliedX = nextX
+                appliedY = nextY
+                if (stepDx != 0f || stepDy != 0f) move(stepDx, stepDy)
+            }
+            start()
+        }
+    }
 
     fun adjust(
         dx: Float,
         dy: Float,
         dragging: Boolean,
-        vxDpPerSec: Float = Float.NaN,
-        vyDpPerSec: Float = Float.NaN,
-        dtSec: Float = 0.016f,
-        tremorConfidence: Float = 0f,
+        motion: SnapMotion = SnapMotion(),
     ): Pair<Float, Float> {
-        if (!enabled("snap")) return dx to dy
-        if (dragging) {
-            if (targetPredictor.lockedIndex >= 0 || targetPredictor.lockConfidence > 0f) {
-                targetPredictor.clearLock()
-            }
+        cancelPendingSnap()
+        if (!enabled("snap") || dragging || blocked) {
+            if (dragging || blocked) clearSnapHighlight()
             return dx to dy
         }
-        scanTargets()
-        if (targetsDirty || targetSnapshot.count <= 0) {
-            if (targetPredictor.lockedIndex >= 0 || targetPredictor.lockConfidence > 0f) {
-                targetPredictor.onTargetsInvalidated()
-            }
-            return dx to dy
-        }
+        movedPxSinceTouchDown += hypot(dx, dy)
+        lastAdjustUptimeMs = SystemClock.uptimeMillis()
+        triggerTargetScan(force = false)
         val (x, y) = position()
-        targetPredictor.step(
-            cursorX = x,
-            cursorY = y,
-            stepDxPx = dx,
-            stepDyPx = dy,
-            velXDpPerSec = vxDpPerSec,
-            velYDpPerSec = vyDpPerSec,
-            dtSec = dtSec,
-            density = density,
-            snapshot = targetSnapshot,
-            tremorConfidence = tremorConfidence,
-            out = targetStepResult,
+        val adjusted = snapState.adjustMotion(x, y, dx, dy, motion, density, scanResult.snapSnapshot, snapConfig)
+        notifySnapHighlight(
+            snapState.highlightedTarget,
+            edgeCapture = snapState.highlightedTarget != null && !snapState.highlightedInside,
         )
-        return targetStepResult.dx to targetStepResult.dy
+        return adjusted
+    }
+
+    /** Resolves click-time near-miss edge snap (WYSIWYG with the active target highlight). */
+    fun resolveClickPoint(x: Float, y: Float): ClickSnapOutcome {
+        cancelPendingSnap()
+        if (!enabled("snap") || blocked || !active()) {
+            return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
+        }
+        val outcome = snapState.resolveClickPoint(x, y, density, scanResult.snapSnapshot, config = snapConfig)
+        notifySnapHighlight(
+            if (snapConfig.showHighlight) outcome.snappedTarget else null,
+            edgeCapture = snapConfig.showHighlight && outcome.snappedTarget != null && outcome.wasEdgeSnapped,
+        )
+        return outcome
     }
 
     fun onMotion() {
         if (blocked || featureKeys.isEmpty() || !active()) return
         val (x, y) = position()
-        if (enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")) {
-            scanTargets()
-            var node: AccessibilityNodeInfo? = null
+        if (needsTargetScan()) {
+            triggerTargetScan(force = false)
+            var matchedRect: Rect? = null
+            var talkbackNode: AccessibilityNodeInfo? = null
             var smallestArea = Long.MAX_VALUE
-            for (candidate in targets) {
-                val rect = nodeBounds(candidate)
-                val area = rect.width().toLong() * rect.height()
-                if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
-                    node = candidate
-                    smallestArea = area
+            if (enabled("talkback")) {
+                for (candidate in targets) {
+                    val rect = nodeBounds(candidate)
+                    val area = rect.width().toLong() * rect.height()
+                    if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
+                        talkbackNode = candidate
+                        matchedRect = rect
+                        smallestArea = area
+                    }
+                }
+            } else {
+                for (candidate in scanResult.targetRects) {
+                    if (candidate.contains(x, y) && candidate.area < smallestArea) {
+                        matchedRect = Rect(candidate.left, candidate.top, candidate.right, candidate.bottom)
+                        smallestArea = candidate.area
+                    }
                 }
             }
-            val bounds = node?.let(::nodeBounds)
-            if (bounds != targetBounds) {
-                targetBounds = bounds
-                if (enabled("advanced_haptics") && bounds != null) vibrate(longArrayOf(0, 25), intArrayOf(0, 100))
+            if (matchedRect != targetBounds) {
+                targetBounds = matchedRect
+                if (enabled("advanced_haptics") && matchedRect != null) vibrate(longArrayOf(0, 25), intArrayOf(0, 100))
             }
             val now = SystemClock.uptimeMillis()
-            if (enabled("talkback") && node != null && bounds != focusedBounds && now - lastFocusTime > 300) {
-                val focusedNode = node
-                if (runCatching { focusedNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
-                    focusedBounds = bounds
+            if (enabled("talkback") && talkbackNode != null && matchedRect != focusedBounds && now - lastFocusTime > 300) {
+                if (runCatching { talkbackNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
+                    focusedBounds = matchedRect
                     lastFocusTime = now
                 }
             }
@@ -324,15 +1017,18 @@ internal class AccessibilityAssist(
             vibrate(longArrayOf(0, 6), intArrayOf(0, 30))
         }
         if (dwellBounds == null && targetBounds != null && !dwellFired) dwellBounds = targetBounds?.let(::Rect)
-        val stillInTarget = dwellBounds?.contains(x.toInt(), y.toInt()) == true ||
-            (enabled("snap") && targetPredictor.insideLockedTarget && targetPredictor.lockConfidence >= 0.45f)
+        val stillInTarget = dwellBounds?.contains(x.toInt(), y.toInt()) == true || snapState.insideIntentLock
         if (!stillInTarget && hypot(x - dwellAnchor.first, y - dwellAnchor.second) > 12 * density) resetDwell()
+        if (enabled("snap") && !fingerDown) updateSnapHover()
     }
 
     fun touchDown() {
+        cancelPendingSnap()
+        movedPxSinceTouchDown = 0f
+        lastAdjustUptimeMs = 0L
+        snapState.beginTouch()
         handler.removeCallbacks(dwellTick)
         fingerDown = true
-        targetPredictor.onStrokeStart()
         syncSensors()
         gravityBase = null
         resetDwell()
@@ -340,20 +1036,63 @@ internal class AccessibilityAssist(
         if (enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun touchUp() {
+    fun touchUp(allowReleaseSnap: Boolean = true) {
+        snapState.endTouch()
+        val movedPx = movedPxSinceTouchDown
+        val lastMoveMs = lastAdjustUptimeMs
+        movedPxSinceTouchDown = 0f
+        lastAdjustUptimeMs = 0L
+        clearPendingReleaseSnap()
         fingerDown = false
-        targetPredictor.onStrokeEnd()
         edgeX = 0f
         edgeY = 0f
         handler.removeCallbacks(edgeTick)
         edgeRunning = false
         handler.removeCallbacks(dwellTick)
         resetDwell()
+        if (enabled("snap") && active() && !blocked) {
+            if (allowReleaseSnap && snapConfig.snapEnabled && !busy() && movedPx >= 0.5f * density) {
+                val now = SystemClock.uptimeMillis()
+                val idleMs = if (lastMoveMs > 0L) (now - lastMoveMs).coerceAtLeast(0L) else 0L
+                val (x, y) = position()
+                val snapshot = scanResult.snapSnapshot
+                val settle = snapState.resolveReleaseSnapPoint(
+                    x = x,
+                    y = y,
+                    density = density,
+                    snapshot = snapshot,
+                    config = snapConfig,
+                    idleMs = idleMs,
+                )
+                if (settle != null) {
+                    animateCursorToCenter(settle.first, settle.second)
+                    return
+                }
+                // A later scan cannot infer intent for a stroke that has already ended.
+                if (!snapState.predictIntent && asyncScanning && !enabled("talkback") && (scanInFlight || targetsDirty)) {
+                    pendingReleaseSnapDeadlineMs = now + PENDING_RELEASE_SNAP_WINDOW_MS
+                    pendingReleaseSnapIdleMs = idleMs
+                    pendingReleaseSnapX = x
+                    pendingReleaseSnapY = y
+                    if (targetsDirty && !scanInFlight) {
+                        triggerTargetScan(force = false)
+                    }
+                }
+            }
+            updateSnapHover()
+        }
     }
 
     fun setBlocked(value: Boolean) {
         blocked = value
-        if (value) resetDwell()
+        if (value) {
+            cancelCenterSnap()
+            clearPendingReleaseSnap()
+            resetDwell()
+            clearSnapHighlight()
+        } else if (enabled("snap") && active()) {
+            updateSnapHover()
+        }
     }
 
     private fun resetDwell() {
@@ -458,20 +1197,22 @@ internal class AccessibilityAssist(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun suspend() {
-        touchUp()
+        cancelCenterSnap()
+        touchUp(allowReleaseSnap = false)
         stopVoice()
         sensors?.unregisterListener(this)
         sensorRegistered = false
         gravityBase = null
-        clearTargets()
-        targetPredictor.reset()
-        targetsDirty = true
         handler.removeCallbacksAndMessages(null)
+        clearTargets()
+        targetsDirty = true
     }
 
     fun dispose() {
         disposed = true
         suspend()
+        scanExecutor?.shutdownNow()
+        scanExecutor = null
         if (receiverRegistered) {
             runCatching { service.unregisterReceiver(unlockReceiver) }
             receiverRegistered = false
@@ -509,13 +1250,14 @@ internal class AccessibilityAssist(
         if (blocked || busy() || !active() || !unlocked()) return
         when (id) {
             "focus_next" -> {
-                scanTargets()
-                val candidates = clickableTargets.sortedWith(compareBy({ nodeBounds(it).top }, { nodeBounds(it).left }))
+                triggerTargetScan(force = false)
+                val candidates = scanResult.clickableRects.sortedWith(compareBy({ it.top }, { it.left }))
                 if (candidates.isEmpty()) return
                 val (x, y) = position()
-                val current = candidates.indexOfFirst { nodeBounds(it).contains(x.toInt(), y.toInt()) }
-                val bounds = nodeBounds(candidates[(current + 1) % candidates.size])
-                move(bounds.exactCenterX() - x, bounds.exactCenterY() - y)
+                val current = candidates.indexOfFirst { it.contains(x, y) }
+                val bounds = candidates[(current + 1) % candidates.size]
+                cancelPendingSnap()
+                move(bounds.centerX - x, bounds.centerY - y)
             }
             "dwell_toggle" -> prefs.setFeatureEnabled("dwell", !enabled("dwell"))
             "camera" -> runCatching { service.startActivity(Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -588,6 +1330,20 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(restartVoice)
         recognizer?.destroy()
         recognizer = null
+    }
+
+    private companion object {
+        private const val MAX_SCAN_NODES_PER_WINDOW = 1200
+        private const val MAX_SCAN_NODES_TOTAL = 2000
+        private const val MAX_CHILDREN_PER_NODE = 500
+        private const val MAX_RAW_CHILDREN_PER_WINDOW = 3000
+        private const val MAX_RAW_CHILDREN_TOTAL = 4500
+        private const val MAX_WINDOW_REGION_RECTS = 24
+        private const val ROLE_DESCRIPTION_KEY = "AccessibilityNodeInfo.roleDescription"
+        private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
+        private const val MAX_CONTENT_SCAN_DEFER_MS = 250L
+        private const val PENDING_RELEASE_SNAP_WINDOW_MS = 260L
+        private const val CENTER_SNAP_ANIM_MS = 80L
     }
 }
 

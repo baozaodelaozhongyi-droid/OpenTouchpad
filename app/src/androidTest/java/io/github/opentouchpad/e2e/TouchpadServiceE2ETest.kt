@@ -1,12 +1,16 @@
 package io.github.opentouchpad.e2e
 
 import android.content.ComponentCallbacks2
+import android.gesture.Gesture
+import android.gesture.GesturePoint
+import android.gesture.GestureStroke
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -18,6 +22,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.CustomBackgroundManager
 import io.github.opentouchpad.DEFAULT_PANEL_WIDTH_DP
 import io.github.opentouchpad.DRAG_END_SETTLE_MS
+import io.github.opentouchpad.GestureShortcuts
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.PadAction
 import io.github.opentouchpad.TwoFingerState
@@ -875,6 +880,107 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
             dispatchScreenTouch(pad, location, MotionEvent.ACTION_UP, time, time + 32L, endX, y)
         }
         assertTrue(snapshotOnMain(service).cursorX > before.cursorX)
+    }
+
+    @Test
+    fun sloppyWideGestureShortcutMatchesViaButtonAndTwoFingerTapEntry() {
+        val prefs = Prefs(targetContext)
+        val gestureName = "e2e-l-${SystemClock.uptimeMillis()}"
+        val template = Gesture().apply {
+            addStroke(
+                GestureStroke(
+                    arrayListOf(
+                        GesturePoint(0f, 0f, 0L),
+                        GesturePoint(0f, 200f, 40L),
+                        GesturePoint(160f, 200f, 80L),
+                    ),
+                ),
+            )
+        }
+        prefs.setFeatureEnabled("gestures", true)
+        prefs.setFeatureEnabled("dwell", false)
+        prefs.gestureTwoFingerEntryEnabled = true
+        prefs.setGestureAction(gestureName, "dwell_toggle")
+        assertTrue(GestureShortcuts.save(targetContext, gestureName, template))
+        try {
+            val service = enableAccessibilityService()
+            assertTrue(waitForPadReady(service))
+
+            fun drawWideSloppyL(pad: View, loc: IntArray, startTime: Long) {
+                val p0x = loc[0] + pad.width * 0.22f
+                val p0y = loc[1] + pad.height * 0.25f
+                val p1x = loc[0] + pad.width * 0.27f
+                val p1y = loc[1] + pad.height * 0.72f
+                val p2x = loc[0] + pad.width * 0.84f
+                val p2y = loc[1] + pad.height * 0.76f
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, startTime, startTime, p0x, p0y)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, startTime, startTime + 16L, p1x, p1y)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, startTime, startTime + 32L, (p1x + p2x) * 0.5f, (p1y + p2y) * 0.5f)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, startTime, startTime + 48L, p2x, p2y)
+            }
+
+            // 1. Trigger via button arming with a wide, slightly tilted freehand L.
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                service.performAction(PadAction.GESTURE_SHORTCUT, withHaptic = false)
+                drawWideSloppyL(pad, loc, SystemClock.uptimeMillis())
+            }
+            assertTrue("Sloppy wide L should match and toggle dwell on", waitUntil { prefs.featureEnabled("dwell") })
+            instrumentation.waitForIdleSync()
+
+            // 2. Trigger via two-finger tap to arm, followed by single-finger sloppy L.
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val x1 = loc[0] + pad.width * 0.35f
+                val y1 = loc[1] + pad.height * 0.5f
+                val x2 = loc[0] + pad.width * 0.65f
+                val y2 = loc[1] + pad.height * 0.5f
+                val props = arrayOf(
+                    MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                    MotionEvent.PointerProperties().apply { id = 1; toolType = MotionEvent.TOOL_TYPE_FINGER },
+                )
+                val coords = arrayOf(
+                    MotionEvent.PointerCoords().apply { x = x1; y = y1; pressure = 1f; size = 1f },
+                    MotionEvent.PointerCoords().apply { x = x2; y = y2; pressure = 1f; size = 1f },
+                )
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, t0, t0, x1, y1)
+                val pDown = MotionEvent.obtain(
+                    t0, t0 + 12L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+                )
+                try {
+                    pDown.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    pad.dispatchTouchEvent(pDown)
+                } finally {
+                    pDown.recycle()
+                }
+                val pUp = MotionEvent.obtain(
+                    t0, t0 + 28L,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    2, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+                )
+                try {
+                    pUp.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+                    pad.dispatchTouchEvent(pUp)
+                } finally {
+                    pUp.recycle()
+                }
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, t0, t0 + 40L, x1, y1)
+                drawWideSloppyL(pad, loc, t0 + 80L)
+            }
+            assertTrue("Two-finger tap then single-finger L should toggle dwell off", waitUntil { !prefs.featureEnabled("dwell") })
+        } finally {
+            GestureShortcuts.remove(targetContext, gestureName, prefs)
+            prefs.setFeatureEnabled("dwell", false)
+            prefs.gestureTwoFingerEntryEnabled = false
+            prefs.setFeatureEnabled("gestures", false)
+        }
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.github.opentouchpad.service
 
 import io.github.opentouchpad.CURSOR_EDGE_NONE
 import io.github.opentouchpad.MIN_DRAG_DISTANCE_PX
+import io.github.opentouchpad.SnapMotion
 import io.github.opentouchpad.CursorEdgeHapticTracker
 import io.github.opentouchpad.DragLockPadUpOutcome
 import io.github.opentouchpad.MutablePointerBallisticsState
@@ -69,7 +70,7 @@ internal interface TouchpadFeedback {
     fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long)
     fun onCursorMovedPastSlop()
     fun onCursorLongPressLatched()
-    fun onCursorTouchUp()
+    fun onCursorTouchUp(allowReleaseSnap: Boolean = false)
 
     fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float)
     fun onTouchRingRelease()
@@ -107,15 +108,7 @@ internal interface TouchpadGestureHost {
     fun onCursorMoved(nextX: Float, nextY: Float)
     val dwellClickEnabled: Boolean get() = false
     val targetLockBoost: Float get() = 0f
-    fun adjustCursorStep(
-        dx: Float,
-        dy: Float,
-        direct: Boolean,
-        vxDpPerSec: Float = Float.NaN,
-        vyDpPerSec: Float = Float.NaN,
-        dtSec: Float = 0.016f,
-        tremorConfidence: Float = 0f,
-    ): Pair<Float, Float>? = null
+    fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean, motion: SnapMotion): Pair<Float, Float>? = null
     fun onEdgeHapticTick()
     fun onHapticLatch()
 
@@ -212,6 +205,7 @@ internal class TouchpadGestureEngine(
 
     private val swipeVelocityTracker = SwipeVelocityTracker()
     private val pointerFilter = MutablePointerFilter()
+    private val snapMotion = SnapMotion()
     private val pointerTremorFilter = MutablePointerTremorFilter()
     private val pointerBallistics = MutablePointerBallisticsState()
     private val edgeHapticTracker = CursorEdgeHapticTracker()
@@ -683,25 +677,19 @@ internal class TouchpadGestureEngine(
             } else {
                 pointerBallistics.smoothedVyDpPerSec * effectiveGain
             }
-            val screenVx: Float
-            val screenVy: Float
             if (hypot(baseVx, baseVy) >= 1f) {
-                screenVx = baseVx
-                screenVy = baseVy
+                snapMotion.vxDpPerSec = baseVx
+                snapMotion.vyDpPerSec = baseVy
             } else {
-                screenVx = (rawStepX / density) / dtSec
-                screenVy = (rawStepY / density) / dtSec
+                snapMotion.vxDpPerSec = (rawStepX / density) / dtSec
+                snapMotion.vyDpPerSec = (rawStepY / density) / dtSec
             }
-            val tremorConf = if (tremorActive) pointerTremorFilter.tremorConfidence else 0f
-            host.adjustCursorStep(
-                dx = rawStepX,
-                dy = rawStepY,
-                direct = drag.dragging || customSwipeArmed,
-                vxDpPerSec = screenVx,
-                vyDpPerSec = screenVy,
-                dtSec = dtSec,
-                tremorConfidence = tremorConf,
-            )
+            snapMotion.dtSec = dtSec
+            snapMotion.tremorConfidence = if (tremorActive) pointerTremorFilter.tremorConfidence else 0f
+            snapMotion.cursorSpeedDpPerSec = maxOf(pointerFilter.speed, pointerBallistics.smoothedSpeedDpPerSec) * effectiveGain
+            snapMotion.ballisticsMultiplier = gain
+            snapMotion.sensitivity = prefs.sensitivity
+            host.adjustCursorStep(rawStepX, rawStepY, drag.dragging || customSwipeArmed, snapMotion)
         } else null
         val stepX = adjusted?.first ?: rawStepX
         val stepY = adjusted?.second ?: rawStepY
@@ -913,7 +901,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         resetPointerTrackers()
-        feedback.onCursorTouchUp()
+        feedback.onCursorTouchUp(allowReleaseSnap = false)
         customSwipeArmed = false
         if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         if (drag.dragging) {
@@ -935,6 +923,7 @@ internal class TouchpadGestureEngine(
     private fun finishTouchUp(eventTimeNs: Long, rawX: Float, rawY: Float) {
         // UP may carry the final segment. A stationary release must not refresh velocity.
         if (padFingerDown) applyMotion(rawX, rawY, eventTimeNs, release = true)
+        val wasMotionStarted = motionStarted
         // Roll back before release feedback or the synchronous tap dispatcher
         // can observe the tentative cursor position, except when dwell owns single-finger clicks.
         if (drag.twoFinger != null || !host.dwellClickEnabled) {
@@ -963,8 +952,15 @@ internal class TouchpadGestureEngine(
         } else {
             0f to 0f
         }
-        val releaseAnchor = if (wasDown && prefs.tremorEnabled && moved && !longPressFired &&
-            !drag.dragging && drag.twoFinger == null &&
+        val allowReleaseSnap = wasDown &&
+            !longPressFired &&
+            !wasCustomSwipeArmed &&
+            !drag.dragging &&
+            drag.twoFinger == null &&
+            liveSwipe == null &&
+            (moved || (host.dwellClickEnabled && wasMotionStarted))
+        // Settle tremor first. The release animation must start from the corrected position.
+        if (allowReleaseSnap && moved && prefs.tremorEnabled &&
             pointerTremorFilter.voluntarySpeedDpPerSec < 85f
         ) {
             pointerTremorFilter.resolveReleaseAnchor(
@@ -973,9 +969,9 @@ internal class TouchpadGestureEngine(
                 currentY = host.cursorY,
                 density = host.density,
                 strengthPercent = prefs.tremorStrengthPercent,
-            )
-        } else {
-            null
+            )?.let { (x, y) ->
+                host.onCursorMoved(clampGestureCoord(x, host.screenW), clampGestureCoord(y, host.screenH))
+            }
         }
         if (wasDown) {
             lastTouchUpNs = eventTimeNs
@@ -983,7 +979,7 @@ internal class TouchpadGestureEngine(
             lastTouchUpRawY = rawY
         }
         resetPointerTrackers()
-        feedback.onCursorTouchUp()
+        feedback.onCursorTouchUp(allowReleaseSnap = allowReleaseSnap)
         val live = liveSwipe
         liveSwipe = null
         if (!wasDown) {
@@ -1056,12 +1052,7 @@ internal class TouchpadGestureEngine(
             )
             PadTouchOutcome.LONG_PRESS -> host.onLongPressAtCursor()
             PadTouchOutcome.CLICK -> if (!host.dwellClickEnabled) host.onTapClick()
-            PadTouchOutcome.MOVE_ONLY -> if (releaseAnchor != null) {
-                host.onCursorMoved(
-                    clampGestureCoord(releaseAnchor.first, host.screenW),
-                    clampGestureCoord(releaseAnchor.second, host.screenH),
-                )
-            }
+            PadTouchOutcome.MOVE_ONLY -> Unit
         }
         if ((outcome == PadTouchOutcome.MOVE_ONLY || wasCustomSwipeArmed) &&
             outcome != PadTouchOutcome.CUSTOM_SWIPE &&

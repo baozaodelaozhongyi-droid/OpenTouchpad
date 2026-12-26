@@ -70,8 +70,10 @@ class AssistanceRuntimeTest {
         }
         try {
             assertTrue(GestureShortcuts.save(context, name, gesture))
+            assertTrue(GestureShortcuts.hasTemplates(context))
             assertTrue(GestureShortcuts.names(context).contains(name))
             assertEquals(name, GestureShortcuts.match(points))
+            assertEquals(name, GestureShortcuts.match(context, listOf(20f to 10f, 220f to 25f, 210f to 110f)))
             prefs.setGestureAction(name, "click")
 
             GestureShortcuts.remove(context, name, prefs)
@@ -120,6 +122,8 @@ class AssistanceRuntimeTest {
         var active = true
         var gestureBusy = false
         var pos = 150f to 150f
+        var expectedSnapX = 150f
+        var expectedSnapY = 150f
         var clicks = 0
         var moves = 0
         var sensorRotation = Surface.ROTATION_0
@@ -207,7 +211,46 @@ class AssistanceRuntimeTest {
                 controller.onSensorChanged(event)
                 controller.suspend()
                 active = true
+                prefs.assistSnapPrediction = false
+                // Exercise default 60% strength-scaled release snap (80% pull toward center) once,
+                // then verify corner re-aim inside same target does not yank back.
                 controller.refresh()
+                pos = 102f to 104f
+                controller.touchDown()
+                val (adjX, adjY) = controller.adjust(16f, 12f, false, SnapMotion(cursorSpeedDpPerSec = 20f))
+                pos = pos.first + adjX to pos.second + adjY
+                val frac = AssistSnapConfig.fromSettings(
+                    strengthPercent = prefs.assistSnapStrength,
+                    brakePercent = prefs.assistSnapBrake,
+                    radiusDp = prefs.assistSnapRadiusDp,
+                ).releaseCenterPullFraction
+                expectedSnapX = pos.first + (150f - pos.first) * frac
+                expectedSnapY = pos.second + (150f - pos.second) * frac
+                controller.touchUp()
+            }
+            val settleDeadline = SystemClock.uptimeMillis() + 1_200L
+            while (SystemClock.uptimeMillis() < settleDeadline) {
+                var settled = false
+                instrumentation.runOnMainSync {
+                    settled = kotlin.math.abs(pos.first - expectedSnapX) <= 2f && kotlin.math.abs(pos.second - expectedSnapY) <= 2f
+                }
+                if (settled) break
+                SystemClock.sleep(30)
+            }
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(expectedSnapX, pos.first, 2f)
+                assertEquals(expectedSnapY, pos.second, 2f)
+                // Re-aim toward bottom-left corner inside the same target and lift: must stay at corner!
+                controller.touchDown()
+                val (outX, outY) = controller.adjust(-28f, 34f, false, SnapMotion(cursorSpeedDpPerSec = 20f))
+                pos = pos.first + outX to pos.second + outY
+                controller.touchUp()
+            }
+            SystemClock.sleep(160)
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertTrue("Cursor must stay near bottom-left corner (pos=$pos)", pos.first < 132f && pos.second > 168f)
                 for (key in listOf("snap", "dwell", "relay", "gyro", "adaptive", "advanced_haptics", "talkback", "switch")) prefs.setFeatureEnabled(key, false)
                 controller.refresh()
                 assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
@@ -301,7 +344,7 @@ class AssistanceRuntimeTest {
             )
             try {
                 controller.refresh()
-                val verticalStep = controller.adjust(0f, 1f, false, 0f, 30f, 0.016f)
+                val verticalStep = controller.adjust(0f, 1f, false, SnapMotion(vxDpPerSec = 0f, vyDpPerSec = 30f))
                 assertTrue("Slim ACTION_SET_PROGRESS bar should trigger vertical braking: $verticalStep", verticalStep.second < 1f)
             } finally {
                 controller.dispose()

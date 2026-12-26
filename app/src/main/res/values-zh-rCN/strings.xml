@@ -550,8 +550,20 @@
     <string name="realtime_two_pending">先把光标移到面板上方。长按默认等待 250 毫秒，已自定义时长的沿用原值。旋转和缩放直接拖动。缩放时，起手方向决定两指开合的直线，抬手再拖可换角度。平移和定锚长按后拖动，只显示手形。关闭可恢复松手执行。切换开关会退出当前双指模式。</string>
 
     <string name="assist_title">无障碍增强</string>
-    <string name="assist_snap">目标预测吸附与减速</string>
-    <string name="assist_snap_hint">结合光标速度方向与减速趋势预测可交互控件（含按钮、开关、输入框及全宽细长条，支持多窗口与弹窗遮挡过滤），在瞄准时动态扩宽有效操控区，高速路过或主动离开时无粘滞感。需要目标应用提供无障碍节点。</string>
+    <string name="assist_snap">目标吸附与减速</string>
+    <string name="assist_snap_hint">靠近按钮、列表行或键盘按键时辅助瞄准，松手时向目标中心靠拢。宽行仅纵向居中，快速滑过时不吸附。需要当前应用提供无障碍节点。</string>
+    <string name="set_assist_snap_prediction">按移动意图调节吸附</string>
+    <string name="set_assist_snap_prediction_hint">根据移动方向和减速趋势判断要点的目标。转弯、穿过间隙或主动移开时减弱或停止吸附。关闭后，低速时从各个方向吸向附近目标。</string>
+    <string name="set_assist_snap_highlight">显示目标高亮边框</string>
+    <string name="set_assist_snap_highlight_hint">开启后在可点击目标周围显示柔光边框与边缘捕获提示；关闭后仅隐藏高亮框，居中吸附、减速与点击纠偏仍正常生效。默认开启。</string>
+    <string name="set_assist_snap_strength">吸附强度</string>
+    <string name="set_assist_snap_strength_hint">控制移动时的引导力度和松手时的居中幅度。低强度保留落点偏好，80% 起直接居中。设为 0% 关闭引导和松手居中。</string>
+    <string name="set_assist_snap_brake">减速幅度</string>
+    <string name="set_assist_snap_brake_hint">设置瞄准目标时的最大减速幅度。居中一次后阻力减小，方便微调落点。</string>
+    <string name="set_assist_snap_radius">外沿作用半径</string>
+    <string name="set_assist_snap_radius_hint">限制目标外侧的移动辅助、边缘高亮、松手吸附与点击纠偏范围。相邻控件之间自动缩小范围，设为 0 dp 时仅在目标内部生效。</string>
+    <string name="assist_snap_off_percent">0%（关闭）</string>
+    <string name="assist_snap_off_dp">0 dp（关闭）</string>
     <string name="assist_tremor">震颤自适应防抖</string>
     <string name="assist_tremor_hint">自适应抑制 3–12 Hz 手部周期震颤并尽量保留低频有意移动，防止原地手抖打断轻点与长按；与目标预测吸附联动时可在小控件内进一步稳住光标。仅为输入辅助滤波，非医疗器械。</string>
     <string name="assist_tremor_strength">震颤防抖强度</string>
@@ -579,12 +591,16 @@
     <string name="assist_haptics">增强触觉反馈</string>
     <string name="assist_haptics_hint">移动时轻振、进入目标时加强反馈，悬停倒计时时逐渐加快振动。需要同时开启总振动反馈开关。</string>
     <string name="assist_gestures">录制轨迹快捷动作</string>
-    <string name="assist_gestures_hint">在下方录制单笔轨迹。将面板按钮绑定为「绘制快捷轨迹」，点击后即可在触控板上单指绘制。双指进入绘制模式需要另行开启下方的独立开关。</string>
+    <string name="assist_gestures_hint">在下方录制单笔轨迹（录制长度需 ≥ 40 dp，触控板触发需 ≥ 16 dp，轻点可取消绘制）。将面板按钮绑定为「绘制快捷轨迹」，点击后即可在触控板上单指绘制；双指进入绘制模式需另行开启下方的独立开关。</string>
     <string name="assist_draw_mode">绘制快捷轨迹</string>
     <string name="assist_record">录制新轨迹</string>
     <string name="assist_manage">管理已录制轨迹</string>
     <string name="assist_gesture_name">轨迹名称</string>
-    <string name="assist_draw_gesture">绘制单笔轨迹后保存</string>
+    <string name="assist_draw_gesture">绘制单笔轨迹后保存（长度 ≥ 40 dp）</string>
+    <string name="assist_draw_prompt">请在触控板上绘制快捷轨迹</string>
+    <string name="assist_gesture_no_match">未匹配到已录制轨迹</string>
+    <string name="assist_gesture_too_short">轨迹过短（需 ≥ 40 dp），请重新绘制</string>
+    <string name="assist_gestures_disabled_hint">请先在设置中开启「录制轨迹快捷动作」</string>
     <string name="assist_save">保存</string>
     <string name="assist_delete">删除</string>
     <string name="assist_no_gestures">尚未录制轨迹。</string>
@@ -598,6 +614,6 @@
     <string name="assist_talkback">读屏焦点协同</string>
     <string name="assist_talkback_hint">为光标下的元素请求无障碍焦点，供读屏服务朗读。效果取决于目标应用和读屏服务。</string>
     <string name="assist_two_finger_entry">双指进入快捷轨迹</string>
-    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许在未开启双指模式或拖拽锁定时用双指进入绘制模式。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
+    <string name="assist_two_finger_entry_hint">启用轨迹快捷动作时，允许在未开启双指模式或拖拽锁定时用双指进入绘制模式（可直接划出轨迹，或双指轻点后再单指绘制）。默认关闭，也可使用「绘制快捷轨迹」按钮。</string>
     <string name="assist_permissions_hint">离线语音启用时申请麦克风权限，触觉反馈使用振动。系统无障碍授权页也会显示物理按键过滤能力。仅开启外接按键且屏幕解锁时处理外接按键。</string>
 </resources>

@@ -1,6 +1,11 @@
 package io.github.opentouchpad.service
 
+import io.github.opentouchpad.AssistSnapConfig
 import io.github.opentouchpad.CursorTuning
+import io.github.opentouchpad.MutableSnapAssistState
+import io.github.opentouchpad.SnapRect
+import io.github.opentouchpad.buildSnapTargetSnapshot
+import io.github.opentouchpad.SnapMotion
 import io.github.opentouchpad.TREMOR_STRENGTH_DEFAULT_PERCENT
 import io.github.opentouchpad.TargetIntentPredictor
 import io.github.opentouchpad.TargetRectSnapshot
@@ -100,25 +105,11 @@ class TouchpadGestureEngineTest {
         override var dwellClickEnabled = false
         override var targetLockBoost = 0f
         var adjustedStep: Pair<Float, Float>? = null
-        var adjustHandler: ((Float, Float, Boolean, Float, Float, Float, Float) -> Pair<Float, Float>?)? = null
-        var lastAdjustVx = Float.NaN
-        var lastAdjustVy = Float.NaN
-        var lastAdjustDt = 0f
-        var lastAdjustTremorConf = 0f
-        override fun adjustCursorStep(
-            dx: Float,
-            dy: Float,
-            direct: Boolean,
-            vxDpPerSec: Float,
-            vyDpPerSec: Float,
-            dtSec: Float,
-            tremorConfidence: Float,
-        ): Pair<Float, Float>? {
-            lastAdjustVx = vxDpPerSec
-            lastAdjustVy = vyDpPerSec
-            lastAdjustDt = dtSec
-            lastAdjustTremorConf = tremorConfidence
-            return adjustHandler?.invoke(dx, dy, direct, vxDpPerSec, vyDpPerSec, dtSec, tremorConfidence) ?: adjustedStep
+        var adjustHandler: ((Float, Float, Boolean, SnapMotion) -> Pair<Float, Float>?)? = null
+        var lastMotion = SnapMotion()
+        override fun adjustCursorStep(dx: Float, dy: Float, direct: Boolean, motion: SnapMotion): Pair<Float, Float>? {
+            lastMotion = motion
+            return adjustHandler?.invoke(dx, dy, direct, motion) ?: adjustedStep
         }
         override var twoFinger: TwoFingerSession? = null
         override fun finishTwoFinger(moved: Boolean, held: Boolean, vx: Float, vy: Float) {
@@ -251,7 +242,9 @@ class TouchpadGestureEngineTest {
             cursorLongPressLatchedCount++
         }
 
-        override fun onCursorTouchUp() {
+        var lastAllowReleaseSnap: Boolean? = null
+        override fun onCursorTouchUp(allowReleaseSnap: Boolean) {
+            lastAllowReleaseSnap = allowReleaseSnap
             cursorTouchUpCount++
         }
 
@@ -793,6 +786,25 @@ class TouchpadGestureEngineTest {
             up()
             assertTrue(plans.single().frame.anchored)
         }
+    }
+
+    @Test fun cursorAssistanceReceivesPhysicalSpeedBallisticsAndDt() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost()
+        val engine = host.engine(scheduler, clock)
+        host.pointerAccelEnabled = true
+        host.pointerAccelMinMul = 0.5f
+        host.pointerSmoothingMs = 0
+        host.sensitivity = 1.5f
+        downInsidePad(engine, clock, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 16L
+        engine.onTouchMove(0, 340f, 1500f, 240f, 200f, clock.nowNs)
+        assertTrue("Expected positive cursor speed in dp/s, got ${host.lastMotion.cursorSpeedDpPerSec}", host.lastMotion.cursorSpeedDpPerSec > 100f)
+        assertTrue("Expected finite ballistics multiplier, got ${host.lastMotion.ballisticsMultiplier}", host.lastMotion.ballisticsMultiplier in 0.49f..2.5f)
+        assertEquals(0.016f, host.lastMotion.dtSec, 0.001f)
+        assertEquals(1.5f, host.lastMotion.sensitivity, 0.001f)
+        engine.onTouchUp(clock.nowNs, 340f, 1500f)
     }
 
     @Test fun coalescedPreviewsKeepEveryTurnAndReleaseBeforeTheNextFrame() {
@@ -2444,9 +2456,9 @@ class TouchpadGestureEngineTest {
             engine.onTouchMove(0, rawX, 1500f, rawX - 100f, 200f, curNs)
         }
         assertTrue("Deliberate sweep under tremor must commit movement", engine.isMoved)
-        assertTrue("Host adjustCursorStep must receive positive filtered screen velocity", host.lastAdjustVx > 10f)
-        assertTrue("Host adjustCursorStep must receive active tremorConfidence", host.lastAdjustTremorConf > 0.1f)
-        assertTrue("Host adjustCursorStep must receive realistic dtSec", host.lastAdjustDt in 0.005f..0.02f)
+        assertTrue("Host adjustCursorStep must receive positive filtered screen velocity", host.lastMotion.vxDpPerSec > 10f)
+        assertTrue("Host adjustCursorStep must receive active tremorConfidence", host.lastMotion.tremorConfidence > 0.1f)
+        assertTrue("Host adjustCursorStep must receive realistic dtSec", host.lastMotion.dtSec in 0.005f..0.02f)
         engine.onTouchUp(curNs + stepNs, 440f, 1500f)
         assertEquals("Move-only lift must not click", 1, host.tapClickCount)
     }
@@ -2472,11 +2484,14 @@ class TouchpadGestureEngineTest {
             tremorEnabled = true
             tremorStrengthPercent = 80
         }
-        host.adjustHandler = { dx, dy, direct, vx, vy, dtSec, tremorConf ->
+        host.adjustHandler = { dx, dy, direct, motion ->
             if (direct) {
                 null
             } else {
-                predictor.step(host.cursorX, host.cursorY, dx, dy, vx, vy, dtSec, density, snapshot, tremorConf, stepResult)
+                predictor.step(
+                    host.cursorX, host.cursorY, dx, dy, motion.vxDpPerSec, motion.vyDpPerSec,
+                    motion.dtSec, density, snapshot, motion.tremorConfidence, stepResult,
+                )
                 host.targetLockBoost = predictor.terminalLockBoost
                 stepResult.dx to stepResult.dy
             }
@@ -2507,13 +2522,9 @@ class TouchpadGestureEngineTest {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val density = 2f
-        val snapshot = TargetRectSnapshot().apply {
-            beginBuild()
-            addRect(588f, 1168f, 652f, 1232f, density, 1080f * 2400f)
-            finishBuild()
-        }
-        val predictor = TargetIntentPredictor()
-        val stepResult = TargetStepResult()
+        val snapshot = buildSnapTargetSnapshot(listOf(SnapRect(588, 1168, 652, 1232)), density, 1080, 2400)
+        val snap = MutableSnapAssistState(predictIntent = true)
+        snap.beginTouch()
         val host = FakeTouchpadGestureHost().apply {
             this.density = density
             sensitivity = 1.0f
@@ -2522,13 +2533,15 @@ class TouchpadGestureEngineTest {
             tremorEnabled = true
             tremorStrengthPercent = 80
         }
-        host.adjustHandler = { dx, dy, direct, vx, vy, dtSec, tremorConf ->
+        host.adjustHandler = { dx, dy, direct, motion ->
             if (direct) {
                 null
             } else {
-                predictor.step(host.cursorX, host.cursorY, dx, dy, vx, vy, dtSec, density, snapshot, tremorConf, stepResult)
-                host.targetLockBoost = predictor.terminalLockBoost
-                stepResult.dx to stepResult.dy
+                val adjusted = snap.adjustMotion(
+                    host.cursorX, host.cursorY, dx, dy, motion, density, snapshot, AssistSnapConfig.DEFAULT,
+                )
+                host.targetLockBoost = snap.targetLockBoost
+                adjusted
             }
         }
         val engine = host.engine(scheduler, clock)
@@ -2566,5 +2579,41 @@ class TouchpadGestureEngineTest {
         val cursorBeforeUp = host.cursorX
         engine.onTouchUp(tNs + stepNs, lastRawX, 1500f)
         assertEquals("Release anchor must not roll back intentional exit", cursorBeforeUp, host.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun cursorTouchUpAllowsReleaseSnapOnlyForCommittedMovesNotTapsOrCancels() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            cursorStartDeadzoneDp = 0
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. Sub-slop tap (with slight tentative finger roll < 6dp) must NOT allow release snap.
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 306f, 1500f, 206f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchUp(clock.nowNs, 306f, 1500f)
+        assertEquals(1, host.tapClickCount)
+        assertEquals(false, host.lastAllowReleaseSnap)
+
+        // 2. Normal cursor move past tap slop MUST allow release snap.
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchUp(clock.nowNs, 330f, 1500f)
+        assertEquals(1, host.tapClickCount)
+        assertEquals(true, host.lastAllowReleaseSnap)
+
+        // 3. Cancelled touch after moving must NOT allow release snap.
+        downInsidePad(engine, clock, pointerId = 0)
+        scheduler.advanceBy(16L)
+        engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
+        scheduler.advanceBy(16L)
+        engine.onTouchCancel()
+        assertEquals(false, host.lastAllowReleaseSnap)
     }
 }

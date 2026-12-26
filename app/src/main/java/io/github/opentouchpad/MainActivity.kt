@@ -708,11 +708,12 @@ class MainActivity : Activity() {
             scope = scope,
             cardId = "accessibility_assist",
             title = getString(R.string.assist_title),
-            iconResId = R.drawable.ic_lu_pointer,
+            iconResId = R.drawable.ic_lu_person_standing,
             onToggle = onToggle,
             controllers = scope.bindings.cardControllers,
         ) {
                 val rows = mutableListOf<View>()
+                val snapSliderRows = mutableListOf<View>()
                 val features = listOf(
                     Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
                     Triple("tremor", R.string.assist_tremor, R.string.assist_tremor_hint),
@@ -742,19 +743,79 @@ class MainActivity : Activity() {
                             }
                             key == "recovery" && enabled && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
                                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_CODE_ASSIST_RECOVERY)
-                            else -> prefs.setFeatureEnabled(key, enabled)
+                            else -> {
+                                prefs.setFeatureEnabled(key, enabled)
+                                if (key == "snap") {
+                                    val vis = if (enabled) View.VISIBLE else View.GONE
+                                    snapSliderRows.forEach { it.visibility = vis }
+                                }
+                            }
+                        }
+                    }
+                    if (key == "tremor") {
+                        rows += slider(
+                            scope,
+                            getString(R.string.assist_tremor_strength),
+                            TREMOR_STRENGTH_MIN_PERCENT / TREMOR_STRENGTH_STEP_PERCENT,
+                            TREMOR_STRENGTH_MAX_PERCENT / TREMOR_STRENGTH_STEP_PERCENT,
+                            prefs.tremorStrengthPercent / TREMOR_STRENGTH_STEP_PERCENT,
+                            hint = getString(R.string.assist_tremor_strength_hint),
+                            format = { "${it * TREMOR_STRENGTH_STEP_PERCENT}%" },
+                        ) { prefs.tremorStrengthPercent = it * TREMOR_STRENGTH_STEP_PERCENT }
+                    }
+                    if (key == "snap") {
+                        val vis = if (prefs.featureEnabled("snap")) View.VISIBLE else View.GONE
+                        val sliders = listOf(
+                            switchRow(
+                                scope,
+                                getString(R.string.set_assist_snap_prediction),
+                                prefs.assistSnapPrediction,
+                                hint = getString(R.string.set_assist_snap_prediction_hint),
+                            ) { prefs.assistSnapPrediction = it },
+                            switchRow(
+                                scope,
+                                getString(R.string.set_assist_snap_highlight),
+                                prefs.assistSnapHighlight,
+                                hint = getString(R.string.set_assist_snap_highlight_hint),
+                            ) { prefs.assistSnapHighlight = it },
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_strength),
+                                min = AssistSnapConfig.MIN_STRENGTH,
+                                max = AssistSnapConfig.MAX_STRENGTH,
+                                value = prefs.assistSnapStrength,
+                                unit = "%",
+                                offLabel = getString(R.string.assist_snap_off_percent),
+                                hint = getString(R.string.set_assist_snap_strength_hint),
+                            ) { prefs.assistSnapStrength = it },
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_brake),
+                                min = AssistSnapConfig.MIN_BRAKE,
+                                max = AssistSnapConfig.MAX_BRAKE,
+                                value = prefs.assistSnapBrake,
+                                unit = "%",
+                                offLabel = getString(R.string.assist_snap_off_percent),
+                                hint = getString(R.string.set_assist_snap_brake_hint),
+                            ) { prefs.assistSnapBrake = it },
+                            slider(
+                                scope = scope,
+                                title = getString(R.string.set_assist_snap_radius),
+                                min = AssistSnapConfig.MIN_RADIUS_DP,
+                                max = AssistSnapConfig.MAX_RADIUS_DP,
+                                value = prefs.assistSnapRadiusDp,
+                                unit = "dp",
+                                offLabel = getString(R.string.assist_snap_off_dp),
+                                hint = getString(R.string.set_assist_snap_radius_hint),
+                            ) { prefs.assistSnapRadiusDp = it },
+                        )
+                        for (row in sliders) {
+                            row.visibility = vis
+                            snapSliderRows += row
+                            rows += row
                         }
                     }
                 }
-                rows += slider(
-                    scope,
-                    getString(R.string.assist_tremor_strength),
-                    TREMOR_STRENGTH_MIN_PERCENT / TREMOR_STRENGTH_STEP_PERCENT,
-                    TREMOR_STRENGTH_MAX_PERCENT / TREMOR_STRENGTH_STEP_PERCENT,
-                    prefs.tremorStrengthPercent / TREMOR_STRENGTH_STEP_PERCENT,
-                    hint = getString(R.string.assist_tremor_strength_hint),
-                    format = { "${it * TREMOR_STRENGTH_STEP_PERCENT}%" },
-                ) { prefs.tremorStrengthPercent = it * TREMOR_STRENGTH_STEP_PERCENT }
                 rows += slider(scope, getString(R.string.assist_dwell_delay), 500, 4000, prefs.dwellDelayMs, unit = "ms") { prefs.dwellDelayMs = it }
                 rows += actionRow(scope, getString(R.string.assist_switch_config)) { showSwitchConfiguration() }
                 rows += actionRow(scope, getString(R.string.assist_record)) { showGestureRecorder() }
@@ -816,7 +877,12 @@ class MainActivity : Activity() {
                 val name = input.text.toString().trim().take(40)
                 if (name.isNotEmpty()) {
                     chooseAssistAction { action ->
-                        GestureShortcuts.record(this, name, ::showTrackedDialog) { prefs.setGestureAction(name, action) }
+                        GestureShortcuts.record(
+                            context = this,
+                            name = name,
+                            showTrackedDialog = ::showTrackedDialog,
+                            strokeColor = getThemeFor(baseThemeDark).accentColor,
+                        ) { prefs.setGestureAction(name, action) }
                     }
                 }
             }.create())

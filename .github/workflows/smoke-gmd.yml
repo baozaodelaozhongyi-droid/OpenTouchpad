@@ -19,6 +19,10 @@ on:
         description: 'Also run Pixel Tablet (API 35) large-screen matrix'
         type: boolean
         default: true
+      include_snap_recording:
+        description: 'Record high-frequency dense-UI snap assist demo video on API 35 emulator'
+        type: boolean
+        default: true
   push:
     branches: [ main, master, 'dev/**', 'wip/**', 'ci/**' ]
     paths:
@@ -439,6 +443,133 @@ jobs:
           name: two-finger-api36
           path: two-finger-probe.txt
           retention-days: 7
+          if-no-files-found: warn
+
+  snap-demo-recording:
+    name: API 35 · Dense Snap High-Freq Recording
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_snap_recording }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build debug app and instrumentation APKs
+        run: |
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          sudo chmod 666 /dev/kvm || true
+          test -w /dev/kvm
+      - name: Run DenseSnapAssistE2ETest and capture screen recording
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          image='system-images;android-35;google_apis;x86_64'
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install emulator platform-tools "$image" >/dev/null
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n snapdemo --package "$image" --device pixel_6 \
+            --path "$ANDROID_AVD_HOME/snapdemo.avd"
+          export ANDROID_SERIAL=emulator-5554
+          adb start-server
+          emulator_log="$RUNNER_TEMP/snapdemo-emulator.log"
+          "$ANDROID_HOME/emulator/emulator" -port 5554 -avd snapdemo -no-snapshot -no-window \
+            -gpu swiftshader_indirect -noaudio -no-boot-anim >"$emulator_log" 2>&1 &
+          emulator_pid=$!
+          stop_emu() {
+            timeout 5s adb emu kill || true
+            for _ in {1..10}; do
+              kill -0 "$emulator_pid" 2>/dev/null || return 0
+              sleep 1
+            done
+            kill -KILL "$emulator_pid" 2>/dev/null || true
+          }
+          trap stop_emu EXIT
+          deadline=$((SECONDS + 240))
+          until timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              tail -100 "$emulator_log"
+              exit 1
+            fi
+            sleep 2
+          done
+          adb shell wm dismiss-keyguard || true
+          adb shell input keyevent 82 || true
+          adb shell settings put global hide_error_dialogs 1 || true
+          adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
+          adb shell settings put global window_animation_scale 1
+          adb shell settings put global transition_animation_scale 1
+          adb shell settings put global animator_duration_scale 1
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+          # Prefer native device screenrecord (captures SurfaceFlinger + accessibility overlays),
+          # with automatic fallback to emulator host screenrecord if device codec is unavailable.
+          REC_MODE="none"
+          REC_PID=""
+          adb shell rm -f /sdcard/snap_tiers_highfreq_demo.mp4 || true
+          adb shell screenrecord --bit-rate 6000000 --time-limit 180 /sdcard/snap_tiers_highfreq_demo.mp4 >"$RUNNER_TEMP/screenrecord.log" 2>&1 &
+          REC_PID=$!
+          sleep 1.5
+          if adb shell pidof screenrecord >/dev/null 2>&1; then
+            REC_MODE="device"
+            echo "Recording started via adb shell screenrecord"
+          else
+            echo "Device screenrecord exited early; falling back to adb emu screenrecord"
+            cat "$RUNNER_TEMP/screenrecord.log" || true
+            if adb emu screenrecord start "$PWD/snap-tiers-highfreq-demo.webm"; then
+              REC_MODE="emu"
+              echo "Recording started via adb emu screenrecord"
+            fi
+          fi
+
+          TEST_STATUS=0
+          adb shell am instrument -w -r \
+            -e class io.github.opentouchpad.e2e.DenseSnapAssistE2ETest \
+            io.github.opentouchpad.test/androidx.test.runner.AndroidJUnitRunner \
+            2>&1 | tee snap-tiers-demo-test.log || TEST_STATUS=1
+          if ! grep -q "OK (" snap-tiers-demo-test.log || grep -q "FAILURES!!!" snap-tiers-demo-test.log; then
+            TEST_STATUS=1
+          fi
+
+          if [ "$REC_MODE" = "device" ]; then
+            adb shell 'pkill -2 screenrecord || true'
+            for _ in {1..12}; do
+              adb shell pidof screenrecord >/dev/null 2>&1 || break
+              sleep 0.5
+            done
+            wait "$REC_PID" || true
+            sleep 1
+            adb pull /sdcard/snap_tiers_highfreq_demo.mp4 snap-tiers-highfreq-demo.mp4
+          elif [ "$REC_MODE" = "emu" ]; then
+            adb emu screenrecord stop || true
+            sleep 2
+            if [ -s snap-tiers-highfreq-demo.webm ] && command -v ffmpeg >/dev/null 2>&1; then
+              ffmpeg -y -i snap-tiers-highfreq-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart snap-tiers-highfreq-demo.mp4
+            fi
+          fi
+
+          ls -lh snap-tiers-highfreq-demo.* || true
+          test -s snap-tiers-highfreq-demo.mp4
+          if command -v ffprobe >/dev/null 2>&1; then
+            ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,avg_frame_rate -of default=noprint_wrappers=1 snap-tiers-highfreq-demo.mp4 | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$TEST_STATUS"
+      - name: Upload high-frequency snap demo recording
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: snap-tiers-highfreq-recording
+          path: |
+            snap-tiers-highfreq-demo.mp4
+            snap-tiers-highfreq-demo.webm
+            snap-tiers-demo-test.log
+          retention-days: 30
           if-no-files-found: warn
 
   merged-coverage:

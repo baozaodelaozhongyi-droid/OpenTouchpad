@@ -960,4 +960,61 @@ class RepoPolicyTest {
                 powerSrc.contains("Intent.ACTION_USER_PRESENT"),
         )
     }
+
+    @Test
+    fun settingsCardsUseDistinctValidVectorIcons() {
+        val root = repoRoot()
+        val mainDir = File(root, "app/src/main/java/io/github/opentouchpad")
+        val drawableDir = File(root, "app/src/main/res/drawable")
+        val cardCallRegex = Regex(
+            """collapsibleCard\s*\([\s\S]{0,400}?cardId\s*=\s*"([^"]+)"[\s\S]{0,300}?iconResId\s*=\s*R\.drawable\.([a-z0-9_]+)""",
+        )
+
+        val iconsByCard = linkedMapOf<String, String>()
+        mainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .forEach { file ->
+                val stripped = stripKotlinComments(file.readText())
+                cardCallRegex.findAll(stripped).forEach { match ->
+                    val cardId = match.groupValues[1]
+                    val iconName = match.groupValues[2]
+                    val prev = iconsByCard.put(cardId, iconName)
+                    assertTrue("Duplicate settings cardId '$cardId'", prev == null)
+                }
+            }
+
+        assertEquals(
+            setOf(
+                "appearance",
+                "pad",
+                "buttons",
+                "ball",
+                "ball_gestures",
+                "cursor",
+                "accessibility_assist",
+                "keep_alive",
+                "about",
+            ),
+            iconsByCard.keys,
+        )
+
+        val cardsByIcon = iconsByCard.entries.groupBy({ it.value }, { it.key })
+        val duplicates = cardsByIcon.filterValues { it.size > 1 }
+        assertTrue(
+            "Settings cards must not share header icons: $duplicates",
+            duplicates.isEmpty(),
+        )
+
+        for ((cardId, iconName) in iconsByCard) {
+            val xmlFile = File(drawableDir, "$iconName.xml")
+            assertTrue("Missing vector drawable ${xmlFile.path} for card '$cardId'", xmlFile.isFile)
+            val vector = parseXml(xmlFile)
+            assertEquals("Expected <vector> root in ${xmlFile.name}", "vector", vector.tagName)
+            assertTrue(
+                "Expected at least one <path> in ${xmlFile.name}",
+                childElements(vector, "path").isNotEmpty(),
+            )
+        }
+    }
 }

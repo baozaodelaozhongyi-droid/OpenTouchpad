@@ -54,6 +54,35 @@ class Prefs internal constructor(
         sp.edit().putBoolean("assist_$key", enabled).apply()
     }
 
+    internal var assistSnapStrength: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_STRENGTH, AssistSnapConfig.DEFAULT_STRENGTH)
+            .coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH)
+        set(value) = sp.edit()
+            .putInt(AssistSnapConfig.KEY_STRENGTH, value.coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH))
+            .apply()
+
+    internal var assistSnapBrake: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_BRAKE, AssistSnapConfig.DEFAULT_BRAKE)
+            .coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE)
+        set(value) = sp.edit()
+            .putInt(AssistSnapConfig.KEY_BRAKE, value.coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE))
+            .apply()
+
+    internal var assistSnapRadiusDp: Int
+        get() = sp.safeGetInt(AssistSnapConfig.KEY_RADIUS, AssistSnapConfig.DEFAULT_RADIUS_DP)
+            .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
+        set(value) = sp.edit()
+            .putInt(AssistSnapConfig.KEY_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
+            .apply()
+
+    internal var assistSnapPrediction: Boolean
+        get() = sp.safeGetBoolean(AssistSnapConfig.KEY_PREDICTION, true)
+        set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_PREDICTION, value).apply()
+
+    internal var assistSnapHighlight: Boolean
+        get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, AssistSnapConfig.DEFAULT_SHOW_HIGHLIGHT)
+        set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, value).apply()
+
     var dwellDelayMs: Int
         get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
@@ -106,6 +135,28 @@ class Prefs internal constructor(
         if (sp.contains("realtimeSinglePress")) sp.edit().remove("realtimeSinglePress").apply()
         // Cursor smoothing is handled solely by MutablePointerFilter under Cursor settings.
         if (sp.contains("assist_smoothing")) sp.edit().remove("assist_smoothing").apply()
+        // Target snap now always uses center-snap semantics; remove legacy mode toggle key.
+        if (sp.contains("assistSnapCenter")) sp.edit().remove("assistSnapCenter").apply()
+        // Capture & click-correction radii were merged into a single outer assist radius setting.
+        if (sp.contains("assistSnapCaptureRadiusDp") || sp.contains("assistSnapClickRadiusDp")) {
+            val e = sp.edit()
+            if (!sp.contains(AssistSnapConfig.KEY_RADIUS)) {
+                val cap = if (sp.contains("assistSnapCaptureRadiusDp")) {
+                    sp.safeGetInt("assistSnapCaptureRadiusDp", AssistSnapConfig.DEFAULT_RADIUS_DP)
+                } else {
+                    null
+                }
+                val clk = if (sp.contains("assistSnapClickRadiusDp")) {
+                    sp.safeGetInt("assistSnapClickRadiusDp", AssistSnapConfig.DEFAULT_RADIUS_DP)
+                } else {
+                    null
+                }
+                val merged = listOfNotNull(cap, clk).max()
+                    .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
+                e.putInt(AssistSnapConfig.KEY_RADIUS, merged)
+            }
+            e.remove("assistSnapCaptureRadiusDp").remove("assistSnapClickRadiusDp").apply()
+        }
         migrateCompactLayout()
         migrateUniformGrid()
         migrateWarmColors()
