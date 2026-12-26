@@ -83,7 +83,6 @@ private const val EDGE_GLANCE_DEPTH_HIGH = 0.50f
 private const val LOCK_TURN_ESCAPE_DOT = 0.80f
 private const val LOCK_TURN_MIN_SPEED_DP = 45f
 private const val TURN_ESCAPE_MIN_SPEED_DP = 18f
-private const val PRED_HORIZON_MAX_SEC = 0.38f
 private const val PRED_KIN_HORIZON_MAX_SEC = 0.62f
 private const val PRED_PASS_HORIZON_SEC = 0.45f
 private const val PRED_PASS_MAX_DIST_DP = 140f
@@ -96,6 +95,7 @@ private const val DOWNSTREAM_MIN_LEAF_SCORE = 0.22f
 private const val PASS_MIN_SPEED_DP = 80f
 private const val PASS_MAX_TURN_INSTABILITY = 0.35f
 private const val PASS_MIN_APPROACH_COS = 0.70f
+private const val PASS_MIN_CHILD_CHORD_DP = 4f
 private const val PASS_FRONT_MARGIN_DP = 12f
 private const val PASS_EXIT_OVERSHOOT_DP = 14f
 private const val CHILD_FORWARD_REACH_MAX_DP = 140f
@@ -283,6 +283,8 @@ internal class TargetIntentPredictor(
 ) {
     private val beliefs = FloatArray(maxTargets)
     private val posteriors = FloatArray(maxTargets)
+    // Single-source curve/edge-skim pass factor recorded during candidate evaluation and reused for lock output.
+    private val candidateCurveScale = FloatArray(maxTargets)
     private val childNearestDistSq = FloatArray(maxTargets)
     private val parentYieldUrgency = FloatArray(maxTargets)
     private val parentFarChildIdx = IntArray(maxTargets)
@@ -304,6 +306,11 @@ internal class TargetIntentPredictor(
     private var lockDirX = 0f
     private var lockDirY = 0f
     private var hasLockDir = false
+    // Survives transient lock clears (e.g. brief high-speed frame or curve veto) while still inside the same rect,
+    // so a multi-frame active turn can still latch turn-escape and avoid re-locking the old target.
+    private var lastInsideIdx = -1
+    private var lastInsideDirX = 0f
+    private var lastInsideDirY = 0f
     private var predDistDp = 0f
     private var predReliability = 0f
     private var predSigmaLonDp = 16f
@@ -322,6 +329,12 @@ internal class TargetIntentPredictor(
     private var rayExitS = 0f
     private var rayMissPx = 0f
     private var rayBestDistSq = 0f
+    // Reused per-step pre-pass summary fields (zero allocation, keeps helper parameter lists concise).
+    private var nearestDirectLeafDistPx = Float.POSITIVE_INFINITY
+    private var bestPredLeafIdx = -1
+    private var bestPredLeafScore = 0f
+    private var bestPredLeafEntryDp = 0f
+    private var bestPredLeafCenterDp = 0f
 
     var lockedIndex: Int = -1
         private set
@@ -338,19 +351,28 @@ internal class TargetIntentPredictor(
             0f
         }
 
+    private fun clearLastInside() {
+        lastInsideIdx = -1
+        lastInsideDirX = 0f
+        lastInsideDirY = 0f
+    }
+
     fun reset() {
         clearLock()
+        clearLastInside()
         resetKinematics()
         seenGeneration = -1
     }
 
     fun onStrokeStart() {
         clearLock()
+        clearLastInside()
         resetKinematics()
     }
 
     fun onStrokeEnd() {
         clearLock()
+        clearLastInside()
         resetKinematics()
     }
 
@@ -380,6 +402,7 @@ internal class TargetIntentPredictor(
 
     fun onTargetsInvalidated() {
         clearLock()
+        clearLastInside()
         resetKinematics()
     }
 
@@ -423,6 +446,7 @@ internal class TargetIntentPredictor(
             snapshot.count <= 0
         ) {
             clearLock()
+            clearLastInside()
             resetKinematics()
             out.setPassthrough(
                 if (stepDxPx.isFinite()) stepDxPx else 0f,
@@ -433,6 +457,7 @@ internal class TargetIntentPredictor(
 
         if (seenGeneration != snapshot.generation) {
             clearLock()
+            clearLastInside()
             resetKinematics()
             seenGeneration = snapshot.generation
         }
@@ -459,12 +484,16 @@ internal class TargetIntentPredictor(
                 stopDurationSec <= 0.025f && hintSpeed <= 80f
             if (!keepTremorHold) {
                 clearLock()
+                clearLastInside()
                 resetKinematics()
             }
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
         stopDurationSec = 0f
+        if (lastInsideIdx >= 0 && (lastInsideIdx >= snapshot.count || !snapshot.containsPoint(lastInsideIdx, cursorX, cursorY))) {
+            clearLastInside()
+        }
 
         // 始终以真实步向作为几何与正交纠偏基准；低速真实反向同样丢弃陈旧提示速度
         val dirX = stepDxPx / stepMag
@@ -512,7 +541,7 @@ internal class TargetIntentPredictor(
             return
         }
 
-        if (checkLockTurnEscape(dirX, dirY, rayDirX, rayDirY, speed, safeTremor, snapshot, cursorX, cursorY)) {
+        if (tryLatchTurnEscape(dirX, dirY, rayDirX, rayDirY, speed, safeTremor, snapshot, cursorX, cursorY)) {
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
@@ -535,135 +564,19 @@ internal class TargetIntentPredictor(
 
         updateEscapeLatch(cursorX, cursorY, dirX, dirY, speed, safeTremor, dt, snapshot, count)
 
-        // Single ascending-area O(n) pre-pass: since parentIndex[i] > i, merging child -> parent
-        // propagates subtree distance, forward-child yield, and farthest reachable child to all ancestors.
-        childNearestDistSq.fill(Float.POSITIVE_INFINITY, 0, count)
-        parentYieldUrgency.fill(0f, 0, count)
-        parentFarChildIdx.fill(-1, 0, count)
-        parentFarChildEntryDp.fill(-1f, 0, count)
-        val directRayLenSq = directRayLenPx * directRayLenPx
         val passRayLenPx = PRED_PASS_MAX_DIST_DP * safeDensity
         val passReachDp = computePassReachDp(speed, decelDpPerSec2, kinWeight)
         val allowPassScan = turnInstability < PASS_MAX_TURN_INSTABILITY && speed > PASS_MIN_SPEED_DP
-        val childReachPx = CHILD_FORWARD_REACH_MAX_DP * safeDensity
-        val childReachSq = childReachPx * childReachPx
-        var nearestDirectLeafDistPx = Float.POSITIVE_INFINITY
-        var bestPredLeafIdx = -1
-        var bestPredLeafScore = 0f
-        var bestPredLeafEntryDp = 0f
-        var bestPredLeafCenterDp = 0f
         val invSigmaLonSq = 1f / (predSigmaLonDp * predSigmaLonDp)
-        for (i in 0 until count) {
-            val parent = snapshot.parentIndex[i]
-            if (snapshot.hasSmallerChild[i]) {
-                if (parent in 0 until count) {
-                    if (childNearestDistSq[i] < childNearestDistSq[parent]) {
-                        childNearestDistSq[parent] = childNearestDistSq[i]
-                    }
-                    if (parentYieldUrgency[i] > parentYieldUrgency[parent]) {
-                        parentYieldUrgency[parent] = parentYieldUrgency[i]
-                    }
-                    if (parentFarChildEntryDp[i] > parentFarChildEntryDp[parent]) {
-                        parentFarChildEntryDp[parent] = parentFarChildEntryDp[i]
-                        parentFarChildIdx[parent] = parentFarChildIdx[i]
-                    }
-                }
-                continue
-            }
-            val l = snapshot.left[i]
-            val t = snapshot.top[i]
-            val r = snapshot.right[i]
-            val b = snapshot.bottom[i]
-            val nearX = cursorX.coerceIn(l, r)
-            val nearY = cursorY.coerceIn(t, b)
-            val toNx = nearX - cursorX
-            val toNy = nearY - cursorY
-            val distSq = toNx * toNx + toNy * toNy
-            val hitS = if (distSq <= directRayLenSq) {
-                intersectRayRect(cursorX, cursorY, rayDirX, rayDirY, directRayLenPx, l, t, r, b)
-            } else {
-                -1f
-            }
-            if (distSq <= 1e-6f) {
-                nearestDirectLeafDistPx = 0f
-            } else if (hitS >= 0f && hitS < nearestDirectLeafDistPx) {
-                nearestDirectLeafDistPx = hitS
-            }
-            if (hitS >= 0f) {
-                val entryDp = hitS / safeDensity
-                val exitDp = rayExitS / safeDensity
-                val centerDp = 0.5f * (entryDp + exitDp)
-                val errDp = predDistDp - centerDp
-                val score = exp(-errDp * errDp * invSigmaLonSq)
-                if (score > bestPredLeafScore) {
-                    bestPredLeafScore = score
-                    bestPredLeafIdx = i
-                    bestPredLeafEntryDp = entryDp
-                    bestPredLeafCenterDp = centerDp
-                }
-            }
-            if (parent in 0 until count) {
-                if (distSq < childNearestDistSq[parent]) {
-                    childNearestDistSq[parent] = distSq
-                }
-                var distPxCached = -1f
-                if (allowPassScan && distSq > 1e-6f && distSq <= childReachSq) {
-                    val passHitS = if (hitS >= 0f) {
-                        hitS
-                    } else {
-                        intersectRayRect(cursorX, cursorY, rayDirX, rayDirY, passRayLenPx, l, t, r, b)
-                    }
-                    if (passHitS > 0f) {
-                        val distPx = sqrt(distSq)
-                        distPxCached = distPx
-                        val rawCos = (dirX * toNx + dirY * toNy) / distPx
-                        val passEntryDp = passHitS / safeDensity
-                        if (rawCos >= PASS_MIN_APPROACH_COS &&
-                            passEntryDp <= passReachDp + PASS_FRONT_MARGIN_DP &&
-                            passEntryDp > parentFarChildEntryDp[parent]
-                        ) {
-                            parentFarChildEntryDp[parent] = passEntryDp
-                            parentFarChildIdx[parent] = i
-                        }
-                    }
-                }
-                val urgency = if (distSq <= 1e-6f) {
-                    // Always keep enclosing parents yielded while inside a child (including during child escape).
-                    1f
-                } else if (distSq <= childReachSq) {
-                    if (hitS >= 0f) {
-                        computeForwardChildUrgency(hitS / safeDensity, 0f, 1f, speed)
-                    } else {
-                        val distPx = if (distPxCached >= 0f) distPxCached else sqrt(distSq)
-                        val approachCos = minOf(
-                            (dirX * toNx + dirY * toNy) / distPx,
-                            (rayDirX * toNx + rayDirY * toNy) / distPx,
-                        )
-                        if (approachCos >= CHILD_MIN_APPROACH_COS) {
-                            computeRayToRect(cursorX, cursorY, rayDirX, rayDirY, childReachPx, l, t, r, b)
-                            val missDp = rayMissPx / safeDensity
-                            if (rayIntersects || missDp <= CHILD_CORRIDOR_HIGH_DP) {
-                                val entryDp = if (rayIntersects) rayClosestS / safeDensity else distPx / safeDensity
-                                computeForwardChildUrgency(entryDp, missDp, approachCos, speed)
-                            } else {
-                                0f
-                            }
-                        } else {
-                            0f
-                        }
-                    }
-                } else {
-                    0f
-                }
-                if (urgency > parentYieldUrgency[parent]) {
-                    parentYieldUrgency[parent] = urgency
-                }
-            }
-        }
+        runSubtreePrePass(
+            cursorX, cursorY, dirX, dirY, rayDirX, rayDirY, speed, safeDensity,
+            directRayLenPx, passRayLenPx, passReachDp, allowPassScan, invSigmaLonSq, snapshot, count,
+        )
         val downstreamGateActive = (
             speed > 130f || decelRel > 0.25f || (speed > 95f && kinWeight > 0.25f)
             ) && bestPredLeafIdx >= 0 && bestPredLeafScore > DOWNSTREAM_MIN_LEAF_SCORE && predReliability > 0.30f
 
+        candidateCurveScale.fill(1f, 0, count)
         var sumBelief = 0f
         for (i in 0 until count) {
             val l = snapshot.left[i]
@@ -734,14 +647,16 @@ internal class TargetIntentPredictor(
                             )
                         }
                         val insideCurveScale = computeCurveSuppress(
-                            curveEffect, glanceCurve, speed, outside = false, iExitDp, 0f,
+                            curveEffect, glanceCurve, speed, decelRel, outside = false, iExitDp, 0f,
                             if (checkCurveRay && iExitS > 0f) {
                                 computeRayInteriorDepth(cursorX, cursorY, rayDirX, rayDirY, 0f, iExitS, l, t, r, b)
                             } else {
                                 0f
                             },
                         )
-                        if (insideCurveScale <= 0.01f) {
+                        candidateCurveScale[i] = insideCurveScale
+                        // Veto definitively curve-glanced candidates before belief summation so they cannot pollute the denominator.
+                        if (checkCurveRay && insideCurveScale <= CURVE_VETO_SCALE_THRESHOLD) {
                             likelihood = 0f
                             forceZeroBelief = true
                         } else {
@@ -759,8 +674,15 @@ internal class TargetIntentPredictor(
                     val parent = snapshot.parentIndex[i]
                     val needPassExit = allowPassScan && !snapshot.hasSmallerChild[i] && parent in 0 until count && rayIntersects
                     if (!rayIntersects && (missDp > OFF_RAY_MAX_MISS_DP || approachCos < 0.25f || offRayAimFactor < 0.02f)) {
+                        candidateCurveScale[i] = if (checkCurveRay) {
+                            (1f - 1.15f * maxOf(curveEffect, glanceCurve)).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
                         likelihood = 0f
-                        if (missDp > OFF_RAY_MAX_MISS_DP || offRayAimFactor < 0.02f) forceZeroBelief = true
+                        if (missDp > OFF_RAY_MAX_MISS_DP || offRayAimFactor < 0.02f || candidateCurveScale[i] <= CURVE_VETO_SCALE_THRESHOLD) {
+                            forceZeroBelief = true
+                        }
                     } else {
                         val entryDp = if (rayIntersects) rayClosestS / safeDensity else 0f
                         var exitS = if (rayIntersects) rayExitS else 0f
@@ -780,9 +702,10 @@ internal class TargetIntentPredictor(
                                 0f
                             }
                             val outsideCurveScale = computeCurveSuppress(
-                                curveEffect, glanceCurve, speed, outside = true, exitDp, entryDp, interiorDepth,
+                                curveEffect, glanceCurve, speed, decelRel, outside = true, exitDp, entryDp, interiorDepth,
                             )
-                            if (outsideCurveScale <= 0.01f) {
+                            candidateCurveScale[i] = outsideCurveScale
+                            if (checkCurveRay && outsideCurveScale <= CURVE_VETO_SCALE_THRESHOLD) {
                                 likelihood = 0f
                                 forceZeroBelief = true
                             } else {
@@ -906,28 +829,14 @@ internal class TargetIntentPredictor(
         val nearY = cursorY.coerceIn(t, b)
         val distPx = hypot(nearX - cursorX, nearY - cursorY)
         val inside = distPx <= 0.001f
-        val lockCurveScale = if (checkCurveRay) {
-            computeLockedCurveScale(
-                cursorX, cursorY, rayDirX, rayDirY, directRayLenPx, lookaheadPx,
-                l, t, r, b, inside, curveEffect, glanceCurve, speed, safeDensity,
-            )
-        } else {
-            1f
-        }
-        // Immediately drop stale locks vetoed by active curving or shallow edge-skim evidence so neither
-        // historical belief nor background prior normalization can sustain braking, steering, or boost.
-        if (checkCurveRay && lockCurveScale <= CURVE_VETO_SCALE_THRESHOLD) {
-            beliefs[li] = 0f
-            lockedIndex = -1
-            lockConfidence = 0f
-            insideLockedTarget = false
-            hasLockDir = false
-            lastHomingFactor = 0f
-            lastLockRetention = 0f
-            out.setPassthrough(stepDxPx, stepDyPx)
-            return
-        }
+        // Reuse the exact curve/skim pass factor computed during candidate scoring (zero duplicate raycast).
+        val lockCurveScale = if (checkCurveRay) candidateCurveScale[li] else 1f
         insideLockedTarget = inside
+        if (inside && (li != lastInsideIdx || li != prevLockedIndex)) {
+            lastInsideIdx = li
+            lastInsideDirX = lockDirX
+            lastInsideDirY = lockDirY
+        }
 
         // 首次从目标内持续外推时绑定脱离门闩（即使后续锁被释放也不重置，直至离开或转向）
         if (inside && escapeTargetIndex != li) {
@@ -1055,9 +964,11 @@ internal class TargetIntentPredictor(
         }
         if (dirDotSlow >= sharpThreshold) return false
         val prevLocked = lockedIndex
-        val inPrevNow = prevLocked in 0 until snapshot.count &&
-            snapshot.containsPoint(prevLocked, cursorX, cursorY)
+        val latchTarget = if (prevLocked >= 0) prevLocked else lastInsideIdx
+        val inTargetNow = latchTarget in 0 until snapshot.count &&
+            snapshot.containsPoint(latchTarget, cursorX, cursorY)
         clearLock()
+        clearLastInside()
         resetKinematics()
         fastSpeedDp = speed
         slowSpeedDp = speed
@@ -1069,12 +980,12 @@ internal class TargetIntentPredictor(
         longDirX = dirX
         longDirY = dirY
         hasPrevDir = true
-        if (prevLocked < 0) return false
-        if (inPrevNow) latchTurnEscape(prevLocked, dirX, dirY)
+        if (prevLocked < 0 && !inTargetNow) return false
+        if (inTargetNow) latchTurnEscape(latchTarget, dirX, dirY)
         return true
     }
 
-    private fun checkLockTurnEscape(
+    private fun tryLatchTurnEscape(
         dirX: Float,
         dirY: Float,
         rayDirX: Float,
@@ -1085,16 +996,34 @@ internal class TargetIntentPredictor(
         cursorX: Float,
         cursorY: Float,
     ): Boolean {
-        if (lockedIndex < 0 || !hasLockDir || speed < LOCK_TURN_MIN_SPEED_DP || safeTremor >= 0.30f) return false
-        val fastDotLock = rayDirX * lockDirX + rayDirY * lockDirY
-        val rawDotLock = dirX * lockDirX + dirY * lockDirY
-        if (fastDotLock >= LOCK_TURN_ESCAPE_DOT || rawDotLock >= 0.85f) return false
-        val prevLocked = lockedIndex
-        val inPrevNow = prevLocked in 0 until snapshot.count &&
-            snapshot.containsPoint(prevLocked, cursorX, cursorY)
-        clearLock()
-        if (inPrevNow) latchTurnEscape(prevLocked, dirX, dirY)
-        return true
+        if (speed < LOCK_TURN_MIN_SPEED_DP || safeTremor >= 0.30f) return false
+        if (lockedIndex >= 0 && hasLockDir) {
+            val fastDotLock = rayDirX * lockDirX + rayDirY * lockDirY
+            val rawDotLock = dirX * lockDirX + dirY * lockDirY
+            val dotSlow = if (hasPrevDir) dirX * slowDirX + dirY * slowDirY else 1f
+            val turned = rawDotLock < LOCK_TURN_ESCAPE_DOT ||
+                (fastDotLock < LOCK_TURN_ESCAPE_DOT && rawDotLock < 0.85f) ||
+                dotSlow < LOCK_TURN_ESCAPE_DOT
+            if (!turned) return false
+            val prevLocked = lockedIndex
+            val inPrevNow = prevLocked in 0 until snapshot.count &&
+                snapshot.containsPoint(prevLocked, cursorX, cursorY)
+            clearLock()
+            clearLastInside()
+            if (inPrevNow) latchTurnEscape(prevLocked, dirX, dirY)
+            return true
+        }
+        // Catch active turns immediately after a transient lock drop (curve veto or brief high-speed frame).
+        if (lastInsideIdx in 0 until snapshot.count && snapshot.containsPoint(lastInsideIdx, cursorX, cursorY)) {
+            val rawDotPrev = dirX * lastInsideDirX + dirY * lastInsideDirY
+            if (rawDotPrev < LOCK_TURN_ESCAPE_DOT) {
+                val targetIdx = lastInsideIdx
+                clearLastInside()
+                latchTurnEscape(targetIdx, dirX, dirY)
+                return true
+            }
+        }
+        return false
     }
 
     private fun updateEscapeLatch(
@@ -1151,6 +1080,147 @@ internal class TargetIntentPredictor(
         return (edgeMarginPx / halfMinDimPx).coerceIn(0f, 1f)
     }
 
+    private fun runSubtreePrePass(
+        cursorX: Float,
+        cursorY: Float,
+        dirX: Float,
+        dirY: Float,
+        rayDirX: Float,
+        rayDirY: Float,
+        speed: Float,
+        safeDensity: Float,
+        directRayLenPx: Float,
+        passRayLenPx: Float,
+        passReachDp: Float,
+        allowPassScan: Boolean,
+        invSigmaLonSq: Float,
+        snapshot: TargetRectSnapshot,
+        count: Int,
+    ) {
+        // Single ascending-area O(n) pre-pass: since parentIndex[i] > i, merging child -> parent
+        // propagates subtree distance, forward-child yield, and farthest reachable child to all ancestors.
+        childNearestDistSq.fill(Float.POSITIVE_INFINITY, 0, count)
+        parentYieldUrgency.fill(0f, 0, count)
+        parentFarChildIdx.fill(-1, 0, count)
+        parentFarChildEntryDp.fill(-1f, 0, count)
+        nearestDirectLeafDistPx = Float.POSITIVE_INFINITY
+        bestPredLeafIdx = -1
+        bestPredLeafScore = 0f
+        bestPredLeafEntryDp = 0f
+        bestPredLeafCenterDp = 0f
+        val directRayLenSq = directRayLenPx * directRayLenPx
+        val childReachPx = CHILD_FORWARD_REACH_MAX_DP * safeDensity
+        val childReachSq = childReachPx * childReachPx
+
+        for (i in 0 until count) {
+            val parent = snapshot.parentIndex[i]
+            if (snapshot.hasSmallerChild[i]) {
+                if (parent in 0 until count) {
+                    if (childNearestDistSq[i] < childNearestDistSq[parent]) {
+                        childNearestDistSq[parent] = childNearestDistSq[i]
+                    }
+                    if (parentYieldUrgency[i] > parentYieldUrgency[parent]) {
+                        parentYieldUrgency[parent] = parentYieldUrgency[i]
+                    }
+                    if (parentFarChildEntryDp[i] > parentFarChildEntryDp[parent]) {
+                        parentFarChildEntryDp[parent] = parentFarChildEntryDp[i]
+                        parentFarChildIdx[parent] = parentFarChildIdx[i]
+                    }
+                }
+                continue
+            }
+            val l = snapshot.left[i]
+            val t = snapshot.top[i]
+            val r = snapshot.right[i]
+            val b = snapshot.bottom[i]
+            val nearX = cursorX.coerceIn(l, r)
+            val nearY = cursorY.coerceIn(t, b)
+            val toNx = nearX - cursorX
+            val toNy = nearY - cursorY
+            val distSq = toNx * toNx + toNy * toNy
+            val hitS = if (distSq <= directRayLenSq) {
+                intersectRayRect(cursorX, cursorY, rayDirX, rayDirY, directRayLenPx, l, t, r, b)
+            } else {
+                -1f
+            }
+            if (distSq <= 1e-6f) {
+                nearestDirectLeafDistPx = 0f
+            } else if (hitS >= 0f && hitS < nearestDirectLeafDistPx) {
+                nearestDirectLeafDistPx = hitS
+            }
+            if (hitS >= 0f) {
+                val entryDp = hitS / safeDensity
+                val exitDp = rayExitS / safeDensity
+                val centerDp = 0.5f * (entryDp + exitDp)
+                val errDp = predDistDp - centerDp
+                val score = exp(-errDp * errDp * invSigmaLonSq)
+                if (score > bestPredLeafScore) {
+                    bestPredLeafScore = score
+                    bestPredLeafIdx = i
+                    bestPredLeafEntryDp = entryDp
+                    bestPredLeafCenterDp = centerDp
+                }
+            }
+            if (parent !in 0 until count) continue
+            if (distSq < childNearestDistSq[parent]) {
+                childNearestDistSq[parent] = distSq
+            }
+            if (allowPassScan && distSq > 1e-6f && distSq <= childReachSq) {
+                val passHitS = if (hitS >= 0f) {
+                    hitS
+                } else {
+                    intersectRayRect(cursorX, cursorY, rayDirX, rayDirY, passRayLenPx, l, t, r, b)
+                }
+                if (passHitS > 0f) {
+                    val chordDp = (rayExitS - passHitS) / safeDensity
+                    val distPx = sqrt(distSq)
+                    val rawCos = (dirX * toNx + dirY * toNy) / distPx
+                    val passEntryDp = passHitS / safeDensity
+                    // Require meaningful chord penetration so grazing only a distant corner cannot suppress a near sibling.
+                    if (chordDp >= PASS_MIN_CHILD_CHORD_DP &&
+                        rawCos >= PASS_MIN_APPROACH_COS &&
+                        passEntryDp <= passReachDp + PASS_FRONT_MARGIN_DP &&
+                        passEntryDp > parentFarChildEntryDp[parent]
+                    ) {
+                        parentFarChildEntryDp[parent] = passEntryDp
+                        parentFarChildIdx[parent] = i
+                    }
+                }
+            }
+            val urgency = if (distSq <= 1e-6f) {
+                // Always keep enclosing parents yielded while inside a child (including during child escape).
+                1f
+            } else if (distSq <= childReachSq) {
+                if (hitS >= 0f) {
+                    computeForwardChildUrgency(hitS / safeDensity, 0f, 1f, speed)
+                } else {
+                    val distPx = sqrt(distSq)
+                    val approachCos = minOf(
+                        (dirX * toNx + dirY * toNy) / distPx,
+                        (rayDirX * toNx + rayDirY * toNy) / distPx,
+                    )
+                    if (approachCos >= CHILD_MIN_APPROACH_COS) {
+                        computeRayToRect(cursorX, cursorY, rayDirX, rayDirY, childReachPx, l, t, r, b)
+                        val missDp = rayMissPx / safeDensity
+                        if (rayIntersects || missDp <= CHILD_CORRIDOR_HIGH_DP) {
+                            val entryDp = if (rayIntersects) rayClosestS / safeDensity else distPx / safeDensity
+                            computeForwardChildUrgency(entryDp, missDp, approachCos, speed)
+                        } else {
+                            0f
+                        }
+                    } else {
+                        0f
+                    }
+                }
+            } else {
+                0f
+            }
+            if (urgency > parentYieldUrgency[parent]) {
+                parentYieldUrgency[parent] = urgency
+            }
+        }
+    }
+
     private fun computePassReachDp(speed: Float, decelDpPerSec2: Float, kinWeight: Float): Float {
         val cruiseReach = (speed * PRED_PASS_HORIZON_SEC).coerceAtMost(PRED_PASS_MAX_DIST_DP)
         if (kinWeight <= 0.01f) return cruiseReach
@@ -1182,48 +1252,11 @@ internal class TargetIntentPredictor(
             passReachDp > iExitDp + PASS_EXIT_OVERSHOOT_DP
     }
 
-    private fun computeLockedCurveScale(
-        cursorX: Float,
-        cursorY: Float,
-        rayDirX: Float,
-        rayDirY: Float,
-        directRayLenPx: Float,
-        lookaheadPx: Float,
-        l: Float,
-        t: Float,
-        r: Float,
-        b: Float,
-        inside: Boolean,
-        curveEffect: Float,
-        glanceCurve: Float,
-        speed: Float,
-        safeDensity: Float,
-    ): Float = if (inside) {
-        val hitS = intersectRayRect(cursorX, cursorY, rayDirX, rayDirY, directRayLenPx, l, t, r, b)
-        val exitS = if (hitS >= 0f) rayExitS else 0f
-        val depth = if (exitS > 0f) {
-            computeRayInteriorDepth(cursorX, cursorY, rayDirX, rayDirY, 0f, exitS, l, t, r, b)
-        } else {
-            0f
-        }
-        computeCurveSuppress(curveEffect, glanceCurve, speed, outside = false, exitS / safeDensity, 0f, depth)
-    } else {
-        computeRayToRect(cursorX, cursorY, rayDirX, rayDirY, lookaheadPx, l, t, r, b)
-        if (rayIntersects) {
-            val depth = computeRayInteriorDepth(cursorX, cursorY, rayDirX, rayDirY, rayClosestS, rayExitS, l, t, r, b)
-            computeCurveSuppress(
-                curveEffect, glanceCurve, speed, outside = true,
-                rayExitS / safeDensity, rayClosestS / safeDensity, depth,
-            )
-        } else {
-            (1f - 1.15f * maxOf(curveEffect, glanceCurve)).coerceIn(0f, 1f)
-        }
-    }
-
     private fun computeCurveSuppress(
         curveEffect: Float,
         glanceCurve: Float,
         speed: Float,
+        decelRel: Float,
         outside: Boolean,
         rayExitDp: Float,
         rayEntryDp: Float,
@@ -1242,7 +1275,13 @@ internal class TargetIntentPredictor(
         // so low-speed curving corner grazes release cleanly without weakening straight/terminal landings.
         val glanceScale = 1f - smoothRamp(glanceCurve, 0.15f, 0.45f) *
             (1f - smoothRamp(exitTimeSec, GLANCE_EXIT_TIME_LOW_SEC, GLANCE_EXIT_TIME_HIGH_SEC) * interiorAim)
-        return (base * glanceScale).coerceIn(0f, 1f)
+        val combined = (base * glanceScale).coerceIn(0f, 1f)
+        if (outside || decelRel <= 0.15f) return combined
+        // Preserve terminal braking when decelerating cleanly into a target's interior near the end of a curve.
+        val terminalDeep = smoothRamp(interiorDepth, 0.28f, 0.48f) *
+            smoothRamp(exitTimeSec, 0.08f, 0.14f) *
+            (1f - smoothRamp(speed, 62f, 76f))
+        return (combined + (1f - combined) * terminalDeep).coerceIn(0f, 1f)
     }
 
     private fun computeImmediateTurnBrakeScale(
@@ -1378,7 +1417,6 @@ internal class TargetIntentPredictor(
         kinWeight: Float,
         turnInstability: Float,
     ) {
-        val cruiseHorizon = (speed * PRED_HORIZON_MAX_SEC).coerceAtMost(PRED_MAX_DIST_DP)
         val kinHorizon = (speed * PRED_KIN_HORIZON_MAX_SEC).coerceAtMost(PRED_MAX_DIST_DP)
         val wideDecelDpPerSec2 = (-smoothedWideAccelDpPerSec2).coerceAtLeast(0f)
         val effDecel = maxOf(decelDpPerSec2, wideDecelDpPerSec2 * kinWeight)
@@ -1388,7 +1426,7 @@ internal class TargetIntentPredictor(
         } else {
             0f
         }
-        val cruiseReach = (speed * 0.24f).coerceAtMost(cruiseHorizon)
+        val cruiseReach = (speed * 0.24f).coerceAtMost(PRED_MAX_DIST_DP)
         predDistDp = (kinDist * kinWeight + cruiseReach * (1f - kinWeight)).coerceIn(0f, PRED_MAX_DIST_DP)
         val straightPassRel = smoothRamp(speed, 100f, 130f)
         predReliability = (1f - 0.80f * turnInstability) *

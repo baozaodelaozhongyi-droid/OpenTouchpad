@@ -1460,4 +1460,93 @@ class TargetIntentMathTest {
         assertEquals("Front sibling must belong to enclosing card", cardIdx, snap.parentIndex[sibIdx])
         assertEquals("Rear child must belong to enclosing card", cardIdx, snap.parentIndex[childIdx])
     }
+
+    @Test
+    fun twoFrameTurnInsideButtonReleasesWithoutRelockAndPreservesSlowAndTremorControls() {
+        val snap = buildSnapshot(
+            floatArrayOf(100f, 100f, 144f, 144f), // button A (44x44dp)
+            floatArrayOf(140f, 162f, 180f, 202f), // button B (40x40dp)
+        )
+        val idxA = (0 until snap.count).first { abs(snap.top[it] - 100f * density) < 0.5f }
+        val idxB = (0 until snap.count).first { abs(snap.top[it] - 162f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+
+        // 1. Two-frame turn inside A (28 deg then 52 deg) must release A without re-locking inside A and engage B.
+        val twoFrame = TargetIntentPredictor()
+        var x = 116f * density
+        var y = 122f * density
+        for (i in 0 until 8) {
+            twoFrame.step(x, y, 60f * dt * density, 0f, 60f, 0f, dt, density, snap, out = out)
+            x += out.dx
+        }
+        assertEquals("Precondition: must lock inside button A", idxA, out.lockedIndex)
+        val a28 = Math.toRadians(28.0)
+        val a52 = Math.toRadians(52.0)
+        var releasedInA = false
+        var relockedInA = false
+        var brakedInB = false
+        for (i in 0 until 130) {
+            val ang = if (i == 0) a28 else a52
+            val speed = if (i == 0) 80f else if (i < 70) 85f else 45f
+            val dxu = kotlin.math.cos(ang).toFloat()
+            val dyu = kotlin.math.sin(ang).toFloat()
+            val stepPx = speed * dt * density
+            val wasInA = snap.containsPoint(idxA, x, y)
+            twoFrame.step(x, y, dxu * stepPx, dyu * stepPx, dxu * speed, dyu * speed, dt, density, snap, out = out)
+            if (wasInA) {
+                if (!releasedInA && out.lockedIndex == -1) releasedInA = true
+                else if (releasedInA && out.lockedIndex == idxA) relockedInA = true
+            }
+            if (snap.containsPoint(idxB, x, y) && out.lockedIndex == idxB && out.insideLocked && out.gainApplied < 0.72f) {
+                brakedInB = true
+            }
+            x += out.dx
+            y += out.dy
+            if (y > 195f * density) break
+        }
+        assertTrue("Two-frame turn must release button A while still inside", releasedInA)
+        assertFalse("Button A must not re-lock after two-frame turn escape", relockedInA)
+        assertTrue("Continuing into button B after turn escape must lock and brake", brakedInB)
+
+        // 2. Brief high-speed pulse drops lock while inside A; subsequent 50-deg turn inside A must latch escape without re-lock.
+        val postClear = TargetIntentPredictor()
+        var px = 118f * density
+        var py = 122f * density
+        for (i in 0 until 8) {
+            postClear.step(px, py, 40f * dt * density, 0f, 40f, 0f, dt, density, snap, out = out)
+            px += out.dx
+        }
+        assertEquals("Precondition: must lock inside A before transient high-speed frame", idxA, out.lockedIndex)
+        postClear.step(px, py, 320f * dt * density, 0f, 320f, 0f, dt, density, snap, out = out)
+        assertEquals("High-speed frame must temporarily clear lock", -1, out.lockedIndex)
+        val dx50 = kotlin.math.cos(Math.toRadians(50.0)).toFloat()
+        val dy50 = kotlin.math.sin(Math.toRadians(50.0)).toFloat()
+        var exitSteps = 0
+        while (snap.containsPoint(idxA, px, py) && exitSteps++ < 60) {
+            val stepPx = 75f * dt * density
+            postClear.step(px, py, dx50 * stepPx, dy50 * stepPx, dx50 * 75f, dy50 * 75f, dt, density, snap, out = out)
+            assertEquals("Post-clear 50-deg turn inside A must not re-lock A (step=$exitSteps)", -1, out.lockedIndex)
+            assertEquals("Post-clear 50-deg turn inside A must pass freely", 1f, out.gainApplied, 0.0001f)
+            px += out.dx
+            py += out.dy
+        }
+        assertFalse("Cursor must exit A after post-clear turn", snap.containsPoint(idxA, px, py))
+
+        // 3. Slow two-frame micro-adjustment (30dp/s) and tremor-present 50-deg wobble (60dp/s, tremor=0.32) stay locked.
+        for ((speed, tremor, label) in listOf(Triple(30f, 0f, "slow"), Triple(60f, 0.32f, "tremor"))) {
+            val hold = TargetIntentPredictor()
+            for (i in 0 until 8) {
+                hold.step(120f * density, 122f * density, 30f * dt * density, 0f, 30f, 0f, dt, density, snap, tremorConfidence = tremor, out = out)
+            }
+            assertEquals("Precondition ($label): must lock inside A", idxA, out.lockedIndex)
+            val ang = Math.toRadians(50.0)
+            val dxu = kotlin.math.cos(ang).toFloat()
+            val dyu = kotlin.math.sin(ang).toFloat()
+            val stepPx = speed * dt * density
+            hold.step(122f * density, 122f * density, dxu * stepPx, dyu * stepPx, dxu * speed, dyu * speed, dt, density, snap, tremorConfidence = tremor, out = out)
+            assertEquals("Control ($label) must keep button A locked", idxA, out.lockedIndex)
+            assertTrue("Control ($label) must preserve braking, gain=${out.gainApplied}", out.gainApplied < 0.72f)
+        }
+    }
 }

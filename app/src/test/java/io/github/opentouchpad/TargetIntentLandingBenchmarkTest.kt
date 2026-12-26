@@ -33,6 +33,7 @@ class TargetIntentLandingBenchmarkTest {
     companion object {
         private const val DEV_SEED = 0x5EED_D3A1_2026_1226L
         private const val HOLDOUT_SEED = 0x484F_4C44_4F55_5401L
+        private const val REPORT_SEED = 0x5245_504F_5254_0003L
         private const val SCREEN_W_DP = 480f
         private const val SCREEN_H_DP = 800f
         private const val SCREEN_AREA_DP = SCREEN_W_DP * SCREEN_H_DP
@@ -188,6 +189,7 @@ class TargetIntentLandingBenchmarkTest {
 
     @Test fun evaluateDevTrajectories() = runSplit("DEV", DEV_SEED)
     @Test fun evaluateHoldoutTrajectories() = runSplit("HOLDOUT", HOLDOUT_SEED)
+    @Test fun evaluateIndependentReportTrajectories() = runSplit("REPORT", REPORT_SEED)
 
     private fun runSplit(name: String, seed: Long) {
         val tag = "LANDING_$name"
@@ -223,6 +225,16 @@ class TargetIntentLandingBenchmarkTest {
                 "negAttr=${pct(negAll.count { it.attr }, negAll.size)} avgLat=${f2(mean(all) { it.lat })}",
         )
         if (name == "DEV") {
+            val g01 = byGroup.getValue("G01_slow_small")
+            val g02 = byGroup.getValue("G02_mid_pass_to_rear")
+            val g04 = byGroup.getValue("G04_s_curve_avoid")
+            val g05 = byGroup.getValue("G05_turn_switch")
+            val g07 = byGroup.getValue("G07_dense_keyboard")
+            val g08 = byGroup.getValue("G08_neighbor_miss")
+            val g09 = byGroup.getValue("G09_neighbor_overshoot")
+            val g10 = byGroup.getValue("G10_front_and_nested")
+            val g12 = byGroup.getValue("G12_neg_steady_pass")
+            printDevDiagnostics(tag, g10, g05)
             val posHit = posAll.count { it.hit }
             val posBrk = posAll.count { it.brk }
             val posHelp = posAll.count { !it.raw && it.hit }
@@ -231,31 +243,23 @@ class TargetIntentLandingBenchmarkTest {
             val posWBrk = posAll.count { it.wBrk }
             val negWBrk = negAll.count { it.wBrk }
             val negAttr = negAll.count { it.attr }
-            check(posHit >= 1290) { "DEV posHit $posHit < 1290" }
-            check(posBrk >= 1280) { "DEV posBrk $posBrk < 1280" }
-            check(posHarm <= 62) { "DEV posHarm $posHarm > 62" }
+            check(posHit >= 1340) { "DEV posHit $posHit < 1340" }
+            check(posBrk >= 1330) { "DEV posBrk $posBrk < 1330" }
+            check(posHarm <= 12) { "DEV posHarm $posHarm > 12" }
             check(posHelp >= 230) { "DEV posHelp $posHelp < 230" }
-            check(posWLock <= 270) { "DEV posWLock $posWLock > 270" }
-            check(posWBrk <= 220) { "DEV posWBrk $posWBrk > 220" }
-            check(negWBrk <= 6) { "DEV negWBrk $negWBrk > 6" }
-            check(negAttr <= 5) { "DEV negAttr $negAttr > 5" }
-            val g01 = byGroup.getValue("G01_slow_small")
-            val g02 = byGroup.getValue("G02_mid_pass_to_rear")
-            val g04 = byGroup.getValue("G04_s_curve_avoid")
-            val g05 = byGroup.getValue("G05_turn_switch")
-            val g07 = byGroup.getValue("G07_dense_keyboard")
-            val g08 = byGroup.getValue("G08_neighbor_miss")
-            val g09 = byGroup.getValue("G09_neighbor_overshoot")
-            val g12 = byGroup.getValue("G12_neg_steady_pass")
+            check(posWLock <= 80) { "DEV posWLock $posWLock > 80" }
+            check(posWBrk <= 45) { "DEV posWBrk $posWBrk > 45" }
+            check(negWBrk <= 4) { "DEV negWBrk $negWBrk > 4" }
+            check(negAttr <= 4) { "DEV negAttr $negAttr > 4" }
             check(g01.count { it.hit } >= 139 && g01.count { it.brk } >= 139) { "DEV G01 regression" }
-            check(g02.count { it.hit } >= 196 && g02.count { it.brk } >= 195 && g02.count { it.wBrk } <= 24) { "DEV G02 regression" }
-            check(g04.count { it.hit } >= 85 && g04.count { it.wBrk } <= 85) { "DEV G04 regression" }
-            check(g05.count { it.hit } >= 131 && g05.count { it.wBrk } <= 67) { "DEV G05 regression" }
+            check(g02.count { it.hit } >= 196 && g02.count { it.brk } >= 195 && g02.count { it.wBrk } <= 5) { "DEV G02 regression" }
+            check(g04.count { it.hit } >= 116 && g04.count { it.wBrk } <= 20) { "DEV G04 regression" }
+            check(g05.count { it.hit } >= 131 && g05.count { it.wBrk } <= 30) { "DEV G05 regression" }
             check(g07.count { it.hit } >= 133 && g07.count { it.brk } >= 131 && g07.count { it.wBrk } <= 12) { "DEV G07 regression" }
             check(g08.count { it.hit } >= 112) { "DEV G08 regression" }
             check(g09.count { it.hit } >= 118) { "DEV G09 regression" }
+            check(g10.count { it.hit } >= 96) { "DEV G10 regression" }
             check(g12.count { it.wLock } <= 2 && g12.count { it.wBrk } <= 2) { "DEV G12 regression" }
-            printDevDiagnostics(tag, byGroup.getValue("G10_front_and_nested"), g05)
         }
     }
 
