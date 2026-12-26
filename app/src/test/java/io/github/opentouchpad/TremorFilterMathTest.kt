@@ -480,6 +480,7 @@ class TremorFilterMathTest {
         val density = 2f
         val freqHz = 4.0f
         val ampDp = 1.0f
+        val failures = ArrayList<String>()
         for (fps in listOf(60, 120, 240)) {
             val dtSec = 1f / fps
             val dtNs = (dtSec * 1_000_000_000f).toLong()
@@ -512,18 +513,17 @@ class TremorFilterMathTest {
                     filtCircY += fy
                 }
             }
-            val rawCircRms = rmsCentered2d(rawCircX, rawCircY)
-            val filtCircRms = rmsCentered2d(filtCircX, filtCircY)
+            val rawCircRms = hypot(rmsCentered(rawCircX), rmsCentered(rawCircY))
+            val filtCircRms = hypot(rmsCentered(filtCircX), rmsCentered(filtCircY))
             val circAtten = 1f - filtCircRms / rawCircRms
             val circDrift = hypot(filtCircX.last() - filtCircX.first(), filtCircY.last() - filtCircY.first())
-            assertTrue(
-                "2D 1dp/4Hz circular tremor at ${fps}Hz must attenuate >= 40%, got ${(circAtten * 100f)}%",
-                circAtten >= 0.40f,
-            )
-            assertTrue(
-                "2D 1dp/4Hz circular tremor at ${fps}Hz must not drift across 6 cycles, got $circDrift dp",
-                circDrift < 0.5f,
-            )
+            println(String.format(java.util.Locale.ROOT, "1dp/4Hz %3dHz 2D: atten=%.2f%% drift=%.4fdp", fps, circAtten * 100f, circDrift))
+            if (circAtten < 0.40f) {
+                failures += "2D 1dp/4Hz circular tremor at ${fps}Hz must attenuate >= 40%, got ${circAtten * 100f}%"
+            }
+            if (circDrift >= 0.5f) {
+                failures += "2D 1dp/4Hz circular tremor at ${fps}Hz must not drift across 6 cycles, got $circDrift dp"
+            }
 
             // 2. 1D single-axis tremor (amplitude 1dp, 4Hz)
             val lineFilter = MutablePointerTremorFilter()
@@ -545,28 +545,15 @@ class TremorFilterMathTest {
             val filtLineRms = rmsCentered(filtLineX)
             val lineAtten = 1f - filtLineRms / rawLineRms
             val lineDrift = abs(filtLineX.last() - filtLineX.first())
-            assertTrue(
-                "1D 1dp/4Hz tremor at ${fps}Hz must attenuate >= 40%, got ${(lineAtten * 100f)}%",
-                lineAtten >= 0.40f,
-            )
-            assertTrue(
-                "1D 1dp/4Hz tremor at ${fps}Hz must not drift across 6 cycles, got $lineDrift dp",
-                lineDrift < 0.5f,
-            )
+            println(String.format(java.util.Locale.ROOT, "1dp/4Hz %3dHz 1D: atten=%.2f%% drift=%.4fdp", fps, lineAtten * 100f, lineDrift))
+            if (lineAtten < 0.40f) {
+                failures += "1D 1dp/4Hz tremor at ${fps}Hz must attenuate >= 40%, got ${lineAtten * 100f}%"
+            }
+            if (lineDrift >= 0.5f) {
+                failures += "1D 1dp/4Hz tremor at ${fps}Hz must not drift across 6 cycles, got $lineDrift dp"
+            }
         }
-    }
-
-    private fun rmsCentered2d(xs: List<Float>, ys: List<Float>): Float {
-        if (xs.isEmpty() || xs.size != ys.size) return 0f
-        val meanX = xs.sum() / xs.size
-        val meanY = ys.sum() / ys.size
-        var sumSq = 0.0
-        for (i in xs.indices) {
-            val dx = (xs[i] - meanX).toDouble()
-            val dy = (ys[i] - meanY).toDouble()
-            sumSq += dx * dx + dy * dy
-        }
-        return sqrt(sumSq / xs.size).toFloat()
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     private fun rmsCentered(values: List<Float>): Float {

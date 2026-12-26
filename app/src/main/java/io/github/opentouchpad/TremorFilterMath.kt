@@ -294,8 +294,8 @@ internal class MutablePointerTremorFilter {
         speedEnvDp += (clampedSpeed - speedEnvDp) * envAlpha
 
         // 连续低速稳定速度矢量检测：同时约束相对速度变化率（转向与变速），避免低幅圆周或往复震颤被误判为主动微调
+        val prevRawSpeed = if (hasPrevRawVel) hypot(prevRawVx, prevRawVy) else 0f
         if (hasPrevRawVel && clampedSpeed in 0.5f..55f) {
-            val prevRawSpeed = hypot(prevRawVx, prevRawVy)
             val refSpeed = maxOf(clampedSpeed, prevRawSpeed)
             val relVelChangeRate = hypot(vx - prevRawVx, vy - prevRawVy) / (dt * refSpeed)
             if (prevRawSpeed in 0.5f..55f && vx * prevRawVx + vy * prevRawVy > 0f && relVelChangeRate <= 3.0f) {
@@ -424,10 +424,12 @@ internal class MutablePointerTremorFilter {
         var outVx = notchVx + (lowVx - notchVx) * lowBlend
         var outVy = notchVy + (lowVy - notchVy) * lowBlend
 
-        // 震颤后低速微调防护：不误伤高速/混合震颤，避免旧低通或陷波残留将主动微调拉向反向
+        // 震颤后低速微调防护：仅在从较快运动骤降到低速的首帧或确认持续稳定慢移时启用，
+        // 避免对稳态低幅周期运动（圆周/单轴）逐轴硬截断引入离散半波整流漂移
         val lowSpeed = hypot(lowVx, lowVy)
+        val abruptDropToLow = hasPrevRawVel && prevRawSpeed > maxOf(55f, clampedSpeed * 2.0f) && clampedSpeed <= 45f
         val protectSlowTransition = calmMoveSec > 0f ||
-            (clampedSpeed <= 45f && lowSpeed <= 55f && efficiencyRatio < 0.50f)
+            (abruptDropToLow && lowSpeed <= 55f && efficiencyRatio < 0.50f)
         if (protectSlowTransition) {
             if (outVx * vx < 0f) outVx = 0f
             if (outVy * vy < 0f) outVy = 0f
