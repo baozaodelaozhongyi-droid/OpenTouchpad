@@ -279,25 +279,45 @@ internal class TargetStepResult {
     var pullWeight: Float = 0f
         private set
 
+    var brakeWeight: Float = 0f
+        private set
+    var centerFraction: Float = 0f
+        private set
+    var centerSpeedDpPerSec: Float = 0f
+        private set
+
     // Apply policy only after scoring. A target outside the current reach can
     // accumulate evidence without moving the cursor or changing its own score.
     fun updateSnapResponse(
         target: SnapTarget?, baseRadiusDp: Float, density: Float,
         confidence: Float, homing: Float, retention: Float,
+        stability: Float = 1f, speedDpPerSec: Float = 0f,
     ) {
         if (target == null) {
             // Standalone predictor with no snap policy.
             radiusDp = baseRadiusDp
             pullWeight = 1f
+            brakeWeight = 1f
+            centerFraction = 0f
+            centerSpeedDpPerSec = 0f
             return
         }
-        val certainty = smoothRamp(confidence, 0.42f, 0.72f) * homing * retention
+        val certainty = smoothRamp(confidence, 0.42f, 0.72f) * homing * retention * stability
         val openness = target.intentOpenness(density)
+        // Compact controls benefit from precise centering. Keep the user's aim
+        // on larger surfaces, even after a long, steady approach.
+        val precision = 1f - smoothRamp(minOf(target.rect.width, target.rect.height) / density, 48f, 116f)
+        val deliberate = 1f - smoothRamp(speedDpPerSec, 65f, 160f)
+        val sizeScale = 0.45f + 0.55f * precision
+        centerFraction = (0.12f + 0.88f * certainty) * sizeScale
+        centerSpeedDpPerSec = 120f + 280f * certainty * (0.6f + 0.4f * deliberate)
+        brakeWeight = (0.25f + 0.75f * certainty) * (0.55f + 0.45f * precision) *
+            (0.65f + 0.35f * deliberate)
         // 12 dp becomes 5.4..21 dp in open space. Apply crowding after the cap
         // so even the maximum slider position backs off in a tightly packed grid.
         val reach = minOf(AssistSnapConfig.MAX_RADIUS_DP.toFloat(), baseRadiusDp * (0.45f + 1.30f * certainty))
-        radiusDp = if (target.edgeCaptureEligible) reach * (0.45f + 0.55f * openness) else 0f
-        pullWeight = (0.25f + 0.75f * certainty) * (0.70f + 0.30f * openness)
+        radiusDp = if (target.edgeCaptureEligible) reach * (0.45f + 0.55f * openness) * sizeScale else 0f
+        pullWeight = (0.25f + 0.75f * certainty) * (0.70f + 0.30f * openness) * sizeScale
     }
 
     fun setPassthrough(stepDx: Float, stepDy: Float) {
@@ -310,6 +330,9 @@ internal class TargetStepResult {
         assistance = 0f
         radiusDp = 0f
         pullWeight = 0f
+        brakeWeight = 0f
+        centerFraction = 0f
+        centerSpeedDpPerSec = 0f
     }
 }
 
@@ -961,14 +984,32 @@ internal class TargetIntentPredictor(
         val denom = sumBelief + TARGET_BACKGROUND_PRIOR
         var bestIdx = -1
         var bestPost = 0f
+        var secondPost = 0f
         for (i in 0 until count) {
             val p = beliefs[i] / denom
             posteriors[i] = p
             if (p > bestPost) {
+                secondPost = bestPost
                 bestPost = p
                 bestIdx = i
+            } else if (p > secondPost) {
+                secondPost = p
             }
         }
+
+        // A clear, steady approach can engage sooner. Require more evidence
+        // before acquiring or switching when nearby controls compete.
+        val competition = smoothRamp(secondPost, 0.08f, 0.36f)
+        val uncertainty = maxOf(competition, turnInstability, 1f - homingFactor)
+        val crowding = if (snapTargets != null && bestIdx >= 0) {
+            1f - snapTargets[bestIdx].intentOpenness(safeDensity)
+        } else 0f
+        val acquire = if (snapTargets == null) TARGET_LOCK_ACQUIRE_THRESHOLD else
+            0.45f + 0.12f * uncertainty + 0.06f * crowding
+        val release = if (snapTargets == null) TARGET_LOCK_RELEASE_THRESHOLD else
+            TARGET_LOCK_RELEASE_THRESHOLD + 0.10f * uncertainty
+        val switchMargin = if (snapTargets == null) TARGET_LOCK_SWITCH_MARGIN else
+            0.12f + 0.08f * competition + 0.04f * crowding
 
         // 迟滞锁定更新
         val prevLockedIndex = lockedIndex
@@ -977,15 +1018,15 @@ internal class TargetIntentPredictor(
         }
         if (lockedIndex >= 0) {
             val curPost = posteriors[lockedIndex]
-            if (curPost < TARGET_LOCK_RELEASE_THRESHOLD) {
-                lockedIndex = if (bestPost >= TARGET_LOCK_ACQUIRE_THRESHOLD) bestIdx else -1
+            if (curPost < release) {
+                lockedIndex = if (bestPost >= acquire) bestIdx else -1
             } else if (bestIdx >= 0 && bestIdx != lockedIndex &&
-                bestPost >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
-                bestPost >= curPost + TARGET_LOCK_SWITCH_MARGIN
+                bestPost >= acquire &&
+                bestPost >= curPost + switchMargin
             ) {
                 lockedIndex = bestIdx
             }
-        } else if (bestIdx >= 0 && bestPost >= TARGET_LOCK_ACQUIRE_THRESHOLD) {
+        } else if (bestIdx >= 0 && bestPost >= acquire) {
             lockedIndex = bestIdx
         }
 
@@ -1064,7 +1105,16 @@ internal class TargetIntentPredictor(
         val effectiveRetention = (retention * curveGate * turnBrakeScale).coerceIn(0f, 1f)
         lastHomingFactor = homingFactor
         lastLockRetention = effectiveRetention
-        out.updateSnapResponse(snapTargets?.get(li), baseRadiusDp, safeDensity, lockConfidence, homingFactor, effectiveRetention)
+        // If a reliable projected endpoint is already beyond the far side,
+        // this is likely a pass through the target. Ignore unreliable forecasts.
+        val farEdgeDp = ((cx - cursorX) * dirX + (cy - cursorY) * dirY +
+            0.5f * (rectW * abs(dirX) + rectH * abs(dirY))) / safeDensity
+        val overshoot = predReliability * smoothRamp(predDistDp - farEdgeDp, 2f, 24f)
+        val stability = (1f - turnInstability) * (1f - overshoot) * (1f - 0.75f * competition)
+        out.updateSnapResponse(
+            snapTargets?.get(li), baseRadiusDp, safeDensity, lockConfidence, homingFactor, effectiveRetention,
+            stability, speed,
+        )
 
         val prox = if (inside) 1f else (1f - distPx / (32f * safeDensity)).coerceIn(0f, 1f)
         val effectiveDimDp = hypot(rectW * dirX, rectH * dirY) / safeDensity
@@ -1080,13 +1130,13 @@ internal class TargetIntentPredictor(
             val predOvershoot = maxOf(0f, predDistDp - distDp)
             val predGate = 1f - smoothRamp(predOvershoot, 20f, 48f) * predReliability
             val outsideBrakeScale = (nearGate * predGate).coerceIn(0f, 1f)
-            (1f - outsideBrake * assist * outsideBrakeScale * out.pullWeight).coerceIn(0.80f, 1f)
+            (1f - outsideBrake * assist * outsideBrakeScale * out.brakeWeight).coerceIn(0.80f, 1f)
         }
 
         // 目标外纯正交有界纠偏：保留微偏纠偏能力，由前向投影吸收总步长约束，零额外前推、零反向拉扯
         var latSteer = 0f
         if (!inside && steerScale > 0f && distDp <= out.radiusDp &&
-            lockConfidence >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
+            lockConfidence >= acquire &&
             homingFactor > 0.08f && speed < 260f
         ) {
             val latProx = (1f - distPx / (42f * safeDensity)).coerceIn(0f, 1f)

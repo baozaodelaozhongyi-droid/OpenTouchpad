@@ -242,9 +242,7 @@ class TouchpadGestureEngineTest {
             cursorLongPressLatchedCount++
         }
 
-        var lastAllowReleaseSnap: Boolean? = null
-        override fun onCursorTouchUp(allowReleaseSnap: Boolean) {
-            lastAllowReleaseSnap = allowReleaseSnap
+        override fun onCursorTouchUp() {
             cursorTouchUpCount++
         }
 
@@ -2582,7 +2580,7 @@ class TouchpadGestureEngineTest {
     }
 
     @Test
-    fun cursorTouchUpAllowsReleaseSnapOnlyForCommittedMovesNotTapsOrCancels() {
+    fun centeringOnlyRunsOnCommittedMovesAndEachContactEndsOnce() {
         val clock = FakeClock()
         val scheduler = FakeScheduler(clock)
         val host = FakeTouchpadGestureHost().apply {
@@ -2590,30 +2588,32 @@ class TouchpadGestureEngineTest {
         }
         val engine = host.engine(scheduler, clock)
 
-        // 1. Sub-slop tap (with slight tentative finger roll < 6dp) must NOT allow release snap.
+        // A tentative tap cannot initiate a pull.
         downInsidePad(engine, clock, pointerId = 0)
         scheduler.advanceBy(16L)
         engine.onTouchMove(0, 306f, 1500f, 206f, 200f, clock.nowNs)
         scheduler.advanceBy(16L)
         engine.onTouchUp(clock.nowNs, 306f, 1500f)
         assertEquals(1, host.tapClickCount)
-        assertEquals(false, host.lastAllowReleaseSnap)
+        assertEquals(1, host.cursorTouchUpCount)
+        assertFalse(host.lastMotion.allowCenter)
 
-        // 2. Normal cursor move past tap slop MUST allow release snap.
+        // A committed MOVE can center, without adding a second move on lift.
         downInsidePad(engine, clock, pointerId = 0)
         scheduler.advanceBy(16L)
         engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
         scheduler.advanceBy(16L)
         engine.onTouchUp(clock.nowNs, 330f, 1500f)
         assertEquals(1, host.tapClickCount)
-        assertEquals(true, host.lastAllowReleaseSnap)
+        assertEquals(2, host.cursorTouchUpCount)
+        assertTrue(host.lastMotion.allowCenter)
 
-        // 3. Cancelled touch after moving must NOT allow release snap.
+        // Cancellation ends the stroke as well.
         downInsidePad(engine, clock, pointerId = 0)
         scheduler.advanceBy(16L)
         engine.onTouchMove(0, 330f, 1500f, 230f, 200f, clock.nowNs)
         scheduler.advanceBy(16L)
         engine.onTouchCancel()
-        assertEquals(false, host.lastAllowReleaseSnap)
+        assertEquals(3, host.cursorTouchUpCount)
     }
 }

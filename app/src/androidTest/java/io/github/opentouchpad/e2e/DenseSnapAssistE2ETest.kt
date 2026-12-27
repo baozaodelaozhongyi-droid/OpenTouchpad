@@ -14,7 +14,6 @@ import android.text.style.URLSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
@@ -27,7 +26,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import io.github.opentouchpad.AssistSnapConfig
 import io.github.opentouchpad.MainActivity
 import io.github.opentouchpad.Prefs
 import io.github.opentouchpad.SnapRect
@@ -46,15 +44,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * High-frequency dense-UI E2E suite verifying the custom snap-strength slider (0%..100%)
- * and full interactive target coverage:
- * 1. 60% default: ballistic fast sweep (1:1 pass-through), dense 5x4 grid clicks, full-width
- *    compact list row highlight, 2x1 wide icon, and ColorOS-style non-clickable Folder container;
- * 2. 60% default: safe edge-snap click rescue on `+` without yanking cursor inside;
- * 3. Live slide to 0%: highlight halo stays active while approach steer & drag drop to zero;
- * 4. Live slide to 100%: wide 13.4dp edge rescue on `+`, plus clickable card body + corner leaf (`FAV`) priority;
- * 5. Multi-window non-focusable PopupWindow (`Photos / Camera / Files`) + rapid layout mutation stress.
+/** Exercises the same automatic policy on sparse and crowded controls, leaf and
+ * parent targets, multiple windows and rapid layout changes, with and without tremor filtering.
  */
 @RunWith(AndroidJUnit4::class)
 class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
@@ -127,14 +118,14 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 setPadding(dp(d, 12), dp(d, 5), dp(d, 12), dp(d, 5))
             }
             val hudTitle = TextView(activity).apply {
-                text = "SNAP SLIDER · READY"
+                text = "AUTO SNAP · READY"
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#F5F7FA"))
                 gravity = Gravity.CENTER
             }
             val hudStats = TextView(activity).apply {
-                text = "STR 60% | GRID 0 | ROW 0 | 2x1 0 | FLD 0 | POP 0 | + 0"
+                text = "AUTO | GRID 0 | ROW 0 | 2x1 0 | FLD 0 | POP 0 | + 0"
                 textSize = 10f
                 setTextColor(Color.parseColor("#9DB2CE"))
                 gravity = Gravity.CENTER
@@ -408,12 +399,12 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         return requireNotNull(out.get())
     }
 
-    private fun updateHud(arena: ArenaHandle, strength: Int, phase: String) {
+    private fun updateHud(arena: ArenaHandle, phase: String) {
         instrumentation.runOnMainSync {
             val gridTotal = arena.gridClicks.sum()
             arena.hudTitle.text = phase
             arena.hudStats.text =
-                "STR $strength% | GRID $gridTotal | ROW ${arena.listRowClicks.get()} | 2x1 ${arena.wideIconClicks.get()} | FLD ${arena.folderClicks.get()} | POP ${arena.popupClicks.get()} | + ${arena.plusClicks.get()}"
+                "AUTO | GRID $gridTotal | ROW ${arena.listRowClicks.get()} | 2x1 ${arena.wideIconClicks.get()} | FLD ${arena.folderClicks.get()} | POP ${arena.popupClicks.get()} | + ${arena.plusClicks.get()}"
         }
     }
 
@@ -617,37 +608,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         waitUntil(timeoutMs = 2_000L, stepMs = 30L) { !snapshotOnMain(service).gestureBusy }
     }
 
-    private fun applySnapSliders(
-        prefs: Prefs,
-        service: TouchpadService,
-        strength: Int,
-        brake: Int,
-        radiusDp: Int,
-    ) {
-        prefs.assistSnapStrength = strength
-        prefs.assistSnapBrake = brake
-        prefs.assistSnapRadiusDp = radiusDp
-        assertTrue(
-            "Service should apply snap sliders live ($strength/$brake/$radiusDp)",
-            waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
-                val cfg = service.currentSnapConfigForTest()
-                cfg.strengthPercent == strength &&
-                    cfg.brakePercent == brake &&
-                    cfg.radiusDp == radiusDp
-            },
-        )
-    }
-
     @Test
-    fun highFrequencyDenseUiCustomStrengthSliderAndFullCoverage() {
+    fun highFrequencyAutomaticSnapAcrossDenseAndIsolatedControls() {
         val sensitivity = 1.6f
         val prefs = Prefs(targetContext).apply {
             setFeatureEnabled("snap", true)
-            // This scenario explicitly verifies omnidirectional pull, including a 180° exit.
-            assistSnapPrediction = false
-            assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
-            assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
-            assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
             assistSnapHighlight = true
             pointerAccelEnabled = false
             this.sensitivity = sensitivity
@@ -685,8 +650,8 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             val cardRect = screenRect(arena.outerCard)
             val favRect = screenRect(arena.innerFav)
 
-            // ── Phase 1: 60% Default · Fast sweep + dense clicks + list row + 2x1 icon + Folder ──
-            updateHud(arena, 60, "[1/5] 60% · SWEEP · GRID · ROW · 2x1 · FLD")
+            // ── Phase 1: Fast sweep + dense clicks + list row + 2x1 icon + Folder ──
+            updateHud(arena, "[1/5] SWEEP · GRID · ROW · 2x1 · FLD")
             instrumentation.runOnMainSync {
                 service.moveCursorForTest((tile0.left - 12f * d).coerceAtLeast(16f), tile0.centerY)
             }
@@ -723,7 +688,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 assertFalse(service.isSnapEdgeCaptureForTest())
                 tapPad(service)
                 assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.gridClicks[idx] >= 1 })
-                updateHud(arena, 60, "[1/5] 60% · DENSE CLICKS (${arena.gridClicks.sum()}/5)")
+                updateHud(arena, "[1/5] DENSE CLICKS (${arena.gridClicks.sum()}/5)")
             }
             assertEquals(denseTargets.size, arena.gridClicks.sum())
 
@@ -752,200 +717,49 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.folderClicks.get() == 1 })
-            updateHud(arena, 60, "[1/5] ROW · 2x1 · FOLDER OK!")
+            updateHud(arena, "[1/5] ROW · 2x1 · FOLDER OK!")
 
-            // ── Phase 2: 60% · Tangible approach magnetism, inside deceleration & default center-snap pull on `+` ──
-            updateHud(arena, 60, "[2/5] 60% · MAGNET + BRAKE + CENTER SNAP")
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(plusRect.left - 14f * d, plusRect.centerY)
+            // Compare the same stroke with automatic braking on and off.
+            updateHud(arena, "[2/5] SMALL BUTTON · ADAPTIVE BRAKE")
+            fun outwardTravel(): Float {
+                instrumentation.runOnMainSync {
+                    service.moveCursorForTest(plusRect.centerX, plusRect.centerY)
+                }
+                openLoopSwipe(service, fingerDx = 9f * d, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
+                return snapshotOnMain(service).cursorX - plusRect.centerX
             }
-            SystemClock.sleep(100L)
-            val approachSteer = openLoopSwipe(service, fingerDx = 10f * d, fingerDy = 0f, frames = 10, frameSleepMs = 16L)
+            val brakedTravel = outwardTravel()
+            prefs.setFeatureEnabled("snap", false)
+            assertTrue(waitUntil { service.snapTargetCountForTest() == 0 })
+            val unbrakedTravel = outwardTravel()
             assertTrue(
-                "60% default approaching isolated `+` at normal aiming speed must apply tangible magnetic pull (steer=$approachSteer)",
-                approachSteer > 0.5f * d,
+                "Small-control braking must slow fine aiming (braked=$brakedTravel, free=$unbrakedTravel)",
+                brakedTravel > 0f && brakedTravel < unbrakedTravel * 0.82f,
             )
+            prefs.setFeatureEnabled("snap", true)
+            assertTrue(waitUntil { service.snapTargetCountForTest() >= 20 })
 
-            // Compare inside-target travel at 45% default brake vs 0% brake along wide listRow (horizontally uncentered).
+            // The prediction can reach farther during MOVE than tap rescue can at rest.
+            updateHud(arena, "[3/5] EDGE RESCUE · PARALLEL PASS")
             instrumentation.runOnMainSync {
-                service.moveCursorForTest(listRowRect.left + 20f * d, listRowRect.centerY)
+                service.moveCursorForTest(plusRect.left - 16f * d, plusRect.centerY)
             }
-            SystemClock.sleep(80L)
-            val brakeStartX = snapshotOnMain(service).cursorX
-            openLoopSwipe(service, fingerDx = 32f * d, fingerDy = 0f, frames = 14, frameSleepMs = 16L)
-            val brakedTravel = snapshotOnMain(service).cursorX - brakeStartX
-
-            applySnapSliders(prefs, service, strength = 60, brake = 0, radiusDp = 12)
+            assertTrue(waitUntil { service.snapHighlightRectForTest() == null })
             instrumentation.runOnMainSync {
-                service.moveCursorForTest(listRowRect.left + 20f * d, listRowRect.centerY)
-            }
-            SystemClock.sleep(80L)
-            val unbrakedStartX = snapshotOnMain(service).cursorX
-            openLoopSwipe(service, fingerDx = 32f * d, fingerDy = 0f, frames = 14, frameSleepMs = 16L)
-            val unbrakedTravel = snapshotOnMain(service).cursorX - unbrakedStartX
-            assertTrue(
-                "Default 45% brake must measurably slow normal aiming inside wide row (braked=$brakedTravel, unbraked=$unbrakedTravel)",
-                brakedTravel < unbrakedTravel * 0.82f,
-            )
-            applySnapSliders(prefs, service, strength = 60, brake = 45, radiusDp = 12)
-
-            // Default 60% snap (80% release pull): slow glide into `+`'s outer halo and finger lift pulls cleanly inside `+`.
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
-                service.moveCursorForTest(plusRect.left - 24f * d, plusRect.centerY)
-            }
-            SystemClock.sleep(80L)
-            glideCursorViaPad(service, plusRect.left - 7.2f * d, plusRect.centerY, sensitivity, fast = false, maxStrokes = 1)
-            assertTrue(
-                "Default 60% center-snap must smoothly pull cursor into `+` on slow lift",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    val cur = snapshotOnMain(service)
-                    plusRect.contains(cur.cursorX, cur.cursorY) &&
-                        hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 6.5f * d &&
-                        rectsClose(service.snapHighlightRectForTest(), plusRect)
-                },
-            )
-            assertNotNull(service.snapHighlightViewForTest())
-            assertFalse(service.isSnapEdgeCaptureForTest())
-            SystemClock.sleep(100L)
-            tapPad(service)
-            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 1 })
-            updateHud(arena, 60, "[2/5] 60% · CENTER SNAP +1!")
-            SystemClock.sleep(100L)
-
-            // Low 20% strength ("gentle nudge"): lifting inside wide 2x1 tile nudges partway toward center
-            // while preserving finger side bias instead of jumping all the way to dead center.
-            applySnapSliders(prefs, service, strength = 20, brake = 45, radiusDp = 12)
-            updateHud(arena, 20, "[2/5] 20% · GENTLE NUDGE")
-            val gentleStartX = wide2x1Rect.left + 8f * d
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
-                service.moveCursorForTest(gentleStartX, wide2x1Rect.centerY)
-            }
-            SystemClock.sleep(80L)
-            val slopGentle = ViewConfiguration.get(targetContext).scaledTouchSlop.toFloat()
-            openLoopSwipe(service, fingerDx = slopGentle + 4f * d, fingerDy = 0f, frames = 10, frameSleepMs = 24L)
-            assertTrue(
-                "20% gentle snap must nudge inward while preserving left-side bias",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    val cur = snapshotOnMain(service)
-                    cur.cursorX > gentleStartX + 16f * d && cur.cursorX < wide2x1Rect.centerX - 18f * d
-                },
-            )
-            SystemClock.sleep(120L)
-            val settledGentle = snapshotOnMain(service)
-            assertTrue(
-                "20% gentle snap must stay biased left of center after settling (curX=${settledGentle.cursorX}, centerX=${wide2x1Rect.centerX})",
-                settledGentle.cursorX < wide2x1Rect.centerX - 18f * d,
-            )
-
-            // ── Phase 3: Live set 0%/0%/0dp · Highlight inside only, strictly zero steer & zero center snap ──
-            applySnapSliders(prefs, service, strength = 0, brake = 0, radiusDp = 0)
-            updateHud(arena, 0, "[3/5] 0% · 0dp · HIGHLIGHT ONLY (0 DRAG)")
-            val startZeroY = plusRect.centerY - 3.5f * d
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(plusRect.left - 5f * d, startZeroY)
-            }
-            SystemClock.sleep(100L)
-            val zeroSteer = openLoopSwipe(service, fingerDx = 10f * d, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
-            assertEquals("0% strength & 0dp outer radius must apply zero magnetic steer", 0f, zeroSteer, 0.0001f)
-            SystemClock.sleep(120L)
-            assertEquals("0% strength must not center-snap cursor vertically", startZeroY, snapshotOnMain(service).cursorY, 1f * d)
-            assertTrue(
-                "Inside highlight still activates even when all sliders are 0",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), plusRect) },
-            )
-            tapPad(service)
-            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 2 })
-
-            // ── Phase 4: Live set 100% / 75% brake / 16dp unified outer radius · Wide rescue + Dead-center lock + Card & Leaf ──
-            applySnapSliders(prefs, service, strength = 100, brake = 75, radiusDp = 16)
-            updateHud(arena, 100, "[4/5] 100% · 16dp RESCUE & CARD+LEAF")
-
-            // Unrestricted 360-degree magnetism: both exact 90-degree parallel pass and 180-degree away motion
-            // inside `+`'s capture zone actively engage omnidirectional steer, and inside braking near the right rim
-            // of `listRow` stays fully engaged without exit release.
-            val slopPx = ViewConfiguration.get(targetContext).scaledTouchSlop.toFloat()
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
-                service.moveCursorForTest(plusRect.left - 5f * d, plusRect.centerY)
-            }
-            SystemClock.sleep(80L)
-            val beforeParallel = snapshotOnMain(service)
-            val parallelSteer = openLoopSwipe(service, fingerDx = 0f, fingerDy = slopPx + 5f * d, frames = 14, frameSleepMs = 24L)
-            val afterParallel = snapshotOnMain(service)
-            assertTrue(
-                "90-deg parallel pass beside `+` must engage omnidirectional magnetic pull (steer=$parallelSteer)",
-                parallelSteer > 0.5f * d && afterParallel.cursorX > beforeParallel.cursorX + 1.5f * d,
-            )
-
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
-                service.moveCursorForTest(plusRect.left - 4f * d, plusRect.centerY)
-            }
-            SystemClock.sleep(80L)
-            val awaySteer = openLoopSwipe(service, fingerDx = -(slopPx + 4.5f * d), fingerDy = 0f, frames = 14, frameSleepMs = 24L)
-            assertTrue(
-                "180-deg slow motion away from `+` inside capture zone must still engage magnetic steer (steer=$awaySteer)",
-                awaySteer > 0.5f * d,
-            )
-
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
-                service.moveCursorForTest(listRowRect.right - 36f * d, listRowRect.centerY)
-            }
-            SystemClock.sleep(80L)
-            assertTrue(
-                "listRow must highlight before rim brake test",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) { rectsClose(service.snapHighlightRectForTest(), listRowRect) },
-            )
-            val rimStartX = snapshotOnMain(service).cursorX
-            val rimFingerDx = slopPx + 4f * d
-            openLoopSwipe(service, fingerDx = rimFingerDx, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
-            val rimTravel = snapshotOnMain(service).cursorX - rimStartX
-            assertTrue(
-                "75% inside brake near right rim moving outward must stay fully engaged without exit release (travel=$rimTravel, unbraked=${rimFingerDx * sensitivity})",
-                rimTravel < rimFingerDx * sensitivity * 0.65f,
-            )
-
-            // Wider 13.4dp near-miss on isolated `+` (outside 60%'s 12dp, inside 100%'s 16dp!)
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(plusRect.left - 13.4f * d, plusRect.centerY)
-            }
-            val preMaxRescue = snapshotOnMain(service)
-            assertFalse("100% keeps cursor outside `+` before tap rescue", plusRect.contains(preMaxRescue.cursorX, preMaxRescue.cursorY))
-            assertTrue(
-                "100% slider must lock edge-capture halo at 13.4dp outside `+` (curX=${preMaxRescue.cursorX}, plusLeft=${plusRect.left})",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
-                },
-            )
-            SystemClock.sleep(140L)
-            tapPad(service)
-            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 3 })
-
-            // Default center-snap auto-pull: pulls physical cursor smoothly to `+` center on slow motion & lift
-            // regardless of yaw angle (including away motion inside capture zone), while fast flicks escape cleanly.
-            updateHud(arena, 100, "[4/5] CENTER-SNAP · AUTO PULL")
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
                 service.moveCursorForTest(plusRect.left - 6f * d, plusRect.centerY)
             }
-            SystemClock.sleep(80L)
-            openLoopSwipe(service, fingerDx = -(slopPx + 4.5f * d), fingerDy = 0f, frames = 14, frameSleepMs = 24L)
-            assertTrue(
-                "Center-snap must pull cursor into `+` center even after slow outward motion within capture radius",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    val cur = snapshotOnMain(service)
-                    hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d
-                },
-            )
-            val centeredCursor = snapshotOnMain(service)
-            assertTrue(plusRect.contains(centeredCursor.cursorX, centeredCursor.cursorY))
-            assertFalse(service.isSnapEdgeCaptureForTest())
-            SystemClock.sleep(120L)
+            assertTrue(waitUntil {
+                rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
+            })
+            assertNotNull(service.snapHighlightViewForTest())
             tapPad(service)
-            assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 4 })
+            assertTrue(waitUntil { arena.plusClicks.get() == 1 })
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(plusRect.left - 7f * d, plusRect.top.toFloat())
+            }
+            val parallel = openLoopSwipe(service, fingerDx = 0f, fingerDy = 10f * d, frames = 12, frameSleepMs = 24L)
+            assertEquals("A parallel pass must not bend toward +", 0f, parallel, 0.001f)
+            assertEquals(plusRect.left - 7f * d, snapshotOnMain(service).cursorX, 0.5f * d)
 
             // Fast flick away from `+` must still break free 1:1 without pulling back.
             val fastEscapeDx = -min(48f * d, padW.get() * 0.60f)
@@ -965,56 +779,26 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 afterFastEscape.cursorX < plusRect.left - 20f * d,
             )
 
-            // Overshoot past midline inside folderTile on first visit: must STILL snap back to center on finger lift!
-            // Park briefly at the top-left screen corner so any latch from the preceding fast flick clears cleanly.
-            updateHud(arena, 100, "[4/5] CENTER-SNAP · OVERSHOOT")
+            // A slow, deliberate approach should center while moving. The finger
+            // can then re-aim within the same button without a second pull on UP.
             instrumentation.runOnMainSync {
-                service.moveCursorForTest(4f * d, 4f * d)
-                service.moveCursorForTest(folderRect.centerX, folderRect.top - 10f * d)
+                service.moveCursorForTest(plusRect.left - 14f * d, plusRect.centerY)
             }
-            SystemClock.sleep(80L)
-            glideCursorViaPad(service, folderRect.centerX, folderRect.bottom - 7f * d, sensitivity, fast = false, maxStrokes = 1)
-            assertTrue(
-                "First-visit overshoot past center inside folderTile must still snap back to center on finger lift",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    val cur = snapshotOnMain(service)
-                    hypot(cur.cursorX - folderRect.centerX, cur.cursorY - folderRect.centerY) <= 4f * d
-                },
-            )
-
-            // Snap-once on larger 2x1 tile: snaps once to center, then moving to bottom-left corner
-            // faces minimal drag and stays at the corner on finger lift instead of pulling back to center!
-            updateHud(arena, 100, "[4/5] SNAP-ONCE · CORNER RE-AIM")
-            instrumentation.runOnMainSync {
-                service.moveCursorForTest(wide2x1Rect.left + 8f * d, wide2x1Rect.top + 8f * d)
+            val approachSteer = openLoopSwipe(service, fingerDx = 12f * d, fingerDy = 0f, frames = 16, frameSleepMs = 24L)
+            val centered = snapshotOnMain(service)
+            assertTrue("Aiming must guide the pointer inward", approachSteer > 0.5f * d)
+            assertEquals(plusRect.centerX, centered.cursorX, 4f * d)
+            assertFalse(service.isSnapEdgeCaptureForTest())
+            var lastMoveX = Float.NaN
+            openLoopSwipe(service, fingerDx = -8f * d, fingerDy = 0f, frames = 10, frameSleepMs = 24L) {
+                lastMoveX = service.snapshotOverlayStateForTest().cursorX
             }
-            SystemClock.sleep(80L)
-            openLoopSwipe(service, fingerDx = slopPx + 5f * d, fingerDy = 0f, frames = 12, frameSleepMs = 24L)
-            assertTrue(
-                "First lift on 2x1 tile must snap once to center",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    val cur = snapshotOnMain(service)
-                    hypot(cur.cursorX - wide2x1Rect.centerX, cur.cursorY - wide2x1Rect.centerY) <= 5f * d
-                },
-            )
-            SystemClock.sleep(100L)
-            openLoopSwipe(
-                service,
-                fingerDx = -(slopPx + 22f * d),
-                fingerDy = 8f * d,
-                frames = 14,
-                frameSleepMs = 24L,
-            )
+            assertTrue("Re-aiming after centering must be possible", lastMoveX < centered.cursorX - 5f * d)
             SystemClock.sleep(180L)
-            val cornerCursor = snapshotOnMain(service)
-            assertTrue(
-                "After snapping once, corner re-aim must stay on the left without pulling back to center (curX=${cornerCursor.cursorX}, centerX=${wide2x1Rect.centerX})",
-                cornerCursor.cursorX < wide2x1Rect.centerX - 18f * d && wide2x1Rect.contains(cornerCursor.cursorX, cornerCursor.cursorY),
-            )
+            assertEquals(lastMoveX, snapshotOnMain(service).cursorX, 0.5f * d)
 
-            // Dense 5x4 grid glide at 100% strength / 75% brake: crossing multiple tightly packed tiles
-            // stays smooth and straight without mutual tug-of-war or stalling on intermediate tiles.
-            updateHud(arena, 100, "[4/5] DENSE GRID · SMOOTH GLIDE")
+            // Pass through several tightly packed controls without stalling.
+            updateHud(arena, "[4/5] DENSE GRID · SMOOTH GLIDE")
             val tile5 = screenRect(arena.gridButtons[5])
             val tile7 = screenRect(arena.gridButtons[7])
             instrumentation.runOnMainSync {
@@ -1027,7 +811,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             SystemClock.sleep(160L)
             val afterDenseGlide = snapshotOnMain(service)
             assertTrue(
-                "Aiming glide across dense 5x4 grid at 100% must advance smoothly past intermediate tiles (curX=${afterDenseGlide.cursorX}, tile7Center=${tile7.centerX})",
+                "Aiming glide across dense 5x4 grid must advance smoothly past intermediate tiles (curX=${afterDenseGlide.cursorX}, tile7Center=${tile7.centerX})",
                 afterDenseGlide.cursorX > tile7.centerX - 6f * d,
             )
             assertTrue(
@@ -1045,7 +829,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     !service.currentSnapConfigForTest().showHighlight && service.snapHighlightRectForTest() == null
                 },
             )
-            updateHud(arena, 100, "[4/5] HIGHLIGHT OFF · SNAP ACTIVE")
+            updateHud(arena, "[4/5] HIGHLIGHT OFF · SNAP ACTIVE")
             glideCursorViaPad(service, tile1.centerX, tile1.centerY, sensitivity, fast = false)
             assertNull("Highlight border must stay hidden on hover when OFF", service.snapHighlightRectForTest())
             tapPad(service)
@@ -1076,11 +860,11 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             )
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.favClicks.get() == 1 })
-            updateHud(arena, 100, "[4/5] 100% RESCUE + CARD & LEAF OK!")
+            updateHud(arena, "[4/5] RESCUE + CARD & LEAF OK!")
             SystemClock.sleep(100L)
 
             // ── Phase 5: Multi-Window PopupMenu (`Photos / Camera / Files`) + Layout Mutation Stress ──
-            updateHud(arena, 100, "[5/5] POPUP MENU & MUTATION STRESS")
+            updateHud(arena, "[5/5] POPUP MENU & MUTATION STRESS")
             val popupRef = AtomicReference<PopupWindow?>()
             val photosRowRef = AtomicReference<TextView?>()
             try {
@@ -1144,7 +928,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 )
                 tapPad(service)
                 assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.popupClicks.get() == 1 })
-                updateHud(arena, 100, "[5/5] POPUP MENU OK · STRESS")
+                updateHud(arena, "[5/5] POPUP MENU OK · STRESS")
                 SystemClock.sleep(140L)
             } finally {
                 instrumentation.runOnMainSync {
@@ -1169,11 +953,10 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             glideCursorViaPad(service, tile15.centerX, tile15.centerY, sensitivity, fast = true)
             glideCursorViaPad(service, tile19.centerX, tile19.centerY, sensitivity, fast = true)
 
-            // Switch policies live on the same button used for the omnidirectional exit above.
-            updateHud(arena, 100, "ADAPTIVE SNAP + TREMOR · EXIT AND RETURN")
-            prefs.assistSnapPrediction = true
+            // Repeat with tremor stabilization, including a deliberate exit and re-entry.
+            updateHud(arena, "AUTO SNAP + TREMOR · EXIT AND RETURN")
             prefs.setFeatureEnabled("tremor", true)
-            applySnapSliders(prefs, service, strength = 100, brake = 45, radiusDp = 16)
+            instrumentation.waitForIdleSync()
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(plusRect.left - 4f * d, plusRect.centerY)
                 service.refreshAssistTargetsForTest()
@@ -1187,7 +970,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 "Predictive snap must let a deliberate exit clear the + button",
                 snapshotOnMain(service).cursorX < plusRect.left - 12f * d,
             )
-            // Both controls are outside the 16 dp geometric radius. A sustained
+            // Both controls are outside the geometric tap radius. A sustained
             // approach should select + before entering its normal capture range.
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(plusRect.left - 21f * d, plusRect.centerY)
@@ -1225,7 +1008,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 hypot(landing.cursorX - beforeLiftX, landing.cursorY - beforeLiftY) < 0.5f * d &&
                     rectsClose(service.snapHighlightRectForTest(), plusRect),
             )
-            updateHud(arena, 100, "SLIDER 0-100% & ALL TARGETS PASSED!")
+            updateHud(arena, "AUTO SNAP · ALL TARGETS PASSED!")
             SystemClock.sleep(280L)
             instrumentation.runOnMainSync {
                 service.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
@@ -1240,9 +1023,6 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         val sensitivity = 1.6f
         Prefs(targetContext).apply {
             setFeatureEnabled("snap", true)
-            assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
-            assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
-            assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
             assistSnapHighlight = true
             pointerAccelEnabled = false
             this.sensitivity = sensitivity

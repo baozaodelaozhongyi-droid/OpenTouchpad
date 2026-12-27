@@ -550,20 +550,10 @@
     <string name="realtime_two_pending">先把光标移到面板上方。长按默认等待 250 毫秒，已自定义时长的沿用原值。旋转和缩放直接拖动。缩放时，起手方向决定两指开合的直线，抬手再拖可换角度。平移和定锚长按后拖动，只显示手形。关闭可恢复松手执行。切换开关会退出当前双指模式。</string>
 
     <string name="assist_title">无障碍增强</string>
-    <string name="assist_snap">目标吸附与减速</string>
-    <string name="assist_snap_hint">靠近按钮、列表行或键盘按键时辅助瞄准。宽行仅纵向居中，快速滑过时不吸附。需要当前应用提供无障碍节点。</string>
-    <string name="set_assist_snap_prediction">按移动意图调节吸附</string>
-    <string name="set_assist_snap_prediction_hint">根据轨迹选择目标。意图越明确，吸附越早、力度越强。按钮密集时会收窄范围并减弱吸附。主动移开或松手即停。关闭后恢复低速全向吸附和松手居中。</string>
+    <string name="assist_snap">智能目标吸附</string>
+    <string name="assist_snap_hint">根据移动轨迹和控件布局自动调整吸附范围、力度、速度和减速幅度。快速滑过时不吸附，移开或松手即停止。需要应用提供无障碍节点。</string>
     <string name="set_assist_snap_highlight">显示目标高亮边框</string>
-    <string name="set_assist_snap_highlight_hint">开启后在可点击目标周围显示柔光边框与边缘捕获提示；关闭后仅隐藏高亮框，居中吸附、减速与点击纠偏仍正常生效。默认开启。</string>
-    <string name="set_assist_snap_strength">吸附强度</string>
-    <string name="set_assist_snap_strength_hint">设置引导力度上限和居中幅度。低强度保留落点偏好，80% 起可完全居中。设为 0% 关闭引导和居中。</string>
-    <string name="set_assist_snap_brake">减速幅度</string>
-    <string name="set_assist_snap_brake_hint">设置瞄准目标时的最大减速幅度。居中一次后阻力减小，方便微调落点。</string>
-    <string name="set_assist_snap_radius">外沿作用半径</string>
-    <string name="set_assist_snap_radius_hint">预测吸附以此为基准自动调整，最远 24 dp。点击纠偏和全向吸附不会超出设定值。设为 0 dp 时仅在目标内部生效。</string>
-    <string name="assist_snap_off_percent">0%（关闭）</string>
-    <string name="assist_snap_off_dp">0 dp（关闭）</string>
+    <string name="set_assist_snap_highlight_hint">关闭后仅隐藏边框，吸附和点击纠偏仍然生效。</string>
     <string name="assist_tremor">震颤自适应防抖</string>
     <string name="assist_tremor_hint">自适应抑制 3–12 Hz 手部周期震颤并尽量保留低频有意移动，防止原地手抖打断轻点与长按；与目标预测吸附联动时可在小控件内进一步稳住光标。仅为输入辅助滤波，非医疗器械。</string>
     <string name="assist_tremor_strength">震颤防抖强度</string>

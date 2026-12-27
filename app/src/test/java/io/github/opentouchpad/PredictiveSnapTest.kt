@@ -7,7 +7,7 @@ import org.junit.Test
 class PredictiveSnapTest {
     private val icon = SnapRect(100, 100, 132, 132)
     private val targets = buildSnapTargetSnapshot(listOf(icon), 1f, 400, 800)
-    private val full = AssistSnapConfig.fromSettings(strengthPercent = 100, brakePercent = 80)
+    private val full = AssistSnapConfig.AUTOMATIC
 
     private fun MutableSnapAssistState.move(
         x: Float,
@@ -30,6 +30,54 @@ class PredictiveSnapTest {
             }
         }, 1f, 400, 800,
     )
+
+    @Test
+    fun automaticPolicyLimitsBrakingAndCenteringOnLargeOrUncertainTargets() {
+        val small = targets.smallTargets.single()
+        val card = small.copy(rect = SnapRect(0, 0, 160, 120))
+        fun response(target: SnapTarget, stability: Float = 1f, speed: Float = 45f) =
+            TargetStepResult().apply {
+                updateSnapResponse(target, full.maxOuterRadiusDp, 1f, 0.85f, 1f, 1f, stability, speed)
+            }
+        val clear = response(small)
+        assertEquals(1f, clear.centerFraction, 0.001f)
+        val large = response(card)
+        val uncertain = response(small, stability = 0.25f)
+        for (weaker in listOf(large, uncertain)) {
+            assertTrue(weaker.radiusDp < clear.radiusDp)
+            assertTrue(weaker.centerFraction < clear.centerFraction)
+            assertTrue(weaker.pullWeight < clear.pullWeight)
+            assertTrue(weaker.brakeWeight < clear.brakeWeight)
+        }
+        val crossing = response(small, speed = 150f)
+        assertTrue(crossing.centerSpeedDpPerSec < clear.centerSpeedDpPerSec)
+        assertTrue(crossing.brakeWeight < clear.brakeWeight)
+        assertTrue(uncertain.centerSpeedDpPerSec < clear.centerSpeedDpPerSec)
+        clear.setPassthrough(0f, 0f)
+        assertEquals(0f, clear.centerSpeedDpPerSec, 0f)
+        assertEquals(0f, clear.centerFraction, 0f)
+        assertEquals(0f, clear.brakeWeight, 0f)
+    }
+
+    @Test
+    fun automaticAimingDoesNotDependOnHighlightAndNeverContinuesOnLift() {
+        val visible = MutableSnapAssistState(predictIntent = true)
+        val hidden = MutableSnapAssistState(predictIntent = true)
+        val silent = full.copy(showHighlight = false)
+        var x = 85f
+        visible.beginTouch()
+        hidden.beginTouch()
+        repeat(12) {
+            val guided = visible.move(x, 116f, 0.5f)
+            assertEquals(guided, hidden.move(x, 116f, 0.5f, config = silent))
+            assertNull(hidden.highlightedTarget)
+            x += guided.first
+        }
+        assertEquals(icon, visible.highlightedTarget?.rect)
+        assertEquals(116f, x, 2f)
+        hidden.endTouch()
+        assertNull(hidden.resolveReleaseSnapPoint(x, 116f, 1f, targets, silent))
+    }
 
     @Test
     fun adaptiveResponseScalesWithConfidenceSpaceAndDensityIndependentDistance() {

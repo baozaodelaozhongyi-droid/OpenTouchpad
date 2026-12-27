@@ -217,14 +217,6 @@ class MainActivitySmokeTest {
             clickTag(scenario, "card_header_accessibility_assist")
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertTrue(prefs.featureEnabled("snap"))
-            assertTrue(prefs.assistSnapPrediction)
-            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_prediction))
-            assertFalse(prefs.assistSnapPrediction)
-            clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_prediction))
-            assertTrue(prefs.assistSnapPrediction)
-            assertEquals(AssistSnapConfig.DEFAULT_STRENGTH, prefs.assistSnapStrength)
-            assertEquals(AssistSnapConfig.DEFAULT_BRAKE, prefs.assistSnapBrake)
-            assertEquals(AssistSnapConfig.DEFAULT_RADIUS_DP, prefs.assistSnapRadiusDp)
             assertTrue(prefs.assistSnapHighlight)
             clickTextRow(scenario, targetContext.getString(R.string.set_assist_snap_highlight))
             assertFalse(prefs.assistSnapHighlight)
@@ -232,23 +224,22 @@ class MainActivitySmokeTest {
             assertTrue(prefs.assistSnapHighlight)
             scenario.onActivity { activity ->
                 val card = requireNotNull(activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist"))
-                fun findSeek(titleRes: Int): android.widget.SeekBar {
-                    val expected = activity.getString(titleRes)
-                    fun walk(v: View): android.widget.SeekBar? {
-                        if (v is android.widget.SeekBar && v.contentDescription == expected) return v
-                        if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }
-                        return null
-                    }
-                    return requireNotNull(walk(card)) { "Missing slider for $expected" }
+                val sliders = mutableListOf<android.widget.SeekBar>()
+                fun collect(view: View) {
+                    if (view is android.widget.SeekBar) sliders.add(view)
+                    if (view is ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i))
                 }
-                findSeek(R.string.set_assist_snap_strength).progress = 90
-                findSeek(R.string.set_assist_snap_brake).progress = 65
-                findSeek(R.string.set_assist_snap_radius).progress = 18
+                collect(card)
+                assertEquals(
+                    setOf(R.string.assist_tremor_strength, R.string.assist_dwell_delay).map { activity.getString(it) }.toSet(),
+                    sliders.map { it.contentDescription.toString() }.toSet(),
+                )
+                sliders.single { it.contentDescription == activity.getString(R.string.assist_tremor_strength) }.progress = 6
+                sliders.single { it.contentDescription == activity.getString(R.string.assist_dwell_delay) }.progress = 700
             }
             waitForIdle()
-            assertEquals(90, prefs.assistSnapStrength)
-            assertEquals(65, prefs.assistSnapBrake)
-            assertEquals(18, prefs.assistSnapRadiusDp)
+            assertEquals(80, prefs.tremorStrengthPercent)
+            assertEquals(1200, prefs.dwellDelayMs)
             clickTextRow(scenario, targetContext.getString(R.string.assist_snap))
             assertFalse(prefs.featureEnabled("snap"))
 
@@ -268,32 +259,6 @@ class MainActivitySmokeTest {
                 clickTextRow(scenario, targetContext.getString(label))
                 assertFalse(prefs.featureEnabled(key))
             }
-
-            scenario.onActivity { activity ->
-                val seek = activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist")
-                    ?.let { root ->
-                        fun find(v: View): android.widget.SeekBar? {
-                            if (v is android.widget.SeekBar && v.contentDescription == activity.getString(R.string.assist_dwell_delay)) return v
-                            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
-                            return null
-                        }
-                        find(root)
-                    }
-                requireNotNull(seek).progress = 700
-                val tremorSeek = activity.window.decorView.findViewWithTag<View>("card_content_accessibility_assist")
-                    ?.let { root ->
-                        fun find(v: View): android.widget.SeekBar? {
-                            if (v is android.widget.SeekBar && v.contentDescription == activity.getString(R.string.assist_tremor_strength)) return v
-                            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
-                            return null
-                        }
-                        find(root)
-                    }
-                requireNotNull(tremorSeek).progress = 6 // min=2 + 6 => 8 => 80%
-            }
-            waitForIdle()
-            assertEquals(1200, prefs.dwellDelayMs)
-            assertEquals(80, prefs.tremorStrengthPercent)
 
             clickTextRow(scenario, targetContext.getString(R.string.assist_two_finger_entry))
             assertTrue(prefs.gestureTwoFingerEntryEnabled)

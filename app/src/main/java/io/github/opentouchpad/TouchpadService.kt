@@ -728,8 +728,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 syncAssistBlocked()
             }
 
-            override fun onPadFingerUp(allowReleaseSnap: Boolean) {
-                assist?.touchUp(allowReleaseSnap = allowReleaseSnap)
+            override fun onPadFingerUp() {
+                assist?.touchUp()
                 assist?.setBlocked(gestureDispatch.activeMode != null)
             }
 
@@ -3715,7 +3715,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun snapTargetCountForTest(): Int = assist?.snapTargetCountForTest() ?: 0
     internal fun targetLockBoostForTest(): Float = assist?.targetLockBoost ?: 0f
     internal fun lastSnapSteerForTest(): Float = assist?.lastSnapSteerForTest() ?: 0f
-    internal fun currentSnapConfigForTest(): AssistSnapConfig = assist?.currentSnapConfigForTest() ?: AssistSnapConfig.DEFAULT
+    internal fun currentSnapConfigForTest(): AssistSnapConfig = assist?.currentSnapConfigForTest() ?: AssistSnapConfig.AUTOMATIC
     internal fun refreshAssistTargetsForTest() {
         assist?.invalidateTargets(immediate = true)
     }
@@ -3753,7 +3753,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal val twoFingerGuideForTest get() = gestureDispatch.previewOverlay.guide
 
     internal fun moveCursorForTest(x: Float, y: Float) {
-        assist?.cancelPendingSnap()
         cursorX = x.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
         cursorY = y.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
         updateCursor(immediate = true)

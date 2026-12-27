@@ -22,17 +22,8 @@ internal class SnapMotion(
 )
 
 /**
- * Independent slider-driven configuration for accessibility target center-snap & deceleration:
- * - [strengthPercent] (`0..100`, default `60`): omnidirectional magnetic pull during motion and
- *   center pull fraction (`0%` disables snap; `1%..79%` gently nudges inward while preserving
- *   finger bias; `80%..100%` locks straight to geometric center);
- * - [brakePercent] (`0..80`, default `45`): max inside-target deceleration percentage (full braking across all
- *   movement directions, easing after snapping once per visit);
- * - [radiusDp] (`0..24`, default `12`): baseline for predictive motion, hard upper bound for
- *   geometric capture, omnidirectional snap and click-time near-miss rescue.
- *
- * Geometric edge capture is strictly clamped below `gapRadiusRatio * nearestGapPx` (`< 0.50 * gap`)
- * so adjacent controls never overlap or hijack each other, while ballistic fast sweeps stay 1:1.
+ * Limits for motion and geometric tap rescue. Production always uses [AUTOMATIC].
+ * Per-sample weights and caps are computed by [TargetStepResult.updateSnapResponse].
  */
 internal data class AssistSnapConfig(
     val strengthPercent: Int,
@@ -56,10 +47,6 @@ internal data class AssistSnapConfig(
         get() = 240f + 50f * max(strengthPercent / 100f, brakePercent / MAX_BRAKE.toFloat())
 
     companion object {
-        const val KEY_STRENGTH = "assistSnapStrength"
-        const val KEY_BRAKE = "assistSnapBrake"
-        const val KEY_RADIUS = "assistSnapRadiusDp"
-        const val KEY_PREDICTION = "assistSnapPrediction"
         const val KEY_SHOW_HIGHLIGHT = "assistSnapHighlight"
 
         const val MIN_STRENGTH = 0
@@ -76,6 +63,8 @@ internal data class AssistSnapConfig(
         const val DEFAULT_SHOW_HIGHLIGHT = true
 
         val DEFAULT: AssistSnapConfig = fromSettings()
+        // Full headroom for motion. Tap rescue uses a separate, conservative 12 dp limit.
+        val AUTOMATIC: AssistSnapConfig = fromSettings(MAX_STRENGTH, MAX_BRAKE, DEFAULT_RADIUS_DP)
 
         fun fromSettings(
             strengthPercent: Int = DEFAULT_STRENGTH,
@@ -302,7 +291,6 @@ private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTERED_STEER_SCALE = 0.20f
 private const val INTENT_CONFIRM_SEC = 0.032f
 private const val INTENT_CENTER_SEC = 0.112f
-private const val INTENT_MAX_PULL_DP_PER_SEC = 400f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
@@ -988,6 +976,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private val prediction = TargetStepResult()
     private var centeringRect: SnapRect? = null
     private var centeringSec = 0f
+    private var appliedCenterFraction = 0f
     val targetLockBoost: Float get() = if (lockedTarget != null) predictor?.terminalLockBoost ?: 0f else 0f
     val insideIntentLock: Boolean get() = lockedTarget != null && predictor?.insideLockedTarget == true &&
         predictor.lockConfidence >= 0.45f
@@ -1019,6 +1008,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private fun resetCentering() {
         centeringRect = null
         centeringSec = 0f
+        appliedCenterFraction = 0f
     }
 
     fun invalidatePrediction() {
@@ -1295,7 +1285,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             val transitBrakeScale = 1f - SNAP_TRANSIT_BRAKE_RELIEF * transitSuppression
             val desiredGain = if (config.maxInsideBrake > 0f && speedWeight > 0.001f) {
                 val centeredBrakeScale = if (alreadyCentered) SNAP_CENTERED_BRAKE_SCALE else 1f
-                val brake = config.maxInsideBrake * aimWeight *
+                val brakeWeight = if (predictIntent) prediction.brakeWeight else 1f
+                val brake = config.maxInsideBrake * brakeWeight * aimWeight *
                     target.sizeFactor *
                     brakeDensityFactor *
                     speedWeight *
@@ -1527,7 +1518,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             val target = lockedTarget
             if (allowCenter && target != null && config.snapEnabled && target.edgeCaptureEligible &&
                 target.rect != centeredTargetRect && prediction.confidence >= 0.45f &&
-                prediction.assistance > 0.05f && max(effectiveSpeedDp, instSpeedDp) <= config.speedFullDpPerSec
+                prediction.assistance > 0.05f && prediction.centerFraction > 0.20f &&
+                transitSuppression < 0.60f && max(effectiveSpeedDp, instSpeedDp) <= config.speedFullDpPerSec
             ) {
                 val (ax, ay) = target.rect.centerSnapPoint(x + stepX, y + stepY, safeDensity)
                 val remX = ax - (x + stepX)
@@ -1572,22 +1564,24 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         rect: SnapRect, remaining: Float, dt: Float, density: Float, config: AssistSnapConfig,
     ): Float {
         if (rect != centeringRect) {
+            resetCentering()
             centeringRect = rect
-            centeringSec = 0f
         }
-        // Scale the rate, not the accumulated fraction. A drop in confidence must
-        // never reverse a previous correction. A delayed sample cannot finish a pull.
-        val elapsed = min(dt, INTENT_CONFIRM_SEC) * prediction.pullWeight
+        // Integrate only confirmed MOVE samples. Never unwind an earlier correction
+        // if certainty drops, nor spend more than the adaptive speed budget.
+        val dtSafe = min(dt, INTENT_CONFIRM_SEC)
+        centeringSec += dtSafe * prediction.pullWeight
         val end = INTENT_CONFIRM_SEC + INTENT_CENTER_SEC
-        val before = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end) * config.centerPullFraction
-        centeringSec += elapsed
-        val after = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end) * config.centerPullFraction
-        val fraction = if (before >= 1f) 1f else (after - before) / (1f - before)
-        val maxStep = INTENT_MAX_PULL_DP_PER_SEC * density * elapsed
-        if (centeringSec >= end && (config.centerPullFraction < 1f || remaining <= maxStep)) {
-            centeredTargetRect = rect
-        }
-        return if (remaining <= maxStep) fraction else min(fraction, maxStep / remaining)
+        val progress = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end)
+        val goal = progress * config.centerPullFraction * prediction.centerFraction
+        val room = 1f - appliedCenterFraction
+        if (goal <= appliedCenterFraction || room <= 0f) return 0f
+        val requested = (goal - appliedCenterFraction) / room
+        val maxStep = prediction.centerSpeedDpPerSec * density * dtSafe
+        val fraction = if (remaining <= maxStep) requested else min(requested, maxStep / remaining)
+        appliedCenterFraction += room * fraction
+        if (centeringSec >= end && fraction >= requested) centeredTargetRect = rect
+        return fraction
     }
 
     private fun liveAim(x: Float, y: Float): SnapAimResult? {

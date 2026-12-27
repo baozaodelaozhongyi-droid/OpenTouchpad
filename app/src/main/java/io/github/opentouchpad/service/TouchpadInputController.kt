@@ -19,7 +19,7 @@ internal interface TouchpadInputHost {
     fun prepareTouchDown(): Boolean
     fun onPadFingerDown() {}
     fun onPadHold() {}
-    fun onPadFingerUp(allowReleaseSnap: Boolean = true) {}
+    fun onPadFingerUp() {}
     val trackDragEdge: Boolean get() = false
     fun onDragEdge(x: Float, y: Float) {}
 }
@@ -197,8 +197,8 @@ internal class TouchpadInputController(
         host.onPadHold()
         host.cursor?.onLongPressLatched()
     }
-    override fun onCursorTouchUp(allowReleaseSnap: Boolean) {
-        host.onPadFingerUp(allowReleaseSnap)
+    override fun onCursorTouchUp() {
+        host.onPadFingerUp()
         host.cursor?.onPadTouchUp()
     }
 

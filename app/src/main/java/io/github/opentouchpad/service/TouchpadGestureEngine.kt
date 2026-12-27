@@ -70,7 +70,7 @@ internal interface TouchpadFeedback {
     fun onCursorTouchDown(eventTimeNs: Long, longPressMs: Long)
     fun onCursorMovedPastSlop()
     fun onCursorLongPressLatched()
-    fun onCursorTouchUp(allowReleaseSnap: Boolean = false)
+    fun onCursorTouchUp()
 
     fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float)
     fun onTouchRingRelease()
@@ -903,7 +903,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         resetPointerTrackers()
-        feedback.onCursorTouchUp(allowReleaseSnap = false)
+        feedback.onCursorTouchUp()
         customSwipeArmed = false
         if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         if (drag.dragging) {
@@ -925,7 +925,6 @@ internal class TouchpadGestureEngine(
     private fun finishTouchUp(eventTimeNs: Long, rawX: Float, rawY: Float) {
         // UP may carry the final segment. A stationary release must not refresh velocity.
         if (padFingerDown) applyMotion(rawX, rawY, eventTimeNs, release = true)
-        val wasMotionStarted = motionStarted
         // Roll back before release feedback or the synchronous tap dispatcher
         // can observe the tentative cursor position, except when dwell owns single-finger clicks.
         if (drag.twoFinger != null || !host.dwellClickEnabled) {
@@ -954,15 +953,14 @@ internal class TouchpadGestureEngine(
         } else {
             0f to 0f
         }
-        val allowReleaseSnap = wasDown &&
+        val allowTremorCorrection = wasDown && moved &&
             !longPressFired &&
             !wasCustomSwipeArmed &&
             !drag.dragging &&
             drag.twoFinger == null &&
-            liveSwipe == null &&
-            (moved || (host.dwellClickEnabled && wasMotionStarted))
-        // Settle tremor first. The release animation must start from the corrected position.
-        if (allowReleaseSnap && moved && prefs.tremorEnabled &&
+            liveSwipe == null
+        // Only the tremor filter may correct finger peel. Target snap ends on the last MOVE.
+        if (allowTremorCorrection && prefs.tremorEnabled &&
             pointerTremorFilter.voluntarySpeedDpPerSec < 85f
         ) {
             pointerTremorFilter.resolveReleaseAnchor(
@@ -981,7 +979,7 @@ internal class TouchpadGestureEngine(
             lastTouchUpRawY = rawY
         }
         resetPointerTrackers()
-        feedback.onCursorTouchUp(allowReleaseSnap = allowReleaseSnap)
+        feedback.onCursorTouchUp()
         val live = liveSwipe
         liveSwipe = null
         if (!wasDown) {
