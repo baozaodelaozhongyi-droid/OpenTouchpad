@@ -1367,9 +1367,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 if (tracker != null && habit != null && config.snapEnabled &&
                     termIdx == predictor.lockedIndex
                 ) {
-                    val canBoostEvidence = tracker.stopInsideWithMargin &&
+                    val canBoostEvidence = inside &&
+                        tracker.rawInsideLocked &&
+                        tracker.stopInsideWithMargin &&
                         !tracker.requiresDualAgreement &&
                         !tracker.recentlyTurned &&
+                        !tracker.hadSharpTurn &&
                         transitSuppression < 0.05f &&
                         predictor.lockConfidence >= 0.6f &&
                         termEvidence >= TERMINAL_BLEND_MIN_EVIDENCE
@@ -1862,8 +1865,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         appliedCenterFraction = min(appliedCenterPar, appliedCenterPerp)
                         val parDone = adjPar <= 1e-4f || appliedCenterPar >= goal - 1e-4f
                         val perpDone = abs(rawRemPerp) <= 1e-4f || appliedCenterPerp >= goal - 1e-4f
+                        // Gate latching on raw remaining travel so relaxed braking does not release early.
                         if (!conservativeTerm &&
-                            estRemainPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
+                            stopDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * 0.45f * safeDensity &&
                             arriveDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
                             !lastTermUsedOutside &&
                             centerScale >= 0.75f &&
