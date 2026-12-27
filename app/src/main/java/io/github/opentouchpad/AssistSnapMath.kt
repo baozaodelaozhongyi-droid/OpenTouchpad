@@ -1865,10 +1865,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         appliedCenterFraction = min(appliedCenterPar, appliedCenterPerp)
                         val parDone = adjPar <= 1e-4f || appliedCenterPar >= goal - 1e-4f
                         val perpDone = abs(rawRemPerp) <= 1e-4f || appliedCenterPerp >= goal - 1e-4f
-                        // Gate latching on raw remaining travel; tighten by speed^2 so braking does not release early.
-                        val releaseSpeedScale = max(1f, centerSpeedScale)
+                        // Allow faster users to release braking earlier only while forward distance to center remains.
+                        val baseReleasePx = SNAP_CENTER_ARRIVAL_MAX_DP * 0.45f * safeDensity
+                        val forwardRoomPx = rawRemPar.coerceIn(0f, baseReleasePx)
+                        val releaseTravelPx = baseReleasePx + forwardRoomPx * smoothRamp(centerSpeedScale, 1f, 1.4f)
                         if (!conservativeTerm &&
-                            stopDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * 0.45f * safeDensity / (releaseSpeedScale * releaseSpeedScale) &&
+                            stopDistPx <= releaseTravelPx &&
                             arriveDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
                             !lastTermUsedOutside &&
                             centerScale >= 0.75f &&
