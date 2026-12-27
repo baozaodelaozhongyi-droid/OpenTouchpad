@@ -552,4 +552,30 @@ class PredictiveSnapTest {
         }
         assertEquals("High-sensitivity short move from 21dp outside must center within 4dp (x=$x)", plus.centerX, x, 4f)
     }
+
+    @Test
+    fun autoGentleDecelToFineAimAt4DpOffsetConvergesTowardTarget() {
+        val state = MutableSnapAssistState(predictIntent = true)
+        val dt = 1f / 120f
+        val steps = 120 // 1.0s linear decel 120 -> 35 dp/s (85 dp/s^2, total 77.5dp: 46 -> 123.5)
+        var rawX = 46f
+        var x = rawX
+        var y = 96f // 4.0dp above icon, contrasting with the steady 75dp/s parallel graze negative
+        var hvx = 120f
+        state.beginTouch()
+        for (i in 1..steps) {
+            val t = i * dt
+            val nextRawX = 46f + 120f * t - 42.5f * t * t
+            val rdx = nextRawX - rawX
+            hvx += (rdx / dt - hvx) * (1f - kotlin.math.exp(-dt / 0.025f))
+            val (dx, dy) = state.adjustStep(
+                x, y, rdx, 0f, hvx, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = hvx, vyDpPerSec = 0f, allowCenter = true,
+            )
+            x += dx
+            y += dy
+            rawX = nextRawX
+        }
+        assertTrue("Gentle decel 4dp off-edge must converge boundedly toward icon (x=$x y=$y)", y > 96.8f && y <= icon.centerY)
+    }
 }

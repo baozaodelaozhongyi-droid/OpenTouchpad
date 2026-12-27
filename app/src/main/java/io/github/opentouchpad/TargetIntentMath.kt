@@ -969,27 +969,12 @@ internal class TargetIntentPredictor(
                                         )
                                     }
                                     val effSuppress = minOf(directSuppress, predDownstreamSuppress)
-                                    val farGrazeDamp = if (!effIntersects && steadyMissDp > 4.2f && speed > 90f && decelRel < 0.25f) {
-                                        1f - 0.55f * smoothRamp(steadyMissDp, 4.2f, 5.2f) *
-                                            smoothRamp(speed, 90f, 125f) * (1f - smoothRamp(decelRel, 0.05f, 0.25f))
-                                    } else {
-                                        1f
-                                    }
-                                    // In auto mode, require lateral closing, credible decel, or very slow fine-aim
-                                    // before locking a steady off-ray target >= ~3dp away (unsteered steadyRef only).
-                                    val parallelMissDamp = if (snapTargets != null && !effIntersects && steadyMissDp > 2.9f) {
-                                        val closeSin = computeOffRayApproachSin(l, t, r, b, steadyRefX, steadyRefY)
-                                        val evidence = maxOf(
-                                            smoothRamp(closeSin, 0.010f, 0.035f),
-                                            smoothRamp(decelRel, 0.10f, 0.35f),
-                                            1f - smoothRamp(speed, 24f, 42f),
-                                        )
-                                        1f - 0.85f * smoothRamp(steadyMissDp, 2.9f, 4.0f) * (1f - evidence)
-                                    } else {
-                                        1f
-                                    }
+                                    val grazeDamp = computeOffRayGrazeDamp(
+                                        snapTargets != null, effIntersects, steadyMissDp, speed, decelRel, kinWeight,
+                                        l, t, r, b, steadyRefX, steadyRefY,
+                                    )
                                     likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight *
-                                        effSuppress * outsideCurveScale * flankScale * farGrazeDamp * parallelMissDamp
+                                        effSuppress * outsideCurveScale * flankScale * grazeDamp
                                 }
                             }
                         }
@@ -1981,16 +1966,57 @@ internal class TargetIntentPredictor(
         return 1f
     }
 
-    // Normal closing sine on the unsteered separating axis of an AABB using raw slow/long headings.
+    // Suppresses steady parallel grazes without muting credible gentle deceleration, smoothed slow fine-aim,
+    // or longDir-confirmed lateral closing; standalone predictor retains only the fast far-graze guard.
+    private fun computeOffRayGrazeDamp(
+        autoMode: Boolean,
+        effIntersects: Boolean,
+        steadyMissDp: Float,
+        speed: Float,
+        decelRel: Float,
+        kinWeight: Float,
+        l: Float,
+        t: Float,
+        r: Float,
+        b: Float,
+        steadyRefX: Float,
+        steadyRefY: Float,
+    ): Float {
+        if (effIntersects) return 1f
+        val farGrazeDamp = if (steadyMissDp > 4.2f && speed > 90f && decelRel < 0.25f) {
+            1f - 0.55f * smoothRamp(steadyMissDp, 4.2f, 5.2f) *
+                smoothRamp(speed, 90f, 125f) * (1f - smoothRamp(decelRel, 0.05f, 0.25f))
+        } else {
+            1f
+        }
+        if (!autoMode || steadyMissDp <= 2.9f) return farGrazeDamp
+        val closeSin = computeOffRayApproachSin(l, t, r, b, steadyRefX, steadyRefY)
+        // Use minOf instead of multiplying correlated decel estimates so gentle decel isn't squared down.
+        val gentleDecelEv = maxOf(
+            smoothRamp(decelRel, 0.10f, 0.35f),
+            minOf(kinWeight, smoothRamp(-smoothedWideAccelDpPerSec2, 45f, 110f)),
+        )
+        // Use EMA-smoothed slowSpeedDp (not single-frame dips) to allow calm slow aiming without weakening >=70dp/s grazes.
+        val slowAimEv = 1f - smoothRamp(slowSpeedDp, 40f, 70f)
+        val evidence = maxOf(smoothRamp(closeSin, 0.010f, 0.035f), gentleDecelEv, slowAimEv)
+        val parallelMissDamp = 1f - 0.85f * smoothRamp(steadyMissDp, 2.9f, 4.0f) * (1f - evidence)
+        return farGrazeDamp * parallelMissDamp
+    }
+
+    // Normal closing sine on the unsteered separating axis of an AABB, requiring positive longDir confirmation.
     private fun computeOffRayApproachSin(
         l: Float, t: Float, r: Float, b: Float, refX: Float, refY: Float,
     ): Float {
         val latX = if (refX < l) 1f else if (refX > r) -1f else 0f
         val latY = if (refY < t) 1f else if (refY > b) -1f else 0f
-        val cx = if (latX != 0f) (0.65f * slowDirX + 0.35f * longDirX) * latX else Float.POSITIVE_INFINITY
-        val cy = if (latY != 0f) (0.65f * slowDirY + 0.35f * longDirY) * latY else Float.POSITIVE_INFINITY
-        val s = minOf(cx, cy)
-        return if (s.isFinite()) s else 0f
+        val sx = if (latX != 0f) slowDirX * latX else Float.POSITIVE_INFINITY
+        val sy = if (latY != 0f) slowDirY * latY else Float.POSITIVE_INFINITY
+        val lx = if (latX != 0f) longDirX * latX else Float.POSITIVE_INFINITY
+        val ly = if (latY != 0f) longDirY * latY else Float.POSITIVE_INFINITY
+        val slowClose = minOf(sx, sy)
+        val longClose = minOf(lx, ly)
+        if (!slowClose.isFinite() || !longClose.isFinite() || longClose <= 0.003f) return 0f
+        return 0.55f * slowClose + 0.45f * longClose
     }
 
     // Extends orthogonal steer lead only for clear, unsteered slight misses, capped at min(2*baseRadiusDp, MAX_RADIUS_DP).
