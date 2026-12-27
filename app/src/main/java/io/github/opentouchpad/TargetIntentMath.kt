@@ -1053,7 +1053,9 @@ internal class TargetIntentPredictor(
         } else {
             val toNx = nearX - cursorX
             val toNy = nearY - cursorY
-            val align = (dirX * toNx + dirY * toNy) / distPx.coerceAtLeast(1f)
+            // Outside implies distPx > 0.001. Clamping to one pixel turns a
+            // head-on approach into a false exit just before crossing the edge.
+            val align = (dirX * toNx + dirY * toNy) / distPx
             smoothRamp(align, 0.15f, 0.70f)
         }
         val curveBrakeScale = (1f - 0.92f * curveEffect).coerceIn(0.08f, 1f)

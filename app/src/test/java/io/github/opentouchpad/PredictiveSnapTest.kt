@@ -151,6 +151,20 @@ class PredictiveSnapTest {
     }
 
     @Test
+    fun subpixelApproachKeepsItsLockAcrossTheEdgeButReversalReleasesIt() {
+        val state = MutableSnapAssistState(predictIntent = true)
+        state.beginTouch()
+        repeat(5) { state.move(97f + 0.5f * it, 116f, 0.5f, allowCenter = false) }
+        for (x in listOf(99.9f, 99.98f, 100f)) {
+            val step = state.move(x, 116f, 0.08f, allowCenter = false)
+            assertEquals("Lost a straight approach at x=$x", icon, state.lockedTarget?.rect)
+            assertTrue(step.first in 0f..0.0799f)
+        }
+        assertEquals(-0.08f to 0f, state.move(99.98f, 116f, -0.08f))
+        assertNull(state.lockedTarget)
+    }
+
+    @Test
     fun liveCenteringRespectsStrengthAndInputRate() {
         fun approach(hz: Int, strength: Int): Float {
             val state = MutableSnapAssistState(predictIntent = true)
