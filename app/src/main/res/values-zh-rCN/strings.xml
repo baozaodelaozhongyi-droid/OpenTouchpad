@@ -551,7 +551,7 @@
 
     <string name="assist_title">无障碍增强</string>
     <string name="assist_snap">智能目标吸附</string>
-    <string name="assist_snap_hint">根据移动轨迹和控件布局自动调整吸附范围、力度、速度和减速幅度。快速滑过时不吸附，移开或松手即停止。需要应用提供无障碍节点。</string>
+    <string name="assist_snap_hint">根据停止证据和控件布局在全方向、全速度下自动调整吸附范围、力度、居中速度和减速幅度。匀速快滑直接通过，移开或松手即停止。仅在独立私有文件中本地学习少量非敏感收尾速度与制动聚合统计（不记录坐标、轨迹、文本或包名，不参与备份或导出）；关闭本开关即清除学习记录，临时失活不会清除。需要应用提供无障碍节点。</string>
     <string name="set_assist_snap_highlight">显示目标高亮边框</string>
     <string name="set_assist_snap_highlight_hint">关闭后仅隐藏边框，吸附和点击纠偏仍然生效。</string>
     <string name="assist_tremor">震颤自适应防抖</string>

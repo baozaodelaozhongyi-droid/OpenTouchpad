@@ -2,6 +2,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="sharedpref" path="opentouchpad.xml" />
+        <exclude domain="sharedpref" path="opentouchpad_snap_habits.xml" />
         <include domain="file" path="." />
         <exclude domain="file" path="touchpad_custom_bg.webp" />
         <exclude domain="file" path="touchpad_custom_bg.png" />
@@ -10,6 +11,7 @@
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="opentouchpad.xml" />
+        <exclude domain="sharedpref" path="opentouchpad_snap_habits.xml" />
         <include domain="file" path="." />
         <exclude domain="file" path="touchpad_custom_bg.webp" />
         <exclude domain="file" path="touchpad_custom_bg.png" />

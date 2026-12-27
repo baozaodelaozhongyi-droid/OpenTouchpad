@@ -326,6 +326,73 @@ internal class TargetStepResult {
         if (newRadiusDp > radiusDp) radiusDp = newRadiusDp
     }
 
+    /**
+     * Populates response fields when strong unassisted terminal stopping evidence takes over
+     * above conservative base-path speed cutoffs.
+     */
+    fun applyTerminalResponse(
+        target: SnapTarget,
+        baseRadiusDp: Float,
+        density: Float,
+        termConfidence: Float,
+        termHoming: Float,
+        termRetention: Float,
+        termStability: Float,
+        speedDpPerSec: Float,
+        habit: SnapHabitModifiers,
+    ) {
+        updateSnapResponse(
+            target = target,
+            baseRadiusDp = baseRadiusDp,
+            density = density,
+            confidence = termConfidence,
+            homing = termHoming,
+            retention = termRetention,
+            stability = termStability,
+            speedDpPerSec = speedDpPerSec,
+        )
+        val precision = 1f - smoothRamp(minOf(target.rect.width, target.rect.height) / density, 48f, 116f)
+        val sizeScale = 0.45f + 0.55f * precision
+        val certainty = smoothRamp(termConfidence, 0.42f, 0.72f) * termHoming * termRetention * termStability
+        val boostedCenter = maxOf(centerFraction, (0.28f + 0.72f * certainty) * sizeScale)
+        centerFraction = (boostedCenter * habit.centerPullScale).coerceIn(0f, sizeScale)
+        centerSpeedDpPerSec = (maxOf(centerSpeedDpPerSec, 180f + 220f * certainty) * habit.centerSpeedScale)
+            .coerceIn(90f, 540f)
+        brakeWeight = (brakeWeight * habit.brakeWeightScale).coerceIn(0f, 1f)
+        pullWeight = (maxOf(pullWeight, (0.45f + 0.55f * certainty) * sizeScale) *
+            (0.85f + 0.15f * habit.centerPullScale)).coerceIn(0f, 1f)
+        confidence = termConfidence.coerceIn(0f, 1f)
+        assistance = (termConfidence * termHoming * termRetention).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Smoothly boosts an already-locked base-path prediction when corroborated by raw terminal
+     * stopping evidence, scaling centering bounds strictly within [sizeScale] and personal habits.
+     */
+    fun blendTerminalBoost(
+        target: SnapTarget,
+        density: Float,
+        termEvidence: Float,
+        termConfidence: Float,
+        habit: SnapHabitModifiers,
+    ) {
+        if (termEvidence <= 0.15f) return
+        val blend = smoothRamp(termEvidence, 0.15f, 0.70f)
+        val precision = 1f - smoothRamp(minOf(target.rect.width, target.rect.height) / density, 48f, 116f)
+        val sizeScale = 0.45f + 0.55f * precision
+        val termCenter = ((0.35f + 0.65f * blend) * sizeScale * habit.centerPullScale).coerceIn(0f, sizeScale)
+        centerFraction = (centerFraction * (1f - blend) + maxOf(centerFraction, termCenter) * blend)
+            .coerceIn(0f, sizeScale)
+        val targetSpeed = ((220f + 180f * blend) * habit.centerSpeedScale).coerceIn(120f, 540f)
+        centerSpeedDpPerSec = (centerSpeedDpPerSec * (1f - blend) + maxOf(centerSpeedDpPerSec, targetSpeed) * blend)
+            .coerceIn(90f, 540f)
+        pullWeight = (pullWeight + (maxOf(pullWeight, sizeScale * (0.55f + 0.45f * blend)) - pullWeight) * blend)
+            .coerceIn(0f, 1f)
+        brakeWeight = (brakeWeight * (1f + (habit.brakeWeightScale - 1f) * blend)).coerceIn(0f, 1f)
+        confidence = maxOf(confidence, termConfidence * blend).coerceIn(0f, 1f)
+        assistance = maxOf(assistance, 0.35f + 0.65f * blend).coerceIn(0f, 1f)
+    }
+
     fun setPassthrough(stepDx: Float, stepDy: Float) {
         dx = stepDx
         dy = stepDy
@@ -447,6 +514,9 @@ internal class TargetIntentPredictor(
         } else {
             0f
         }
+
+    internal fun isEscapedTarget(index: Int): Boolean =
+        escapeActive && escapeTargetIndex == index
 
     private fun clearLastInside() {
         lastInsideIdx = -1

@@ -291,6 +291,9 @@ private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTERED_STEER_SCALE = 0.20f
 private const val INTENT_CONFIRM_SEC = 0.032f
 private const val INTENT_CENTER_SEC = 0.112f
+private const val TERMINAL_OUTSIDE_CENTER_SCALE = 0.55f
+private const val TERMINAL_OVERRIDE_MIN_EVIDENCE = 0.40f
+private const val TERMINAL_BLEND_MIN_EVIDENCE = 0.20f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
@@ -973,14 +976,34 @@ internal fun computeSnapHighlightWindowBounds(
  */
 internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private val predictor = if (predictIntent) TargetIntentPredictor() else null
+    private val terminalTracker = if (predictIntent) TerminalIntentTracker() else null
+    private val habitLearner = if (predictIntent) SnapHabitLearner() else null
     private val prediction = TargetStepResult()
     private var centeringRect: SnapRect? = null
     private var centeringSec = 0f
     private var appliedCenterFraction = 0f
     private var strokeTravelDp = 0f
-    val targetLockBoost: Float get() = if (lockedTarget != null) predictor?.terminalLockBoost ?: 0f else 0f
-    val insideIntentLock: Boolean get() = lockedTarget != null && predictor?.insideLockedTarget == true &&
-        predictor.lockConfidence >= 0.45f
+    private var strokeId = 0L
+    private var hasStrokeMotion = false
+    private var lastSnapshot: SnapTargetSnapshot? = null
+    private var lastUsedDensity = 1f
+    private var lastSensScale = 1f
+    private var lastStrokeCursorX = 0f
+    private var lastStrokeCursorY = 0f
+    private var lastTermEvidence = 0f
+    private var lastTermOverride = false
+    private var lastTermUsedOutside = false
+    val targetLockBoost: Float
+        get() = if (lockedTarget != null) {
+            max(predictor?.terminalLockBoost ?: 0f, terminalTracker?.terminalLockBoost ?: 0f)
+        } else {
+            0f
+        }
+    val insideIntentLock: Boolean
+        get() = lockedTarget != null && (
+            (predictor?.insideLockedTarget == true && predictor.lockConfidence >= 0.45f) ||
+                (terminalTracker?.insideLocked == true && terminalTracker.confidence >= 0.45f)
+            )
 
     var highlightedTarget: SnapTarget? = null
         private set
@@ -1014,7 +1037,14 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
 
     fun invalidatePrediction() {
         predictor?.reset()
+        terminalTracker?.reset()
+        habitLearner?.clearPending()
         strokeTravelDp = 0f
+        hasStrokeMotion = false
+        lastSnapshot = null
+        lastTermEvidence = 0f
+        lastTermOverride = false
+        lastTermUsedOutside = false
         if (predictIntent) {
             resetCentering()
             lockedTarget = null
@@ -1022,9 +1052,45 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         }
     }
 
-    fun endTouch() {
+    fun endTouch(elapsedMs: Long = -1L, canRecordHabit: Boolean = true) {
+        val tracker = terminalTracker
+        val learner = habitLearner
+        if (predictIntent && tracker != null && learner != null) {
+            val snap = lastSnapshot
+            if (hasStrokeMotion && tracker.rawTravelDp > SnapHabitLearner.TAP_DRIFT_DP && snap != null) {
+                val endAim = resolveSnapAim(
+                    lastStrokeCursorX, lastStrokeCursorY, lastUsedDensity, snap, allowEdgeCapture = false,
+                )
+                val rawEndedInside = endAim.target != null &&
+                    tracker.hasRawAnchor &&
+                    endAim.target.rect.contains(tracker.rawX, tracker.rawY)
+                learner.onMoveStrokeEnded(
+                    strokeId = strokeId,
+                    snapshot = snap,
+                    target = endAim.target,
+                    liftCursorX = lastStrokeCursorX,
+                    liftCursorY = lastStrokeCursorY,
+                    rawEndedInside = rawEndedInside,
+                    travelDp = tracker.rawTravelDp,
+                    finishSpeedDp = tracker.rawRecentSpeedDp,
+                    finishDecelDpPerSec2 = tracker.rawRecentDecelDpPerSec2,
+                    sensScale = lastSensScale,
+                    elapsedMs = elapsedMs,
+                    lastMoveElapsedMs = tracker.rawLastMoveElapsedMs,
+                    canRecord = canRecordHabit,
+                )
+            } else if (!canRecordHabit) {
+                learner.clearPending()
+            }
+        }
         predictor?.onStrokeEnd()
+        terminalTracker?.onStrokeEnd()
         strokeTravelDp = 0f
+        hasStrokeMotion = false
+        lastSnapshot = null
+        lastTermEvidence = 0f
+        lastTermOverride = false
+        lastTermUsedOutside = false
         if (predictIntent) {
             resetCentering()
             lockedTarget = null
@@ -1032,9 +1098,16 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     }
 
     fun beginTouch() {
+        strokeId++
         predictor?.onStrokeStart()
+        terminalTracker?.onStrokeStart()
         resetCentering()
         strokeTravelDp = 0f
+        hasStrokeMotion = false
+        lastSnapshot = null
+        lastTermEvidence = 0f
+        lastTermOverride = false
+        lastTermUsedOutside = false
         transitSuppression = 0f
         lastEngagedTargetRect = null
         awayTravelPx = 0f
@@ -1044,6 +1117,26 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         touchOriginCaptured = false
         touchOriginInsideRect = null
     }
+
+    /** Clears only transient move-to-tap feedback while keeping learned habits (temporary suspend/block). */
+    fun clearPendingHabit() {
+        habitLearner?.clearPending()
+    }
+
+    /** Clears all learned personal habit stats (called when Smart target snap is disabled). */
+    fun clearSnapHabit() {
+        habitLearner?.resetAll()
+    }
+
+    fun loadSnapHabit(snapshot: SnapHabitSnapshot, nowWallMs: Long = 0L) {
+        habitLearner?.load(snapshot, nowWallMs)
+    }
+
+    fun habitSnapshot(): SnapHabitSnapshot =
+        habitLearner?.snapshot() ?: SnapHabitSnapshot.EMPTY
+
+    fun consumeHabitDirty(): Boolean =
+        habitLearner?.consumeDirty() ?: false
 
     fun reset() {
         invalidatePrediction()
@@ -1125,11 +1218,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     fun adjustMotion(
         x: Float, y: Float, dx: Float, dy: Float,
         motion: SnapMotion, density: Float, snapshot: SnapTargetSnapshot, config: AssistSnapConfig,
+        elapsedMs: Long = -1L,
     ): Pair<Float, Float> = adjustStep(
         x, y, dx, dy, motion.cursorSpeedDpPerSec, motion.ballisticsMultiplier, motion.dtSec,
         density, snapshot, dragging = false, config = config, sensitivity = motion.sensitivity,
         vxDpPerSec = motion.vxDpPerSec, vyDpPerSec = motion.vyDpPerSec, tremorConfidence = motion.tremorConfidence,
-        allowCenter = motion.allowCenter,
+        allowCenter = motion.allowCenter, elapsedMs = elapsedMs,
     )
 
     fun adjustStep(
@@ -1149,6 +1243,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         vyDpPerSec: Float = Float.NaN,
         tremorConfidence: Float = 0f,
         allowCenter: Boolean = true,
+        elapsedMs: Long = -1L,
     ): Pair<Float, Float> {
         lastApproachSteerPx = 0f
         if (!x.isFinite() || !y.isFinite() || !dx.isFinite() || !dy.isFinite()) {
@@ -1186,6 +1281,52 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         val effectiveSpeedDp = releaseSpeedDpPerSec
         val speedWeight = 1f - smoothRamp(effectiveSpeedDp, config.speedFullDpPerSec, config.speedCutoffDpPerSec)
         val minGainAllowed = (1f - config.maxInsideBrake * speedWeight).coerceIn(0f, 1f)
+        lastTermEvidence = 0f
+        lastTermOverride = false
+        lastTermUsedOutside = false
+
+        val tracker = terminalTracker
+        val basePredictor = predictor
+        val habit = habitLearner?.modifiers
+        if (predictIntent && tracker != null && basePredictor != null && habit != null) {
+            if (strokeId == 0L) strokeId = 1L
+            lastSnapshot = snapshot
+            lastUsedDensity = safeDensity
+            lastSensScale = sensScale
+            if (stepLenRaw > 1e-5f) {
+                hasStrokeMotion = true
+                habitLearner?.onCursorMoved(x, y, safeDensity)
+                tracker.step(
+                    cursorX = x,
+                    cursorY = y,
+                    rawDxPx = dx,
+                    rawDyPx = dy,
+                    dtSec = safeDt,
+                    density = safeDensity,
+                    sensScale = sensScale,
+                    snapshot = snapshot.intentRects,
+                    snapTargets = snapshot.intentTargets,
+                    basePredictor = basePredictor,
+                    centeredTargetRect = centeredTargetRect,
+                    transitSuppression = transitSuppression,
+                    habit = habit,
+                    tremorConfidence = tremorConfidence,
+                    elapsedMs = elapsedMs,
+                    enabled = config.snapEnabled,
+                )
+            } else {
+                tracker.onStationary()
+            }
+        }
+        val termEvidence = if (config.snapEnabled && tracker != null) tracker.evidence else 0f
+        val termIdx = if (tracker != null) tracker.lockedIndex else -1
+        val termSpeedFloor = if (config.snapEnabled && termEvidence >= TERMINAL_BLEND_MIN_EVIDENCE) {
+            termEvidence * (0.45f + 0.55f * (1f - smoothRamp(effectiveSpeedDp, 220f, 520f)))
+        } else {
+            0f
+        }
+        val effSpeedWeight = max(speedWeight, termSpeedFloor)
+        val effMinGainAllowed = (1f - config.maxInsideBrake * effSpeedWeight).coerceIn(0f, 1f)
 
         val motionAim = if (predictor != null) {
             // Apply one adaptive range to all motion effects, including lateral steering
@@ -1203,11 +1344,69 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             val inside = selected?.rect?.contains(x, y) == true
             val inRange = selected != null && (inside || (prediction.radiusDp > 0f &&
                 selected.rect.distanceTo(x, y) <= prediction.radiusDp * safeDensity))
-            if (!inRange || speedWeight <= 0f || (!config.snapEnabled && config.maxInsideBrake == 0f)) {
+            val baseAccepted = inRange && speedWeight > 0f && (config.snapEnabled || config.maxInsideBrake > 0f)
+            if (baseAccepted && selected != null) {
+                if (tracker != null && habit != null && config.snapEnabled &&
+                    termEvidence >= TERMINAL_BLEND_MIN_EVIDENCE &&
+                    termIdx == predictor.lockedIndex
+                ) {
+                    prediction.blendTerminalBoost(selected, safeDensity, termEvidence, tracker.confidence, habit)
+                    lastTermEvidence = termEvidence
+                    lastTermUsedOutside = !inside
+                }
+                SnapAimResult(selected, inside)
+            } else if (tracker != null && habit != null && config.snapEnabled &&
+                termIdx >= 0 && termEvidence >= TERMINAL_OVERRIDE_MIN_EVIDENCE && tracker.isUnambiguous
+            ) {
+                val termTarget = snapshot.intentTargets.getOrNull(termIdx)
+                if (termTarget != null && termTarget.edgeCaptureEligible && termTarget.rect != centeredTargetRect) {
+                    prediction.applyTerminalResponse(
+                        target = termTarget,
+                        baseRadiusDp = config.maxOuterRadiusDp,
+                        density = safeDensity,
+                        termConfidence = tracker.confidence,
+                        termHoming = tracker.homing,
+                        termRetention = tracker.retention,
+                        termStability = tracker.stability,
+                        speedDpPerSec = effectiveSpeedDp,
+                        habit = habit,
+                    )
+                    val termInside = termTarget.rect.contains(x, y)
+                    val termDistPx = termTarget.rect.distanceTo(x, y)
+                    val termInRange = termInside || (prediction.radiusDp > 0f &&
+                        termDistPx <= prediction.radiusDp * safeDensity)
+                    if (termInRange) {
+                        val termGain = if (!termInside) {
+                            val halfDimDp = 0.5f * min(termTarget.rect.width, termTarget.rect.height) / safeDensity
+                            val distDp = termDistPx / safeDensity
+                            val predOverCenter = (tracker.stopDistDp - (distDp + halfDimDp)).coerceAtLeast(0f)
+                            val overScale = smoothRamp(predOverCenter, 2f, 20f)
+                            val nearScale = 1f - smoothRamp(distDp, 8f, 22f)
+                            (1f - 0.12f * config.maxInsideBrake * termEvidence * overScale * nearScale *
+                                prediction.brakeWeight).coerceIn(0.88f, 1f)
+                        } else {
+                            1f
+                        }
+                        prediction.dx = dx * termGain
+                        prediction.dy = dy * termGain
+                        prediction.gainApplied = termGain
+                        prediction.lockedIndex = termIdx
+                        prediction.insideLocked = termInside
+                        lastTermEvidence = termEvidence
+                        lastTermOverride = true
+                        lastTermUsedOutside = !termInside
+                        SnapAimResult(termTarget, termInside)
+                    } else {
+                        prediction.setPassthrough(dx, dy)
+                        SnapAimResult(null, false)
+                    }
+                } else {
+                    prediction.setPassthrough(dx, dy)
+                    SnapAimResult(null, false)
+                }
+            } else {
                 prediction.setPassthrough(dx, dy)
                 SnapAimResult(null, false)
-            } else {
-                SnapAimResult(selected, inside)
             }
         } else {
             resolveSnapAim(x, y, safeDensity, snapshot, allowEdgeCapture = false,
@@ -1222,7 +1421,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             touchOriginInsideRect = null
         }
 
-        if (effectiveSpeedDp > config.highlightHideSpeedDpPerSec) {
+        val bypassHighSpeedHide = predictIntent && config.snapEnabled && lastTermOverride
+        if (!bypassHighSpeedHide && effectiveSpeedDp > config.highlightHideSpeedDpPerSec) {
             resetCentering()
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = currentInsideRect)
             if (currentInsideRect != null) {
@@ -1236,7 +1436,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             highlightedInside = false
             lockedTarget = null
             releaseGain(safeDt, minGainAllowed)
-            return (dx * currentGain) to (dy * currentGain)
+            val outX = dx * currentGain
+            val outY = dy * currentGain
+            lastStrokeCursorX = x + outX
+            lastStrokeCursorY = y + outY
+            terminalTracker?.notifyAssistedStepEnd(lastStrokeCursorX, lastStrokeCursorY)
+            return outX to outY
         }
 
         var stepX: Float
@@ -1290,13 +1495,13 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             val alreadyCentered = config.snapEnabled && centeredTargetRect == target.rect
             val brakeDensityFactor = 0.74f + 0.26f * target.densityFactor
             val transitBrakeScale = 1f - SNAP_TRANSIT_BRAKE_RELIEF * transitSuppression
-            val desiredGain = if (config.maxInsideBrake > 0f && speedWeight > 0.001f) {
+            val desiredGain = if (config.maxInsideBrake > 0f && effSpeedWeight > 0.001f) {
                 val centeredBrakeScale = if (alreadyCentered) SNAP_CENTERED_BRAKE_SCALE else 1f
                 val brakeWeight = if (predictIntent) prediction.brakeWeight else 1f
                 val brake = config.maxInsideBrake * brakeWeight * aimWeight *
                     target.sizeFactor *
                     brakeDensityFactor *
-                    speedWeight *
+                    effSpeedWeight *
                     centeredBrakeScale *
                     transitBrakeScale
                 val rawTargetGain = (1f - brake).coerceIn(1f - config.maxInsideBrake, 1f)
@@ -1321,7 +1526,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 1f
             }
             // The predictor already smooths confidence. Drop braking immediately on an escape.
-            if (predictIntent) currentGain = desiredGain else stepGain(desiredGain, safeDt, minGainAllowed)
+            if (predictIntent) currentGain = desiredGain else stepGain(desiredGain, safeDt, effMinGainAllowed)
             stepX = dx * currentGain
             stepY = dy * currentGain
 
@@ -1331,7 +1536,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 aimWeight > 0f &&
                 !alreadyCentered &&
                 target.edgeCaptureEligible &&
-                speedWeight > 0.001f &&
+                effSpeedWeight > 0.001f &&
                 transitPullScale > 0.001f &&
                 stepLen > 1e-4f &&
                 toAnchorDist > centerArrivalPx
@@ -1353,7 +1558,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     }
                     val strengthFactor = sqrt(config.strengthPercent / 100f)
                     val pullWeight = if (predictIntent) prediction.pullWeight else 1f
-                    val insideSteerRatio = 0.75f * strengthFactor * speedWeight * aimWeight * pullWeight *
+                    val insideSteerRatio = 0.75f * strengthFactor * effSpeedWeight * aimWeight * pullWeight *
                         target.sizeFactor * target.densityFactor * dirScale * transitPullScale
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     if (pullMag > 0f) {
@@ -1524,19 +1729,35 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         if (predictIntent) {
             val target = lockedTarget
             val moveSpeedDp = max(effectiveSpeedDp, instSpeedDp)
-            val centerScale = if (target != null) computeCenterMotionScale(target, moveSpeedDp, safeDensity) else 0f
+            val habitMods = habitLearner?.modifiers
+            val baseCenterScale = if (target != null) computeCenterMotionScale(target, moveSpeedDp, safeDensity) else 0f
+            val termCenterScale = if (lastTermEvidence >= TERMINAL_BLEND_MIN_EVIDENCE && habitMods != null) {
+                val zoneScale = if (lastTermUsedOutside) TERMINAL_OUTSIDE_CENTER_SCALE else 1f
+                smoothRamp(lastTermEvidence, TERMINAL_BLEND_MIN_EVIDENCE, 0.72f) * zoneScale * habitMods.centerPullScale
+            } else {
+                0f
+            }
+            val centerScale = max(baseCenterScale * (habitMods?.centerPullScale ?: 1f), termCenterScale)
+                .coerceIn(0f, 1.0f)
+            val speedGateOk = moveSpeedDp <= config.speedFullDpPerSec || lastTermEvidence >= 0.35f
             if (allowCenter && target != null && config.snapEnabled && target.edgeCaptureEligible &&
                 target.rect != centeredTargetRect && prediction.confidence >= 0.45f &&
-                prediction.assistance > 0.05f && prediction.centerFraction > 0.20f &&
+                prediction.assistance > 0.05f && prediction.centerFraction > 0.16f &&
                 transitSuppression < 0.60f && centerScale > 0.02f &&
-                moveSpeedDp <= config.speedFullDpPerSec
+                speedGateOk
             ) {
                 val (ax, ay) = target.rect.centerSnapPoint(x + stepX, y + stepY, safeDensity)
                 val remX = ax - (x + stepX)
                 val remY = ay - (y + stepY)
                 val approaching = dx * (ax - x) + dy * (ay - y) > 0f
                 if (approaching) {
-                    val fraction = advanceCenterPull(target.rect, hypot(remX, remY), safeDt, safeDensity, config, centerScale)
+                    val confirmScale = (1f - smoothRamp(lastTermEvidence, 0.25f, 0.70f)) *
+                        (habitMods?.confirmTimeScale ?: 1f)
+                    val centerSpeedScale = habitMods?.centerSpeedScale ?: 1f
+                    val fraction = advanceCenterPull(
+                        target.rect, hypot(remX, remY), safeDt, safeDensity, config, centerScale,
+                        confirmScale, centerSpeedScale,
+                    )
                     stepX += remX * fraction
                     stepY += remY * fraction
                     lastApproachSteerPx = hypot(stepX - dx * currentGain, stepY - dy * currentGain)
@@ -1554,7 +1775,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 y = y + stepY,
                 density = safeDensity,
                 snapshot = snapshot,
-                allowEdgeCapture = config.outerSnapEnabled && effectiveSpeedDp <= config.speedCutoffDpPerSec,
+                allowEdgeCapture = config.outerSnapEnabled &&
+                    (effectiveSpeedDp <= config.speedCutoffDpPerSec || lastTermOverride),
                 previous = highlightedTarget ?: lockedTarget,
                 config = config,
             )
@@ -1565,6 +1787,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             highlightedInside = false
         }
 
+        lastStrokeCursorX = x + stepX
+        lastStrokeCursorY = y + stepY
+        terminalTracker?.notifyAssistedStepEnd(lastStrokeCursorX, lastStrokeCursorY)
         return stepX to stepY
     }
 
@@ -1583,7 +1808,14 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     // Convert cumulative progress into a fraction of the remaining distance so
     // the same stroke has the same strength at different input sampling rates.
     private fun advanceCenterPull(
-        rect: SnapRect, remaining: Float, dt: Float, density: Float, config: AssistSnapConfig, centerScale: Float,
+        rect: SnapRect,
+        remaining: Float,
+        dt: Float,
+        density: Float,
+        config: AssistSnapConfig,
+        centerScale: Float,
+        confirmScale: Float = 1f,
+        centerSpeedScale: Float = 1f,
     ): Float {
         if (rect != centeringRect) {
             resetCentering()
@@ -1593,8 +1825,10 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         // if certainty drops, nor spend more than the adaptive speed budget.
         val dtSafe = min(dt, INTENT_CONFIRM_SEC)
         centeringSec += dtSafe * prediction.pullWeight
-        val end = INTENT_CONFIRM_SEC + INTENT_CENTER_SEC
-        val progress = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end)
+        val effConfirmSec = (INTENT_CONFIRM_SEC * confirmScale).coerceIn(0f, INTENT_CONFIRM_SEC * 1.30f)
+        val effCenterSec = INTENT_CENTER_SEC / centerSpeedScale.coerceIn(0.75f, 1.35f)
+        val end = effConfirmSec + effCenterSec
+        val progress = smoothRamp(centeringSec, effConfirmSec, end)
         val goal = progress * config.centerPullFraction * prediction.centerFraction * centerScale
         val room = 1f - appliedCenterFraction
         if (goal <= appliedCenterFraction || room <= 0f) return 0f
@@ -1602,7 +1836,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         val maxStep = prediction.centerSpeedDpPerSec * density * dtSafe
         val fraction = if (remaining <= maxStep) requested else min(requested, maxStep / remaining)
         appliedCenterFraction += room * fraction
-        if (centerScale >= 0.85f && centeringSec >= end && fraction >= requested) centeredTargetRect = rect
+        if (!lastTermUsedOutside && centerScale >= 0.75f && centeringSec >= end && fraction >= requested) {
+            centeredTargetRect = rect
+        }
         return fraction
     }
 
@@ -1659,8 +1895,11 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         density: Float,
         snapshot: SnapTargetSnapshot,
         config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
+        elapsedMs: Long = -1L,
+        wallClockMs: Long = 0L,
     ): ClickSnapOutcome {
         if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
+            habitLearner?.clearPending()
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
         val aim = resolveSnapAim(
@@ -1676,7 +1915,34 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             highlightedTarget = aim.target
             highlightedInside = aim.inside
         }
-        val target = aim.target ?: return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
+        val target = aim.target ?: run {
+            habitLearner?.clearPending()
+            return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
+        }
+        val learner = habitLearner
+        val tracker = terminalTracker
+        if (predictIntent && config.snapEnabled && learner != null && tracker != null) {
+            val rawInside = tracker.hasRawAnchor && target.rect.contains(tracker.rawX, tracker.rawY)
+            learner.confirmExplicitClick(
+                snapshot = snapshot,
+                target = target,
+                wasEdgeSnapped = !aim.inside,
+                clickX = x,
+                clickY = y,
+                density = density,
+                elapsedMs = elapsedMs,
+                wallClockMs = wallClockMs,
+                activeStrokeId = strokeId,
+                inStrokeRawInside = rawInside,
+                inStrokeTravelDp = tracker.rawTravelDp,
+                inStrokeFinishSpeedDp = tracker.rawRecentSpeedDp,
+                inStrokeFinishDecelDpPerSec2 = tracker.rawRecentDecelDpPerSec2,
+                inStrokeSensScale = lastSensScale,
+                inStrokeLastMoveElapsedMs = tracker.rawLastMoveElapsedMs,
+            )
+        } else {
+            learner?.clearPending()
+        }
         if (aim.inside) {
             return ClickSnapOutcome(x, y, target, wasEdgeSnapped = false)
         }

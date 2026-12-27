@@ -77,6 +77,8 @@ internal class AccessibilityAssist(
     @Volatile private var defaultLauncherPkg: String? = null
     @Volatile private var defaultLauncherResolved: Boolean = false
     private val snapState = MutableSnapAssistState(predictIntent = true)
+    private val habitPrefs = SnapHabitPrefs(service)
+    private var habitLoaded = false
     val targetLockBoost: Float get() = snapState.targetLockBoost
     private var snapConfig: AssistSnapConfig = AssistSnapConfig.AUTOMATIC
     private var lastNotifiedHighlightRect: SnapRect? = null
@@ -162,11 +164,20 @@ internal class AccessibilityAssist(
         targetsDirty = true
         targetBounds = null
         if (!enabled("snap")) {
+            snapState.clearSnapHabit()
+            habitLoaded = false
+            habitPrefs.clearIfNotEmpty()
             clearSnapHighlight()
-        } else if (!snapConfig.showHighlight) {
-            notifySnapHighlight(null, edgeCapture = false)
-        } else if (active() && !blocked) {
-            updateSnapHover()
+        } else {
+            if (!habitLoaded) {
+                snapState.loadSnapHabit(habitPrefs.load(), System.currentTimeMillis())
+                habitLoaded = true
+            }
+            if (!snapConfig.showHighlight) {
+                notifySnapHighlight(null, edgeCapture = false)
+            } else if (active() && !blocked) {
+                updateSnapHover()
+            }
         }
         if (!needsTargetScan()) {
             clearTargets()
@@ -847,7 +858,10 @@ internal class AccessibilityAssist(
         }
         triggerTargetScan(force = false)
         val (x, y) = position()
-        val adjusted = snapState.adjustMotion(x, y, dx, dy, motion, density, scanResult.snapSnapshot, snapConfig)
+        val adjusted = snapState.adjustMotion(
+            x, y, dx, dy, motion, density, scanResult.snapSnapshot, snapConfig,
+            elapsedMs = SystemClock.elapsedRealtime(),
+        )
         notifySnapHighlight(
             snapState.highlightedTarget,
             edgeCapture = snapState.highlightedTarget != null && !snapState.highlightedInside,
@@ -860,7 +874,14 @@ internal class AccessibilityAssist(
         if (!enabled("snap") || blocked || !active()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
-        val outcome = snapState.resolveClickPoint(x, y, density, scanResult.snapSnapshot, config = snapConfig)
+        val outcome = snapState.resolveClickPoint(
+            x, y, density, scanResult.snapSnapshot, config = snapConfig,
+            elapsedMs = SystemClock.elapsedRealtime(),
+            wallClockMs = System.currentTimeMillis(),
+        )
+        if (snapState.consumeHabitDirty()) {
+            habitPrefs.save(snapState.habitSnapshot())
+        }
         notifySnapHighlight(
             if (snapConfig.showHighlight) outcome.snappedTarget else null,
             edgeCapture = snapConfig.showHighlight && outcome.snappedTarget != null && outcome.wasEdgeSnapped,
@@ -929,7 +950,10 @@ internal class AccessibilityAssist(
     }
 
     fun touchUp() {
-        snapState.endTouch()
+        snapState.endTouch(
+            elapsedMs = SystemClock.elapsedRealtime(),
+            canRecordHabit = enabled("snap") && !blocked && active(),
+        )
         fingerDown = false
         edgeX = 0f
         edgeY = 0f
@@ -945,6 +969,7 @@ internal class AccessibilityAssist(
     fun setBlocked(value: Boolean) {
         blocked = value
         if (value) {
+            snapState.clearPendingHabit()
             resetDwell()
             clearSnapHighlight()
         } else if (enabled("snap") && active()) {

@@ -746,6 +746,7 @@ class MainActivity : Activity() {
                             else -> {
                                 prefs.setFeatureEnabled(key, enabled)
                                 if (key == "snap") {
+                                    if (!enabled) SnapHabitPrefs.clear(this)
                                     val vis = if (enabled) View.VISIBLE else View.GONE
                                     highlightRow.visibility = vis
                                 }
