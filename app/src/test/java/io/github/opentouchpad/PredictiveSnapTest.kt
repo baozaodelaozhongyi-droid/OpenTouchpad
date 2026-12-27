@@ -334,4 +334,89 @@ class PredictiveSnapTest {
         assertEquals(0f, state.targetLockBoost, 0f)
         assertNull(state.highlightedTarget)
     }
+
+    @Test
+    fun longApproachSuppressesPrematureCenterJumpAndKeepsBraking() {
+        val state = MutableSnapAssistState(predictIntent = true)
+        val dt = 1f / 120f
+        val stepDp = 70f * dt
+        var rawX = 40f
+        var x = rawX
+        state.beginTouch()
+        repeat(120) {
+            val (dx, _) = state.adjustStep(
+                x, 116f, stepDp, 0f, 70f, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = 70f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            x += dx
+            rawX += stepDp
+            if (rawX < 100f) {
+                assertTrue("Cursor lunged ahead of raw input before entering target (x=$x rawX=$rawX)", x <= rawX + 1.5f)
+            }
+        }
+        assertTrue("Raw input should end inside icon", icon.contains(rawX, 116f))
+        assertTrue("Assisted cursor should remain inside icon (x=$x)", icon.contains(x, 116f))
+        assertNull("Long continuous approach must not latch centeredTargetRect", state.centeredTargetRect)
+        assertTrue("Inside braking must stay active (gain=${state.currentGain})", state.currentGain < 0.72f)
+        val errBeforeFine = kotlin.math.abs(x - icon.centerX)
+        val fineStep = 12f * dt
+        repeat(30) {
+            val (dx, _) = state.adjustStep(
+                x, 116f, fineStep, 0f, 12f, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = 12f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            x += dx
+        }
+        assertTrue("Slow terminal fine-tune should progress toward center", kotlin.math.abs(x - icon.centerX) < errBeforeFine)
+    }
+
+    @Test
+    fun deceleratingLongApproachSlightlyPastFrontButtonStaysOnFrontButton() {
+        val rear = SnapRect(142, 100, 174, 132)
+        val pair = buildSnapTargetSnapshot(listOf(icon, rear), 1f, 400, 800)
+        val state = MutableSnapAssistState(predictIntent = true)
+        val dt = 1f / 120f
+        val steps = 96 // 0.80s, linear decel 220 -> 40 dp/s (total 104 dp: 30 -> 134)
+        var rawX = 30f
+        var x = rawX
+        var hvx = 220f
+        state.beginTouch()
+        for (i in 1..steps) {
+            val t = i * dt
+            val nextRawX = 30f + 220f * t - 112.5f * t * t
+            val rdx = nextRawX - rawX
+            val instVx = rdx / dt
+            hvx += (instVx - hvx) * (1f - kotlin.math.exp(-dt / 0.025f))
+            val (dx, _) = state.adjustStep(
+                x, 116f, rdx, 0f, hvx, 1f, dt, 1f, pair, false, full,
+                vxDpPerSec = hvx, vyDpPerSec = 0f, allowCenter = true,
+            )
+            x += dx
+            rawX = nextRawX
+        }
+        assertFalse("Precondition: raw endpoint must overshoot front button (rawX=$rawX)", icon.contains(rawX, 116f))
+        assertTrue("Assisted cursor must stay inside front button (x=$x rawX=$rawX)", icon.contains(x, 116f))
+        assertNotEquals("Must not switch lock to rear button", rear, state.lockedTarget?.rect)
+    }
+
+    @Test
+    fun shortDeliberateMicroMoveKeepsFullCentering() {
+        val state = MutableSnapAssistState(predictIntent = true)
+        val dt = 1f / 120f
+        val stepDp = 60f * dt
+        var rawX = 86f
+        var x = rawX
+        state.beginTouch()
+        repeat(24) { // 0.20s, 12 dp total travel at 60 dp/s
+            val (dx, _) = state.adjustStep(
+                x, 116f, stepDp, 0f, 60f, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = 60f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            x += dx
+            rawX += stepDp
+        }
+        assertFalse("Precondition: raw endpoint stays outside icon", icon.contains(rawX, 116f))
+        assertEquals("Short deliberate micro-move must still center", 116f, x, 2f)
+        assertEquals(icon, state.centeredTargetRect)
+    }
 }

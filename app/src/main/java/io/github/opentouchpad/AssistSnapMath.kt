@@ -977,6 +977,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private var centeringRect: SnapRect? = null
     private var centeringSec = 0f
     private var appliedCenterFraction = 0f
+    private var strokeTravelDp = 0f
     val targetLockBoost: Float get() = if (lockedTarget != null) predictor?.terminalLockBoost ?: 0f else 0f
     val insideIntentLock: Boolean get() = lockedTarget != null && predictor?.insideLockedTarget == true &&
         predictor.lockConfidence >= 0.45f
@@ -1013,6 +1014,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
 
     fun invalidatePrediction() {
         predictor?.reset()
+        strokeTravelDp = 0f
         if (predictIntent) {
             resetCentering()
             lockedTarget = null
@@ -1022,6 +1024,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
 
     fun endTouch() {
         predictor?.onStrokeEnd()
+        strokeTravelDp = 0f
         if (predictIntent) {
             resetCentering()
             lockedTarget = null
@@ -1031,6 +1034,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     fun beginTouch() {
         predictor?.onStrokeStart()
         resetCentering()
+        strokeTravelDp = 0f
         transitSuppression = 0f
         lastEngagedTargetRect = null
         awayTravelPx = 0f
@@ -1164,6 +1168,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         }
         lastSpeedDpPerSec = speedDp
         val stepLenRaw = hypot(dx, dy)
+        if (predictIntent) strokeTravelDp += stepLenRaw / safeDensity
         val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.1f) else 0.016f
         val instSpeedDp = (stepLenRaw / (safeDensity * sensScale)) / safeDt
         if (!hasReleaseSpeed) {
@@ -1516,17 +1521,20 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         // Center only on MOVE, so the pull cannot outlive the stroke or race a rescan.
         if (predictIntent) {
             val target = lockedTarget
+            val moveSpeedDp = max(effectiveSpeedDp, instSpeedDp)
+            val centerScale = if (target != null) computeCenterMotionScale(target, moveSpeedDp, safeDensity) else 0f
             if (allowCenter && target != null && config.snapEnabled && target.edgeCaptureEligible &&
                 target.rect != centeredTargetRect && prediction.confidence >= 0.45f &&
                 prediction.assistance > 0.05f && prediction.centerFraction > 0.20f &&
-                transitSuppression < 0.60f && max(effectiveSpeedDp, instSpeedDp) <= config.speedFullDpPerSec
+                transitSuppression < 0.60f && centerScale > 0.02f &&
+                moveSpeedDp <= config.speedFullDpPerSec
             ) {
                 val (ax, ay) = target.rect.centerSnapPoint(x + stepX, y + stepY, safeDensity)
                 val remX = ax - (x + stepX)
                 val remY = ay - (y + stepY)
                 val approaching = dx * (ax - x) + dy * (ay - y) > 0f
                 if (approaching) {
-                    val fraction = advanceCenterPull(target.rect, hypot(remX, remY), safeDt, safeDensity, config)
+                    val fraction = advanceCenterPull(target.rect, hypot(remX, remY), safeDt, safeDensity, config, centerScale)
                     stepX += remX * fraction
                     stepY += remY * fraction
                     lastApproachSteerPx = hypot(stepX - dx * currentGain, stepY - dy * currentGain)
@@ -1558,10 +1566,20 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         return stepX to stepY
     }
 
+    private fun computeCenterMotionScale(target: SnapTarget, speedDp: Float, density: Float): Float {
+        val minDimDp = min(target.rect.width, target.rect.height) / density
+        val nearDp = (minDimDp * 0.45f).coerceIn(10f, 16f)
+        val farDp = (minDimDp * 0.85f).coerceIn(22f, 26f)
+        val travelWeight = 1f - smoothRamp(strokeTravelDp, nearDp, farDp)
+        val shortSpeedScale = 1f - smoothRamp(speedDp, 65f, 110f)
+        val fineTuneScale = 1f - smoothRamp(speedDp, 12f, 24f)
+        return max(travelWeight * shortSpeedScale, fineTuneScale)
+    }
+
     // Convert cumulative progress into a fraction of the remaining distance so
     // the same stroke has the same strength at different input sampling rates.
     private fun advanceCenterPull(
-        rect: SnapRect, remaining: Float, dt: Float, density: Float, config: AssistSnapConfig,
+        rect: SnapRect, remaining: Float, dt: Float, density: Float, config: AssistSnapConfig, centerScale: Float,
     ): Float {
         if (rect != centeringRect) {
             resetCentering()
@@ -1573,14 +1591,14 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         centeringSec += dtSafe * prediction.pullWeight
         val end = INTENT_CONFIRM_SEC + INTENT_CENTER_SEC
         val progress = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end)
-        val goal = progress * config.centerPullFraction * prediction.centerFraction
+        val goal = progress * config.centerPullFraction * prediction.centerFraction * centerScale
         val room = 1f - appliedCenterFraction
         if (goal <= appliedCenterFraction || room <= 0f) return 0f
         val requested = (goal - appliedCenterFraction) / room
         val maxStep = prediction.centerSpeedDpPerSec * density * dtSafe
         val fraction = if (remaining <= maxStep) requested else min(requested, maxStep / remaining)
         appliedCenterFraction += room * fraction
-        if (centeringSec >= end && fraction >= requested) centeredTargetRect = rect
+        if (centerScale >= 0.85f && centeringSec >= end && fraction >= requested) centeredTargetRect = rect
         return fraction
     }
 
