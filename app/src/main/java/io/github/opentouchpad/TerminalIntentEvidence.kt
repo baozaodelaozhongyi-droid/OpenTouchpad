@@ -39,6 +39,8 @@ internal class TerminalIntentTracker {
         private set
     var turnInstability: Float = 0f
         private set
+    var hadSharpTurn: Boolean = false
+        private set
     val recentlyTurned: Boolean
         get() = postTurnSec > 0f || turnInstability > 0.12f
     val approachDirX: Float
@@ -114,6 +116,7 @@ internal class TerminalIntentTracker {
         rawRecentDecelDpPerSec2 = 0f
         rawLastMoveElapsedMs = -1L
         postTurnSec = 0f
+        hadSharpTurn = false
         seenSnapshot = null
         seenGeneration = -1
     }
@@ -129,6 +132,7 @@ internal class TerminalIntentTracker {
         rawRecentDecelDpPerSec2 = 0f
         rawLastMoveElapsedMs = -1L
         postTurnSec = 0f
+        hadSharpTurn = false
     }
 
     fun onStrokeEnd() {
@@ -138,6 +142,7 @@ internal class TerminalIntentTracker {
         hasRawAnchor = false
         hasPrevAssisted = false
         postTurnSec = 0f
+        hadSharpTurn = false
     }
 
     fun onStationary() {
@@ -238,6 +243,7 @@ internal class TerminalIntentTracker {
             rawRecentDecelDpPerSec2 = 0f
             rawLastMoveElapsedMs = -1L
             postTurnSec = 0f
+            hadSharpTurn = false
         }
 
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
@@ -266,6 +272,7 @@ internal class TerminalIntentTracker {
             rawRecentSpeedDp = instSpeedDp
             rawRecentDecelDpPerSec2 = 0f
             postTurnSec = 0f
+            hadSharpTurn = false
         }
         rawX += rawDxPx
         rawY += rawDyPx
@@ -282,6 +289,7 @@ internal class TerminalIntentTracker {
         // Sharp direction reversal immediately clears terminal evidence and latches turn-escape.
         if (checkSharpTurnOrEscape(dirX, dirY, instSpeedDp, safeTremor, safeDensity, snapshot)) {
             postTurnSec = POST_TURN_HOLD_SEC
+            hadSharpTurn = true
             clearOutput()
             reseedKinematics(dirX, dirY, instSpeedDp)
             return

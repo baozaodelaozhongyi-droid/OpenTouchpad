@@ -1365,17 +1365,27 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             if (baseAccepted && selected != null) {
                 termOverrideActiveRect = null
                 if (tracker != null && habit != null && config.snapEnabled &&
-                    termEvidence >= TERMINAL_ACTIVE_MIN_EVIDENCE &&
                     termIdx == predictor.lockedIndex
                 ) {
+                    val canBoostEvidence = tracker.stopInsideWithMargin &&
+                        !tracker.requiresDualAgreement &&
+                        !tracker.recentlyTurned &&
+                        transitSuppression < 0.05f &&
+                        predictor.lockConfidence >= 0.6f &&
+                        termEvidence >= TERMINAL_BLEND_MIN_EVIDENCE
+                    val effectiveEvidence = if (canBoostEvidence) {
+                        min(1f, termEvidence + 0.15f * (1f - smoothRamp(effectiveSpeedDp, 80f, 135f)))
+                    } else {
+                        termEvidence
+                    }
                     val dualOk = predictor.lockConfidence >= 0.45f &&
                         tracker.stopInsideWithMargin && (
                             !tracker.requiresDualAgreement ||
                                 (inside && tracker.rawInsideLocked)
                             )
-                    if (dualOk) {
-                        prediction.blendTerminalBoost(selected, safeDensity, termEvidence, habit)
-                        lastTermEvidence = termEvidence
+                    if (effectiveEvidence >= TERMINAL_ACTIVE_MIN_EVIDENCE && dualOk) {
+                        prediction.blendTerminalBoost(selected, safeDensity, effectiveEvidence, habit)
+                        lastTermEvidence = effectiveEvidence
                         lastTermUsedOutside = !inside
                     }
                 }
@@ -1817,6 +1827,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     val insideNow = target.rect.contains(x, y)
                     val conservativeTerm = termTracker.requiresDualAgreement ||
                         termTracker.recentlyTurned ||
+                        termTracker.hadSharpTurn ||
                         transitSuppression > 0.05f
                     val estRemainPx = if (insideNow) {
                         stopDistPx * currentGain
