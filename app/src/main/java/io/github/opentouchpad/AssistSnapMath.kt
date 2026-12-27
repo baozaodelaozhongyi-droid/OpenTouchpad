@@ -28,8 +28,8 @@ internal class SnapMotion(
  *   finger bias; `80%..100%` locks straight to geometric center);
  * - [brakePercent] (`0..80`, default `45`): max inside-target deceleration percentage (full braking across all
  *   movement directions, easing after snapping once per visit);
- * - [radiusDp] (`0..24`, default `12`): unified max exterior assist radius (dp) for low-speed magnetic pull,
- *   edge-capture highlight halo, exterior release snap, and click-time near-miss rescue.
+ * - [radiusDp] (`0..24`, default `12`): baseline for predictive motion, hard upper bound for
+ *   geometric capture, omnidirectional snap and click-time near-miss rescue.
  *
  * Geometric edge capture is strictly clamped below `gapRadiusRatio * nearestGapPx` (`< 0.50 * gap`)
  * so adjacent controls never overlap or hijack each other, while ballistic fast sweeps stay 1:1.
@@ -222,6 +222,13 @@ internal data class SnapTarget(
     val edgeCaptureEligible: Boolean = true,
     val intentIndex: Int = -1,
 ) {
+    // Density counts clusters. The gap also catches a single close neighbor.
+    // Never use the gap to decide *which* target wins a predictive lock.
+    fun intentOpenness(density: Float): Float {
+        val space = smoothRamp(nearestGapPx / density, 0f, SNAP_CLOSE_NEIGHBOR_GAP_DP)
+        return densityFactor * (0.6f + 0.4f * space)
+    }
+
     /** Non-overlapping unified exterior assist radius, strictly `< gapRadiusRatio * nearestGapPx`. */
     fun outerRadiusPx(config: AssistSnapConfig, density: Float): Float {
         if (!edgeCaptureEligible || config.maxOuterRadiusDp <= 0f) return 0f
@@ -1184,12 +1191,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         val minGainAllowed = (1f - config.maxInsideBrake * speedWeight).coerceIn(0f, 1f)
 
         val motionAim = if (predictor != null) {
-            // The lock chooses the target. Only the user's radius limits its reach,
-            // even when another control is nearer or owns the geometric edge halo.
-            val radius = if (config.snapEnabled && speedWeight > 0f) config.maxOuterRadiusDp else 0f
+            // Apply one adaptive range to all motion effects, including lateral steering
+            // inside the predictor. Hover and tap rescue retain their geometric limits.
+            val baseRadius = if (config.snapEnabled && speedWeight > 0f) config.maxOuterRadiusDp else 0f
             predictor.step(
                 x, y, dx, dy, vxDpPerSec, vyDpPerSec, safeDt, safeDensity, snapshot.intentRects,
-                tremorConfidence, prediction, steerRadiusDp = radius,
+                tremorConfidence, prediction, snapTargets = snapshot.intentTargets, baseRadiusDp = baseRadius,
                 steerScale = (config.strengthPercent / AssistSnapConfig.DEFAULT_STRENGTH.toFloat()) *
                     (1f - transitSuppression) * speedWeight,
                 outsideBrake = 0.20f * config.maxInsideBrake * speedWeight,
@@ -1197,8 +1204,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             // A zero step can briefly preserve an inside lock during a tremor reversal.
             val selected = snapshot.intentTargets.getOrNull(predictor.lockedIndex)
             val inside = selected?.rect?.contains(x, y) == true
-            val inRange = selected != null && (inside || (selected.edgeCaptureEligible &&
-                radius > 0f && selected.rect.distanceTo(x, y) <= radius * safeDensity))
+            val inRange = selected != null && (inside || (prediction.radiusDp > 0f &&
+                selected.rect.distanceTo(x, y) <= prediction.radiusDp * safeDensity))
             if (!inRange || speedWeight <= 0f || (!config.snapEnabled && config.maxInsideBrake == 0f)) {
                 prediction.setPassthrough(dx, dy)
                 SnapAimResult(null, false)
@@ -1347,7 +1354,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         1f - (1f - crowdExit) * smoothRamp(-motionDotToAnchor, 0f, 0.25f)
                     }
                     val strengthFactor = sqrt(config.strengthPercent / 100f)
-                    val insideSteerRatio = 0.75f * strengthFactor * speedWeight * aimWeight *
+                    val pullWeight = if (predictIntent) prediction.pullWeight else 1f
+                    val insideSteerRatio = 0.75f * strengthFactor * speedWeight * aimWeight * pullWeight *
                         target.sizeFactor * target.densityFactor * dirScale * transitPullScale
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     if (pullMag > 0f) {
@@ -1567,8 +1575,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             centeringRect = rect
             centeringSec = 0f
         }
-        // A single delayed frame must never count as a sustained approach.
-        val elapsed = min(dt, INTENT_CONFIRM_SEC)
+        // Scale the rate, not the accumulated fraction. A drop in confidence must
+        // never reverse a previous correction. A delayed sample cannot finish a pull.
+        val elapsed = min(dt, INTENT_CONFIRM_SEC) * prediction.pullWeight
         val end = INTENT_CONFIRM_SEC + INTENT_CENTER_SEC
         val before = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end) * config.centerPullFraction
         centeringSec += elapsed

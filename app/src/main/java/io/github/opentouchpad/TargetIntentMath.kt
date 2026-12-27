@@ -274,6 +274,31 @@ internal class TargetStepResult {
     var insideLocked: Boolean = false
     var gainApplied: Float = 1f
     var assistance: Float = 0f
+    var radiusDp: Float = 0f
+        private set
+    var pullWeight: Float = 0f
+        private set
+
+    // Apply policy only after scoring. A target outside the current reach can
+    // accumulate evidence without moving the cursor or changing its own score.
+    fun updateSnapResponse(
+        target: SnapTarget?, baseRadiusDp: Float, density: Float,
+        confidence: Float, homing: Float, retention: Float,
+    ) {
+        if (target == null) {
+            // Standalone predictor with no snap policy.
+            radiusDp = baseRadiusDp
+            pullWeight = 1f
+            return
+        }
+        val certainty = smoothRamp(confidence, 0.42f, 0.72f) * homing * retention
+        val openness = target.intentOpenness(density)
+        // 12 dp becomes 5.4..21 dp in open space. Apply crowding after the cap
+        // so even the maximum slider position backs off in a tightly packed grid.
+        val reach = minOf(AssistSnapConfig.MAX_RADIUS_DP.toFloat(), baseRadiusDp * (0.45f + 1.30f * certainty))
+        radiusDp = if (target.edgeCaptureEligible) reach * (0.45f + 0.55f * openness) else 0f
+        pullWeight = (0.25f + 0.75f * certainty) * (0.70f + 0.30f * openness)
+    }
 
     fun setPassthrough(stepDx: Float, stepDy: Float) {
         dx = stepDx
@@ -283,6 +308,8 @@ internal class TargetStepResult {
         insideLocked = false
         gainApplied = 1f
         assistance = 0f
+        radiusDp = 0f
+        pullWeight = 0f
     }
 }
 
@@ -511,7 +538,8 @@ internal class TargetIntentPredictor(
         tremorConfidence: Float = 0f,
         out: TargetStepResult,
         // Apply limits before accumulating lateral displacement for the unsteered reference.
-        steerRadiusDp: Float = Float.POSITIVE_INFINITY,
+        snapTargets: List<SnapTarget>? = null,
+        baseRadiusDp: Float = Float.POSITIVE_INFINITY,
         steerScale: Float = 1f,
         outsideBrake: Float = 0.20f,
     ) {
@@ -1034,6 +1062,7 @@ internal class TargetIntentPredictor(
         val effectiveRetention = (retention * curveGate * turnBrakeScale).coerceIn(0f, 1f)
         lastHomingFactor = homingFactor
         lastLockRetention = effectiveRetention
+        out.updateSnapResponse(snapTargets?.get(li), baseRadiusDp, safeDensity, lockConfidence, homingFactor, effectiveRetention)
 
         val prox = if (inside) 1f else (1f - distPx / (32f * safeDensity)).coerceIn(0f, 1f)
         val effectiveDimDp = hypot(rectW * dirX, rectH * dirY) / safeDensity
@@ -1049,12 +1078,12 @@ internal class TargetIntentPredictor(
             val predOvershoot = maxOf(0f, predDistDp - distDp)
             val predGate = 1f - smoothRamp(predOvershoot, 20f, 48f) * predReliability
             val outsideBrakeScale = (nearGate * predGate).coerceIn(0f, 1f)
-            (1f - outsideBrake * assist * outsideBrakeScale).coerceIn(0.80f, 1f)
+            (1f - outsideBrake * assist * outsideBrakeScale * out.pullWeight).coerceIn(0.80f, 1f)
         }
 
         // 目标外纯正交有界纠偏：保留微偏纠偏能力，由前向投影吸收总步长约束，零额外前推、零反向拉扯
         var latSteer = 0f
-        if (!inside && steerScale > 0f && distDp <= steerRadiusDp &&
+        if (!inside && steerScale > 0f && distDp <= out.radiusDp &&
             lockConfidence >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
             homingFactor > 0.08f && speed < 260f
         ) {
@@ -1081,7 +1110,7 @@ internal class TargetIntentPredictor(
                     val latErr = (safeX - predX) * perpX + (safeY - predY) * perpY
                     val guidanceScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist *
                         (1f - smoothRamp(speed, 130f, 260f)) * offRayAimFactor
-                    val rawLatSteer = latErr * steerScale * guidanceScale
+                    val rawLatSteer = latErr * steerScale * guidanceScale * out.pullWeight
                     val maxSteer = minOf(stepMag * 0.32f, abs(latErr))
                     latSteer = rawLatSteer.coerceIn(-maxSteer, maxSteer)
                 }

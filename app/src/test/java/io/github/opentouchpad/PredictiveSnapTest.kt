@@ -23,6 +23,87 @@ class PredictiveSnapTest {
         vxDpPerSec = dx / 0.016f, vyDpPerSec = dy / 0.016f, allowCenter = allowCenter,
     )
 
+    private val grid = buildSnapTargetSnapshot(
+        (0..1).flatMap { col ->
+            (-1..1).map { row ->
+                SnapRect(100 + 36 * col, 100 + 36 * row, 132 + 36 * col, 132 + 36 * row)
+            }
+        }, 1f, 400, 800,
+    )
+
+    @Test
+    fun adaptiveResponseScalesWithConfidenceSpaceAndDensityIndependentDistance() {
+        val result = TargetStepResult()
+        val isolated = targets.smallTargets.single()
+        val crowded = grid.smallTargets.single { it.rect == icon }
+        result.updateSnapResponse(isolated, 12f, 1f, 0.48f, 1f, 1f)
+        assertTrue(result.radiusDp in 1f..10f)
+        val weakPull = result.pullWeight
+        result.updateSnapResponse(isolated, 12f, 1f, 0.8f, 1f, 1f)
+        assertEquals(21f, result.radiusDp, 0.001f)
+        assertTrue(result.pullWeight > weakPull)
+        result.updateSnapResponse(isolated, 24f, 1f, 0.8f, 1f, 1f)
+        assertEquals(24f, result.radiusDp, 0.001f)
+        result.updateSnapResponse(crowded, 12f, 1f, 0.8f, 1f, 1f)
+        assertTrue(result.radiusDp < 12f && result.pullWeight < 1f)
+        val radius = result.radiusDp
+        val scaled = crowded.copy(nearestGapPx = crowded.nearestGapPx * 3f)
+        result.updateSnapResponse(scaled, 12f, 3f, 0.8f, 1f, 1f)
+        assertEquals(radius, result.radiusDp, 0.001f)
+        result.setPassthrough(1f, 0f)
+        assertEquals(0f, result.radiusDp, 0f)
+        assertEquals(0f, result.pullWeight, 0f)
+    }
+
+    @Test
+    fun steadyApproachExtendsReachWithoutExtendingTapRescueOrPullingOnExit() {
+        val state = MutableSnapAssistState(predictIntent = true)
+        state.beginTouch()
+        // A single sample at 18 dp cannot trigger a 12 dp baseline.
+        assertEquals(0.5f to 0f, state.move(82f, 116f, 0.5f))
+        assertNull(state.lockedTarget)
+        var x = 82.5f
+        repeat(5) { x += state.move(x, 116f, 0.5f).first }
+        assertEquals(icon, state.lockedTarget?.rect)
+        assertTrue("Pull must start outside the baseline at x=$x", x > 85f)
+        assertFalse(state.resolveClickPoint(84f, 116f, 1f, targets, full).wasEdgeSnapped)
+        assertEquals(-1f to 0f, state.move(x, 116f, -1f))
+        assertNull(state.lockedTarget)
+        state.endTouch()
+        assertNull(state.resolveReleaseSnapPoint(x, 116f, 1f, targets, full))
+
+        val capped = AssistSnapConfig.fromSettings(100, 45, 24)
+        state.beginTouch()
+        repeat(8) { assertEquals(0.5f to 0f, state.move(70f + it * 0.5f, 116f, 0.5f, config = capped)) }
+        assertNull(state.lockedTarget)
+    }
+
+    @Test
+    fun identicalApproachEngagesLaterAndMoreGentlyInAGrid() {
+        val open = MutableSnapAssistState(predictIntent = true)
+        val dense = MutableSnapAssistState(predictIntent = true)
+        open.beginTouch()
+        dense.beginTouch()
+        repeat(6) {
+            val x = 82f + it * 0.5f
+            open.move(x, 116f, 0.5f)
+            assertEquals(0.5f to 0f, dense.move(x, 116f, 0.5f, snapshot = grid))
+        }
+        assertEquals(icon, open.lockedTarget?.rect)
+        assertNull(dense.lockedTarget)
+
+        open.beginTouch()
+        dense.beginTouch()
+        var a = 93f
+        var b = 93f
+        repeat(6) {
+            a += open.move(a, 116f, 0.5f).first
+            b += dense.move(b, 116f, 0.5f, snapshot = grid).first
+        }
+        assertEquals(icon, dense.lockedTarget?.rect)
+        assertTrue("Center pull should be weaker in the grid ($b vs $a)", b > 96f && b < a)
+    }
+
     @Test
     fun predictionSelectsTheFartherButtonAndCentersBeforeLift() {
         val behind = SnapRect(56, 100, 88, 132)

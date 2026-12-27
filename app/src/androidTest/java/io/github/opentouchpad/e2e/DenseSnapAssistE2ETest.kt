@@ -1170,7 +1170,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             glideCursorViaPad(service, tile19.centerX, tile19.centerY, sensitivity, fast = true)
 
             // Switch policies live on the same button used for the omnidirectional exit above.
-            updateHud(arena, 100, "PREDICTION + TREMOR · EXIT AND RETURN")
+            updateHud(arena, 100, "ADAPTIVE SNAP + TREMOR · EXIT AND RETURN")
             prefs.assistSnapPrediction = true
             prefs.setFeatureEnabled("tremor", true)
             applySnapSliders(prefs, service, strength = 100, brake = 45, radiusDp = 16)
@@ -1187,12 +1187,15 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 "Predictive snap must let a deliberate exit clear the + button",
                 snapshotOnMain(service).cursorX < plusRect.left - 12f * d,
             )
+            // Both controls are outside the 16 dp geometric radius. A sustained
+            // approach should select + before entering its normal capture range.
             instrumentation.runOnMainSync {
-                service.moveCursorForTest(plusRect.left - 14f * d, plusRect.centerY)
+                service.moveCursorForTest(plusRect.left - 21f * d, plusRect.centerY)
             }
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
-                rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
+                service.snapHighlightRectForTest() == null
             })
+            var earlyCapture = false
             val trace = StringBuilder()
             var beforeLiftX = Float.NaN
             var beforeLiftY = Float.NaN
@@ -1200,10 +1203,16 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 val frame = service.snapshotOverlayStateForTest()
                 beforeLiftX = frame.cursorX
                 beforeLiftY = frame.cursorY
+                if (beforeLiftX < plusRect.left - 16f * d && service.isSnapEdgeCaptureForTest() &&
+                    rectsClose(service.snapHighlightRectForTest(), plusRect)
+                ) {
+                    earlyCapture = true
+                }
                 trace.append(" x=").append(beforeLiftX).append(" n=").append(service.snapTargetCountForTest())
                     .append(" boost=").append(service.targetLockBoostForTest())
                     .append(" halo=").append(service.isSnapEdgeCaptureForTest())
             }
+            assertTrue("The predicted + button should engage beyond 16 dp.$trace", earlyCapture)
             assertTrue(
                 "Prediction must center on $plusRect BEFORE UP, got ($beforeLiftX, $beforeLiftY).$trace",
                 hypot(beforeLiftX - plusRect.centerX, beforeLiftY - plusRect.centerY) <= 4f * d,
