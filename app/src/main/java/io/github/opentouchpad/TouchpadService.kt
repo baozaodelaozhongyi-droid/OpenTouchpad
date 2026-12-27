@@ -992,7 +992,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 cursorX = clampGestureCoord(cursorX, screenW)
                 cursorY = clampGestureCoord(cursorY, screenH)
                 touchpadGesture.syncEdgeHapticPosition(cursorX, cursorY)
-                assist?.invalidateTargets(clearHighlight = true)
+                assist?.invalidateTargets()
             }
 
             override fun onRebuildPanelForSync(landscape: Boolean, syncKeyboardAfter: Boolean) {
@@ -1596,13 +1596,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                     )
                 ) {
                     SnapWindowEventReaction.IGNORE -> Unit
-                    SnapWindowEventReaction.INVALIDATE_KEEP_CACHE -> assist?.invalidateTargets(keepCache = true)
-                    SnapWindowEventReaction.INVALIDATE_AND_CLEAR -> assist?.invalidateTargets(clearHighlight = true)
+                    SnapWindowEventReaction.INVALIDATE_KEEP_CACHE -> assist?.requestTargetRescan()
+                    SnapWindowEventReaction.INVALIDATE_AND_CLEAR -> assist?.invalidateTargets()
                 }
+            } else if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+            ) {
+                assist?.invalidateTargets()
             } else {
-                val clearHighlight = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                assist?.invalidateTargets(clearHighlight = clearHighlight)
+                assist?.requestTargetRescan()
             }
         }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
@@ -3711,6 +3713,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal fun snapHighlightRectForTest(): SnapRect? = snapTargetOverlay.currentTargetRectForTest
     internal fun isSnapEdgeCaptureForTest(): Boolean = snapTargetOverlay.isEdgeCaptureForTest
     internal fun snapTargetCountForTest(): Int = assist?.snapTargetCountForTest() ?: 0
+    internal fun targetLockBoostForTest(): Float = assist?.targetLockBoost ?: 0f
     internal fun lastSnapSteerForTest(): Float = assist?.lastSnapSteerForTest() ?: 0f
     internal fun currentSnapConfigForTest(): AssistSnapConfig = assist?.currentSnapConfigForTest() ?: AssistSnapConfig.DEFAULT
     internal fun refreshAssistTargetsForTest() {

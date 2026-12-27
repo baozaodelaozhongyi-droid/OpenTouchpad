@@ -195,21 +195,21 @@ internal class AccessibilityAssist(
         if (fingerDown && enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun invalidateTargets(immediate: Boolean = false, clearHighlight: Boolean = false, keepCache: Boolean = false) {
-        targetsDirty = true
+    /** Scroll, new window or display change: no old target or in-flight scan is safe. */
+    fun invalidateTargets(immediate: Boolean = false) {
+        scanGeneration++
+        scanResult = TargetScanResult.EMPTY
         targetBounds = null
-        // Re-check our own overlay mutations without breaking the stroke that showed the overlay.
-        if (clearHighlight || (snapState.predictIntent && !keepCache)) {
-            // A scan already in flight may still reference the previous window.
-            scanGeneration++
-            scanResult = TargetScanResult.EMPTY
-            snapState.invalidatePrediction()
-            clearPendingReleaseSnap()
-        }
-        if (clearHighlight) {
-            cancelCenterSnap()
-            clearSnapHighlight()
-        }
+        cancelPendingSnap()
+        clearSnapHighlight()
+        requestTargetRescan(immediate, resetDebounce = true)
+    }
+
+    /** Content and overlay notifications can arrive on every frame. Keep the last complete
+     * snapshot until publishScan can compare the actual geometry and retire moved targets.
+     */
+    fun requestTargetRescan(immediate: Boolean = false, resetDebounce: Boolean = false) {
+        targetsDirty = true
         if (disposed || !active() || !needsTargetScan()) return
         if (asyncScanning && !enabled("talkback")) {
             val now = SystemClock.uptimeMillis()
@@ -217,7 +217,7 @@ internal class AccessibilityAssist(
                 firstDirtyUptimeMs = 0L
                 handler.removeCallbacks(debouncedScanRunnable)
                 triggerTargetScan(force = true)
-            } else if (clearHighlight) {
+            } else if (resetDebounce) {
                 firstDirtyUptimeMs = now
                 handler.removeCallbacks(debouncedScanRunnable)
                 handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)

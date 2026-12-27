@@ -423,6 +423,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
         fingerDy: Float,
         frames: Int,
         frameSleepMs: Long = 16L,
+        onStep: (() -> Unit)? = null,
     ): Float {
         val pad = AtomicReference<View>()
         val loc = IntArray(2)
@@ -460,6 +461,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 )
                 val steer = service.lastSnapSteerForTest()
                 if (steer > maxSteerPx) maxSteerPx = steer
+                onStep?.invoke()
             }
         }
         SystemClock.sleep(frameSleepMs)
@@ -1191,14 +1193,22 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) {
                 rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
             })
-            openLoopSwipe(service, fingerDx = 12f * d, fingerDy = 0f, frames = 16, frameSleepMs = 24L)
+            val trace = StringBuilder()
+            openLoopSwipe(service, fingerDx = 12f * d, fingerDy = 0f, frames = 16, frameSleepMs = 24L) {
+                trace.append(" n=").append(service.snapTargetCountForTest())
+                    .append(" boost=").append(service.targetLockBoostForTest())
+                    .append(" halo=").append(service.isSnapEdgeCaptureForTest())
+            }
+            val settled = waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
+                val cur = snapshotOnMain(service)
+                hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d &&
+                    rectsClose(service.snapHighlightRectForTest(), plusRect)
+            }
+            val landing = snapshotOnMain(service)
             assertTrue(
-                "A steady return with tremor stabilization enabled should settle on the predicted + button",
-                waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                    val cur = snapshotOnMain(service)
-                    hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d &&
-                        rectsClose(service.snapHighlightRectForTest(), plusRect)
-                },
+                "A steady return with tremor stabilization should settle on $plusRect, " +
+                    "landed at (${landing.cursorX}, ${landing.cursorY}), highlight=${service.snapHighlightRectForTest()}.$trace",
+                settled,
             )
             updateHud(arena, 100, "SLIDER 0-100% & ALL TARGETS PASSED!")
             SystemClock.sleep(280L)

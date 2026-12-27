@@ -377,6 +377,15 @@ class AssistanceRuntimeTest {
                 assertTrue("Initial valid snapshot should lock and brake inside target", controller.adjust(1f, 1f, false).first < 1f)
                 assertTrue("Initial lock should expose terminal boost", controller.targetLockBoost > 0.1f)
 
+                // Content notifications alone must not break a stroke while a scan is pending.
+                lastScanField.setLong(controller, SystemClock.uptimeMillis())
+                controller.requestTargetRescan()
+                assertTrue("Retain the lock until new geometry arrives", controller.targetLockBoost > 0.1f)
+                assertTrue("A content refresh should keep aiming active", controller.adjust(1f, 1f, false).first < 1f)
+                lastScanField.setLong(controller, SystemClock.uptimeMillis() - 200L)
+                controller.onMotion()
+                assertTrue("Identical bounds should preserve prediction history", controller.targetLockBoost > 0.1f)
+
                 // Pin lastScan inside the 150ms throttle window deterministically and invalidate targets
                 lastScanField.setLong(controller, SystemClock.uptimeMillis())
                 // Both positions must fit the 320px-wide mdpi emulator. Off-screen nodes are filtered.
@@ -391,6 +400,12 @@ class AssistanceRuntimeTest {
                 assertEquals("Old position should stay unbraked after target moved", 1f to 1f, controller.adjust(1f, 1f, false))
                 pos = currentBounds.exactCenterX() to currentBounds.exactCenterY()
                 assertTrue("Refreshed target should brake normally at new position", controller.adjust(1f, 1f, false).first < 1f)
+                currentBounds = Rect(100, 100, 200, 200)
+                controller.requestTargetRescan()
+                lastScanField.setLong(controller, SystemClock.uptimeMillis() - 200L)
+                controller.onMotion()
+                assertEquals("A rescan with changed bounds must drop the old boost", 0f, controller.targetLockBoost, 0.0001f)
+                assertEquals(1f to 1f, controller.adjust(1f, 1f, false))
             } finally {
                 controller.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
