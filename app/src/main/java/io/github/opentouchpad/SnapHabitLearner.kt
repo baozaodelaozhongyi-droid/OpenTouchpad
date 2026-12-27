@@ -29,14 +29,12 @@ internal data class SnapHabitSnapshot(
 internal class SnapHabitModifiers {
     var centerPullScale: Float = 1f
     var centerSpeedScale: Float = 1f
-    var brakeWeightScale: Float = 1f
     var confirmTimeScale: Float = 1f
     var decelThresholdScale: Float = 1f
 
     fun resetToNeutral() {
         centerPullScale = 1f
         centerSpeedScale = 1f
-        brakeWeightScale = 1f
         confirmTimeScale = 1f
         decelThresholdScale = 1f
     }
@@ -101,9 +99,6 @@ internal class SnapHabitLearner {
             speedHabit = 0f
             brakeHabit = 0f
             lastUpdatedMs = 0L
-        } else {
-            val roundedNow = (nowWallMs / MS_PER_MINUTE) * MS_PER_MINUTE
-            if (roundedNow > prev) lastUpdatedMs = roundedNow
         } else if (nowWallMs > 0L) {
             applyTimeDecay(nowWallMs)
         }
@@ -305,7 +300,6 @@ internal class SnapHabitLearner {
         val effBrake = brakeHabit * maturity
         modifiers.centerPullScale = (1f + 0.18f * effSpeed + 0.14f * effBrake).coerceIn(0.75f, 1.28f)
         modifiers.centerSpeedScale = (1f + 0.30f * effSpeed + 0.15f * effBrake).coerceIn(0.72f, 1.45f)
-        modifiers.brakeWeightScale = (1f - 0.12f * effSpeed + 0.22f * effBrake).coerceIn(0.78f, 1.25f)
         modifiers.confirmTimeScale = (1f - 0.25f * effSpeed - 0.15f * effBrake).coerceIn(0.65f, 1.30f)
         modifiers.decelThresholdScale = (1f + 0.16f * effBrake).coerceIn(0.80f, 1.16f)
     }

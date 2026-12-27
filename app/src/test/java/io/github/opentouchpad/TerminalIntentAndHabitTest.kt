@@ -732,7 +732,7 @@ class TerminalIntentAndHabitTest {
                 "[HabitSummary] $label n=${fmt(habitSnap.sampleCount)} " +
                     "speedHabit=${fmt(habitSnap.speedHabit)} brakeHabit=${fmt(habitSnap.brakeHabit)} " +
                     "pullScale=${fmt(m.centerPullScale)} speedScale=${fmt(m.centerSpeedScale)} " +
-                    "confirmScale=${fmt(m.confirmTimeScale)} brakeScale=${fmt(m.brakeWeightScale)} " +
+                    "confirmScale=${fmt(m.confirmTimeScale)} decelThresholdScale=${fmt(m.decelThresholdScale)} " +
                     "errCenter=${fmt(paired.finalErrCenterDp)}dp errNoCenter=${fmt(paired.finalErrNoCenterDp)}dp " +
                     "errGain=${fmt(paired.errImprovementDp)}dp firstSpeed=${fmt(paired.firstCenterInputSpeedDp)}dp/s",
             )
