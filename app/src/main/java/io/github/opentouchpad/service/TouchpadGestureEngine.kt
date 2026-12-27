@@ -71,6 +71,7 @@ internal interface TouchpadFeedback {
     fun onCursorMovedPastSlop()
     fun onCursorLongPressLatched()
     fun onCursorTouchUp()
+    fun onCursorTouchCancel() = onCursorTouchUp()
 
     fun onSwipePreview(startX: Float, startY: Float, x: Float, y: Float)
     fun onTouchRingRelease()
@@ -903,7 +904,7 @@ internal class TouchpadGestureEngine(
         scheduler.removeCallbacks(longPressRunnable)
         scheduler.removeCallbacks(dragLockStage2Runnable)
         resetPointerTrackers()
-        feedback.onCursorTouchUp()
+        feedback.onCursorTouchCancel()
         customSwipeArmed = false
         if (wasCustomSwipeArmed) feedback.onTouchRingRelease()
         if (drag.dragging) {
@@ -979,7 +980,7 @@ internal class TouchpadGestureEngine(
             lastTouchUpRawY = rawY
         }
         resetPointerTrackers()
-        feedback.onCursorTouchUp()
+        if (wasDown) feedback.onCursorTouchUp() else feedback.onCursorTouchCancel()
         val live = liveSwipe
         liveSwipe = null
         if (!wasDown) {

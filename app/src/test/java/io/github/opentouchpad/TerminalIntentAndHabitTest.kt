@@ -1,6 +1,7 @@
 package io.github.opentouchpad
 
 import java.io.File
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -20,8 +21,12 @@ import org.junit.Test
  *    post-centering micro-adjustments, stationary input, lift-no-jump, highlight-off, drag, disabled,
  *    and sensitivity scaling).
  * 2. Real personal habit learning (cold-start safety, measurable before/after centering difference,
- *    move -> lift -> tap workflow, bounded forgetting/decay, explicit clear vs temporary suspend,
- *    isolated backup-excluded prefs, zero MOVE disk writes, and anti-pollution guards).
+ *    strict move -> lift -> explicit tap workflow, load-time decay timestamp integrity, explicit
+ *    clear vs temporary suspend, isolated backup-excluded prefs, zero MOVE disk writes, and
+ *    anti-pollution guards).
+ * 3. Paired allowCenter=true vs allowCenter=false measurement isolating true extra centering
+ *    (excluding braking and lateral steering), including >560 dp/s actual frame-speed strong braking,
+ *    multi-Hz/multi-density coverage, and constant-velocity pass-through true negatives.
  */
 class TerminalIntentAndHabitTest {
 
@@ -52,6 +57,31 @@ class TerminalIntentAndHabitTest {
         val centeredLatched: Boolean,
     )
 
+    private data class PairedCenterResult(
+        val finalCenterX: Float,
+        val finalCenterY: Float,
+        val finalNoCenterX: Float,
+        val finalNoCenterY: Float,
+        val rawEndX: Float,
+        val rawEndY: Float,
+        val finalErrCenterDp: Float,
+        val finalErrNoCenterDp: Float,
+        val rawErrDp: Float,
+        val extraCenterDisplacementDp: Float,
+        val firstCenterFrame: Int,
+        val firstCenterInputSpeedDp: Float,
+        val firstCenterDeltaDp: Float,
+        val firstCenterInside: Boolean,
+        val maxFrameCenterDeltaDp: Float,
+        val lockedCenterAny: Boolean,
+        val minGainCenter: Float,
+        val maxLatDriftCenterDp: Float,
+    ) {
+        val errImprovementDp: Float get() = finalErrNoCenterDp - finalErrCenterDp
+    }
+
+    private fun fmt(value: Float): String = String.format(Locale.US, "%.2f", value)
+
     private fun runLinearDecelStroke(
         state: MutableSnapAssistState,
         snap: SnapTargetSnapshot,
@@ -69,15 +99,15 @@ class TerminalIntentAndHabitTest {
         startElapsedMs: Long = 1000L,
         endTouchAfter: Boolean = false,
         cruiseFraction: Float = 0f,
-        extraStopAtCenter: Boolean = false,
         beginTouchFirst: Boolean = true,
+        allowCenter: Boolean = true,
     ): StrokeResult {
         val rad = angleDeg * PI / 180.0
         val ux = cos(rad).toFloat()
         val uy = sin(rad).toFloat()
         val px = -uy
         val py = ux
-        val endRawXDp = targetCenterXDp + px * perpOffsetDp + if (extraStopAtCenter) 0f else 0f
+        val endRawXDp = targetCenterXDp + px * perpOffsetDp
         val endRawYDp = targetCenterYDp + py * perpOffsetDp
         val startRawXDp = endRawXDp - ux * travelDp
         val startRawYDp = endRawYDp - uy * travelDp
@@ -136,7 +166,7 @@ class TerminalIntentAndHabitTest {
                 sensitivity = sensitivity,
                 vxDpPerSec = ux * speedDp,
                 vyDpPerSec = uy * speedDp,
-                allowCenter = true,
+                allowCenter = allowCenter,
                 elapsedMs = elapsed,
             )
             assertTrue("Non-finite output at frame=$frame", adx.isFinite() && ady.isFinite())
@@ -148,6 +178,7 @@ class TerminalIntentAndHabitTest {
             minGain = minOf(minGain, state.currentGain)
             val latDriftDp = abs((x - rawX) * px + (y - rawY) * py) / d
             maxLatDriftDp = maxOf(maxLatDriftDp, latDriftDp)
+            // Tracks first lateral deflection (steering + centering); true centering is isolated by runPairedCenterComparison.
             if (firstPullFrame < 0 && hypot(adx - rdx * state.currentGain, ady - rdy * state.currentGain) > 0.01f * d) {
                 firstPullFrame = frame
             }
@@ -172,6 +203,169 @@ class TerminalIntentAndHabitTest {
             firstPullFrame = firstPullFrame,
             centeredLatched = centeredLatched,
         )
+    }
+
+    private fun runPairedCenterComparison(
+        label: String,
+        snap: SnapTargetSnapshot,
+        targetRect: SnapRect,
+        strokeEndCenterXDp: Float,
+        strokeEndCenterYDp: Float,
+        angleDeg: Double,
+        travelDp: Float,
+        vStartDp: Float,
+        vEndDp: Float,
+        perpOffsetDp: Float = 0f,
+        fps: Int = 120,
+        d: Float = density,
+        config: AssistSnapConfig = auto,
+        sensitivity: Float = SNAP_BASELINE_SENSITIVITY,
+        startElapsedMs: Long = 1000L,
+        habitSnapshot: SnapHabitSnapshot? = null,
+    ): PairedCenterResult {
+        val stateCenter = MutableSnapAssistState(predictIntent = true)
+        val stateNoCenter = MutableSnapAssistState(predictIntent = true)
+        if (habitSnapshot != null && !habitSnapshot.isEmpty) {
+            stateCenter.loadSnapHabit(habitSnapshot, nowWallMs = 0L)
+            stateNoCenter.loadSnapHabit(habitSnapshot, nowWallMs = 0L)
+        }
+        val rad = angleDeg * PI / 180.0
+        val ux = cos(rad).toFloat()
+        val uy = sin(rad).toFloat()
+        val px = -uy
+        val py = ux
+        val endRawXDp = strokeEndCenterXDp + px * perpOffsetDp
+        val endRawYDp = strokeEndCenterYDp + py * perpOffsetDp
+        val startRawXDp = endRawXDp - ux * travelDp
+        val startRawYDp = endRawYDp - uy * travelDp
+        var rawX = startRawXDp * d
+        var rawY = startRawYDp * d
+        var xC = rawX
+        var yC = rawY
+        var xN = rawX
+        var yN = rawY
+        val dt = 1f / fps
+        val totalDur = (2f * travelDp / (vStartDp + vEndDp).coerceAtLeast(1f)).coerceAtLeast(dt)
+        val decelAccel = (vStartDp - vEndDp) / totalDur
+
+        stateCenter.beginTouch()
+        stateNoCenter.beginTouch()
+        var t = 0f
+        var frame = 0
+        var firstCenterFrame = -1
+        var firstCenterInputSpeedDp = 0f
+        var firstCenterDeltaDp = 0f
+        var firstCenterInside = false
+        var maxFrameCenterDeltaDp = 0f
+        var lockedCenterAny = false
+        var minGainCenter = 1f
+        var maxLatDriftCenterDp = 0f
+        val maxFrames = ((totalDur / dt).toInt() + 2).coerceAtLeast(2)
+
+        while (t < totalDur - 1e-5f && frame < maxFrames) {
+            frame++
+            val stepDt = minOf(dt, totalDur - t).coerceAtLeast(0.0015f)
+            val tNext = t + stepDt
+            val s0 = vStartDp * t - 0.5f * decelAccel * t * t
+            val s1 = minOf(travelDp, vStartDp * tNext - 0.5f * decelAccel * tNext * tNext)
+            val stepDp = (s1 - s0).coerceAtLeast(0f)
+            val rdx = ux * stepDp * d
+            val rdy = uy * stepDp * d
+            val speedDp = stepDp / stepDt
+            val elapsed = startElapsedMs + (tNext * 1000f).toLong()
+            val prevXC = xC
+            val prevYC = yC
+            val (adxC, adyC) = stateCenter.adjustStep(
+                x = xC,
+                y = yC,
+                dx = rdx,
+                dy = rdy,
+                cursorSpeedDpPerSec = speedDp,
+                ballisticsMultiplier = 1f,
+                dtSec = stepDt,
+                density = d,
+                snapshot = snap,
+                dragging = false,
+                config = config,
+                sensitivity = sensitivity,
+                vxDpPerSec = ux * speedDp,
+                vyDpPerSec = uy * speedDp,
+                allowCenter = true,
+                elapsedMs = elapsed,
+            )
+            val (adxN, adyN) = stateNoCenter.adjustStep(
+                x = xN,
+                y = yN,
+                dx = rdx,
+                dy = rdy,
+                cursorSpeedDpPerSec = speedDp,
+                ballisticsMultiplier = 1f,
+                dtSec = stepDt,
+                density = d,
+                snapshot = snap,
+                dragging = false,
+                config = config,
+                sensitivity = sensitivity,
+                vxDpPerSec = ux * speedDp,
+                vyDpPerSec = uy * speedDp,
+                allowCenter = false,
+                elapsedMs = elapsed,
+            )
+            assertTrue("Non-finite paired output at $label frame=$frame", adxC.isFinite() && adyC.isFinite() && adxN.isFinite() && adyN.isFinite())
+            // Before divergence both states share identical coordinates and history, so delta is strictly allowCenter.
+            val stepDeltaDp = hypot(adxC - adxN, adyC - adyN) / d
+            maxFrameCenterDeltaDp = maxOf(maxFrameCenterDeltaDp, stepDeltaDp)
+            if (firstCenterFrame < 0 && stepDeltaDp > 0.005f) {
+                firstCenterFrame = frame
+                firstCenterInputSpeedDp = speedDp
+                firstCenterDeltaDp = stepDeltaDp
+                firstCenterInside = targetRect.contains(prevXC, prevYC)
+            }
+            xC += adxC
+            yC += adyC
+            xN += adxN
+            yN += adyN
+            rawX += rdx
+            rawY += rdy
+            if (stateCenter.lockedTarget != null) lockedCenterAny = true
+            minGainCenter = minOf(minGainCenter, stateCenter.currentGain)
+            val latDriftDp = abs((xC - rawX) * px + (yC - rawY) * py) / d
+            maxLatDriftCenterDp = maxOf(maxLatDriftCenterDp, latDriftDp)
+            t = tNext
+        }
+        val cxPx = targetRect.centerX
+        val cyPx = targetRect.centerY
+        val res = PairedCenterResult(
+            finalCenterX = xC,
+            finalCenterY = yC,
+            finalNoCenterX = xN,
+            finalNoCenterY = yN,
+            rawEndX = rawX,
+            rawEndY = rawY,
+            finalErrCenterDp = hypot(xC - cxPx, yC - cyPx) / d,
+            finalErrNoCenterDp = hypot(xN - cxPx, yN - cyPx) / d,
+            rawErrDp = hypot(rawX - cxPx, rawY - cyPx) / d,
+            extraCenterDisplacementDp = hypot(xC - xN, yC - yN) / d,
+            firstCenterFrame = firstCenterFrame,
+            firstCenterInputSpeedDp = firstCenterInputSpeedDp,
+            firstCenterDeltaDp = firstCenterDeltaDp,
+            firstCenterInside = firstCenterInside,
+            maxFrameCenterDeltaDp = maxFrameCenterDeltaDp,
+            lockedCenterAny = lockedCenterAny,
+            minGainCenter = minGainCenter,
+            maxLatDriftCenterDp = maxLatDriftCenterDp,
+        )
+        println(
+            "[OMNI allowCenter] $label fps=$fps d=${fmt(d)} v=${fmt(vStartDp)}->${fmt(vEndDp)} " +
+                "travel=${fmt(travelDp)}dp perp=${fmt(perpOffsetDp)}dp " +
+                "firstCenterFrame=${res.firstCenterFrame} firstSpeed=${fmt(res.firstCenterInputSpeedDp)}dp/s " +
+                "inside=${res.firstCenterInside} firstDelta=${fmt(res.firstCenterDeltaDp)}dp " +
+                "extraDisp=${fmt(res.extraCenterDisplacementDp)}dp " +
+                "errCenter=${fmt(res.finalErrCenterDp)}dp errNoCenter=${fmt(res.finalErrNoCenterDp)}dp " +
+                "errGain=${fmt(res.errImprovementDp)}dp rawErr=${fmt(res.rawErrDp)}dp " +
+                "locked=${res.lockedCenterAny} minGain=${fmt(res.minGainCenter)} maxLatDrift=${fmt(res.maxLatDriftCenterDp)}dp",
+        )
+        return res
     }
 
     private fun trainHabit(
@@ -212,6 +406,7 @@ class TerminalIntentAndHabitTest {
                 config = auto,
                 elapsedMs = elapsed,
                 wallClockMs = wallStartMs + idx * 60_000L,
+                learnHabit = true,
             )
             assertFalse("Training click must land inside target without edge rescue", click.wasEdgeSnapped)
             elapsed += 800L
@@ -269,7 +464,8 @@ class TerminalIntentAndHabitTest {
         val btn = dpRect(cx, cy, 32f, 32f)
         val snap = buildSnapTargetSnapshot(listOf(btn), density, screenW, screenH)
 
-        // Positive strong-evidence tiers spanning old 110, 220, 400, 440, 560 dp/s barriers.
+        // Positive strong-evidence tiers with starting speeds spanning old 110, 220, 400, 440, 560 dp/s barriers.
+        // Active centering while actual frame input speed is still >560 dp/s is measured separately below.
         data class PosTier(val label: String, val travelDp: Float, val v0: Float, val v1: Float, val angle: Double)
         val tiers = listOf(
             PosTier("mid_160_to_30", 85f, 160f, 30f, 30.0),
@@ -331,7 +527,7 @@ class TerminalIntentAndHabitTest {
         val px = -uy
         val py = ux
 
-        // Cruise 100dp at 460 dp/s, then brake rapidly inside target for only 20ms (< 32ms old confirm wait)
+        // Linearly decelerate from 560 to 60 dp/s over 130dp with an 8dp diagonal offset, verifying pull within first 2 frames (< 20ms) inside target.
         var rawX = (cx + px * 8f - ux * 130f) * density
         var rawY = (cy + py * 8f - uy * 130f) * density
         var x = rawX
@@ -511,6 +707,37 @@ class TerminalIntentAndHabitTest {
         val evalCold = runLinearDecelStroke(cold, snap, cx, cy, 45.0, 120f, 440f, 60f, perpOffsetDp = 9f)
         val evalSlow = runLinearDecelStroke(slowUser, snap, cx, cy, 45.0, 120f, 440f, 60f, perpOffsetDp = 9f)
 
+        // Non-mutating paired allowCenter=true vs false habit summary across fast/cold/slow profiles.
+        for ((label, habitSnap) in listOf(
+            "habit_fast" to fastUser.habitSnapshot(),
+            "habit_cold" to SnapHabitSnapshot.EMPTY,
+            "habit_slow" to slowUser.habitSnapshot(),
+        )) {
+            val probeLearner = SnapHabitLearner().apply { load(habitSnap, nowWallMs = 0L) }
+            val m = probeLearner.modifiers
+            val paired = runPairedCenterComparison(
+                label = label,
+                snap = snap,
+                targetRect = btn,
+                strokeEndCenterXDp = cx,
+                strokeEndCenterYDp = cy,
+                angleDeg = 45.0,
+                travelDp = 120f,
+                vStartDp = 440f,
+                vEndDp = 60f,
+                perpOffsetDp = 9f,
+                habitSnapshot = habitSnap,
+            )
+            println(
+                "[HabitSummary] $label n=${fmt(habitSnap.sampleCount)} " +
+                    "speedHabit=${fmt(habitSnap.speedHabit)} brakeHabit=${fmt(habitSnap.brakeHabit)} " +
+                    "pullScale=${fmt(m.centerPullScale)} speedScale=${fmt(m.centerSpeedScale)} " +
+                    "confirmScale=${fmt(m.confirmTimeScale)} brakeScale=${fmt(m.brakeWeightScale)} " +
+                    "errCenter=${fmt(paired.finalErrCenterDp)}dp errNoCenter=${fmt(paired.finalErrNoCenterDp)}dp " +
+                    "errGain=${fmt(paired.errImprovementDp)}dp firstSpeed=${fmt(paired.firstCenterInputSpeedDp)}dp/s",
+            )
+        }
+
         assertTrue(
             "Fast-learned user must center more strongly than slow-learned user (fast=${evalFast.finalDistCenterDp} cold=${evalCold.finalDistCenterDp} slow=${evalSlow.finalDistCenterDp})",
             evalFast.finalDistCenterDp < evalCold.finalDistCenterDp &&
@@ -573,46 +800,240 @@ class TerminalIntentAndHabitTest {
 
         // Duplicate click on the same stroke learns at most once.
         feedMove(strokeId = 1L)
-        assertTrue(learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 1200L, baseWall, 2L, false, 0f, 0f, 0f, 1f, -1L))
+        assertTrue(learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 1200L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
-        assertFalse("Duplicate click must not learn twice", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 1250L, baseWall, 3L, false, 0f, 0f, 0f, 1f, -1L))
+        assertFalse("Duplicate click must not learn twice", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 1250L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
 
         // Stale click past 2500ms window rejected.
         feedMove(strokeId = 4L, liftMs = 2000L, lastMoveMs = 1900L)
-        assertFalse("Stale click must be rejected", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 5000L, baseWall, 5L, false, 0f, 0f, 0f, 1f, -1L))
+        assertFalse("Stale click must be rejected", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 5000L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
 
         // Edge-rescued click rejected.
         feedMove(strokeId = 6L, liftMs = 6000L, lastMoveMs = 5900L)
-        assertFalse("Mis-rescued edge click must be rejected", learner.confirmExplicitClick(snap, snap.smallTargets.first(), true, btn.left - 2f, btn.centerY, density, 6200L, baseWall, 7L, false, 0f, 0f, 0f, 1f, -1L))
+        assertFalse("Mis-rescued edge click must be rejected", learner.confirmExplicitClick(snap, snap.smallTargets.first(), true, btn.left - 2f, btn.centerY, density, 6200L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
 
         // Self-suctioned click (raw missed target) rejected.
         feedMove(strokeId = 8L, rawInside = false, liftMs = 7000L, lastMoveMs = 6900L)
-        assertFalse("Self-suctioned click must be rejected", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 7200L, baseWall, 9L, false, 0f, 0f, 0f, 1f, -1L))
+        assertFalse("Self-suctioned click must be rejected", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 7200L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
 
         // Target / snapshot change rejected.
         val otherSnap = buildSnapTargetSnapshot(listOf(dpRect(cx + 80f, cy, 32f, 32f)), density, screenW, screenH)
         feedMove(strokeId = 10L, targetSnap = snap, liftMs = 8000L, lastMoveMs = 7900L)
-        assertFalse("Snapshot change must reject pending feedback", learner.confirmExplicitClick(otherSnap, otherSnap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 8200L, baseWall, 11L, false, 0f, 0f, 0f, 1f, -1L))
+        assertFalse("Snapshot change must reject pending feedback", learner.confirmExplicitClick(otherSnap, otherSnap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 8200L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
 
         // Tiny move (< 10dp) rejected.
         feedMove(strokeId = 12L, travelDp = 4f, liftMs = 9000L, lastMoveMs = 8900L)
-        assertFalse("Short nudge must not pollute finishing habit", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 9200L, baseWall, 13L, false, 0f, 0f, 0f, 1f, -1L))
+        assertFalse("Short nudge must not pollute finishing habit", learner.confirmExplicitClick(snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY, density, 9200L, baseWall))
         assertEquals(1f, learner.sampleCount, 0.001f)
 
-        // Forgetting: 14 days half-life halves count and habits; >60 days resets to cold start.
+        // Non-tap click (learnHabit = false, e.g. dwell auto-click or action trigger) must not learn and clears pending.
+        val nonTapState = MutableSnapAssistState(predictIntent = true)
+        val nonTapMove = runLinearDecelStroke(
+            nonTapState, snap, cx, cy, 45.0, 140f, 500f, 30f, perpOffsetDp = 0f,
+            startElapsedMs = 20_000L, endTouchAfter = true,
+        )
+        assertFalse(
+            nonTapState.resolveClickPoint(
+                nonTapMove.finalX, nonTapMove.finalY, density, snap, auto,
+                elapsedMs = 20_900L, wallClockMs = baseWall, learnHabit = false,
+            ).wasEdgeSnapped,
+        )
+        assertTrue("Non-tap click must not learn", nonTapState.habitSnapshot().isEmpty)
+        nonTapState.resolveClickPoint(
+            nonTapMove.finalX, nonTapMove.finalY, density, snap, auto,
+            elapsedMs = 20_950L, wallClockMs = baseWall, learnHabit = true,
+        )
+        assertTrue("Non-tap click must discard pending confirmation", nonTapState.habitSnapshot().isEmpty)
+
+        // Cancelled stroke (endTouch with canRecordHabit = false) must neither record nor leave stale pending.
+        val cancelState = MutableSnapAssistState(predictIntent = true)
+        val cancelMove = runLinearDecelStroke(
+            cancelState, snap, cx, cy, 45.0, 140f, 500f, 30f, perpOffsetDp = 0f,
+            startElapsedMs = 30_000L, endTouchAfter = false,
+        )
+        cancelState.endTouch(elapsedMs = 30_600L, canRecordHabit = false)
+        cancelState.resolveClickPoint(
+            cancelMove.finalX, cancelMove.finalY, density, snap, auto,
+            elapsedMs = 30_900L, wallClockMs = baseWall, learnHabit = true,
+        )
+        assertTrue("Cancelled stroke must not record pending habit", cancelState.habitSnapshot().isEmpty)
+
+        trainHabit(cancelState, snap, cx, cy, vStartDp = 500f, vEndDp = 30f, travelDp = 140f, trials = 1, wallStartMs = baseWall)
+        assertEquals(1f, cancelState.habitSnapshot().sampleCount, 0.001f)
+        val armedMove = runLinearDecelStroke(
+            cancelState, snap, cx, cy, 45.0, 140f, 500f, 30f, perpOffsetDp = 0f,
+            startElapsedMs = 40_000L, endTouchAfter = true,
+        )
+        cancelState.endTouch(elapsedMs = 40_600L, canRecordHabit = false)
+        cancelState.resolveClickPoint(
+            armedMove.finalX, armedMove.finalY, density, snap, auto,
+            elapsedMs = 40_800L, wallClockMs = baseWall + 120_000L, learnHabit = true,
+        )
+        assertEquals("Cancel must clear pending without wiping learned stats", 1f, cancelState.habitSnapshot().sampleCount, 0.001f)
+
+        // Forgetting: 14 days half-life halves count and habits, advances lastUpdatedMs, and prevents double decay.
         val saved = learner.snapshot()
         val halfLifeReload = SnapHabitLearner().apply { load(saved, nowWallMs = baseWall + 14L * 86_400_000L) }
         assertEquals(saved.sampleCount * 0.5f, halfLifeReload.sampleCount, 0.05f)
         assertEquals(saved.speedHabit * 0.5f, halfLifeReload.speedHabit, 0.05f)
 
+        val decayedSeed = SnapHabitSnapshot(
+            version = SnapHabitSnapshot.SCHEMA_VERSION,
+            sampleCount = 8f,
+            speedHabit = 0.6f,
+            brakeHabit = 0.4f,
+            lastUpdatedMs = baseWall,
+        )
+        val after14Days = baseWall + 14L * 86_400_000L
+        val expectedRoundedMs = (after14Days / 60_000L) * 60_000L
+        val loadedDecayed = SnapHabitLearner().apply { load(decayedSeed, nowWallMs = after14Days) }
+        assertEquals(4f, loadedDecayed.sampleCount, 0.05f)
+        assertEquals(0.3f, loadedDecayed.speedHabit, 0.05f)
+        assertEquals("load() must advance lastUpdatedMs after decay", expectedRoundedMs, loadedDecayed.lastUpdatedMs)
+        loadedDecayed.onMoveStrokeEnded(
+            strokeId = 20L,
+            snapshot = snap,
+            target = snap.smallTargets.first(),
+            liftCursorX = btn.centerX,
+            liftCursorY = btn.centerY,
+            rawEndedInside = true,
+            travelDp = 90f,
+            finishSpeedDp = 260f,
+            finishDecelDpPerSec2 = 900f,
+            sensScale = 1f,
+            elapsedMs = 10_000L,
+            lastMoveElapsedMs = 9_900L,
+            canRecord = true,
+        )
+        assertTrue(
+            loadedDecayed.confirmExplicitClick(
+                snap, snap.smallTargets.first(), false, btn.centerX, btn.centerY,
+                density, 10_200L, after14Days + 10_000L,
+            ),
+        )
+        assertEquals("First feedback after load must not double-decay sampleCount", 5f, loadedDecayed.sampleCount, 0.05f)
+        assertTrue("First feedback after load must not double-decay speedHabit (${loadedDecayed.speedHabit})", loadedDecayed.speedHabit > 0.38f)
+
         val expiredReload = SnapHabitLearner().apply { load(saved, nowWallMs = baseWall + 65L * 86_400_000L) }
         assertTrue("Expired stats must decay back to safe cold start", expiredReload.snapshot().isEmpty)
         assertEquals(1f, expiredReload.modifiers.centerPullScale, 0f)
+    }
+
+    @Test
+    fun pairedAllowCenterMeasuresTrueExtraCenteringAcrossStrongBrakingAnglesFpsAndDensity() {
+        val cx = 240f
+        val cy = 360f
+        val btn32 = dpRect(cx, cy, 32f, 32f, density)
+        val snap32 = buildSnapTargetSnapshot(listOf(btn32), density, screenW, screenH)
+
+        // Baseline compact target paired comparison isolating allowCenter from braking/steering.
+        val compact = runPairedCenterComparison(
+            label = "compact_32dp_diag45",
+            snap = snap32,
+            targetRect = btn32,
+            strokeEndCenterXDp = cx,
+            strokeEndCenterYDp = cy,
+            angleDeg = 45.0,
+            travelDp = 140f,
+            vStartDp = 500f,
+            vEndDp = 30f,
+            perpOffsetDp = 8f,
+        )
+        assertTrue("Compact paired run must fire real centering", compact.firstCenterFrame > 0 && compact.firstCenterDeltaDp > 0.005f)
+        assertTrue("Compact paired run must reduce error beyond allowCenter=false", compact.errImprovementDp > 0.5f)
+
+        // Strong braking on 80dp square target: active centering must engage while actual frame input speed is still >560 dp/s.
+        for (fps in listOf(60, 120, 240)) {
+            val btn80 = dpRect(cx, cy, 80f, 80f, density)
+            val snap80 = buildSnapTargetSnapshot(listOf(btn80), density, screenW, screenH)
+            val res = runPairedCenterComparison(
+                label = "strong_80dp_diag45",
+                snap = snap80,
+                targetRect = btn80,
+                strokeEndCenterXDp = cx,
+                strokeEndCenterYDp = cy,
+                angleDeg = 45.0,
+                travelDp = 260f,
+                vStartDp = 1500f,
+                vEndDp = 30f,
+                perpOffsetDp = 12f,
+                fps = fps,
+                d = density,
+            )
+            assertTrue("fps=$fps must fire real allowCenter pull", res.firstCenterFrame > 0 && res.firstCenterDeltaDp > 0.005f)
+            assertTrue(
+                "fps=$fps must actively center while actual frame input speed >560 dp/s (got ${res.firstCenterInputSpeedDp})",
+                res.firstCenterInputSpeedDp > 560f,
+            )
+            assertTrue(
+                "fps=$fps must improve final error over allowCenter=false (center=${res.finalErrCenterDp} noCenter=${res.finalErrNoCenterDp})",
+                res.errImprovementDp > 1.0f,
+            )
+        }
+
+        // Density invariance across 1.5x, 2.0x, 3.0x on the same strong braking scenario.
+        for (d in listOf(1.5f, 2f, 3f)) {
+            val btn80 = dpRect(cx, cy, 80f, 80f, d)
+            val snap80 = buildSnapTargetSnapshot(listOf(btn80), d, screenW, screenH)
+            val res = runPairedCenterComparison(
+                label = "strong_80dp_density",
+                snap = snap80,
+                targetRect = btn80,
+                strokeEndCenterXDp = cx,
+                strokeEndCenterYDp = cy,
+                angleDeg = 45.0,
+                travelDp = 260f,
+                vStartDp = 1500f,
+                vEndDp = 30f,
+                perpOffsetDp = 12f,
+                fps = 120,
+                d = d,
+            )
+            assertTrue("density=$d must fire real allowCenter pull", res.firstCenterFrame > 0 && res.firstCenterDeltaDp > 0.005f)
+            assertTrue(
+                "density=$d must actively center while actual frame input speed >560 dp/s (got ${res.firstCenterInputSpeedDp})",
+                res.firstCenterInputSpeedDp > 560f,
+            )
+            assertTrue(
+                "density=$d must improve final error over allowCenter=false (center=${res.finalErrCenterDp} noCenter=${res.finalErrNoCenterDp})",
+                res.errImprovementDp > 1.0f,
+            )
+        }
+
+        // True negative: constant-velocity diagonal pass-throughs crossing completely through the 80dp target.
+        val btn80 = dpRect(cx, cy, 80f, 80f, density)
+        val snap80 = buildSnapTargetSnapshot(listOf(btn80), density, screenW, screenH)
+        val ux = cos(45.0 * PI / 180.0).toFloat()
+        val uy = sin(45.0 * PI / 180.0).toFloat()
+        for (speed in listOf(420f, 650f, 1200f)) {
+            val res = runPairedCenterComparison(
+                label = "steady_passthrough_80dp",
+                snap = snap80,
+                targetRect = btn80,
+                strokeEndCenterXDp = cx + ux * 140f,
+                strokeEndCenterYDp = cy + uy * 140f,
+                angleDeg = 45.0,
+                travelDp = 280f,
+                vStartDp = speed,
+                vEndDp = speed,
+                perpOffsetDp = 12f,
+                fps = 120,
+                d = density,
+            )
+            assertFalse("Raw steady pass at $speed dp/s must exit 80dp target", btn80.contains(res.rawEndX, res.rawEndY))
+            val rawPastDp = ((res.rawEndX - btn80.centerX) * ux + (res.rawEndY - btn80.centerY) * uy) / density
+            assertTrue("Raw steady pass at $speed dp/s must travel well past center ($rawPastDp dp)", rawPastDp > 60f)
+            assertFalse("Assisted steady pass at $speed dp/s must exit 80dp target", btn80.contains(res.finalCenterX, res.finalCenterY))
+            assertEquals("Steady pass at $speed dp/s must trigger zero allowCenter frames", -1, res.firstCenterFrame)
+            assertFalse("Steady pass at $speed dp/s must not lock", res.lockedCenterAny)
+            assertEquals("Steady pass at $speed dp/s must keep gain 1.0", 1f, res.minGainCenter, 0.0001f)
+            assertTrue("Steady pass at $speed dp/s must have near-zero lateral drift (${res.maxLatDriftCenterDp})", res.maxLatDriftCenterDp < 0.05f)
+        }
     }
 
     @Test

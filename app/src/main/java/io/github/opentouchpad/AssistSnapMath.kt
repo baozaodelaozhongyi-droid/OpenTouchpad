@@ -1057,7 +1057,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         val learner = habitLearner
         if (predictIntent && tracker != null && learner != null) {
             val snap = lastSnapshot
-            if (hasStrokeMotion && tracker.rawTravelDp > SnapHabitLearner.TAP_DRIFT_DP && snap != null) {
+            if (!canRecordHabit) {
+                learner.clearPending()
+            } else if (hasStrokeMotion && tracker.rawTravelDp > SnapHabitLearner.TAP_DRIFT_DP && snap != null) {
                 val endAim = resolveSnapAim(
                     lastStrokeCursorX, lastStrokeCursorY, lastUsedDensity, snap, allowEdgeCapture = false,
                 )
@@ -1077,10 +1079,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     sensScale = lastSensScale,
                     elapsedMs = elapsedMs,
                     lastMoveElapsedMs = tracker.rawLastMoveElapsedMs,
-                    canRecord = canRecordHabit,
+                    canRecord = true,
                 )
-            } else if (!canRecordHabit) {
-                learner.clearPending()
             }
         }
         predictor?.onStrokeEnd()
@@ -1748,11 +1748,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 val (ax, ay) = target.rect.centerSnapPoint(x + stepX, y + stepY, safeDensity)
                 val remX = ax - (x + stepX)
                 val remY = ay - (y + stepY)
-                val useLeadAware = lastTermEvidence >= 0.35f && stepLenRaw > 1e-4f && terminalTracker != null
+                val termTracker = terminalTracker
+                val useLeadAware = lastTermEvidence >= 0.35f && stepLenRaw > 1e-4f && termTracker != null
                 val adjRemX: Float
                 val adjRemY: Float
                 val approaching: Boolean
-                if (useLeadAware) {
+                if (useLeadAware && termTracker != null) {
                     val invStep = 1f / stepLenRaw
                     val ux = dx * invStep
                     val uy = dy * invStep
@@ -1760,7 +1761,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     val py = ux
                     val rawRemPar = remX * ux + remY * uy
                     val rawRemPerp = remX * px + remY * py
-                    val stopDistPx = terminalTracker.stopDistDp * safeDensity
+                    val stopDistPx = termTracker.stopDistDp * safeDensity
                     val insideNow = target.rect.contains(x, y)
                     val estRemainPx = if (insideNow) {
                         stopDistPx * currentGain
@@ -1931,6 +1932,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
         elapsedMs: Long = -1L,
         wallClockMs: Long = 0L,
+        learnHabit: Boolean = false,
     ): ClickSnapOutcome {
         if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
             habitLearner?.clearPending()
@@ -1954,9 +1956,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
         val learner = habitLearner
-        val tracker = terminalTracker
-        if (predictIntent && config.snapEnabled && learner != null && tracker != null) {
-            val rawInside = tracker.hasRawAnchor && target.rect.contains(tracker.rawX, tracker.rawY)
+        if (learnHabit && predictIntent && config.snapEnabled && learner != null) {
             learner.confirmExplicitClick(
                 snapshot = snapshot,
                 target = target,
@@ -1966,13 +1966,6 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 density = density,
                 elapsedMs = elapsedMs,
                 wallClockMs = wallClockMs,
-                activeStrokeId = strokeId,
-                inStrokeRawInside = rawInside,
-                inStrokeTravelDp = tracker.rawTravelDp,
-                inStrokeFinishSpeedDp = tracker.rawRecentSpeedDp,
-                inStrokeFinishDecelDpPerSec2 = tracker.rawRecentDecelDpPerSec2,
-                inStrokeSensScale = lastSensScale,
-                inStrokeLastMoveElapsedMs = tracker.rawLastMoveElapsedMs,
             )
         } else {
             learner?.clearPending()

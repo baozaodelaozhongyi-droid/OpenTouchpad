@@ -733,6 +733,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 assist?.setBlocked(gestureDispatch.activeMode != null)
             }
 
+            override fun onPadFingerCancel() {
+                assist?.touchUp(canceled = true)
+                assist?.setBlocked(gestureDispatch.activeMode != null)
+            }
+
             override val trackDragEdge: Boolean
                 get() = gestureDispatch.dragging && assist?.enabled("relay") == true
 
@@ -864,7 +869,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val settingsActivityClass: Class<*> get() = MainActivity::class.java
 
             override fun dpToPx(dp: Int): Int = dp(dp)
-            override fun tapAtCursor() = clickAtCursor()
+            override fun tapAtCursor() = clickAtCursor(learnHabit = false)
             override fun longPressAtCursor() = gestureDispatch.longPressAt(cursorX, cursorY)
             override fun pinchAtCursor(zoomIn: Boolean) = gestureDispatch.pinchAtCursor(zoomIn)
             override fun toggleTwoFinger(action: PadAction) {
@@ -1276,7 +1281,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 !landscapeAutoHidden && isFullPanelVisible() && !gestureDispatch.isPassThroughActive },
             position = { cursorX to cursorY },
             move = ::moveAssistedCursor,
-            click = ::clickAtCursor,
+            click = { clickAtCursor(learnHabit = false) },
             action = { performAction(it) },
             placePanel = ::placeAdaptivePanel,
             rotation = { @Suppress("DEPRECATION") wm.defaultDisplay.rotation },
@@ -3395,13 +3400,14 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
     }
 
-    private fun clickAtCursor() {
+    private fun clickAtCursor(learnHabit: Boolean = false) {
         if (ActionPicker.clickAt(activeDialog, cursorX, cursorY)) {
+            assist?.clearPendingHabit()
             cursorView?.triggerClickPeck()
             touchRingOverlay.show(cursorX, cursorY, TAP_STROKE_DURATION_MS)
             return
         }
-        val click = assist?.resolveClickPoint(cursorX, cursorY)
+        val click = assist?.resolveClickPoint(cursorX, cursorY, learnHabit = learnHabit)
         val tapX = click?.x ?: cursorX
         val tapY = click?.y ?: cursorY
         if (click?.snappedTarget != null) {
@@ -3414,7 +3420,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         // The first tap has already been dispatched on release. Dispatching two
         // more gestures for the second release would turn a double tap into
         // three taps.
-        clickAtCursor()
+        clickAtCursor(learnHabit = true)
         haptic()
     }
 

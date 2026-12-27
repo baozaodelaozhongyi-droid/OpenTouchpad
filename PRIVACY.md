@@ -17,7 +17,7 @@ OpenTouchpad is a **strictly offline** Android accessibility application:
 ### 2. Local-Only Data Storage
 All data created or selected by you remains strictly on your device:
 - **Preferences (`SharedPreferences`)**: Touchpad geometry, button layouts, cursor settings, floating-ball bindings, and recorded gesture shapes are stored locally in app-private storage (`opentouchpad.xml`). Standard Android Backup/Device Transfer rules include portable preferences (`backup_rules.xml` / `data_extraction_rules.xml`) and explicitly exclude custom wallpaper files.
-- **Target-snap finishing habits (`opentouchpad_snap_habits.xml`)**: When **Smart target snap** is enabled, OpenTouchpad learns only a tiny set of non-sensitive aggregate scalars (schema version, decayed sample count, normalized finishing-speed habit, normalized braking habit, and a minute-rounded update timestamp) from genuine same-target explicit clicks. It never stores coordinates, trajectories, screen text, target labels, or package names, never writes during pointer movement, and is explicitly excluded from Android Backup, Device Transfer, and JSON export. Turning off **Smart target snap** immediately clears these learned stats (temporary deactivation such as screen off, keyboard auto-minimize, landscape auto-hide, or dragging does not clear them).
+- **Target-snap finishing habits (`opentouchpad_snap_habits.xml`)**: When **Smart target snap** is enabled, OpenTouchpad learns only a tiny set of non-sensitive aggregate scalars (schema version, decayed sample count, normalized finishing-speed habit, normalized braking habit, and a minute-rounded update timestamp) strictly from genuine same-target user taps following a recent move-and-lift (never from dwell auto-clicks, other action triggers, edge-rescued clicks, or cancelled touches). It never stores coordinates, trajectories, screen text, target labels, or package names, never writes during pointer movement, and is explicitly excluded from Android Backup, Device Transfer, and JSON export. Turning off **Smart target snap** immediately clears these learned stats (temporary deactivation such as screen off, keyboard auto-minimize, landscape auto-hide, or dragging discards pending candidates without clearing learned stats).
 - **Custom wallpapers**: Images you pick via the system photo picker are decoded and saved locally in app-private storage. Removing them deletes the local copies.
 - **Configuration export/import**: JSON backups are written only to the location you explicitly choose through Android's Storage Access Framework (SAF).
 
@@ -54,7 +54,7 @@ OpenTouchpad 是一款**完全离线运行**的安卓无障碍辅助应用：
 ### 2. 仅本地存储的数据
 你配置或选择的所有数据仅保存在设备本地：
 - **应用偏好设置（`SharedPreferences`）**：触控板尺寸、按键布局、光标与悬浮球参数、录制的快捷轨迹等存储在应用私有目录（`opentouchpad.xml`）。系统备份规则（`backup_rules.xml` / `data_extraction_rules.xml`）仅包含可迁移配置，并明确排除自定义壁纸图片。
-- **目标吸附收尾习惯统计（`opentouchpad_snap_habits.xml`）**：开启「智能目标吸附」时，应用仅基于近期真实同目标显式点击反馈，在独立私有文件中保存极少量非敏感聚合数值（格式版本、衰减后样本数、归一化收尾速度习惯、归一化制动习惯，以及精确到分钟的更新时间）。绝不记录坐标、轨迹、屏幕文本、控件标签或包名，不在移动（MOVE）期间写盘，且明确排除于系统备份、设备迁移和 JSON 配置导出之外。关闭「智能目标吸附」即立即清除全部学习统计（息屏、键盘自动收起、横屏自动隐藏或拖动等临时失活不会清除）。
+- **目标吸附收尾习惯统计（`opentouchpad_snap_habits.xml`）**：开启「智能目标吸附」时，应用仅在用户主动点按（先移入目标、抬手再点击）的近期真实同目标反馈上，在独立私有文件中保存极少量非敏感聚合数值（格式版本、衰减后样本数、归一化收尾速度习惯、归一化制动习惯，以及精确到分钟的更新时间）；不采信悬停自动点击、其他动作触发的点击、边缘纠偏点击或被取消的触摸。绝不记录坐标、轨迹、屏幕文本、控件标签或包名，不在移动（MOVE）期间写盘，且明确排除于系统备份、设备迁移和 JSON 配置导出之外。关闭「智能目标吸附」即立即清除全部学习统计（息屏、键盘自动收起、横屏自动隐藏或拖动等临时失活只会丢弃待确认候选，不会清除统计）。
 - **自定义底图**：你通过系统相册挑选的触控板或设置页壁纸仅在本地解码保存于应用私有存储，点击清除即删除本地文件。
 - **JSON 配置导出/导入**：仅在由你手动通过系统文件选择器（SAF）指定的本地路径读写。
 

@@ -869,15 +869,22 @@ internal class AccessibilityAssist(
         return adjusted
     }
 
+    /** Discards any pending move-to-tap habit candidate without clearing learned stats. */
+    fun clearPendingHabit() {
+        snapState.clearPendingHabit()
+    }
+
     /** Resolves click-time near-miss edge snap (WYSIWYG with the active target highlight). */
-    fun resolveClickPoint(x: Float, y: Float): ClickSnapOutcome {
+    fun resolveClickPoint(x: Float, y: Float, learnHabit: Boolean = false): ClickSnapOutcome {
         if (!enabled("snap") || blocked || !active()) {
+            snapState.clearPendingHabit()
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
         val outcome = snapState.resolveClickPoint(
             x, y, density, scanResult.snapSnapshot, config = snapConfig,
             elapsedMs = SystemClock.elapsedRealtime(),
             wallClockMs = System.currentTimeMillis(),
+            learnHabit = learnHabit,
         )
         if (snapState.consumeHabitDirty()) {
             habitPrefs.save(snapState.habitSnapshot())
@@ -949,10 +956,10 @@ internal class AccessibilityAssist(
         if (enabled("dwell")) handler.postDelayed(dwellTick, 80)
     }
 
-    fun touchUp() {
+    fun touchUp(canceled: Boolean = false) {
         snapState.endTouch(
             elapsedMs = SystemClock.elapsedRealtime(),
-            canRecordHabit = enabled("snap") && !blocked && active(),
+            canRecordHabit = !canceled && enabled("snap") && !blocked && active(),
         )
         fingerDown = false
         edgeX = 0f
@@ -1079,7 +1086,7 @@ internal class AccessibilityAssist(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     fun suspend() {
-        touchUp()
+        touchUp(canceled = true)
         stopVoice()
         sensors?.unregisterListener(this)
         sensorRegistered = false

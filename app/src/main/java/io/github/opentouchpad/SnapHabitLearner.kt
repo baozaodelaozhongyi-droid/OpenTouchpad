@@ -43,8 +43,8 @@ internal class SnapHabitModifiers {
 }
 
 /**
- * Pure-Kotlin online habit learner driven strictly by explicit same-target click feedback
- * (supporting both move -> lift -> tap and direct dwell clicks). Zero android.* imports.
+ * Pure-Kotlin online habit learner driven strictly by explicit same-target user taps
+ * following a recent move-and-lift stroke. Zero android.* imports.
  */
 internal class SnapHabitLearner {
     val modifiers: SnapHabitModifiers = SnapHabitModifiers()
@@ -63,7 +63,6 @@ internal class SnapHabitLearner {
 
     // Transient in-memory move-to-tap confirmation slot (never persisted).
     private var pendingActive: Boolean = false
-    private var pendingConsumed: Boolean = false
     private var pendingStrokeId: Long = -1L
     private var pendingSnapshot: SnapTargetSnapshot? = null
     private var pendingTargetRect: SnapRect? = null
@@ -73,11 +72,9 @@ internal class SnapHabitLearner {
     private var pendingFinishSpeedDp: Float = 0f
     private var pendingFinishDecelDpPerSec2: Float = 0f
     private var pendingSensScale: Float = 1f
-    private var pendingRawEndedInside: Boolean = false
-    private var pendingTravelDp: Float = 0f
 
     val hasPendingConfirmation: Boolean
-        get() = pendingActive && !pendingConsumed
+        get() = pendingActive
 
     fun load(snapshot: SnapHabitSnapshot, nowWallMs: Long = 0L) {
         clearPending()
@@ -104,6 +101,9 @@ internal class SnapHabitLearner {
             speedHabit = 0f
             brakeHabit = 0f
             lastUpdatedMs = 0L
+        } else {
+            val roundedNow = (nowWallMs / MS_PER_MINUTE) * MS_PER_MINUTE
+            if (roundedNow > prev) lastUpdatedMs = roundedNow
         } else if (nowWallMs > 0L) {
             applyTimeDecay(nowWallMs)
         }
@@ -126,7 +126,6 @@ internal class SnapHabitLearner {
 
     fun clearPending() {
         pendingActive = false
-        pendingConsumed = false
         pendingStrokeId = -1L
         pendingSnapshot = null
         pendingTargetRect = null
@@ -136,8 +135,6 @@ internal class SnapHabitLearner {
         pendingFinishSpeedDp = 0f
         pendingFinishDecelDpPerSec2 = 0f
         pendingSensScale = 1f
-        pendingRawEndedInside = false
-        pendingTravelDp = 0f
     }
 
     fun resetAll() {
@@ -152,7 +149,7 @@ internal class SnapHabitLearner {
     }
 
     fun onCursorMoved(cursorX: Float, cursorY: Float, safeDensity: Float) {
-        if (!pendingActive || pendingConsumed) return
+        if (!pendingActive) return
         val rect = pendingTargetRect ?: run {
             clearPending()
             return
@@ -178,7 +175,8 @@ internal class SnapHabitLearner {
         lastMoveElapsedMs: Long,
         canRecord: Boolean,
     ) {
-        if (!canRecord || target == null || !target.edgeCaptureEligible || !rawEndedInside ||
+        if (!canRecord || strokeId <= 0L || strokeId == lastLearnedStrokeId ||
+            target == null || !target.edgeCaptureEligible || !rawEndedInside ||
             !travelDp.isFinite() || travelDp < MIN_LEARN_TRAVEL_DP ||
             !finishSpeedDp.isFinite() || finishSpeedDp < MIN_VALID_SPEED_DP ||
             finishSpeedDp > MAX_VALID_SPEED_DP ||
@@ -196,7 +194,6 @@ internal class SnapHabitLearner {
             }
         }
         pendingActive = true
-        pendingConsumed = false
         pendingStrokeId = strokeId
         pendingSnapshot = snapshot
         pendingTargetRect = target.rect
@@ -206,8 +203,6 @@ internal class SnapHabitLearner {
         pendingFinishSpeedDp = finishSpeedDp
         pendingFinishDecelDpPerSec2 = finishDecelDpPerSec2
         pendingSensScale = if (sensScale.isFinite()) sensScale.coerceIn(1f, SNAP_MAX_SENSITIVITY_SPEED_SCALE) else 1f
-        pendingRawEndedInside = true
-        pendingTravelDp = travelDp
     }
 
     fun confirmExplicitClick(
@@ -219,63 +214,37 @@ internal class SnapHabitLearner {
         density: Float,
         elapsedMs: Long,
         wallClockMs: Long,
-        activeStrokeId: Long,
-        inStrokeRawInside: Boolean,
-        inStrokeTravelDp: Float,
-        inStrokeFinishSpeedDp: Float,
-        inStrokeFinishDecelDpPerSec2: Float,
-        inStrokeSensScale: Float,
-        inStrokeLastMoveElapsedMs: Long,
     ): Boolean {
+        if (!pendingActive) return false
+        val usedStrokeId = pendingStrokeId
+        val expectedSnapshot = pendingSnapshot
+        val expectedRect = pendingTargetRect
+        val liftX = pendingLiftX
+        val liftY = pendingLiftY
+        val liftElapsedMs = pendingLiftElapsedMs
+        val speed = pendingFinishSpeedDp
+        val decel = pendingFinishDecelDpPerSec2
+        val sens = pendingSensScale
+        clearPending()
         if (wasEdgeSnapped || target == null || !target.edgeCaptureEligible ||
             !clickX.isFinite() || !clickY.isFinite()
         ) {
-            if (pendingActive) clearPending()
             return false
         }
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-
-        // 1. Primary path: move -> lift -> tap confirmation of the immediately preceding stroke.
-        if (pendingActive) {
-            val match = !pendingConsumed &&
-                pendingStrokeId > 0L &&
-                pendingStrokeId != lastLearnedStrokeId &&
-                pendingSnapshot === snapshot &&
-                pendingTargetRect == target.rect &&
-                pendingRawEndedInside &&
-                pendingTravelDp >= MIN_LEARN_TRAVEL_DP &&
-                hypot(clickX - pendingLiftX, clickY - pendingLiftY) <= TAP_DRIFT_DP * safeDensity
-            val timeOk = if (pendingLiftElapsedMs >= 0L && elapsedMs >= 0L) {
-                (elapsedMs - pendingLiftElapsedMs) in 0L..CONFIRM_WINDOW_MS
-            } else {
-                true
-            }
-            val usedStrokeId = pendingStrokeId
-            val speed = pendingFinishSpeedDp
-            val decel = pendingFinishDecelDpPerSec2
-            val sens = pendingSensScale
-            pendingConsumed = true
-            clearPending()
-            if (!match || !timeOk) return false
-            lastLearnedStrokeId = usedStrokeId
-            return updateAggregates(speed, decel, sens, wallClockMs)
+        val match = usedStrokeId > 0L &&
+            usedStrokeId != lastLearnedStrokeId &&
+            expectedSnapshot === snapshot &&
+            expectedRect == target.rect &&
+            hypot(clickX - liftX, clickY - liftY) <= TAP_DRIFT_DP * safeDensity
+        val timeOk = if (liftElapsedMs >= 0L && elapsedMs >= 0L) {
+            (elapsedMs - liftElapsedMs) in 0L..CONFIRM_WINDOW_MS
+        } else {
+            true
         }
-
-        // 2. Direct in-stroke click (e.g. dwell click firing right after settling inside a target).
-        if (activeStrokeId <= 0L || activeStrokeId == lastLearnedStrokeId ||
-            !inStrokeRawInside || !inStrokeTravelDp.isFinite() || inStrokeTravelDp < MIN_LEARN_TRAVEL_DP ||
-            !inStrokeFinishSpeedDp.isFinite() || inStrokeFinishSpeedDp < MIN_VALID_SPEED_DP ||
-            inStrokeFinishSpeedDp > MAX_VALID_SPEED_DP ||
-            !inStrokeFinishDecelDpPerSec2.isFinite() || inStrokeFinishDecelDpPerSec2 < 0f
-        ) {
-            return false
-        }
-        if (inStrokeLastMoveElapsedMs >= 0L && elapsedMs >= 0L) {
-            val pauseMs = elapsedMs - inStrokeLastMoveElapsedMs
-            if (pauseMs < 0L || pauseMs > PRE_LIFT_PAUSE_MAX_MS) return false
-        }
-        lastLearnedStrokeId = activeStrokeId
-        return updateAggregates(inStrokeFinishSpeedDp, inStrokeFinishDecelDpPerSec2, inStrokeSensScale, wallClockMs)
+        if (!match || !timeOk) return false
+        lastLearnedStrokeId = usedStrokeId
+        return updateAggregates(speed, decel, sens, wallClockMs)
     }
 
     private fun updateAggregates(
@@ -324,6 +293,9 @@ internal class SnapHabitLearner {
             speedHabit = 0f
             brakeHabit = 0f
             lastUpdatedMs = 0L
+        } else {
+            val roundedNow = (nowWallMs / MS_PER_MINUTE) * MS_PER_MINUTE
+            if (roundedNow > prev) lastUpdatedMs = roundedNow
         }
     }
 

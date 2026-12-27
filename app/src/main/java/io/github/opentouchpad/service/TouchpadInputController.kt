@@ -20,6 +20,7 @@ internal interface TouchpadInputHost {
     fun onPadFingerDown() {}
     fun onPadHold() {}
     fun onPadFingerUp() {}
+    fun onPadFingerCancel() = onPadFingerUp()
     val trackDragEdge: Boolean get() = false
     fun onDragEdge(x: Float, y: Float) {}
 }
@@ -199,6 +200,10 @@ internal class TouchpadInputController(
     }
     override fun onCursorTouchUp() {
         host.onPadFingerUp()
+        host.cursor?.onPadTouchUp()
+    }
+    override fun onCursorTouchCancel() {
+        host.onPadFingerCancel()
         host.cursor?.onPadTouchUp()
     }
 

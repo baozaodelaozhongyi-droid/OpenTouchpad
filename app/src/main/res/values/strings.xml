@@ -554,7 +554,7 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Smart target snap</string>
-    <string name="assist_snap_hint">Automatically adjusts reach, pull, centering speed and slowdown across all angles and speeds based on stopping evidence and nearby controls. Fast steady swipes pass through. Moving away or lifting stops the pull. Learns only small anonymous finishing-speed and braking aggregates locally in a separate private file (no coordinates, trajectories, text, or package names; excluded from backup and export). Turning this off clears learned habits; temporary suspension does not. Requires accessibility nodes from the app.</string>
+    <string name="assist_snap_hint">Adjusts snapping and centering smoothly as you slow down toward a control, while fast steady swipes pass straight through. Learns lightweight aiming habits on this device only to better match your pace. Turning this switch off clears those learned habits, while temporary pauses keep them. Requires accessibility controls from the app.</string>
     <string name="set_assist_snap_highlight">Show target highlight</string>
     <string name="set_assist_snap_highlight_hint">Hiding the outline keeps snapping and click correction active.</string>
     <string name="assist_tremor">Adaptive tremor stabilization</string>
