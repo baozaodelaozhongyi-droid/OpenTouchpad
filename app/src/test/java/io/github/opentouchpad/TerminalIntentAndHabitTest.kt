@@ -2,6 +2,7 @@ package io.github.opentouchpad
 
 import java.io.File
 import java.util.Locale
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -12,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Element
 
 /**
  * Quantitative end-to-end pure-Kotlin regression tests for:
@@ -1038,6 +1040,17 @@ class TerminalIntentAndHabitTest {
 
     @Test
     fun habitPrefsAreExcludedFromBackupAndExportConfig() {
+        val mainPrefsName = "opentouchpad"
+        val mainPrefsFile = "$mainPrefsName.xml"
+        assertFalse(
+            "Habit prefs must use a separate SharedPreferences name from $mainPrefsName",
+            SnapHabitPrefs.PREFS_NAME == mainPrefsName,
+        )
+        assertFalse(
+            "Habit prefs file must differ from $mainPrefsFile",
+            SnapHabitPrefs.PREFS_FILE == mainPrefsFile,
+        )
+        assertEquals("${SnapHabitPrefs.PREFS_NAME}.xml", SnapHabitPrefs.PREFS_FILE)
         assertFalse(
             "Habit prefs keys must never be in portable config export",
             ConfigBackupCodec.isPortableKey(SnapHabitPrefs.PREFS_NAME),
@@ -1045,13 +1058,57 @@ class TerminalIntentAndHabitTest {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
         while (dir != null && !File(dir, "settings.gradle.kts").isFile) dir = dir.parentFile
         val root = checkNotNull(dir)
-        val backupXml = File(root, "app/src/main/res/xml/backup_rules.xml").readText()
-        val extractXml = File(root, "app/src/main/res/xml/data_extraction_rules.xml").readText()
-        assertTrue(backupXml.contains("""<exclude domain="sharedpref" path="${SnapHabitPrefs.PREFS_FILE}" />"""))
-        assertEquals(
-            2,
-            Regex("""<exclude\s+domain="sharedpref"\s+path="${Regex.escape(SnapHabitPrefs.PREFS_FILE)}"\s*/>""")
-                .findAll(extractXml).count(),
+
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+        }
+        fun parseXml(relPath: String): Element =
+            factory.newDocumentBuilder().parse(File(root, relPath)).documentElement
+        fun elements(parent: Element, tagName: String): List<Element> {
+            val nodes = parent.getElementsByTagName(tagName)
+            return (0 until nodes.length).map { nodes.item(it) as Element }
+        }
+
+        val backupRoot = parseXml("app/src/main/res/xml/backup_rules.xml")
+        assertEquals("full-backup-content", backupRoot.tagName)
+        val extractRoot = parseXml("app/src/main/res/xml/data_extraction_rules.xml")
+        assertEquals("data-extraction-rules", extractRoot.tagName)
+
+        val sections = listOf(
+            "backup_rules.xml <full-backup-content>" to backupRoot,
+            "data_extraction_rules.xml <cloud-backup>" to elements(extractRoot, "cloud-backup").single(),
+            "data_extraction_rules.xml <device-transfer>" to elements(extractRoot, "device-transfer").single(),
         )
+        for ((label, section) in sections) {
+            val includes = elements(section, "include")
+            val excludes = elements(section, "exclude")
+            val sharedPrefIncludes = includes
+                .filter { it.getAttribute("domain") == "sharedpref" }
+                .map { it.getAttribute("path") }
+            assertEquals(
+                "$label must have exactly one sharedpref include for $mainPrefsFile",
+                listOf(mainPrefsFile),
+                sharedPrefIncludes,
+            )
+            for (inc in includes) {
+                val domain = inc.getAttribute("domain")
+                val path = inc.getAttribute("path")
+                val normalized = path.trim().replace('\\', '/').trimStart('.', '/')
+                val includesWholeSharedPrefs =
+                    ((domain == "root" || domain == "device_root") && normalized.isEmpty()) ||
+                        path.contains("shared_prefs")
+                assertFalse(
+                    "$label must not include the sharedpref directory via <include domain=\"$domain\" path=\"$path\">",
+                    includesWholeSharedPrefs,
+                )
+            }
+            for (rule in includes + excludes) {
+                val path = rule.getAttribute("path")
+                assertFalse(
+                    "$label must not reference habit prefs in <${rule.tagName} domain=\"${rule.getAttribute("domain")}\" path=\"$path\">",
+                    path.contains(SnapHabitPrefs.PREFS_NAME) || path.contains(SnapHabitPrefs.PREFS_FILE),
+                )
+            }
+        }
     }
 }

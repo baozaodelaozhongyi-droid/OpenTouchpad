@@ -386,7 +386,6 @@ internal class TargetStepResult {
         target: SnapTarget,
         density: Float,
         termEvidence: Float,
-        @Suppress("UNUSED_PARAMETER") termConfidence: Float,
         habit: SnapHabitModifiers,
     ) {
         if (termEvidence <= 0.15f) return

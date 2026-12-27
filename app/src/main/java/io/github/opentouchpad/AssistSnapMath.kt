@@ -286,13 +286,14 @@ internal const val SNAP_MAX_HIGHLIGHT_SCREEN_PERCENT = 48L
 private const val SNAP_WRAPPER_CHILD_COVERAGE_PERCENT = 58L
 private const val SNAP_IME_KEY_MAX_MIN_DIM_DP = 96f
 private const val SNAP_IME_KEY_MAX_MAX_DIM_DP = 260f
-private const val SNAP_CENTER_FULL_MAX_DIM_DP = 180f
+internal const val SNAP_CENTER_FULL_MAX_DIM_DP = 180f
 private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTERED_STEER_SCALE = 0.20f
 private const val INTENT_CONFIRM_SEC = 0.032f
 private const val INTENT_CENTER_SEC = 0.112f
 private const val TERMINAL_OUTSIDE_CENTER_SCALE = 0.55f
 private const val TERMINAL_OVERRIDE_MIN_EVIDENCE = 0.40f
+private const val TERMINAL_ACTIVE_MIN_EVIDENCE = 0.35f
 private const val TERMINAL_BLEND_MIN_EVIDENCE = 0.20f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
@@ -1364,15 +1365,16 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             if (baseAccepted && selected != null) {
                 termOverrideActiveRect = null
                 if (tracker != null && habit != null && config.snapEnabled &&
-                    termEvidence >= TERMINAL_BLEND_MIN_EVIDENCE &&
+                    termEvidence >= TERMINAL_ACTIVE_MIN_EVIDENCE &&
                     termIdx == predictor.lockedIndex
                 ) {
-                    val dualOk = predictor.lockConfidence >= 0.45f && (
-                        !tracker.requiresDualAgreement ||
-                            (inside && tracker.rawInsideLocked && tracker.stopInsideWithMargin)
-                        )
+                    val dualOk = predictor.lockConfidence >= 0.45f &&
+                        tracker.stopInsideWithMargin && (
+                            !tracker.requiresDualAgreement ||
+                                (inside && tracker.rawInsideLocked)
+                            )
                     if (dualOk) {
-                        prediction.blendTerminalBoost(selected, safeDensity, termEvidence, tracker.confidence, habit)
+                        prediction.blendTerminalBoost(selected, safeDensity, termEvidence, habit)
                         lastTermEvidence = termEvidence
                         lastTermUsedOutside = !inside
                     }
@@ -1382,6 +1384,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 termIdx >= 0 && termEvidence >= TERMINAL_OVERRIDE_MIN_EVIDENCE &&
                 tracker.isUnambiguous &&
                 !tracker.requiresDualAgreement &&
+                !tracker.recentlyTurned &&
                 tracker.stopInsideWithMargin &&
                 (predictor.lockedIndex < 0 || predictor.lockedIndex == termIdx)
             ) {
@@ -1447,7 +1450,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             resolveSnapAim(x, y, safeDensity, snapshot, allowEdgeCapture = false,
                 previous = lockedTarget ?: highlightedTarget, config = config)
         }
-        val termSpeedFloor = if (config.snapEnabled && lastTermEvidence >= TERMINAL_BLEND_MIN_EVIDENCE) {
+        val termSpeedFloor = if (config.snapEnabled && lastTermEvidence >= TERMINAL_ACTIVE_MIN_EVIDENCE) {
             lastTermEvidence * (0.45f + 0.55f * (1f - smoothRamp(effectiveSpeedDp, 220f, 520f)))
         } else {
             0f
@@ -1773,14 +1776,14 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             val moveSpeedDp = max(effectiveSpeedDp, instSpeedDp)
             val habitMods = habitLearner?.modifiers
             val baseCenterScale = if (target != null) computeCenterMotionScale(target, moveSpeedDp, safeDensity) else 0f
-            val termCenterScale = if (lastTermEvidence >= TERMINAL_BLEND_MIN_EVIDENCE) {
+            val termActive = lastTermEvidence >= TERMINAL_ACTIVE_MIN_EVIDENCE
+            val termCenterScale = if (termActive) {
                 val zoneScale = if (lastTermUsedOutside) TERMINAL_OUTSIDE_CENTER_SCALE else 1f
                 smoothRamp(lastTermEvidence, TERMINAL_BLEND_MIN_EVIDENCE, 0.72f) * zoneScale
             } else {
                 0f
             }
             val centerScale = max(baseCenterScale, termCenterScale).coerceIn(0f, 1.0f)
-            val termActive = lastTermEvidence >= 0.35f
             val minCenterFraction = if (termActive) 0.16f else 0.20f
             val speedGateOk = moveSpeedDp <= config.speedFullDpPerSec || termActive
             if (allowCenter && target != null && config.snapEnabled && target.edgeCaptureEligible &&
@@ -1794,19 +1797,27 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 val remY = ay - (y + stepY)
                 val termTracker = terminalTracker
                 val useLeadAware = termActive && stepLenRaw > 1e-4f && termTracker != null
-                val confirmScale = (1f - smoothRamp(lastTermEvidence, 0.25f, 0.70f)) *
+                val confirmScale = (if (termActive) 1f - smoothRamp(lastTermEvidence, 0.25f, 0.70f) else 1f) *
                     (habitMods?.confirmTimeScale ?: 1f)
                 val centerSpeedScale = habitMods?.centerSpeedScale ?: 1f
                 if (useLeadAware && termTracker != null) {
                     val invStep = 1f / stepLenRaw
-                    val ux = dx * invStep
-                    val uy = dy * invStep
+                    val rdx = dx * invStep
+                    val rdy = dy * invStep
+                    val sdx = termTracker.approachDirX
+                    val sdy = termTracker.approachDirY
+                    val sMag = hypot(sdx, sdy)
+                    val ux = if (sMag > 1e-4f) sdx / sMag else rdx
+                    val uy = if (sMag > 1e-4f) sdy / sMag else rdy
                     val px = -uy
                     val py = ux
                     val rawRemPar = remX * ux + remY * uy
                     val rawRemPerp = remX * px + remY * py
                     val stopDistPx = termTracker.stopDistDp * safeDensity
                     val insideNow = target.rect.contains(x, y)
+                    val conservativeTerm = termTracker.requiresDualAgreement ||
+                        termTracker.recentlyTurned ||
+                        transitSuppression > 0.05f
                     val estRemainPx = if (insideNow) {
                         stopDistPx * currentGain
                     } else {
@@ -1814,8 +1825,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         edgeDistPx * currentGain + max(0f, stopDistPx - edgeDistPx) * 0.30f
                     }
                     // Converge longitudinal margin and lateral offset independently so early
-                    // lateral centering never consumes the longitudinal budget (and vice versa).
-                    val adjPar = max(0f, rawRemPar - estRemainPx)
+                    // lateral centering never consumes the longitudinal budget; in crowded,
+                    // neighbor, transit, or turning contexts center laterally without extra forward push.
+                    val adjPar = if (conservativeTerm) 0f else max(0f, rawRemPar - estRemainPx)
                     val maxLatPar = 0.35f * min(target.rect.width, target.rect.height)
                     val approaching = dx * (ax - x) + dy * (ay - y) > 0f ||
                         (insideNow && rawRemPar > -maxLatPar && abs(rawRemPerp) > 0.2f * safeDensity)
@@ -1839,7 +1851,9 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         appliedCenterFraction = min(appliedCenterPar, appliedCenterPerp)
                         val parDone = adjPar <= 1e-4f || appliedCenterPar >= goal - 1e-4f
                         val perpDone = abs(rawRemPerp) <= 1e-4f || appliedCenterPerp >= goal - 1e-4f
-                        if (arriveDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
+                        if (!conservativeTerm &&
+                            estRemainPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
+                            arriveDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
                             !lastTermUsedOutside &&
                             centerScale >= 0.75f &&
                             centeringSec >= goalEndSec(confirmScale, centerSpeedScale) &&
@@ -1849,13 +1863,21 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         }
                         val parStep = adjPar * parFrac
                         val perpStep = rawRemPerp * perpFrac
-                        stepX += ux * parStep + px * perpStep
-                        stepY += uy * parStep + py * perpStep
+                        var pStepX = px * perpStep
+                        var pStepY = py * perpStep
+                        // Remove any forward projection of lateral centering along the noisy/curving raw step.
+                        val pFwdRaw = pStepX * rdx + pStepY * rdy
+                        if (pFwdRaw > 0f && rdx * ux + rdy * uy > 0f) {
+                            pStepX -= pFwdRaw * rdx
+                            pStepY -= pFwdRaw * rdy
+                        }
+                        stepX += ux * parStep + pStepX
+                        stepY += uy * parStep + pStepY
                         lastApproachSteerPx = hypot(stepX - dx * currentGain, stepY - dy * currentGain)
                     } else {
                         resetCentering()
                     }
-                } else if (dx * (ax - x) + dy * (ay - y) > 0f) {
+                } else if (!termActive && dx * (ax - x) + dy * (ay - y) > 0f) {
                     val fraction = advanceCenterPull(
                         target.rect, hypot(remX, remY), safeDt, safeDensity, config, centerScale,
                         confirmScale, centerSpeedScale,
@@ -1971,9 +1993,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         if (fraction <= 0f) return 0f
         val requested = (goal - appliedCenterFraction) / (1f - appliedCenterFraction)
         appliedCenterFraction += (1f - appliedCenterFraction) * fraction
-        val minLatchScale = if (lastTermEvidence >= 0.35f) 0.75f else 0.85f
         if (!lastTermUsedOutside &&
-            centerScale >= minLatchScale &&
+            centerScale >= 0.85f &&
             centeringSec >= goalEndSec(confirmScale, centerSpeedScale) &&
             fraction >= requested
         ) {

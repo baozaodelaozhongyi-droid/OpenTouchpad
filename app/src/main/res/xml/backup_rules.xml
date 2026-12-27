@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <include domain="sharedpref" path="opentouchpad.xml" />
-    <exclude domain="sharedpref" path="opentouchpad_snap_habits.xml" />
     <include domain="file" path="." />
     <exclude domain="file" path="touchpad_custom_bg.webp" />
     <exclude domain="file" path="touchpad_custom_bg.png" />

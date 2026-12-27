@@ -39,6 +39,12 @@ internal class TerminalIntentTracker {
         private set
     var turnInstability: Float = 0f
         private set
+    val recentlyTurned: Boolean
+        get() = postTurnSec > 0f || turnInstability > 0.12f
+    val approachDirX: Float
+        get() = rawSlowDirX
+    val approachDirY: Float
+        get() = rawSlowDirY
     var rawX: Float = 0f
         private set
     var rawY: Float = 0f
@@ -83,6 +89,7 @@ internal class TerminalIntentTracker {
     private var rawLongDirY: Float = 0f
     private var headingVol: Float = 0f
     private var hasPrevDir: Boolean = false
+    private var postTurnSec: Float = 0f
 
     private var lockDirX: Float = 0f
     private var lockDirY: Float = 0f
@@ -106,6 +113,7 @@ internal class TerminalIntentTracker {
         rawRecentSpeedDp = 0f
         rawRecentDecelDpPerSec2 = 0f
         rawLastMoveElapsedMs = -1L
+        postTurnSec = 0f
         seenSnapshot = null
         seenGeneration = -1
     }
@@ -120,6 +128,7 @@ internal class TerminalIntentTracker {
         rawRecentSpeedDp = 0f
         rawRecentDecelDpPerSec2 = 0f
         rawLastMoveElapsedMs = -1L
+        postTurnSec = 0f
     }
 
     fun onStrokeEnd() {
@@ -128,6 +137,7 @@ internal class TerminalIntentTracker {
         clearEscape()
         hasRawAnchor = false
         hasPrevAssisted = false
+        postTurnSec = 0f
     }
 
     fun onStationary() {
@@ -227,6 +237,7 @@ internal class TerminalIntentTracker {
             rawRecentSpeedDp = 0f
             rawRecentDecelDpPerSec2 = 0f
             rawLastMoveElapsedMs = -1L
+            postTurnSec = 0f
         }
 
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
@@ -254,6 +265,7 @@ internal class TerminalIntentTracker {
             rawTravelDp = 0f
             rawRecentSpeedDp = instSpeedDp
             rawRecentDecelDpPerSec2 = 0f
+            postTurnSec = 0f
         }
         rawX += rawDxPx
         rawY += rawDyPx
@@ -266,14 +278,19 @@ internal class TerminalIntentTracker {
         updateSpeedKinematics(instSpeedDp, safeDt)
         updateEscapeLocation(safeDt, safeDensity, snapshot)
 
+        postTurnSec = (postTurnSec - safeDt).coerceAtLeast(0f)
         // Sharp direction reversal immediately clears terminal evidence and latches turn-escape.
         if (checkSharpTurnOrEscape(dirX, dirY, instSpeedDp, safeTremor, safeDensity, snapshot)) {
+            postTurnSec = POST_TURN_HOLD_SEC
             clearOutput()
             reseedKinematics(dirX, dirY, instSpeedDp)
             return
         }
 
         turnInstability = updateHeading(dirX, dirY, rawFastSpeedDp, safeDt)
+        if (turnInstability >= POST_TURN_TRIGGER_VOL) {
+            postTurnSec = maxOf(postTurnSec, CURVE_SETTLE_HOLD_SEC)
+        }
         if (!enabled) {
             clearOutput()
             return
@@ -341,8 +358,8 @@ internal class TerminalIntentTracker {
         var secondScore = 0f
         var bestStopInside = false
         var bestStopInsideMargin = false
-        var bestRequiresDual = false
         var bestRawInside = false
+        var bestDistDp = 0f
         var bestRetention = 1f
         for (i in 0 until count) {
             if (snapshot.hasSmallerChild[i]) continue
@@ -404,12 +421,27 @@ internal class TerminalIntentTracker {
             val stopEdgeDistDp = minOf(minOf(stopX - l, r - stopX), minOf(stopY - t, b - stopY)) / safeDensity
             val minEdgeMargin = minOf(STOP_INTERIOR_MARGIN_MAX_DP, STOP_INTERIOR_MARGIN_FRAC * minDimDp)
             val stopInsideMargin = stopInside && stopEdgeDistDp >= minEdgeMargin
-            val requiresDual = isCrowdedOrNeighborContext(
-                i, entryS, neighborRayLenPx, safeDensity, snapshot, snapTargets, count,
-            )
-            if (requiresDual && (!stopInsideMargin || distDp > CROWDED_MAX_DIST_DP)) continue
+            val cheapCrowded = snapshot.parentIndex[i] >= 0 ||
+                target.intentOpenness(safeDensity) < OPEN_SPACE_MIN_OPENNESS
+            if (cheapCrowded && (!stopInsideMargin || distDp > CROWDED_MAX_DIST_DP)) continue
 
-            val (anchorX, anchorY) = target.rect.centerSnapPoint(stopX, stopY, safeDensity)
+            val wDp = rectW / safeDensity
+            val hDp = rectH / safeDensity
+            val insetPx = 12f * safeDensity
+            val anchorX: Float
+            val anchorY: Float
+            if (wDp > SNAP_CENTER_FULL_MAX_DIM_DP && hDp <= SNAP_CENTER_FULL_MAX_DIM_DP) {
+                val safeInset = minOf(insetPx, rectW * 0.30f)
+                anchorX = stopX.coerceIn(l + safeInset, r - safeInset)
+                anchorY = cy
+            } else if (hDp > SNAP_CENTER_FULL_MAX_DIM_DP && wDp <= SNAP_CENTER_FULL_MAX_DIM_DP) {
+                val safeInset = minOf(insetPx, rectH * 0.30f)
+                anchorX = cx
+                anchorY = stopY.coerceIn(t + safeInset, b - safeInset)
+            } else {
+                anchorX = cx
+                anchorY = cy
+            }
             val stopToAnchorDp = hypot(stopX - anchorX, stopY - anchorY) / safeDensity
             val halfDiagDp = (0.5f * hypot(rectW, rectH) / safeDensity).coerceAtLeast(10f)
             val stopFit = when {
@@ -433,8 +465,8 @@ internal class TerminalIntentTracker {
                 bestIdx = i
                 bestStopInside = stopInside
                 bestStopInsideMargin = stopInsideMargin
-                bestRequiresDual = requiresDual
                 bestRawInside = insideRaw
+                bestDistDp = distDp
                 bestRetention = ret
             } else if (score > secondScore) {
                 secondScore = score
@@ -447,6 +479,13 @@ internal class TerminalIntentTracker {
         }
 
         val competition = (secondScore / bestScore).coerceIn(0f, 1f)
+        val bestRequiresDual = competition >= DUAL_COMPETITION_THRESHOLD || isCrowdedOrNeighborContext(
+            bestIdx, neighborRayLenPx, safeDensity, snapshot, snapTargets, count,
+        )
+        if (bestRequiresDual && (!bestStopInsideMargin || bestDistDp > CROWDED_MAX_DIST_DP)) {
+            clearOutput()
+            return
+        }
         val unambiguous = competition < if (bestRequiresDual) 0.45f else 0.60f
         if (!unambiguous) {
             clearOutput()
@@ -706,7 +745,6 @@ internal class TerminalIntentTracker {
 
     private fun isCrowdedOrNeighborContext(
         idx: Int,
-        entryS: Float,
         neighborRayLenPx: Float,
         safeDensity: Float,
         snapshot: TargetRectSnapshot,
@@ -715,19 +753,29 @@ internal class TerminalIntentTracker {
     ): Boolean {
         if (snapshot.parentIndex[idx] >= 0) return true
         val target = snapTargets[idx]
-        if (target.nearestGapPx < OPEN_SPACE_MIN_GAP_DP * safeDensity) return true
         if (target.intentOpenness(safeDensity) < OPEN_SPACE_MIN_OPENNESS) return true
+        // Scan both ahead and behind along the smoothed approach trajectory to catch recently crossed controls.
+        val backLenPx = minOf(rawTravelDp * safeDensity, RAY_NEIGHBOR_BACK_LEN_DP * safeDensity)
+        val startX = rawX - rawSlowDirX * backLenPx
+        val startY = rawY - rawSlowDirY * backLenPx
+        val totalLenPx = backLenPx + neighborRayLenPx
+        val bl = snapshot.left[idx]
+        val bt = snapshot.top[idx]
+        val br = snapshot.right[idx]
+        val bb = snapshot.bottom[idx]
+        val bestSMin = ((if (rawSlowDirX >= 0f) bl else br) - rawX) * rawSlowDirX +
+            ((if (rawSlowDirY >= 0f) bt else bb) - rawY) * rawSlowDirY
         val padPx = RAY_NEIGHBOR_PAD_DP * safeDensity
-        val backAllowancePx = RAY_NEIGHBOR_BACK_DP * safeDensity
+        val behindGapPx = INLINE_NEIGHBOR_BEHIND_GAP_DP * safeDensity
         for (j in 0 until count) {
             if (j == idx || snapshot.hasSmallerChild[j]) continue
             if (!snapTargets[j].edgeCaptureEligible) continue
             val hitS = intersectRayRect(
-                rawX, rawY, rawSlowDirX, rawSlowDirY, neighborRayLenPx,
+                startX, startY, rawSlowDirX, rawSlowDirY, totalLenPx,
                 snapshot.left[j] - padPx, snapshot.top[j] - padPx,
                 snapshot.right[j] + padPx, snapshot.bottom[j] + padPx,
             )
-            if (hitS >= 0f && rayExitS >= entryS - backAllowancePx) {
+            if (hitS >= 0f && rayExitS - backLenPx >= bestSMin - behindGapPx) {
                 return true
             }
         }
@@ -807,10 +855,14 @@ internal class TerminalIntentTracker {
         private const val MIN_INTERIOR_DEPTH = 0.14f
         private const val MAX_UNDERSHOOT_DP = 8f
         private const val CROWDED_MAX_DIST_DP = 18f
-        private const val OPEN_SPACE_MIN_GAP_DP = 28f
-        private const val OPEN_SPACE_MIN_OPENNESS = 0.75f
+        private const val DUAL_COMPETITION_THRESHOLD = 0.35f
+        private const val OPEN_SPACE_MIN_OPENNESS = 0.70f
+        private const val POST_TURN_HOLD_SEC = 0.26f
+        private const val POST_TURN_TRIGGER_VOL = 0.22f
+        private const val CURVE_SETTLE_HOLD_SEC = 0.18f
         private const val RAY_NEIGHBOR_PAD_DP = 6f
-        private const val RAY_NEIGHBOR_BACK_DP = 4f
+        private const val RAY_NEIGHBOR_BACK_LEN_DP = 110f
+        private const val INLINE_NEIGHBOR_BEHIND_GAP_DP = 40f
         private const val RAY_NEIGHBOR_EXTRA_DP = 80f
         private const val STOP_INTERIOR_MARGIN_MAX_DP = 4f
         private const val STOP_INTERIOR_MARGIN_FRAC = 0.16f
