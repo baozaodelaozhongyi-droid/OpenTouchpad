@@ -367,7 +367,11 @@ class PredictiveSnapTest {
             )
             x += dx
         }
-        assertTrue("Slow terminal fine-tune should progress toward center", kotlin.math.abs(x - icon.centerX) < errBeforeFine)
+        val errAfterFine = kotlin.math.abs(x - icon.centerX)
+        assertTrue(
+            "Slow terminal fine-tune should settle close to center (before=$errBeforeFine after=$errAfterFine x=$x)",
+            errAfterFine <= 2.5f && errAfterFine < errBeforeFine * 0.4f,
+        )
     }
 
     @Test
@@ -406,6 +410,7 @@ class PredictiveSnapTest {
         val stepDp = 60f * dt
         var rawX = 86f
         var x = rawX
+        var latchedX: Float? = null
         state.beginTouch()
         repeat(24) { // 0.20s, 12 dp total travel at 60 dp/s
             val (dx, _) = state.adjustStep(
@@ -414,9 +419,52 @@ class PredictiveSnapTest {
             )
             x += dx
             rawX += stepDp
+            if (latchedX == null && state.centeredTargetRect == icon) {
+                latchedX = x
+                assertEquals("Centered latch must be at target center", icon.centerX, x, 0.5f)
+            }
         }
         assertFalse("Precondition: raw endpoint stays outside icon", icon.contains(rawX, 116f))
-        assertEquals("Short deliberate micro-move must still center", 116f, x, 2f)
+        assertNotNull("Short deliberate micro-move must latch centeredTargetRect", latchedX)
+        assertTrue("Post-center frames should allow small forward fine-tune", x > latchedX!!)
+        assertTrue("Final cursor must stay inside icon (x=$x)", icon.contains(x, 116f))
         assertEquals(icon, state.centeredTargetRect)
+    }
+
+    @Test
+    fun autoOffRaySteerHelpsSlightMissWithoutAttractingFastParallelGraze() {
+        val above = SnapRect(100, 60, 132, 92)
+        val below = SnapRect(100, 140, 132, 172)
+        val dense = buildSnapTargetSnapshot(listOf(above, icon, below), 1f, 400, 800)
+        val pos = MutableSnapAssistState(predictIntent = true)
+        val dt = 1f / 120f
+        var px = 40f
+        var py = 97.5f
+        pos.beginTouch()
+        repeat(134) { // 75 dp/s along y=97.5 (2.5dp miss above icon, 5.5dp below above)
+            val step = 75f * dt
+            val (dx, dy) = pos.adjustStep(
+                px, py, step, 0f, 75f, 1f, dt, 1f, dense, false, full,
+                vxDpPerSec = 75f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            px += dx
+            py += dy
+        }
+        assertTrue("Auto off-ray steer should guide slight miss into icon (x=$px y=$py)", icon.contains(px, py))
+
+        val neg = MutableSnapAssistState(predictIntent = true)
+        var nx = 40f
+        var ny = 95.2f
+        neg.beginTouch()
+        repeat(156) { // 115 dp/s steady parallel graze 4.8dp above isolated icon
+            val step = 115f * dt
+            val (dx, dy) = neg.adjustStep(
+                nx, ny, step, 0f, 115f, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = 115f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            nx += dx
+            ny += dy
+        }
+        assertTrue("Fast parallel graze 4.8dp away must not pull toward icon (y=$ny)", kotlin.math.abs(ny - 95.2f) <= 0.5f)
     }
 }

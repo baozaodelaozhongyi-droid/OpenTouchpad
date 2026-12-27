@@ -322,6 +322,10 @@ internal class TargetStepResult {
         pullWeight = (0.25f + 0.75f * certainty) * (0.70f + 0.30f * openness) * sizeScale
     }
 
+    fun widenRadiusDp(newRadiusDp: Float) {
+        if (newRadiusDp > radiusDp) radiusDp = newRadiusDp
+    }
+
     fun setPassthrough(stepDx: Float, stepDy: Float) {
         dx = stepDx
         dy = stepDy
@@ -373,6 +377,9 @@ internal class TargetIntentPredictor(
     private var longDirX = 0f
     private var longDirY = 0f
     private var hasPrevDir = false
+    private var hasPrevCursor = false
+    private var prevCursorX = 0f
+    private var prevCursorY = 0f
     private var headingVol = 0f
     private var lockDirX = 0f
     private var lockDirY = 0f
@@ -509,6 +516,7 @@ internal class TargetIntentPredictor(
         longDirX = 0f
         longDirY = 0f
         hasPrevDir = false
+        hasPrevCursor = false
         headingVol = 0f
         predDistDp = 0f
         predReliability = 0f
@@ -619,6 +627,12 @@ internal class TargetIntentPredictor(
             return
         }
         stopDurationSec = 0f
+        val hadPrevCursor = hasPrevCursor
+        val prevX = prevCursorX
+        val prevY = prevCursorY
+        prevCursorX = cursorX
+        prevCursorY = cursorY
+        hasPrevCursor = true
         if (lastInsideIdx >= 0 && (lastInsideIdx >= snapshot.count || !snapshot.containsPoint(lastInsideIdx, cursorX, cursorY))) {
             clearLastInside()
         }
@@ -646,8 +660,9 @@ internal class TargetIntentPredictor(
         }
 
         updateSpeedEnvelope(speed, dt)
+        keepOrClearEscapeLocation(cursorX, cursorY, dt, safeDensity, snapshot, snapshot.count.coerceAtMost(beliefs.size))
 
-        if (checkSharpTurn(dirX, dirY, speed, safeTremor, safeDensity, snapshot, cursorX, cursorY)) {
+        if (checkSharpTurn(dirX, dirY, speed, safeTremor, safeDensity, snapshot, cursorX, cursorY, hadPrevCursor, prevX, prevY)) {
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
@@ -666,13 +681,11 @@ internal class TargetIntentPredictor(
         if (homingFactor < 0.05f) {
             clearActiveLock()
             clearRawSteerShift()
-            // Preserve an active escape latch during a brief high-speed pulse inside its rect or bounded outside grace.
-            keepOrClearEscapeLocation(cursorX, cursorY, dt, safeDensity, snapshot, snapshot.count)
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
 
-        if (tryLatchTurnEscape(dirX, dirY, rayDirX, rayDirY, speed, safeTremor, safeDensity, snapshot, cursorX, cursorY)) {
+        if (tryLatchTurnEscape(dirX, dirY, rayDirX, rayDirY, speed, safeTremor, safeDensity, snapshot, cursorX, cursorY, hadPrevCursor, prevX, prevY)) {
             clearRawSteerShift()
             out.setPassthrough(stepDxPx, stepDyPx)
             return
@@ -695,7 +708,7 @@ internal class TargetIntentPredictor(
         val alphaDown = computeVrrEmaAlpha(dt, 0.028f)
         val count = snapshot.count.coerceAtMost(beliefs.size)
 
-        updateEscapeLatch(cursorX, cursorY, dirX, dirY, speed, safeTremor, dt, safeDensity, snapshot, count)
+        updateEscapeLatch(cursorX, cursorY, dirX, dirY, speed, safeTremor, dt, snapshot, count)
 
         // Steady off-ray reference: evaluate flanking clearance and shallow noise grazes with slowDir from the
         // unsteered cursor position, while letting clearly dominant/converging locks score off actual cursor progress.
@@ -956,7 +969,13 @@ internal class TargetIntentPredictor(
                                         )
                                     }
                                     val effSuppress = minOf(directSuppress, predDownstreamSuppress)
-                                    likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight * effSuppress * outsideCurveScale * flankScale
+                                    val farGrazeDamp = if (!effIntersects && steadyMissDp > 4.2f && speed > 90f && decelRel < 0.25f) {
+                                        1f - 0.55f * smoothRamp(steadyMissDp, 4.2f, 5.2f) *
+                                            smoothRamp(speed, 90f, 125f) * (1f - smoothRamp(decelRel, 0.05f, 0.25f))
+                                    } else {
+                                        1f
+                                    }
+                                    likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight * effSuppress * outsideCurveScale * flankScale * farGrazeDamp
                                 }
                             }
                         }
@@ -1136,7 +1155,24 @@ internal class TargetIntentPredictor(
 
         // 目标外纯正交有界纠偏：保留微偏纠偏能力，由前向投影吸收总步长约束，零额外前推、零反向拉扯
         var latSteer = 0f
-        if (!inside && steerScale > 0f && distDp <= out.radiusDp &&
+        val steadyMissDp = leafSteadyMissDp[li]
+        val targetSnap = snapTargets?.get(li)
+        val clearSteer = if (targetSnap != null && out.radiusDp > 0f && baseRadiusDp > 0f &&
+            steadyMissDp in 0f..OFF_RAY_MAX_MISS_DP && offRayAimFactor > 0.05f
+        ) {
+            smoothRamp(lockConfidence, acquire, 0.72f) * homingFactor * retention * stability * offRayAimFactor
+        } else {
+            0f
+        }
+        val steerRadiusDp = if (targetSnap != null && clearSteer > 0.15f) {
+            val openScale = 0.60f + 0.40f * targetSnap.intentOpenness(safeDensity)
+            val neededLeadDp = (steadyMissDp / 0.20f + 6f) * openScale * (0.55f + 0.45f * clearSteer) *
+                steerScale.coerceAtMost(1f)
+            minOf(AssistSnapConfig.MAX_RADIUS_DP.toFloat(), maxOf(out.radiusDp, neededLeadDp))
+        } else {
+            out.radiusDp
+        }
+        if (!inside && steerScale > 0f && distDp <= steerRadiusDp &&
             lockConfidence >= acquire &&
             homingFactor > 0.08f && speed < 260f
         ) {
@@ -1164,8 +1200,10 @@ internal class TargetIntentPredictor(
                     val guidanceScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist *
                         (1f - smoothRamp(speed, 130f, 260f)) * offRayAimFactor
                     val rawLatSteer = latErr * steerScale * guidanceScale * out.pullWeight
-                    val maxSteer = minOf(stepMag * 0.32f, abs(latErr))
+                    val steerCap = if (steadyMissDp in 0f..OFF_RAY_MAX_MISS_DP && clearSteer > 0.30f) 0.42f else 0.32f
+                    val maxSteer = minOf(stepMag * steerCap, abs(latErr))
                     latSteer = rawLatSteer.coerceIn(-maxSteer, maxSteer)
+                    if (latSteer != 0f && steerRadiusDp > out.radiusDp) out.widenRadiusDp(steerRadiusDp)
                 }
             }
         }
@@ -1231,6 +1269,9 @@ internal class TargetIntentPredictor(
         snapshot: TargetRectSnapshot,
         cursorX: Float,
         cursorY: Float,
+        hadPrevCursor: Boolean,
+        prevX: Float,
+        prevY: Float,
     ): Boolean {
         if (!hasPrevDir || speed < 20f || safeTremor >= 0.35f) return false
         val dirDotSlow = dirX * slowDirX + dirY * slowDirY
@@ -1245,8 +1286,7 @@ internal class TargetIntentPredictor(
         val inEscapeRect = escapeTargetIndex in 0 until snapshot.count &&
             snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)
         val nearOutsideEscape = !inEscapeRect && escapeOutsideSec > 0f &&
-            escapeTargetIndex in 0 until snapshot.count &&
-            snapshot.distanceToRect(escapeTargetIndex, cursorX, cursorY) <= TURN_ESCAPE_OUTSIDE_MAX_DP * safeDensity
+            escapeTargetIndex in 0 until snapshot.count
         // Keep and redirect an active turn-escape latch during multi-frame turns (e.g. 45 -> 90 deg)
         // when still inside the escaped target (or within its bounded outside grace) along the escape sector.
         val keepingTurnEscape = prevLocked < 0 && escapeByTurn &&
@@ -1256,7 +1296,7 @@ internal class TargetIntentPredictor(
             prevLocked >= 0 -> prevLocked
             keepingTurnEscape -> escapeTargetIndex
             lastInsideIdx >= 0 -> lastInsideIdx
-            canTurnEscape -> findTurnEscapeLeaf(cursorX, cursorY, dirX, dirY, snapshot)
+            canTurnEscape && hadPrevCursor -> findTurnEscapeLeaf(cursorX, cursorY, prevX, prevY, dirX, dirY, snapshot)
             else -> -1
         }
         val inTargetNow = latchTarget in 0 until snapshot.count &&
@@ -1286,6 +1326,9 @@ internal class TargetIntentPredictor(
         longDirX = dirX
         longDirY = dirY
         hasPrevDir = true
+        prevCursorX = cursorX
+        prevCursorY = cursorY
+        hasPrevCursor = true
         return prevLocked >= 0 || inTargetNow || keepOutsideGrace
     }
 
@@ -1300,6 +1343,9 @@ internal class TargetIntentPredictor(
         snapshot: TargetRectSnapshot,
         cursorX: Float,
         cursorY: Float,
+        hadPrevCursor: Boolean,
+        prevX: Float,
+        prevY: Float,
     ): Boolean {
         if (speed < LOCK_TURN_MIN_SPEED_DP || safeTremor >= 0.30f) return false
         if (lockedIndex >= 0 && hasLockDir) {
@@ -1334,8 +1380,8 @@ internal class TargetIntentPredictor(
                 return true
             }
         }
-        if (hasPrevDir && (dirX * slowDirX + dirY * slowDirY) < LOCK_TURN_ESCAPE_DOT) {
-            val leafIdx = findTurnEscapeLeaf(cursorX, cursorY, dirX, dirY, snapshot)
+        if (hasPrevDir && hadPrevCursor && (dirX * slowDirX + dirY * slowDirY) < LOCK_TURN_ESCAPE_DOT) {
+            val leafIdx = findTurnEscapeLeaf(cursorX, cursorY, prevX, prevY, dirX, dirY, snapshot)
             if (leafIdx >= 0) {
                 latchTurnEscape(leafIdx, dirX, dirY)
                 return true
@@ -1352,11 +1398,10 @@ internal class TargetIntentPredictor(
         speed: Float,
         safeTremor: Float,
         dt: Float,
-        safeDensity: Float,
         snapshot: TargetRectSnapshot,
         count: Int,
     ) {
-        if (!keepOrClearEscapeLocation(cursorX, cursorY, dt, safeDensity, snapshot, count)) return
+        if (escapeTargetIndex !in 0 until count) return
         val ecx = (snapshot.left[escapeTargetIndex] + snapshot.right[escapeTargetIndex]) * 0.5f
         val ecy = (snapshot.top[escapeTargetIndex] + snapshot.bottom[escapeTargetIndex]) * 0.5f
         val outwardDot = (cursorX - ecx) * dirX + (cursorY - ecy) * dirY
@@ -1925,24 +1970,26 @@ internal class TargetIntentPredictor(
 
     private fun keepOrClearEscapeLocation(
         cursorX: Float, cursorY: Float, dt: Float, safeDensity: Float, snapshot: TargetRectSnapshot, count: Int,
-    ): Boolean {
-        if (escapeTargetIndex !in 0 until count) {
+    ) {
+        if (escapeTargetIndex < 0) return
+        if (escapeTargetIndex >= count) {
             clearEscapeLatch()
-            return false
+            return
         }
         if (snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)) {
             escapeOutsideSec = 0f
-            return true
+            return
         }
         if (escapeOutsideSec <= 0f) {
             clearEscapeLatch()
-            return false
+            return
         }
         escapeOutsideSec = (escapeOutsideSec - dt).coerceAtLeast(0f)
-        val within = escapeOutsideSec > 0f &&
-            snapshot.distanceToRect(escapeTargetIndex, cursorX, cursorY) <= TURN_ESCAPE_OUTSIDE_MAX_DP * safeDensity
-        if (!within) clearEscapeLatch()
-        return within
+        if (escapeOutsideSec <= 0f ||
+            snapshot.distanceToRect(escapeTargetIndex, cursorX, cursorY) > TURN_ESCAPE_OUTSIDE_MAX_DP * safeDensity
+        ) {
+            clearEscapeLatch()
+        }
     }
 
     private fun canLatchOutsideEscape(
@@ -1964,11 +2011,13 @@ internal class TargetIntentPredictor(
     }
 
     private fun findTurnEscapeLeaf(
-        cursorX: Float, cursorY: Float, dirX: Float, dirY: Float, snapshot: TargetRectSnapshot,
+        cursorX: Float, cursorY: Float, prevX: Float, prevY: Float, dirX: Float, dirY: Float, snapshot: TargetRectSnapshot,
     ): Int {
         for (i in 0 until snapshot.count.coerceAtMost(beliefs.size)) {
             if (snapshot.hasSmallerChild[i] || !snapshot.containsPoint(i, cursorX, cursorY)) continue
-            return if (isTurnAwayFromCenter(i, cursorX, cursorY, dirX, dirY, snapshot)) i else -1
+            return if (snapshot.containsPoint(i, prevX, prevY) &&
+                isTurnAwayFromCenter(i, cursorX, cursorY, dirX, dirY, snapshot)
+            ) i else -1
         }
         return -1
     }
