@@ -727,7 +727,7 @@ internal class TerminalIntentTracker {
         private const val RAW_FAST_SPEED_TAU_SEC = 0.014f
         private const val RAW_SLOW_SPEED_TAU_SEC = 0.036f
         private const val RAW_LONG_SPEED_TAU_SEC = 0.110f
-        private const val RAW_PEAK_DECAY_TAU_SEC = 0.55f
+        private const val RAW_PEAK_DECAY_TAU_SEC = 3.0f
         private const val RAW_ACCEL_TAU_SEC = 0.038f
         private const val RAW_ACCEL_CLAMP_DP_PER_SEC2 = 4500f
         private const val RECENT_SPEED_TAU_SEC = 0.16f

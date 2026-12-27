@@ -37,6 +37,7 @@ internal fun isRectOccludedByWindowBounds(
     return false
 }
 
+private const val TERMINAL_BASE_CENTER_FRACTION = 0.85f
 private const val TARGET_LOCK_ACQUIRE_THRESHOLD = 0.48f
 private const val TARGET_LOCK_RELEASE_THRESHOLD = 0.24f
 private const val TARGET_LOCK_SWITCH_MARGIN = 0.16f
@@ -354,7 +355,7 @@ internal class TargetStepResult {
         val precision = 1f - smoothRamp(minOf(target.rect.width, target.rect.height) / density, 48f, 116f)
         val sizeScale = 0.45f + 0.55f * precision
         val certainty = smoothRamp(termConfidence, 0.42f, 0.72f) * termHoming * termRetention * termStability
-        val boostedCenter = maxOf(centerFraction, (0.28f + 0.72f * certainty) * sizeScale)
+        val boostedCenter = maxOf(centerFraction, (0.28f + 0.72f * certainty) * sizeScale) * TERMINAL_BASE_CENTER_FRACTION
         centerFraction = (boostedCenter * habit.centerPullScale).coerceIn(0f, sizeScale)
         centerSpeedDpPerSec = (maxOf(centerSpeedDpPerSec, 180f + 220f * certainty) * habit.centerSpeedScale)
             .coerceIn(90f, 540f)
@@ -380,7 +381,8 @@ internal class TargetStepResult {
         val blend = smoothRamp(termEvidence, 0.15f, 0.70f)
         val precision = 1f - smoothRamp(minOf(target.rect.width, target.rect.height) / density, 48f, 116f)
         val sizeScale = 0.45f + 0.55f * precision
-        val termCenter = ((0.35f + 0.65f * blend) * sizeScale * habit.centerPullScale).coerceIn(0f, sizeScale)
+        val termCenter = ((0.35f + 0.65f * blend) * sizeScale * TERMINAL_BASE_CENTER_FRACTION * habit.centerPullScale)
+            .coerceIn(0f, sizeScale)
         centerFraction = (centerFraction * (1f - blend) + maxOf(centerFraction, termCenter) * blend)
             .coerceIn(0f, sizeScale)
         val targetSpeed = ((220f + 180f * blend) * habit.centerSpeedScale).coerceIn(120f, 540f)
