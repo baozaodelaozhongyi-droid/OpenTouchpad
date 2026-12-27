@@ -38,6 +38,19 @@ internal fun isRectOccludedByWindowBounds(
 }
 
 private const val TERMINAL_BASE_CENTER_FRACTION = 0.85f
+private const val CRUISE_PEAK_DECAY_TAU_SEC = 4.0f
+private const val CRUISE_DECEL_DP_PER_SEC2 = 60f
+private const val CRUISE_SPEED_DROP_RATIO = 0.88f
+private const val CRUISE_TRACK_RESET_SPEED_DP = 102f
+private const val CRUISE_TRACK_START_SPEED_DP = 108f
+private const val CRUISE_SUPPRESS_SPEED_LOW_DP = 112f
+private const val CRUISE_SUPPRESS_SPEED_HIGH_DP = 126f
+private const val CRUISE_SUPPRESS_DIST_LOW_DP = 40f
+private const val CRUISE_SUPPRESS_DIST_HIGH_DP = 56f
+private const val CRUISE_DIST_CAP_DP = 120f
+private const val CRUISE_TURN_RAMP_LOW = 0.20f
+private const val CRUISE_TURN_MAX = 0.30f
+private const val CRUISE_TURN_RESET = 0.35f
 private const val TARGET_LOCK_ACQUIRE_THRESHOLD = 0.48f
 private const val TARGET_LOCK_RELEASE_THRESHOLD = 0.24f
 private const val TARGET_LOCK_SWITCH_MARGIN = 0.16f
@@ -356,10 +369,9 @@ internal class TargetStepResult {
         val sizeScale = 0.45f + 0.55f * precision
         val certainty = smoothRamp(termConfidence, 0.42f, 0.72f) * termHoming * termRetention * termStability
         val boostedCenter = maxOf(centerFraction, (0.28f + 0.72f * certainty) * sizeScale) * TERMINAL_BASE_CENTER_FRACTION
-        centerFraction = (boostedCenter * habit.centerPullScale).coerceIn(0f, sizeScale)
+        centerFraction = (boostedCenter * moderateHabitCenterPull(habit.centerPullScale)).coerceIn(0f, sizeScale)
         centerSpeedDpPerSec = (maxOf(centerSpeedDpPerSec, 180f + 220f * certainty) * habit.centerSpeedScale)
             .coerceIn(90f, 540f)
-        brakeWeight = (brakeWeight * habit.brakeWeightScale).coerceIn(0f, 1f)
         pullWeight = (maxOf(pullWeight, (0.45f + 0.55f * certainty) * sizeScale) *
             (0.85f + 0.15f * habit.centerPullScale)).coerceIn(0f, 1f)
         confidence = termConfidence.coerceIn(0f, 1f)
@@ -367,33 +379,31 @@ internal class TargetStepResult {
     }
 
     /**
-     * Smoothly boosts an already-locked base-path prediction when corroborated by raw terminal
-     * stopping evidence, scaling centering bounds strictly within [sizeScale] and personal habits.
+     * Smoothly adjusts centering bounds and speed for an already-locked base-path prediction
+     * corroborated by raw terminal stopping evidence without rewriting target selection or braking.
      */
     fun blendTerminalBoost(
         target: SnapTarget,
         density: Float,
         termEvidence: Float,
-        termConfidence: Float,
+        @Suppress("UNUSED_PARAMETER") termConfidence: Float,
         habit: SnapHabitModifiers,
     ) {
         if (termEvidence <= 0.15f) return
         val blend = smoothRamp(termEvidence, 0.15f, 0.70f)
         val precision = 1f - smoothRamp(minOf(target.rect.width, target.rect.height) / density, 48f, 116f)
         val sizeScale = 0.45f + 0.55f * precision
-        val termCenter = ((0.35f + 0.65f * blend) * sizeScale * TERMINAL_BASE_CENTER_FRACTION * habit.centerPullScale)
-            .coerceIn(0f, sizeScale)
-        centerFraction = (centerFraction * (1f - blend) + maxOf(centerFraction, termCenter) * blend)
-            .coerceIn(0f, sizeScale)
-        val targetSpeed = ((220f + 180f * blend) * habit.centerSpeedScale).coerceIn(120f, 540f)
-        centerSpeedDpPerSec = (centerSpeedDpPerSec * (1f - blend) + maxOf(centerSpeedDpPerSec, targetSpeed) * blend)
+        val pullScale = moderateHabitCenterPull(habit.centerPullScale)
+        val termCenter = (maxOf(centerFraction, (0.35f + 0.65f * blend) * sizeScale * TERMINAL_BASE_CENTER_FRACTION) *
+            pullScale).coerceIn(0f, sizeScale)
+        centerFraction = (centerFraction + (termCenter - centerFraction) * blend).coerceIn(0f, sizeScale)
+        val targetSpeed = (maxOf(centerSpeedDpPerSec, 220f + 180f * blend) * habit.centerSpeedScale)
             .coerceIn(90f, 540f)
-        pullWeight = (pullWeight + (maxOf(pullWeight, sizeScale * (0.55f + 0.45f * blend)) - pullWeight) * blend)
-            .coerceIn(0f, 1f)
-        brakeWeight = (brakeWeight * (1f + (habit.brakeWeightScale - 1f) * blend)).coerceIn(0f, 1f)
-        confidence = maxOf(confidence, termConfidence * blend).coerceIn(0f, 1f)
-        assistance = maxOf(assistance, 0.35f + 0.65f * blend).coerceIn(0f, 1f)
+        centerSpeedDpPerSec = (centerSpeedDpPerSec + (targetSpeed - centerSpeedDpPerSec) * blend).coerceIn(90f, 540f)
     }
+
+    private fun moderateHabitCenterPull(scale: Float): Float =
+        if (scale < 1f) (1f - (1f - scale) * 1.35f).coerceAtLeast(0.65f) else scale
 
     fun setPassthrough(stepDx: Float, stepDy: Float) {
         dx = stepDx
@@ -439,6 +449,8 @@ internal class TargetIntentPredictor(
     private var hasPrevSpeed = false
     private var smoothedAccelDpPerSec2 = 0f
     private var smoothedWideAccelDpPerSec2 = 0f
+    private var straightCruiseDistDp = 0f
+    private var cruisePeakSpeedDp = 0f
     private var fastDirX = 0f
     private var fastDirY = 0f
     private var slowDirX = 0f
@@ -549,6 +561,8 @@ internal class TargetIntentPredictor(
         hasPrevSpeed = false
         smoothedAccelDpPerSec2 = 0f
         smoothedWideAccelDpPerSec2 = 0f
+        straightCruiseDistDp = 0f
+        cruisePeakSpeedDp = 0f
     }
 
     private fun clearSteerVeto() {
@@ -749,7 +763,24 @@ internal class TargetIntentPredictor(
 
         val slowFactor = 1f - smoothRamp(speed, SLOW_HOMING_SPEED_LOW_DP, SLOW_HOMING_SPEED_HIGH_DP)
         val decelFactor = decelRel * (1f - smoothRamp(speed, DECEL_SPEED_CUTOFF_LOW_DP, DECEL_SPEED_CUTOFF_HIGH_DP))
-        val homingFactor = maxOf(slowFactor, decelFactor).coerceIn(0f, 1f)
+        val decayedCruisePeak = cruisePeakSpeedDp * (1f - computeVrrEmaAlpha(dt, CRUISE_PEAK_DECAY_TAU_SEC))
+        cruisePeakSpeedDp = maxOf(decayedCruisePeak, slowSpeedDp)
+        val isCruiseDecel = decelRel > 0.08f ||
+            -smoothedWideAccelDpPerSec2 > CRUISE_DECEL_DP_PER_SEC2 ||
+            (cruisePeakSpeedDp > 1f && slowSpeedDp < cruisePeakSpeedDp * CRUISE_SPEED_DROP_RATIO)
+        if (isCruiseDecel || slowSpeedDp < CRUISE_TRACK_RESET_SPEED_DP || turnInstability >= CRUISE_TURN_RESET) {
+            straightCruiseDistDp = 0f
+        } else if (slowSpeedDp >= CRUISE_TRACK_START_SPEED_DP && turnInstability < CRUISE_TURN_MAX) {
+            straightCruiseDistDp = (straightCruiseDistDp + stepMag / safeDensity).coerceAtMost(CRUISE_DIST_CAP_DP)
+        }
+        val cruiseFactor = if (snapTargets != null && !isCruiseDecel) {
+            smoothRamp(slowSpeedDp, CRUISE_SUPPRESS_SPEED_LOW_DP, CRUISE_SUPPRESS_SPEED_HIGH_DP) *
+                smoothRamp(straightCruiseDistDp, CRUISE_SUPPRESS_DIST_LOW_DP, CRUISE_SUPPRESS_DIST_HIGH_DP) *
+                (1f - smoothRamp(turnInstability, CRUISE_TURN_RAMP_LOW, CRUISE_TURN_RESET))
+        } else {
+            0f
+        }
+        val homingFactor = maxOf(slowFactor * (1f - cruiseFactor), decelFactor).coerceIn(0f, 1f)
         if (homingFactor < 0.05f) {
             clearActiveLock()
             clearRawSteerShift()
