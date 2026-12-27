@@ -8,6 +8,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.junit.Test
 
@@ -79,6 +80,8 @@ class TargetIntentLandingBenchmarkTest {
         fun matches(s: TargetRectSnapshot, i: Int) = i in 0 until s.count &&
             abs(s.left[i] - l) <= 0.5f && abs(s.top[i] - t) <= 0.5f &&
             abs(s.right[i] - r) <= 0.5f && abs(s.bottom[i] - b) <= 0.5f
+        fun toSnap(sw: Int, sh: Int) =
+            SnapRect(l.roundToInt(), t.roundToInt(), r.roundToInt(), b.roundToInt()).clippedTo(sw, sh)
     }
 
     private class Case(
@@ -187,6 +190,54 @@ class TargetIntentLandingBenchmarkTest {
         val g05AfterOtherWBrk: Boolean = false,
     )
 
+    private data class AutoRes(val hit: Boolean, val raw: Boolean, val wLock: Boolean, val attr: Boolean, val lat: Float)
+
+    private class AutoRun(
+        private val state: MutableSnapAssistState,
+        private val snap: SnapTargetSnapshot,
+        private val intended: SnapRect?,
+        private val initial: SnapRect?,
+        private val switchS: Float,
+        private val d: Float,
+        private var x: Float,
+        private var y: Float,
+    ) {
+        private var wLock = false
+        private var cumLat = 0f
+
+        init {
+            state.reset()
+            state.beginTouch()
+        }
+
+        fun step(rdx: Float, rdy: Float, dirX: Float, dirY: Float, hvx: Float, hvy: Float, dt: Float, sMid: Float) {
+            val (adx, ady) = state.adjustStep(
+                x, y, rdx, rdy, hypot(hvx, hvy), 1f, dt, d, snap, false, AssistSnapConfig.AUTOMATIC,
+                vxDpPerSec = hvx, vyDpPerSec = hvy, allowCenter = true,
+            )
+            check(adx.isFinite() && ady.isFinite()) { "auto non-finite output" }
+            x += adx
+            y += ady
+            check(x.isFinite() && y.isFinite()) { "auto non-finite cursor" }
+            cumLat += abs(adx * (-dirY) + ady * dirX) / d
+            val locked = state.lockedTarget?.rect
+            if (locked != null && locked != intended && !(initial != null && sMid <= switchS && locked == initial)) {
+                wLock = true
+            }
+        }
+
+        fun finish(rawX: Float, rawY: Float): AutoRes {
+            state.endTouch()
+            return AutoRes(
+                hit = intended != null && intended.contains(x, y),
+                raw = intended != null && intended.contains(rawX, rawY),
+                wLock = wLock,
+                attr = intended == null && cumLat > 0.25f,
+                lat = cumLat,
+            )
+        }
+    }
+
     @Test fun evaluateDevTrajectories() = runSplit("DEV", DEV_SEED)
     @Test fun evaluateHoldoutTrajectories() = runSplit("HOLDOUT", HOLDOUT_SEED)
     @Test fun evaluateIndependentReportTrajectories() = runSplit("REPORT", REPORT_SEED)
@@ -195,10 +246,13 @@ class TargetIntentLandingBenchmarkTest {
         val tag = "LANDING_$name"
         val rng = Random(seed)
         val predictor = TargetIntentPredictor()
+        val autoState = MutableSnapAssistState(predictIntent = true)
         val out = TargetStepResult()
         val buf = FloatArray(2)
         val posAll = ArrayList<Res>(1360)
         val negAll = ArrayList<Res>(240)
+        val posAuto = ArrayList<AutoRes>(1360)
+        val negAuto = ArrayList<AutoRes>(240)
         val total = GROUPS.sumOf { it.n }
         check(total in 1200..2000) { "Split size $total outside 1200..2000" }
         println("$tag [META] seed=0x${java.lang.Long.toHexString(seed)} total=$total pos=1360 neg=240 area=480x800 fps=60,90,120,240 d=1.0..3.5 dtJitter=+-22% G12=mid(170..220)+hi(250..480)")
@@ -206,18 +260,25 @@ class TargetIntentLandingBenchmarkTest {
         val byGroup = HashMap<String, List<Res>>(GROUPS.size)
         for (g in GROUPS) {
             val rs = ArrayList<Res>(g.n)
-            for (i in 0 until g.n) rs.add(eval(buildCase(g.id, i, rng), predictor, out, buf, rng))
+            val ars = ArrayList<AutoRes>(g.n)
+            for (i in 0 until g.n) rs.add(eval(buildCase(g.id, i, rng), predictor, out, buf, rng, autoState, ars))
             byGroup[g.id] = rs
             if (g.neg) {
                 negAll.addAll(rs)
+                negAuto.addAll(ars)
                 printNeg(tag, g.id, rs)
+                printAuto("AUTO_$name", g.id, ars, neg = true)
             } else {
                 posAll.addAll(rs)
+                posAuto.addAll(ars)
                 printPos(tag, g.id, rs)
+                printAuto("AUTO_$name", g.id, ars, neg = false)
             }
         }
         printPos(tag, "POS_TOTAL", posAll)
         printNeg(tag, "NEG_TOTAL", negAll)
+        printAuto("AUTO_$name", "POS_TOTAL", posAuto, neg = false)
+        printAuto("AUTO_$name", "NEG_TOTAL", negAuto, neg = true)
         val all = posAll + negAll
         println(
             "$tag [ALL_TOTAL] n=${all.size} pos=${posAll.size} neg=${negAll.size} " +
@@ -596,7 +657,10 @@ class TargetIntentLandingBenchmarkTest {
         }
     }
 
-    private fun eval(c: Case, predictor: TargetIntentPredictor, out: TargetStepResult, uv: FloatArray, rng: Random): Res {
+    private fun eval(
+        c: Case, predictor: TargetIntentPredictor, out: TargetStepResult, uv: FloatArray, rng: Random,
+        autoState: MutableSnapAssistState, autoOut: MutableList<AutoRes>,
+    ): Res {
         val d = c.d
         val o = c.orient
         // Center scenario inside the 480x800dp screen frame while preserving AABB orientation.
@@ -684,6 +748,12 @@ class TargetIntentLandingBenchmarkTest {
         val startY = prevRawY
         var x = startX
         var y = startY
+        val sw = (SCREEN_W_DP * d).roundToInt()
+        val sh = (SCREEN_H_DP * d).roundToInt()
+        val autoRun = AutoRun(
+            autoState, buildSnapTargetSnapshot(rectsPx.map { it.toSnap(sw, sh) }, d, sw, sh),
+            intendedPx?.toSnap(sw, sh), initialPx?.toSnap(sw, sh), c.switchS, d, startX, startY,
+        )
         var hvx = 0f
         var hvy = 0f
         var hasHint = false
@@ -785,6 +855,7 @@ class TargetIntentLandingBenchmarkTest {
             x += out.dx
             y += out.dy
             check(x.isFinite() && y.isFinite()) { "${c.label} step=$step: non-finite cursor" }
+            autoRun.step(rdx, rdy, dirX, dirY, hvx, hvy, dt, 0.5f * (sPrev + s))
             cumLat += abs(out.dx * (-dirY) + out.dy * dirX) / d
             rawLen += mag / d
             astLen += oMag / d
@@ -822,6 +893,7 @@ class TargetIntentLandingBenchmarkTest {
             prevRawY = ry
         }
         predictor.onStrokeEnd()
+        autoOut.add(autoRun.finish(prevRawX, prevRawY))
         check(s >= 1f && astLen <= rawLen + 0.05f) { "${c.label}: incomplete or over-traveled ($s, $astLen > $rawLen)" }
 
         when (c.rule) {
@@ -857,6 +929,15 @@ class TargetIntentLandingBenchmarkTest {
                 "brk=${pct(rs.count { it.brk }, n)} wLock=${pct(rs.count { it.wLock }, n)} " +
                 "wBrk=${pct(rs.count { it.wBrk }, n)} attr=- avgLat=${f2(mean(rs) { it.lat })} avgMinG=${f3(mean(rs) { it.minGIn })}",
         )
+    }
+
+    private fun printAuto(tag: String, id: String, rs: List<AutoRes>, neg: Boolean) {
+        val n = rs.size
+        val pos = if (neg) "hit=- raw=- help=- harm=-" else "hit=${pct(rs.count { it.hit }, n)} " +
+            "raw=${pct(rs.count { it.raw }, n)} help=${pct(rs.count { !it.raw && it.hit }, n)} harm=${pct(rs.count { it.raw && !it.hit }, n)}"
+        val attr = if (neg) pct(rs.count { it.attr }, n) else "-"
+        val avgLat = if (rs.isEmpty()) 0f else (rs.sumOf { it.lat.toDouble() } / n).toFloat()
+        println("$tag [$id] n=$n $pos wLock=${pct(rs.count { it.wLock }, n)} attr=$attr avgLat=${f2(avgLat)}")
     }
 
     private fun printNeg(tag: String, id: String, rs: List<Res>) {
