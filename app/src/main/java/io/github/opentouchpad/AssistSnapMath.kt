@@ -1168,9 +1168,11 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         }
         lastSpeedDpPerSec = speedDp
         val stepLenRaw = hypot(dx, dy)
-        if (predictIntent) strokeTravelDp += stepLenRaw / safeDensity
+        // Normalize stroke travel by sensScale to match instSpeedDp so high-sensitivity micro-moves aren't classified as long strokes.
+        val rawStepNormDp = stepLenRaw / (safeDensity * sensScale)
+        if (predictIntent) strokeTravelDp += rawStepNormDp
         val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.1f) else 0.016f
-        val instSpeedDp = (stepLenRaw / (safeDensity * sensScale)) / safeDt
+        val instSpeedDp = rawStepNormDp / safeDt
         if (!hasReleaseSpeed) {
             releaseSpeedDpPerSec = speedDp
             hasReleaseSpeed = true
@@ -1566,6 +1568,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         return stepX to stepY
     }
 
+    // Attenuate forward in-motion centering as raw stroke travel grows so long aiming strokes do not jump
+    // ahead and overshoot with remaining finger travel (nor prematurely drop inside braking).
     private fun computeCenterMotionScale(target: SnapTarget, speedDp: Float, density: Float): Float {
         val minDimDp = min(target.rect.width, target.rect.height) / density
         val nearDp = (minDimDp * 0.45f).coerceIn(10f, 16f)

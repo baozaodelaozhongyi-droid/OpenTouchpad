@@ -467,4 +467,89 @@ class PredictiveSnapTest {
         }
         assertTrue("Fast parallel graze 4.8dp away must not pull toward icon (y=$ny)", kotlin.math.abs(ny - 95.2f) <= 0.5f)
     }
+
+    @Test
+    fun autoParallelGrazeAtMidSpeedStaysFreeWhileSlightApproachRescues() {
+        val dt = 1f / 120f
+        val neg = MutableSnapAssistState(predictIntent = true)
+        var nx = 40f
+        var ny = 96f
+        neg.beginTouch()
+        repeat(240) { frame -> // 75 dp/s steady parallel pass 4.0dp above icon
+            val step = 75f * dt
+            val (dx, dy) = neg.adjustStep(
+                nx, ny, step, 0f, 75f, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = 75f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            nx += dx
+            ny += dy
+            assertNull("Mid-speed parallel graze 4.0dp away must not lock icon (frame=$frame)", neg.lockedTarget)
+            assertTrue("Mid-speed parallel graze 4.0dp away must stay within 0.5dp (frame=$frame y=$ny)", kotlin.math.abs(ny - 96f) <= 0.5f)
+        }
+        assertNull("Mid-speed parallel graze 4.0dp away must not lock icon", neg.lockedTarget)
+        assertTrue("Mid-speed parallel graze 4.0dp away must not attract (y=$ny)", kotlin.math.abs(ny - 96f) <= 0.5f)
+
+        val pos = MutableSnapAssistState(predictIntent = true)
+        var px = 40f
+        var py = 93.5f
+        val len = kotlin.math.hypot(84f, 4f)
+        val ux = 84f / len
+        val uy = 4f / len
+        pos.beginTouch()
+        repeat(135) { // 75 dp/s with slight ~2.7deg inward approach ending 2.5dp above icon
+            val step = 75f * dt
+            val (dx, dy) = pos.adjustStep(
+                px, py, ux * step, uy * step, 75f, 1f, dt, 1f, targets, false, full,
+                vxDpPerSec = ux * 75f, vyDpPerSec = uy * 75f, allowCenter = true,
+            )
+            px += dx
+            py += dy
+        }
+        assertTrue("Slightly converging approach must rescue into icon (x=$px y=$py)", icon.contains(px, py))
+    }
+
+    @Test
+    fun smallRadiusCapPreventsEarlyOffRaySteerBeyondTwiceBaseRadius() {
+        val oneDp = AssistSnapConfig.fromSettings(100, 80, 1)
+        val state = MutableSnapAssistState(predictIntent = true)
+        val dt = 1f / 120f
+        val step = 75f * dt
+        var x = 40f
+        var y = 97.5f // always >= 2.5dp (> 2 * 1dp) above icon
+        state.beginTouch()
+        repeat(128) {
+            assertTrue(icon.distanceTo(x, y) > 2f)
+            val (dx, dy) = state.adjustStep(
+                x, y, step, 0f, 75f, 1f, dt, 1f, targets, false, oneDp,
+                vxDpPerSec = 75f, vyDpPerSec = 0f, allowCenter = true,
+            )
+            assertNull("radiusDp=1 must not lock beyond 2dp (x=$x y=$y)", state.lockedTarget)
+            assertEquals("radiusDp=1 must not brake beyond 2dp", step, dx, 0.0001f)
+            assertEquals("radiusDp=1 must not steer beyond 2dp", 0f, dy, 0.0001f)
+            x += dx
+            y += dy
+        }
+    }
+
+    @Test
+    fun highSensitivityShortMoveFrom21DpOutsideStillCentersWithin4Dp() {
+        val plus = SnapRect(100, 100, 134, 134)
+        val snap = buildSnapTargetSnapshot(listOf(plus), 1f, 400, 800)
+        val state = MutableSnapAssistState(predictIntent = true)
+        val dt = 0.024f
+        val step = 12f * 1.6f / 16f // 19.2dp cursor displacement from 12dp finger move at 1.6x sensitivity
+        val speed = step / dt
+        var x = plus.left - 21f
+        state.beginTouch()
+        repeat(16) { frame ->
+            // Match TouchpadGestureEngine's PAD_MOVE_SLOP_DP=6 preview gate before enabling centering.
+            val moved = (frame + 1) * 12f / 16f > 6f
+            val (dx, _) = state.adjustStep(
+                x, plus.centerY, step, 0f, speed, 1f, dt, 1f, snap, false, full,
+                sensitivity = 1.6f, vxDpPerSec = speed, vyDpPerSec = 0f, allowCenter = moved,
+            )
+            x += dx
+        }
+        assertEquals("High-sensitivity short move from 21dp outside must center within 4dp (x=$x)", plus.centerX, x, 4f)
+    }
 }

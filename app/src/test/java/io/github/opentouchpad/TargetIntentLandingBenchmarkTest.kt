@@ -257,6 +257,7 @@ class TargetIntentLandingBenchmarkTest {
         check(total in 1200..2000) { "Split size $total outside 1200..2000" }
         println("$tag [META] seed=0x${java.lang.Long.toHexString(seed)} total=$total pos=1360 neg=240 area=480x800 fps=60,90,120,240 d=1.0..3.5 dtJitter=+-22% G12=mid(170..220)+hi(250..480)")
         println("$tag [DEFS] help=!raw&hit harm=raw&!hit brk=inIntended&locked&gain<=0.72(0.88) wLock=nonExemptWrongLock wBrk=wLock&gain<0.96 attr=negLat>0.25 G05_exempt=initialWhile_sMid<=switchS")
+        println("AUTO_$name [DEFS] hit/raw=SnapRect.contains wLock=nonExemptWrongLock(G05_exempt) attr=negCumLat>0.25dp")
         val byGroup = HashMap<String, List<Res>>(GROUPS.size)
         for (g in GROUPS) {
             val rs = ArrayList<Res>(g.n)
@@ -321,6 +322,14 @@ class TargetIntentLandingBenchmarkTest {
             check(g09.count { it.hit } >= 118) { "DEV G09 regression" }
             check(g10.count { it.hit } >= 96) { "DEV G10 regression" }
             check(g12.count { it.wLock } <= 2 && g12.count { it.wBrk } <= 2) { "DEV G12 regression" }
+            val autoPosHit = posAuto.count { it.hit }
+            val autoPosHarm = posAuto.count { it.raw && !it.hit }
+            val autoPosWLock = posAuto.count { it.wLock }
+            val autoNegAttr = negAuto.count { it.attr }
+            check(autoPosHit >= 1320) { "AUTO DEV posHit $autoPosHit < 1320" }
+            check(autoPosHarm <= 10) { "AUTO DEV posHarm $autoPosHarm > 10" }
+            check(autoPosWLock <= 35) { "AUTO DEV posWLock $autoPosWLock > 35" }
+            check(autoNegAttr <= 5) { "AUTO DEV negAttr $autoNegAttr > 5" }
         }
     }
 

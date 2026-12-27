@@ -975,7 +975,21 @@ internal class TargetIntentPredictor(
                                     } else {
                                         1f
                                     }
-                                    likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight * effSuppress * outsideCurveScale * flankScale * farGrazeDamp
+                                    // In auto mode, require lateral closing, credible decel, or very slow fine-aim
+                                    // before locking a steady off-ray target >= ~3dp away (unsteered steadyRef only).
+                                    val parallelMissDamp = if (snapTargets != null && !effIntersects && steadyMissDp > 2.9f) {
+                                        val closeSin = computeOffRayApproachSin(l, t, r, b, steadyRefX, steadyRefY)
+                                        val evidence = maxOf(
+                                            smoothRamp(closeSin, 0.010f, 0.035f),
+                                            smoothRamp(decelRel, 0.10f, 0.35f),
+                                            1f - smoothRamp(speed, 24f, 42f),
+                                        )
+                                        1f - 0.85f * smoothRamp(steadyMissDp, 2.9f, 4.0f) * (1f - evidence)
+                                    } else {
+                                        1f
+                                    }
+                                    likelihood = distScore * lateralScore * alignScore * fittsWeight * leafWeight *
+                                        effSuppress * outsideCurveScale * flankScale * farGrazeDamp * parallelMissDamp
                                 }
                             }
                         }
@@ -1164,14 +1178,9 @@ internal class TargetIntentPredictor(
         } else {
             0f
         }
-        val steerRadiusDp = if (targetSnap != null && clearSteer > 0.15f) {
-            val openScale = 0.60f + 0.40f * targetSnap.intentOpenness(safeDensity)
-            val neededLeadDp = (steadyMissDp / 0.20f + 6f) * openScale * (0.55f + 0.45f * clearSteer) *
-                steerScale.coerceAtMost(1f)
-            minOf(AssistSnapConfig.MAX_RADIUS_DP.toFloat(), maxOf(out.radiusDp, neededLeadDp))
-        } else {
-            out.radiusDp
-        }
+        val steerRadiusDp = computeOffRaySteerRadiusDp(
+            targetSnap, baseRadiusDp, out.radiusDp, steadyMissDp, clearSteer, steerScale, safeDensity,
+        )
         if (!inside && steerScale > 0f && distDp <= steerRadiusDp &&
             lockConfidence >= acquire &&
             homingFactor > 0.08f && speed < 260f
@@ -1200,7 +1209,11 @@ internal class TargetIntentPredictor(
                     val guidanceScale = computeVrrEmaAlpha(dt, 0.10f) * latAssist *
                         (1f - smoothRamp(speed, 130f, 260f)) * offRayAimFactor
                     val rawLatSteer = latErr * steerScale * guidanceScale * out.pullWeight
-                    val steerCap = if (steadyMissDp in 0f..OFF_RAY_MAX_MISS_DP && clearSteer > 0.30f) 0.42f else 0.32f
+                    val steerCap = if (steadyMissDp in 0f..OFF_RAY_MAX_MISS_DP) {
+                        0.32f + 0.10f * smoothRamp(clearSteer, 0.20f, 0.55f)
+                    } else {
+                        0.32f
+                    }
                     val maxSteer = minOf(stepMag * steerCap, abs(latErr))
                     latSteer = rawLatSteer.coerceIn(-maxSteer, maxSteer)
                     if (latSteer != 0f && steerRadiusDp > out.radiusDp) out.widenRadiusDp(steerRadiusDp)
@@ -1966,6 +1979,38 @@ internal class TargetIntentPredictor(
             return (1f - strength * (1f - ratio)).coerceIn(0.10f, 1f)
         }
         return 1f
+    }
+
+    // Normal closing sine on the unsteered separating axis of an AABB using raw slow/long headings.
+    private fun computeOffRayApproachSin(
+        l: Float, t: Float, r: Float, b: Float, refX: Float, refY: Float,
+    ): Float {
+        val latX = if (refX < l) 1f else if (refX > r) -1f else 0f
+        val latY = if (refY < t) 1f else if (refY > b) -1f else 0f
+        val cx = if (latX != 0f) (0.65f * slowDirX + 0.35f * longDirX) * latX else Float.POSITIVE_INFINITY
+        val cy = if (latY != 0f) (0.65f * slowDirY + 0.35f * longDirY) * latY else Float.POSITIVE_INFINITY
+        val s = minOf(cx, cy)
+        return if (s.isFinite()) s else 0f
+    }
+
+    // Extends orthogonal steer lead only for clear, unsteered slight misses, capped at min(2*baseRadiusDp, MAX_RADIUS_DP).
+    private fun computeOffRaySteerRadiusDp(
+        targetSnap: SnapTarget?,
+        baseRadiusDp: Float,
+        baseOutRadiusDp: Float,
+        steadyMissDp: Float,
+        clearSteer: Float,
+        steerScale: Float,
+        safeDensity: Float,
+    ): Float {
+        if (targetSnap == null || clearSteer <= 0.15f || baseRadiusDp <= 0f || baseOutRadiusDp <= 0f) {
+            return baseOutRadiusDp
+        }
+        val openScale = 0.60f + 0.40f * targetSnap.intentOpenness(safeDensity)
+        val neededLeadDp = (steadyMissDp / 0.20f + 6f) * openScale * (0.55f + 0.45f * clearSteer) *
+            steerScale.coerceAtMost(1f)
+        val maxAllowed = minOf(AssistSnapConfig.MAX_RADIUS_DP.toFloat(), baseRadiusDp * 2f)
+        return minOf(maxAllowed, maxOf(baseOutRadiusDp, neededLeadDp))
     }
 
     private fun keepOrClearEscapeLocation(
