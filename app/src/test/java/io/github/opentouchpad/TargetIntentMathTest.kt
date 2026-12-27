@@ -2006,4 +2006,84 @@ class TargetIntentMathTest {
         assertTrue("Veto on B must not block entering upper neighbor A (x=${nx / density}, y=${ny / density})", enteredA)
         assertTrue("Switching to upper neighbor A must lock and brake inside, minGain=$minGainA", minGainA < 0.72f)
     }
+
+    @Test
+    fun sharpTurnInsideUnlockedTargetAfterHighSpeedEntryPreventsRelockAndAllowsSwitch() {
+        val snap = buildSnapshot(
+            floatArrayOf(100f, 100f, 136f, 136f),
+            floatArrayOf(100f, 48f, 136f, 84f),
+        )
+        val idxA = (0 until snap.count).first { abs(snap.top[it] - 100f * density) < 0.5f }
+        val idxB = (0 until snap.count).first { abs(snap.top[it] - 48f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+        var x = 68f * density
+        val yStart = 118f * density
+        var y = yStart
+        while (x < 118f * density) {
+            val stepPx = 300f * dt * density
+            predictor.step(x, y, stepPx, 0f, 300f, 0f, dt, density, snap, out = out)
+            assertEquals("High-speed entry must stay unlocked", -1, out.lockedIndex)
+            x += out.dx
+            y += out.dy
+        }
+        assertTrue("Precondition: turn must start inside A (x=${x / density})", snap.containsPoint(idxA, x, y))
+        var minGainB = 1f
+        for (i in 0 until 180) {
+            val speed = if (y > 84f * density) 85f else 50f
+            val stepPx = -speed * dt * density
+            predictor.step(x, y, 0f, stepPx, 0f, -speed, dt, density, snap, out = out)
+            if (snap.containsPoint(idxA, x, y)) {
+                assertTrue("Must not re-lock A while turning out", out.lockedIndex != idxA)
+                if (out.lockedIndex == -1) assertEquals("Must not brake A while turning out", 1f, out.gainApplied, 0.0001f)
+            }
+            if (out.lockedIndex == idxB && out.insideLocked) minGainB = minOf(minGainB, out.gainApplied)
+            x += out.dx
+            y += out.dy
+            if (y < 66f * density) break
+        }
+        assertTrue("Switching up into B must lock and brake, minGainB=$minGainB", minGainB < 0.72f)
+    }
+
+    @Test
+    fun outsideEntranceTurnBeforeTargetDoesNotRelockClippedCorner() {
+        val snap = buildSnapshot(
+            floatArrayOf(120f, 100f, 156f, 136f),
+            floatArrayOf(136f, 44f, 172f, 80f),
+        )
+        val idxA = (0 until snap.count).first { abs(snap.top[it] - 100f * density) < 0.5f }
+        val idxB = (0 until snap.count).first { abs(snap.top[it] - 44f * density) < 0.5f }
+        val dt = 1f / 120f
+        val out = TargetStepResult()
+        val predictor = TargetIntentPredictor()
+        var x = 80f * density
+        var y = 114f * density
+        while (x < 114.5f * density) {
+            val stepPx = 100f * dt * density
+            predictor.step(x, y, stepPx, 0f, 100f, 0f, dt, density, snap, out = out)
+            x += out.dx
+            y += out.dy
+        }
+        assertEquals("Precondition: approaching A just outside edge must lock A", idxA, out.lockedIndex)
+        assertFalse("Precondition: turn must start outside A", snap.containsPoint(idxA, x, y))
+        var clippedA = false
+        var minGainB = 1f
+        for (i in 0 until 180) {
+            val speed = if (y > 80f * density) 80f else 50f
+            val stepPx = speed * dt * density
+            predictor.step(x, y, 0.6f * stepPx, -0.8f * stepPx, 0.6f * speed, -0.8f * speed, dt, density, snap, out = out)
+            assertTrue("Outside-entrance turn must not re-lock A (step=$i)", out.lockedIndex != idxA)
+            if (snap.containsPoint(idxA, x, y)) {
+                clippedA = true
+                if (out.lockedIndex == -1) assertEquals("Clipped corner of A must stay unbraked", 1f, out.gainApplied, 0.0001f)
+            }
+            if (out.lockedIndex == idxB && out.insideLocked) minGainB = minOf(minGainB, out.gainApplied)
+            x += out.dx
+            y += out.dy
+            if (y < 62f * density) break
+        }
+        assertTrue("Precondition: diagonal turn must clip corner of A", clippedA)
+        assertTrue("New target B after outside-entrance turn must lock and brake, minGainB=$minGainB", minGainB < 0.72f)
+    }
 }

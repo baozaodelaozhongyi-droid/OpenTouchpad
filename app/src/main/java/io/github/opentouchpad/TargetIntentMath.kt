@@ -98,6 +98,8 @@ private const val EDGE_GLANCE_DEPTH_HIGH = 0.50f
 private const val LOCK_TURN_ESCAPE_DOT = 0.80f
 private const val LOCK_TURN_MIN_SPEED_DP = 45f
 private const val TURN_ESCAPE_MIN_SPEED_DP = 18f
+private const val TURN_ESCAPE_OUTSIDE_MAX_DP = 18f
+private const val TURN_ESCAPE_OUTSIDE_MAX_SEC = 0.25f
 private const val PRED_KIN_HORIZON_MAX_SEC = 0.62f
 private const val PRED_PASS_HORIZON_SEC = 0.45f
 private const val MAX_RAY_REACH_DP = 140f
@@ -401,6 +403,7 @@ internal class TargetIntentPredictor(
     private var escapeDirY = 0f
     private var escapeActive = false
     private var escapeByTurn = false
+    private var escapeOutsideSec = 0f
     private var stopDurationSec = 0f
     private var rayIntersects = false
     private var rayClosestS = 0f
@@ -545,6 +548,7 @@ internal class TargetIntentPredictor(
         escapeDirY = 0f
         escapeActive = false
         escapeByTurn = false
+        escapeOutsideSec = 0f
         outwardDurationSec = 0f
     }
 
@@ -643,7 +647,7 @@ internal class TargetIntentPredictor(
 
         updateSpeedEnvelope(speed, dt)
 
-        if (checkSharpTurn(dirX, dirY, speed, safeTremor, snapshot, cursorX, cursorY)) {
+        if (checkSharpTurn(dirX, dirY, speed, safeTremor, safeDensity, snapshot, cursorX, cursorY)) {
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
@@ -662,17 +666,13 @@ internal class TargetIntentPredictor(
         if (homingFactor < 0.05f) {
             clearActiveLock()
             clearRawSteerShift()
-            // Preserve an active escape latch during a brief high-speed pulse while still inside its rect.
-            if (escapeTargetIndex !in 0 until snapshot.count ||
-                !snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)
-            ) {
-                clearEscapeLatch()
-            }
+            // Preserve an active escape latch during a brief high-speed pulse inside its rect or bounded outside grace.
+            keepOrClearEscapeLocation(cursorX, cursorY, dt, safeDensity, snapshot, snapshot.count)
             out.setPassthrough(stepDxPx, stepDyPx)
             return
         }
 
-        if (tryLatchTurnEscape(dirX, dirY, rayDirX, rayDirY, speed, safeTremor, snapshot, cursorX, cursorY)) {
+        if (tryLatchTurnEscape(dirX, dirY, rayDirX, rayDirY, speed, safeTremor, safeDensity, snapshot, cursorX, cursorY)) {
             clearRawSteerShift()
             out.setPassthrough(stepDxPx, stepDyPx)
             return
@@ -695,7 +695,7 @@ internal class TargetIntentPredictor(
         val alphaDown = computeVrrEmaAlpha(dt, 0.028f)
         val count = snapshot.count.coerceAtMost(beliefs.size)
 
-        updateEscapeLatch(cursorX, cursorY, dirX, dirY, speed, safeTremor, dt, snapshot, count)
+        updateEscapeLatch(cursorX, cursorY, dirX, dirY, speed, safeTremor, dt, safeDensity, snapshot, count)
 
         // Steady off-ray reference: evaluate flanking clearance and shallow noise grazes with slowDir from the
         // unsteered cursor position, while letting clearly dominant/converging locks score off actual cursor progress.
@@ -756,7 +756,7 @@ internal class TargetIntentPredictor(
             if (distPx > lookaheadPx || (outside && approachCos < 0.15f)) {
                 likelihood = 0f
                 forceZeroBelief = true
-            } else if (!outside && i == escapeTargetIndex && escapeActive) {
+            } else if (i == escapeTargetIndex && escapeActive && (!outside || escapeOutsideSec > 0f)) {
                 likelihood = 0f
                 forceZeroBelief = true
             } else if (steerVetoActive && i == steerTargetIdx) {
@@ -1080,6 +1080,7 @@ internal class TargetIntentPredictor(
                 escapeDirY = dirY
                 escapeActive = false
                 escapeByTurn = false
+                escapeOutsideSec = 0f
                 outwardDurationSec = dt.coerceAtMost(0.5f)
             }
         }
@@ -1226,6 +1227,7 @@ internal class TargetIntentPredictor(
         dirY: Float,
         speed: Float,
         safeTremor: Float,
+        safeDensity: Float,
         snapshot: TargetRectSnapshot,
         cursorX: Float,
         cursorY: Float,
@@ -1239,23 +1241,37 @@ internal class TargetIntentPredictor(
         }
         if (dirDotSlow >= sharpThreshold) return false
         val prevLocked = lockedIndex
-        // Keep and redirect an active turn-escape latch during multi-frame turns (e.g. 45 -> 90 deg)
-        // when still inside the escaped target and continuing forward along the escape sector.
-        val keepingTurnEscape = prevLocked < 0 && escapeByTurn &&
+        val canTurnEscape = speed >= LOCK_TURN_MIN_SPEED_DP && safeTremor < 0.30f
+        val inEscapeRect = escapeTargetIndex in 0 until snapshot.count &&
+            snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)
+        val nearOutsideEscape = !inEscapeRect && escapeOutsideSec > 0f &&
             escapeTargetIndex in 0 until snapshot.count &&
-            snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY) &&
+            snapshot.distanceToRect(escapeTargetIndex, cursorX, cursorY) <= TURN_ESCAPE_OUTSIDE_MAX_DP * safeDensity
+        // Keep and redirect an active turn-escape latch during multi-frame turns (e.g. 45 -> 90 deg)
+        // when still inside the escaped target (or within its bounded outside grace) along the escape sector.
+        val keepingTurnEscape = prevLocked < 0 && escapeByTurn &&
+            (inEscapeRect || nearOutsideEscape) &&
             (dirX * escapeDirX + dirY * escapeDirY) >= 0.35f
         val latchTarget = when {
             prevLocked >= 0 -> prevLocked
             keepingTurnEscape -> escapeTargetIndex
-            else -> lastInsideIdx
+            lastInsideIdx >= 0 -> lastInsideIdx
+            canTurnEscape -> findTurnEscapeLeaf(cursorX, cursorY, dirX, dirY, snapshot)
+            else -> -1
         }
         val inTargetNow = latchTarget in 0 until snapshot.count &&
             snapshot.containsPoint(latchTarget, cursorX, cursorY)
+        val keepOutsideGrace = !inTargetNow && keepingTurnEscape && nearOutsideEscape
+        val allowOutsideLatch = !inTargetNow && !keepOutsideGrace && prevLocked >= 0 && canTurnEscape &&
+            canLatchOutsideEscape(prevLocked, cursorX, cursorY, dirX, dirY, safeDensity, snapshot)
         clearActiveLock()
         clearLastInside()
         if (inTargetNow) {
             latchTurnEscape(latchTarget, dirX, dirY)
+        } else if (keepOutsideGrace) {
+            latchTurnEscape(escapeTargetIndex, dirX, dirY, escapeOutsideSec)
+        } else if (allowOutsideLatch) {
+            latchTurnEscape(prevLocked, dirX, dirY, TURN_ESCAPE_OUTSIDE_MAX_SEC)
         } else {
             clearEscapeLatch()
         }
@@ -1270,7 +1286,7 @@ internal class TargetIntentPredictor(
         longDirX = dirX
         longDirY = dirY
         hasPrevDir = true
-        return prevLocked >= 0 || inTargetNow
+        return prevLocked >= 0 || inTargetNow || keepOutsideGrace
     }
 
     private fun tryLatchTurnEscape(
@@ -1280,6 +1296,7 @@ internal class TargetIntentPredictor(
         rayDirY: Float,
         speed: Float,
         safeTremor: Float,
+        safeDensity: Float,
         snapshot: TargetRectSnapshot,
         cursorX: Float,
         cursorY: Float,
@@ -1300,6 +1317,8 @@ internal class TargetIntentPredictor(
             clearLastInside()
             if (inPrevNow) {
                 latchTurnEscape(prevLocked, dirX, dirY)
+            } else if (canLatchOutsideEscape(prevLocked, cursorX, cursorY, dirX, dirY, safeDensity, snapshot)) {
+                latchTurnEscape(prevLocked, dirX, dirY, TURN_ESCAPE_OUTSIDE_MAX_SEC)
             } else {
                 clearEscapeLatch()
             }
@@ -1315,6 +1334,13 @@ internal class TargetIntentPredictor(
                 return true
             }
         }
+        if (hasPrevDir && (dirX * slowDirX + dirY * slowDirY) < LOCK_TURN_ESCAPE_DOT) {
+            val leafIdx = findTurnEscapeLeaf(cursorX, cursorY, dirX, dirY, snapshot)
+            if (leafIdx >= 0) {
+                latchTurnEscape(leafIdx, dirX, dirY)
+                return true
+            }
+        }
         return false
     }
 
@@ -1326,14 +1352,11 @@ internal class TargetIntentPredictor(
         speed: Float,
         safeTremor: Float,
         dt: Float,
+        safeDensity: Float,
         snapshot: TargetRectSnapshot,
         count: Int,
     ) {
-        if (escapeTargetIndex < 0) return
-        if (escapeTargetIndex >= count || !snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)) {
-            clearEscapeLatch()
-            return
-        }
+        if (!keepOrClearEscapeLocation(cursorX, cursorY, dt, safeDensity, snapshot, count)) return
         val ecx = (snapshot.left[escapeTargetIndex] + snapshot.right[escapeTargetIndex]) * 0.5f
         val ecy = (snapshot.top[escapeTargetIndex] + snapshot.bottom[escapeTargetIndex]) * 0.5f
         val outwardDot = (cursorX - ecx) * dirX + (cursorY - ecy) * dirY
@@ -1900,12 +1923,63 @@ internal class TargetIntentPredictor(
         return 1f
     }
 
-    private fun latchTurnEscape(targetIdx: Int, dirX: Float, dirY: Float) {
+    private fun keepOrClearEscapeLocation(
+        cursorX: Float, cursorY: Float, dt: Float, safeDensity: Float, snapshot: TargetRectSnapshot, count: Int,
+    ): Boolean {
+        if (escapeTargetIndex !in 0 until count) {
+            clearEscapeLatch()
+            return false
+        }
+        if (snapshot.containsPoint(escapeTargetIndex, cursorX, cursorY)) {
+            escapeOutsideSec = 0f
+            return true
+        }
+        if (escapeOutsideSec <= 0f) {
+            clearEscapeLatch()
+            return false
+        }
+        escapeOutsideSec = (escapeOutsideSec - dt).coerceAtLeast(0f)
+        val within = escapeOutsideSec > 0f &&
+            snapshot.distanceToRect(escapeTargetIndex, cursorX, cursorY) <= TURN_ESCAPE_OUTSIDE_MAX_DP * safeDensity
+        if (!within) clearEscapeLatch()
+        return within
+    }
+
+    private fun canLatchOutsideEscape(
+        idx: Int, cursorX: Float, cursorY: Float, dirX: Float, dirY: Float, safeDensity: Float, snapshot: TargetRectSnapshot,
+    ): Boolean = idx in 0 until snapshot.count &&
+        snapshot.distanceToRect(idx, cursorX, cursorY) <= TURN_ESCAPE_OUTSIDE_MAX_DP * safeDensity &&
+        isTurnAwayFromCenter(idx, cursorX, cursorY, dirX, dirY, snapshot)
+
+    private fun isTurnAwayFromCenter(
+        idx: Int, cursorX: Float, cursorY: Float, dirX: Float, dirY: Float, snapshot: TargetRectSnapshot,
+    ): Boolean {
+        val toCx = (snapshot.left[idx] + snapshot.right[idx]) * 0.5f - cursorX
+        val toCy = (snapshot.top[idx] + snapshot.bottom[idx]) * 0.5f - cursorY
+        val dist = hypot(toCx, toCy)
+        if (dist <= 1e-3f) return true
+        val dirAlign = (dirX * toCx + dirY * toCy) / dist
+        val slowAlign = (slowDirX * toCx + slowDirY * toCy) / dist
+        return dirAlign <= slowAlign + 0.05f || dirAlign < 0.35f
+    }
+
+    private fun findTurnEscapeLeaf(
+        cursorX: Float, cursorY: Float, dirX: Float, dirY: Float, snapshot: TargetRectSnapshot,
+    ): Int {
+        for (i in 0 until snapshot.count.coerceAtMost(beliefs.size)) {
+            if (snapshot.hasSmallerChild[i] || !snapshot.containsPoint(i, cursorX, cursorY)) continue
+            return if (isTurnAwayFromCenter(i, cursorX, cursorY, dirX, dirY, snapshot)) i else -1
+        }
+        return -1
+    }
+
+    private fun latchTurnEscape(targetIdx: Int, dirX: Float, dirY: Float, outsideGraceSec: Float = 0f) {
         escapeTargetIndex = targetIdx
         escapeDirX = dirX
         escapeDirY = dirY
         escapeActive = true
         escapeByTurn = true
+        escapeOutsideSec = outsideGraceSec
         outwardDurationSec = 0f
     }
 
