@@ -511,7 +511,7 @@ internal class TargetIntentPredictor(
         tremorConfidence: Float = 0f,
         out: TargetStepResult,
         // Apply limits before accumulating lateral displacement for the unsteered reference.
-        steerIndex: Int = -1,
+        steerRadiusDp: Float = Float.POSITIVE_INFINITY,
         steerScale: Float = 1f,
         outsideBrake: Float = 0.20f,
     ) {
@@ -1054,7 +1054,7 @@ internal class TargetIntentPredictor(
 
         // 目标外纯正交有界纠偏：保留微偏纠偏能力，由前向投影吸收总步长约束，零额外前推、零反向拉扯
         var latSteer = 0f
-        if (!inside && steerScale > 0f && (steerIndex < 0 || steerIndex == li) &&
+        if (!inside && steerScale > 0f && distDp <= steerRadiusDp &&
             lockConfidence >= TARGET_LOCK_ACQUIRE_THRESHOLD &&
             homingFactor > 0.08f && speed < 260f
         ) {

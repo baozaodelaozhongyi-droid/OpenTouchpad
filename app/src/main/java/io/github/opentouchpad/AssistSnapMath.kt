@@ -18,19 +18,20 @@ internal class SnapMotion(
     var cursorSpeedDpPerSec: Float = 0f,
     var ballisticsMultiplier: Float = 1f,
     var sensitivity: Float = SNAP_BASELINE_SENSITIVITY,
+    var allowCenter: Boolean = true,
 )
 
 /**
  * Independent slider-driven configuration for accessibility target center-snap & deceleration:
  * - [strengthPercent] (`0..100`, default `60`): omnidirectional magnetic pull during motion and
- *   release-snap pull fraction (`0%` disables snap; `1%..79%` gently nudges inward while preserving
+ *   center pull fraction (`0%` disables snap; `1%..79%` gently nudges inward while preserving
  *   finger bias; `80%..100%` locks straight to geometric center);
  * - [brakePercent] (`0..80`, default `45`): max inside-target deceleration percentage (full braking across all
  *   movement directions, easing after snapping once per visit);
  * - [radiusDp] (`0..24`, default `12`): unified max exterior assist radius (dp) for low-speed magnetic pull,
  *   edge-capture highlight halo, exterior release snap, and click-time near-miss rescue.
  *
- * Every outer radius is strictly clamped below `gapRadiusRatio * nearestGapPx` (`< 0.50 * gap`)
+ * Geometric edge capture is strictly clamped below `gapRadiusRatio * nearestGapPx` (`< 0.50 * gap`)
  * so adjacent controls never overlap or hijack each other, while ballistic fast sweeps stay 1:1.
  */
 internal data class AssistSnapConfig(
@@ -41,7 +42,7 @@ internal data class AssistSnapConfig(
     val maxInsideBrake: Float,
     val maxApproachSteer: Float,
     val maxOuterRadiusDp: Float,
-    val releaseCenterPullFraction: Float,
+    val centerPullFraction: Float,
     val gapRadiusRatio: Float,
     val speedFullDpPerSec: Float,
     val speedCutoffDpPerSec: Float,
@@ -88,7 +89,7 @@ internal data class AssistSnapConfig(
             val st = s / 100f
             val bt = b / MAX_BRAKE.toFloat()
             val activityT = max(st, bt)
-            val releasePull = if (s <= 0) 0f else (0.20f + 0.80f * (s / 80f)).coerceIn(0.20f, 1f)
+            val centerPull = if (s <= 0) 0f else (0.20f + 0.80f * (s / 80f)).coerceIn(0.20f, 1f)
             return AssistSnapConfig(
                 strengthPercent = s,
                 brakePercent = b,
@@ -97,7 +98,7 @@ internal data class AssistSnapConfig(
                 maxInsideBrake = b / 100f,
                 maxApproachSteer = 1.8225f * st,
                 maxOuterRadiusDp = rad.toFloat(),
-                releaseCenterPullFraction = releasePull,
+                centerPullFraction = centerPull,
                 gapRadiusRatio = 0.42f + 0.07f * activityT,
                 speedFullDpPerSec = 140f + 80f * activityT,
                 speedCutoffDpPerSec = 310f + 130f * activityT,
@@ -245,6 +246,9 @@ internal data class SnapTargetSnapshot(
     val allClickables: List<SnapRect>,
     val intentRects: TargetRectSnapshot = TargetRectSnapshot(0),
 ) {
+    // The predictor skips oversized targets. Its indices address the accepted subset only.
+    val intentTargets = smallTargets.filter { it.intentIndex >= 0 }
+
     companion object {
         val EMPTY = SnapTargetSnapshot(emptyList(), emptyList())
     }
@@ -289,6 +293,9 @@ private const val SNAP_IME_KEY_MAX_MAX_DIM_DP = 260f
 private const val SNAP_CENTER_FULL_MAX_DIM_DP = 180f
 private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTERED_STEER_SCALE = 0.20f
+private const val INTENT_CONFIRM_SEC = 0.032f
+private const val INTENT_CENTER_SEC = 0.112f
+private const val INTENT_MAX_PULL_DP_PER_SEC = 400f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
@@ -966,13 +973,14 @@ internal fun computeSnapHighlightWindowBounds(
 }
 
 /**
- * One snap policy per stroke. Prediction can veto or attenuate geometric guidance,
- * while both modes share the same safe radius, highlights, click and release targets.
+ * Predictive mode follows the intent lock during motion. Omnidirectional mode uses
+ * geometric capture and can settle on lift. Both use geometry for tap rescue.
  */
 internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private val predictor = if (predictIntent) TargetIntentPredictor() else null
     private val prediction = TargetStepResult()
-    private var releaseIntent: SnapRect? = null
+    private var centeringRect: SnapRect? = null
+    private var centeringSec = 0f
     val targetLockBoost: Float get() = if (lockedTarget != null) predictor?.terminalLockBoost ?: 0f else 0f
     val insideIntentLock: Boolean get() = lockedTarget != null && predictor?.insideLockedTarget == true &&
         predictor.lockConfidence >= 0.45f
@@ -1001,18 +1009,31 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private var touchOriginCaptured: Boolean = false
     private var touchOriginInsideRect: SnapRect? = null
 
+    private fun resetCentering() {
+        centeringRect = null
+        centeringSec = 0f
+    }
+
     fun invalidatePrediction() {
         predictor?.reset()
-        releaseIntent = null
+        if (predictIntent) {
+            resetCentering()
+            lockedTarget = null
+            centeredTargetRect = null
+        }
     }
 
     fun endTouch() {
         predictor?.onStrokeEnd()
+        if (predictIntent) {
+            resetCentering()
+            lockedTarget = null
+        }
     }
 
     fun beginTouch() {
         predictor?.onStrokeStart()
-        releaseIntent = null
+        resetCentering()
         transitSuppression = 0f
         lastEngagedTargetRect = null
         awayTravelPx = 0f
@@ -1107,6 +1128,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         x, y, dx, dy, motion.cursorSpeedDpPerSec, motion.ballisticsMultiplier, motion.dtSec,
         density, snapshot, dragging = false, config = config, sensitivity = motion.sensitivity,
         vxDpPerSec = motion.vxDpPerSec, vyDpPerSec = motion.vyDpPerSec, tremorConfidence = motion.tremorConfidence,
+        allowCenter = motion.allowCenter,
     )
 
     fun adjustStep(
@@ -1125,6 +1147,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         vxDpPerSec: Float = Float.NaN,
         vyDpPerSec: Float = Float.NaN,
         tremorConfidence: Float = 0f,
+        allowCenter: Boolean = true,
     ): Pair<Float, Float> {
         lastApproachSteerPx = 0f
         if (!x.isFinite() || !y.isFinite() || !dx.isFinite() || !dy.isFinite()) {
@@ -1160,40 +1183,34 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         val speedWeight = 1f - smoothRamp(effectiveSpeedDp, config.speedFullDpPerSec, config.speedCutoffDpPerSec)
         val minGainAllowed = (1f - config.maxInsideBrake * speedWeight).coerceIn(0f, 1f)
 
-        val motionAim = resolveSnapAim(
-            x = x,
-            y = y,
-            density = safeDensity,
-            snapshot = snapshot,
-            allowEdgeCapture = predictIntent && config.outerSnapEnabled,
-            previous = lockedTarget ?: highlightedTarget,
-            config = config,
-        )
-        val currentInsideRect = if (motionAim.inside) motionAim.target?.rect else null
-        val candidate = motionAim.target
-        if (predictor != null) {
-            val index = candidate?.intentIndex ?: -1
-            val exterior = candidate != null && !motionAim.inside && index >= 0 && config.snapEnabled
-            val steer = if (exterior && candidate.rect != centeredTargetRect) {
-                val seam = computeDirectionalSeamWidthDp(candidate, x, y, safeDensity, snapshot.allClickables)
-                candidate.densityFactor * smoothRamp(seam, SNAP_SEAM_SILENCE_DP, SNAP_SEAM_FULL_DP) *
-                    (config.strengthPercent / AssistSnapConfig.DEFAULT_STRENGTH.toFloat()) *
-                    (1f - transitSuppression) * speedWeight
-            } else 0f
+        val motionAim = if (predictor != null) {
+            // The lock chooses the target. Only the user's radius limits its reach,
+            // even when another control is nearer or owns the geometric edge halo.
+            val radius = if (config.snapEnabled && speedWeight > 0f) config.maxOuterRadiusDp else 0f
             predictor.step(
                 x, y, dx, dy, vxDpPerSec, vyDpPerSec, safeDt, safeDensity, snapshot.intentRects,
-                tremorConfidence, prediction, steerIndex = index, steerScale = steer,
-                outsideBrake = if (exterior) 0.20f * config.maxInsideBrake * speedWeight else 0f,
+                tremorConfidence, prediction, steerRadiusDp = radius,
+                steerScale = (config.strengthPercent / AssistSnapConfig.DEFAULT_STRENGTH.toFloat()) *
+                    (1f - transitSuppression) * speedWeight,
+                outsideBrake = 0.20f * config.maxInsideBrake * speedWeight,
             )
-            // A prediction ahead of the cursor must never act on a different button underneath it.
-            val agrees = index >= 0 && prediction.lockedIndex == index && prediction.insideLocked == motionAim.inside
-            if (!agrees || speedWeight <= 0f || (!config.snapEnabled && config.maxInsideBrake == 0f)) {
+            // A zero step can briefly preserve an inside lock during a tremor reversal.
+            val selected = snapshot.intentTargets.getOrNull(predictor.lockedIndex)
+            val inside = selected?.rect?.contains(x, y) == true
+            val inRange = selected != null && (inside || (selected.edgeCaptureEligible &&
+                radius > 0f && selected.rect.distanceTo(x, y) <= radius * safeDensity))
+            if (!inRange || speedWeight <= 0f || (!config.snapEnabled && config.maxInsideBrake == 0f)) {
                 prediction.setPassthrough(dx, dy)
+                SnapAimResult(null, false)
+            } else {
+                SnapAimResult(selected, inside)
             }
-            if (stepLenRaw > 1e-5f) {
-                releaseIntent = if (prediction.confidence >= 0.45f && prediction.assistance > 0.05f) candidate?.rect else null
-            }
+        } else {
+            resolveSnapAim(x, y, safeDensity, snapshot, allowEdgeCapture = false,
+                previous = lockedTarget ?: highlightedTarget, config = config)
         }
+        val candidate = motionAim.target
+        val currentInsideRect = if (motionAim.inside) candidate?.rect else null
         if (!touchOriginCaptured) {
             touchOriginCaptured = true
             touchOriginInsideRect = currentInsideRect
@@ -1202,6 +1219,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         }
 
         if (effectiveSpeedDp > config.highlightHideSpeedDpPerSec) {
+            resetCentering()
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = currentInsideRect)
             if (currentInsideRect != null) {
                 lastEngagedTargetRect = currentInsideRect
@@ -1349,12 +1367,11 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 }
             }
         } else if (predictIntent) {
-            // Only the bounded perpendicular correction may steer an exterior approach.
-            // A second radial pull would invalidate the predictor's unsteered reference.
+            // Keep the predictor's small lateral correction while acquiring the target.
             awayTravelPx = 0f
             awayTravelTargetRect = null
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = null)
-            val engaged = candidate != null && prediction.lockedIndex >= 0 && config.snapEnabled
+            val engaged = candidate != null && prediction.assistance > 0f && config.snapEnabled
             lockedTarget = if (engaged) candidate else null
             if (engaged) {
                 recordTargetEngagement(candidate, safeDt, effectiveSpeedDp, safeDensity)
@@ -1497,8 +1514,32 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             lastApproachSteerPx = hypot(stepX - baseStepX, stepY - baseStepY)
         }
 
+        // Center only on MOVE, so the pull cannot outlive the stroke or race a rescan.
+        if (predictIntent) {
+            val target = lockedTarget
+            if (allowCenter && target != null && config.snapEnabled && target.edgeCaptureEligible &&
+                target.rect != centeredTargetRect && prediction.confidence >= 0.45f &&
+                prediction.assistance > 0.05f && max(effectiveSpeedDp, instSpeedDp) <= config.speedFullDpPerSec
+            ) {
+                val (ax, ay) = target.rect.centerSnapPoint(x + stepX, y + stepY, safeDensity)
+                val remX = ax - (x + stepX)
+                val remY = ay - (y + stepY)
+                val approaching = dx * (ax - x) + dy * (ay - y) > 0f
+                if (approaching) {
+                    val fraction = advanceCenterPull(target.rect, hypot(remX, remY), safeDt, safeDensity, config)
+                    stepX += remX * fraction
+                    stepY += remY * fraction
+                    lastApproachSteerPx = hypot(stepX - dx * currentGain, stepY - dy * currentGain)
+                } else {
+                    resetCentering()
+                }
+            } else {
+                resetCentering()
+            }
+        }
+
         if (config.showHighlight) {
-            val postAim = resolveSnapAim(
+            val postAim = liveAim(x + stepX, y + stepY) ?: resolveSnapAim(
                 x = x + stepX,
                 y = y + stepY,
                 density = safeDensity,
@@ -1517,6 +1558,35 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         return stepX to stepY
     }
 
+    // Convert cumulative progress into a fraction of the remaining distance so
+    // the same stroke has the same strength at different input sampling rates.
+    private fun advanceCenterPull(
+        rect: SnapRect, remaining: Float, dt: Float, density: Float, config: AssistSnapConfig,
+    ): Float {
+        if (rect != centeringRect) {
+            centeringRect = rect
+            centeringSec = 0f
+        }
+        // A single delayed frame must never count as a sustained approach.
+        val elapsed = min(dt, INTENT_CONFIRM_SEC)
+        val end = INTENT_CONFIRM_SEC + INTENT_CENTER_SEC
+        val before = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end) * config.centerPullFraction
+        centeringSec += elapsed
+        val after = smoothRamp(centeringSec, INTENT_CONFIRM_SEC, end) * config.centerPullFraction
+        val fraction = if (before >= 1f) 1f else (after - before) / (1f - before)
+        val maxStep = INTENT_MAX_PULL_DP_PER_SEC * density * elapsed
+        if (centeringSec >= end && (config.centerPullFraction < 1f || remaining <= maxStep)) {
+            centeredTargetRect = rect
+        }
+        return if (remaining <= maxStep) fraction else min(fraction, maxStep / remaining)
+    }
+
+    private fun liveAim(x: Float, y: Float): SnapAimResult? {
+        if (!predictIntent) return null
+        val target = lockedTarget ?: return null
+        return SnapAimResult(target, target.rect.contains(x, y))
+    }
+
     /** Refreshes the resting/hover highlight (e.g., on finger lift, slider change, or scan update). */
     fun updateHover(
         x: Float,
@@ -1531,7 +1601,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             highlightedInside = false
             return SnapAimResult(null, false)
         }
-        val aim = resolveSnapAim(
+        val aim = liveAim(x, y) ?: resolveSnapAim(
             x = x,
             y = y,
             density = density,
@@ -1592,7 +1662,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
 
     /**
      * Resolves the physical cursor settle destination on finger lift when [AssistSnapConfig.snapEnabled]
-     * is true (`strengthPercent > 0`), scaling pull distance smoothly with [AssistSnapConfig.releaseCenterPullFraction]:
+     * is true (`strengthPercent > 0`), scaling pull distance smoothly with [AssistSnapConfig.centerPullFraction]:
      * lower strengths gently nudge inward (always landing safely inside the target when lifting from outside),
      * while 80%+ locks straight to geometric center. Returns `null` when strength is 0%, after fast ballistic flicks,
      * when outside any eligible target's outer assist radius, on giant video cards, or when the scaled move is `<= 1.5 dp`.
@@ -1608,7 +1678,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
         idleMs: Long = 0L,
     ): Pair<Float, Float>? {
-        if (!config.snapEnabled ||
+        if (predictIntent || !config.snapEnabled ||
             !x.isFinite() ||
             !y.isFinite() ||
             snapshot.smallTargets.isEmpty()
@@ -1626,7 +1696,6 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             config = config,
         )
         val target = aim.target ?: return null
-        if (predictIntent && target.rect != releaseIntent) return null
         val effectiveReleaseSpeed = computeEffectiveReleaseSpeed(releaseSpeedDpPerSec, idleMs)
         val maxReleaseSpeed = if (aim.inside) {
             config.releaseSpeedCutoffInsideDpPerSec
@@ -1637,7 +1706,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         if (!target.edgeCaptureEligible) return null
         if (target.rect == centeredTargetRect) return null
         val (anchorX, anchorY) = target.rect.centerSnapPoint(x, y, safeDensity)
-        val pullFrac = config.releaseCenterPullFraction
+        val pullFrac = config.centerPullFraction
         var tx = x + (anchorX - x) * pullFrac
         var ty = y + (anchorY - y) * pullFrac
         if (!aim.inside) {

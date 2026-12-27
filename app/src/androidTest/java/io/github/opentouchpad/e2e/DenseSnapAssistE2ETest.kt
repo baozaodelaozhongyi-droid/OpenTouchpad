@@ -1194,21 +1194,27 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 rectsClose(service.snapHighlightRectForTest(), plusRect) && service.isSnapEdgeCaptureForTest()
             })
             val trace = StringBuilder()
+            var beforeLiftX = Float.NaN
+            var beforeLiftY = Float.NaN
             openLoopSwipe(service, fingerDx = 12f * d, fingerDy = 0f, frames = 16, frameSleepMs = 24L) {
-                trace.append(" n=").append(service.snapTargetCountForTest())
+                val frame = service.snapshotOverlayStateForTest()
+                beforeLiftX = frame.cursorX
+                beforeLiftY = frame.cursorY
+                trace.append(" x=").append(beforeLiftX).append(" n=").append(service.snapTargetCountForTest())
                     .append(" boost=").append(service.targetLockBoostForTest())
                     .append(" halo=").append(service.isSnapEdgeCaptureForTest())
             }
-            val settled = waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
-                val cur = snapshotOnMain(service)
-                hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d &&
-                    rectsClose(service.snapHighlightRectForTest(), plusRect)
-            }
+            assertTrue(
+                "Prediction must center on $plusRect BEFORE UP, got ($beforeLiftX, $beforeLiftY).$trace",
+                hypot(beforeLiftX - plusRect.centerX, beforeLiftY - plusRect.centerY) <= 4f * d,
+            )
+            SystemClock.sleep(250L)
             val landing = snapshotOnMain(service)
             assertTrue(
-                "A steady return with tremor stabilization should settle on $plusRect, " +
-                    "landed at (${landing.cursorX}, ${landing.cursorY}), highlight=${service.snapHighlightRectForTest()}.$trace",
-                settled,
+                "UP must not add a second pull. Before ($beforeLiftX, $beforeLiftY), " +
+                    "after (${landing.cursorX}, ${landing.cursorY}).$trace",
+                hypot(landing.cursorX - beforeLiftX, landing.cursorY - beforeLiftY) < 0.5f * d &&
+                    rectsClose(service.snapHighlightRectForTest(), plusRect),
             )
             updateHud(arena, 100, "SLIDER 0-100% & ALL TARGETS PASSED!")
             SystemClock.sleep(280L)

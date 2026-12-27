@@ -35,25 +35,25 @@ class AssistSnapMathTest {
         assertFalse(zero.outerSnapEnabled)
         assertEquals(0f, zero.maxInsideBrake, 0f)
         assertEquals(0f, zero.maxApproachSteer, 0f)
-        assertEquals(0f, zero.releaseCenterPullFraction, 0f)
+        assertEquals(0f, zero.centerPullFraction, 0f)
 
-        assertEquals(0.40f, low.releaseCenterPullFraction, 0.0001f)
+        assertEquals(0.40f, low.centerPullFraction, 0.0001f)
 
         assertEquals(60, def.strengthPercent)
         assertEquals(45, def.brakePercent)
         assertEquals(12, def.radiusDp)
         assertTrue(def.snapEnabled)
         assertTrue(def.outerSnapEnabled)
-        assertEquals(0.80f, def.releaseCenterPullFraction, 0.0001f)
+        assertEquals(0.80f, def.centerPullFraction, 0.0001f)
 
-        assertEquals(1f, high.releaseCenterPullFraction, 0.0001f)
+        assertEquals(1f, high.centerPullFraction, 0.0001f)
 
         assertEquals(100, max.strengthPercent)
         assertEquals(80, max.brakePercent)
         assertEquals(24, max.radiusDp)
         assertTrue(max.snapEnabled)
         assertEquals(0.80f, max.maxInsideBrake, 0.0001f)
-        assertEquals(1f, max.releaseCenterPullFraction, 0.0001f)
+        assertEquals(1f, max.centerPullFraction, 0.0001f)
         assertTrue(max.maxApproachSteer > def.maxApproachSteer)
         assertTrue(max.gapRadiusRatio < 0.50f)
     }
@@ -537,7 +537,7 @@ class AssistSnapMathTest {
         // 10% from 12dp outside clamps cleanly to the 4dp interior safety margin so it never stops outside!
         val releaseFromApproach = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgLowStrengthCenter)
         assertNotNull(releaseFromApproach)
-        assertEquals(approachX + (compact.centerX - approachX) * cfgLowStrengthCenter.releaseCenterPullFraction, releaseFromApproach!!.first, 0.01f)
+        assertEquals(approachX + (compact.centerX - approachX) * cfgLowStrengthCenter.centerPullFraction, releaseFromApproach!!.first, 0.01f)
         assertTrue("25% gentle release nudge must land strictly inside target while preserving side bias", compact.contains(releaseFromApproach.first, releaseFromApproach.second) && releaseFromApproach.first < compact.centerX - 8f * d)
         assertEquals(compact.centerY, releaseFromApproach.second, 0.01f)
         assertEquals(compact, stateOn.centeredTargetRect)
@@ -566,15 +566,15 @@ class AssistSnapMathTest {
         stateOn.adjustStep(approachX, compact.centerY, -3f, 0f, 25f, 1f, 0.016f, d, snapshot, false, cfgOn)
         val releaseAfterAway = stateOn.resolveReleaseSnapPoint(approachX, compact.centerY, d, snapshot, cfgOn)
         assertNotNull(releaseAfterAway)
-        assertEquals(approachX + (compact.centerX - approachX) * cfgOn.releaseCenterPullFraction, releaseAfterAway!!.first, 0.01f)
+        assertEquals(approachX + (compact.centerX - approachX) * cfgOn.centerPullFraction, releaseAfterAway!!.first, 0.01f)
         assertEquals(compact.centerY, releaseAfterAway.second, 0.01f)
 
         // Fresh visit inside compact button off-center: default 60% pulls 80%, 80%+ locks dead-center; near center (<= 1.5dp move): returns null.
         val freshInside = MutableSnapAssistState()
         val releaseInside = freshInside.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgOn)
         assertNotNull(releaseInside)
-        assertEquals(insideX + (compact.centerX - insideX) * cfgOn.releaseCenterPullFraction, releaseInside!!.first, 0.01f)
-        assertEquals(insideY + (compact.centerY - insideY) * cfgOn.releaseCenterPullFraction, releaseInside.second, 0.01f)
+        assertEquals(insideX + (compact.centerX - insideX) * cfgOn.centerPullFraction, releaseInside!!.first, 0.01f)
+        assertEquals(insideY + (compact.centerY - insideY) * cfgOn.centerPullFraction, releaseInside.second, 0.01f)
         val deadCenterState = MutableSnapAssistState()
         val releaseDeadCenter = deadCenterState.resolveReleaseSnapPoint(insideX, insideY, d, snapshot, cfgDeadCenter)
         assertNotNull(releaseDeadCenter)
@@ -589,7 +589,7 @@ class AssistSnapMathTest {
         val releaseRow = freshInside.resolveReleaseSnapPoint(wideRow.left + 80f * d, rowStartY, d, snapshot, cfgOn)
         assertNotNull(releaseRow)
         assertEquals(wideRow.left + 80f * d, releaseRow!!.first, 0.01f)
-        assertEquals(rowStartY + (wideRow.centerY - rowStartY) * cfgOn.releaseCenterPullFraction, releaseRow.second, 0.01f)
+        assertEquals(rowStartY + (wideRow.centerY - rowStartY) * cfgOn.centerPullFraction, releaseRow.second, 0.01f)
         val releaseRowDead = MutableSnapAssistState().resolveReleaseSnapPoint(wideRow.left + 80f * d, rowStartY, d, snapshot, cfgDeadCenter)
         assertEquals(wideRow.centerY, releaseRowDead!!.second, 0.01f)
 
@@ -713,7 +713,7 @@ class AssistSnapMathTest {
         val overshootX = compact.centerX + 12f * d
         val overshootSnap = overshootState.resolveReleaseSnapPoint(overshootX, compact.centerY, d, snapshot, cfgOn)
         assertNotNull(overshootSnap)
-        assertEquals(overshootX + (compact.centerX - overshootX) * cfgOn.releaseCenterPullFraction, overshootSnap!!.first, 0.01f)
+        assertEquals(overshootX + (compact.centerX - overshootX) * cfgOn.centerPullFraction, overshootSnap!!.first, 0.01f)
         assertEquals(compact.centerY, overshootSnap.second, 0.01f)
         assertEquals(compact, overshootState.centeredTargetRect)
 
@@ -729,7 +729,7 @@ class AssistSnapMathTest {
         val rowSnap = rowState.resolveReleaseSnapPoint(rowX, rowBottomY, d, snapshot, cfgOn)
         assertNotNull(rowSnap)
         assertEquals(rowX, rowSnap!!.first, 0.01f)
-        assertEquals(rowBottomY + (wideRow.centerY - rowBottomY) * cfgOn.releaseCenterPullFraction, rowSnap.second, 0.01f)
+        assertEquals(rowBottomY + (wideRow.centerY - rowBottomY) * cfgOn.centerPullFraction, rowSnap.second, 0.01f)
 
         // 3. Brisk swipe followed by either brief pause (idleMs) or final deceleration frames snaps toward center,
         //    while an immediate mid-flight ballistic flick (idleMs = 0) still passes through un-snapped.
@@ -740,7 +740,7 @@ class AssistSnapMathTest {
         assertNull(pauseState.resolveReleaseSnapPoint(pauseX, compact.centerY, d, snapshot, cfgOn, idleMs = 0L))
         val afterPause = pauseState.resolveReleaseSnapPoint(pauseX, compact.centerY, d, snapshot, cfgOn, idleMs = 50L)
         assertNotNull("Brief pause before lift must decay speed and allow center snap", afterPause)
-        assertEquals(pauseX + (compact.centerX - pauseX) * cfgOn.releaseCenterPullFraction, afterPause!!.first, 0.01f)
+        assertEquals(pauseX + (compact.centerX - pauseX) * cfgOn.centerPullFraction, afterPause!!.first, 0.01f)
 
         val decelState = MutableSnapAssistState()
         decelState.beginTouch()
@@ -750,7 +750,7 @@ class AssistSnapMathTest {
         decelState.adjustStep(decelX, compact.centerY, 0.8f * d, 0f, 355f, 1f, 0.016f, d, snapshot, false, cfgOn)
         val afterDecel = decelState.resolveReleaseSnapPoint(decelX, compact.centerY, d, snapshot, cfgOn, idleMs = 0L)
         assertNotNull("Natural deceleration over final frames must allow center snap despite lagging EMA speed", afterDecel)
-        assertEquals(decelX + (compact.centerX - decelX) * cfgOn.releaseCenterPullFraction, afterDecel!!.first, 0.01f)
+        assertEquals(decelX + (compact.centerX - decelX) * cfgOn.centerPullFraction, afterDecel!!.first, 0.01f)
 
         // 4. Tangential stop inside the glowing exterior halo (and diagonal glide near wide row) pulls safely toward center.
         val tangential = MutableSnapAssistState()
@@ -762,8 +762,8 @@ class AssistSnapMathTest {
         }
         val tangentSnap = tangential.resolveReleaseSnapPoint(tanX, tanY, d, snapshot, cfgOn)
         assertNotNull("Tangential stop inside outer halo must pull into target", tangentSnap)
-        assertEquals(tanX + (compact.centerX - tanX) * cfgOn.releaseCenterPullFraction, tangentSnap!!.first, 0.01f)
-        assertEquals(tanY + (compact.centerY - tanY) * cfgOn.releaseCenterPullFraction, tangentSnap.second, 0.01f)
+        assertEquals(tanX + (compact.centerX - tanX) * cfgOn.centerPullFraction, tangentSnap!!.first, 0.01f)
+        assertEquals(tanY + (compact.centerY - tanY) * cfgOn.centerPullFraction, tangentSnap.second, 0.01f)
 
         val rowDiag = MutableSnapAssistState()
         rowDiag.beginTouch()
@@ -773,7 +773,7 @@ class AssistSnapMathTest {
         }
         val rowDiagSnap = rowDiag.resolveReleaseSnapPoint(rowX, rowDiagY, d, snapshot, cfgOn)
         assertNotNull("Diagonal glide just outside wide row must pull vertically into row", rowDiagSnap)
-        assertEquals(rowDiagY + (wideRow.centerY - rowDiagY) * cfgOn.releaseCenterPullFraction, rowDiagSnap!!.second, 0.01f)
+        assertEquals(rowDiagY + (wideRow.centerY - rowDiagY) * cfgOn.centerPullFraction, rowDiagSnap!!.second, 0.01f)
 
         // 5. Fast sweep past clear margin prunes centeredTargetRect, and starting fast outside then
         //    decelerating inside behaves identically whether highlight border is ON or OFF.
@@ -804,7 +804,7 @@ class AssistSnapMathTest {
         rimState.adjustStep(wrapperRimX, compact.centerY, 2f * d, 0f, 30f, 1f, 0.016f, d, snapshot, false, cfgOn)
         val rimSnap = rimState.resolveReleaseSnapPoint(wrapperRimX, compact.centerY, d, snapshot, cfgOn)
         assertNotNull("Pruned clickable wrapper rim must allow release snap into wrapped leaf", rimSnap)
-        assertEquals(wrapperRimX + (compact.centerX - wrapperRimX) * cfgOn.releaseCenterPullFraction, rimSnap!!.first, 0.01f)
+        assertEquals(wrapperRimX + (compact.centerX - wrapperRimX) * cfgOn.centerPullFraction, rimSnap!!.first, 0.01f)
     }
 
     @Test
@@ -1381,8 +1381,8 @@ class AssistSnapMathTest {
             val destStartY = destTile.top + 4f * d
             val settle = s.resolveReleaseSnapPoint(destStartX, destStartY, d, gridSnap, cfg)
             assertNotNull("Release snap must still settle destination tile after dense transit", settle)
-            assertEquals(destStartX + (destTile.centerX - destStartX) * cfg.releaseCenterPullFraction, settle!!.first, 0.01f)
-            assertEquals(destStartY + (destTile.centerY - destStartY) * cfg.releaseCenterPullFraction, settle.second, 0.01f)
+            assertEquals(destStartX + (destTile.centerX - destStartX) * cfg.centerPullFraction, settle!!.first, 0.01f)
+            assertEquals(destStartY + (destTile.centerY - destStartY) * cfg.centerPullFraction, settle.second, 0.01f)
         }
 
         // 3. Home-screen icon grid corridor (60dp icons, 16dp gaps): gliding along the whitespace corridor

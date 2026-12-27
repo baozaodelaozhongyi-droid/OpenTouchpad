@@ -689,6 +689,8 @@ internal class TouchpadGestureEngine(
             snapMotion.cursorSpeedDpPerSec = maxOf(pointerFilter.speed, pointerBallistics.smoothedSpeedDpPerSec) * effectiveGain
             snapMotion.ballisticsMultiplier = gain
             snapMotion.sensitivity = prefs.sensitivity
+            // Tentative tap previews and the UP-only tail must never start centering.
+            snapMotion.allowCenter = moved && !release
             host.adjustCursorStep(rawStepX, rawStepY, drag.dragging || customSwipeArmed, snapMotion)
         } else null
         val stepX = adjusted?.first ?: rawStepX

@@ -1052,7 +1052,7 @@ internal class AccessibilityAssist(
         handler.removeCallbacks(dwellTick)
         resetDwell()
         if (enabled("snap") && active() && !blocked) {
-            if (allowReleaseSnap && snapConfig.snapEnabled && !busy() && movedPx >= 0.5f * density) {
+            if (!snapState.predictIntent && allowReleaseSnap && snapConfig.snapEnabled && !busy() && movedPx >= 0.5f * density) {
                 val now = SystemClock.uptimeMillis()
                 val idleMs = if (lastMoveMs > 0L) (now - lastMoveMs).coerceAtLeast(0L) else 0L
                 val (x, y) = position()
@@ -1069,8 +1069,7 @@ internal class AccessibilityAssist(
                     animateCursorToCenter(settle.first, settle.second)
                     return
                 }
-                // A later scan cannot infer intent for a stroke that has already ended.
-                if (!snapState.predictIntent && asyncScanning && !enabled("talkback") && (scanInFlight || targetsDirty)) {
+                if (asyncScanning && !enabled("talkback") && (scanInFlight || targetsDirty)) {
                     pendingReleaseSnapDeadlineMs = now + PENDING_RELEASE_SNAP_WINDOW_MS
                     pendingReleaseSnapIdleMs = idleMs
                     pendingReleaseSnapX = x

@@ -554,17 +554,17 @@
 
     <string name="assist_title">Accessibility assistance</string>
     <string name="assist_snap">Target snap and deceleration</string>
-    <string name="assist_snap_hint">Helps you aim at buttons, list rows and keyboard keys. Lift to move toward the center. Wide rows center vertically. Fast swipes pass through. Requires accessibility nodes from the app.</string>
+    <string name="assist_snap_hint">Helps you aim at buttons, list rows and keyboard keys. Wide rows center vertically. Fast swipes pass through. Requires accessibility nodes from the app.</string>
     <string name="set_assist_snap_prediction">Predict the intended target</string>
-    <string name="set_assist_snap_prediction_hint">Uses direction and deceleration to ease off when you turn, pass between controls or move away. Turn off for magnetic pull from any direction at low speed.</string>
+    <string name="set_assist_snap_prediction_hint">Predicts which control you are aiming for and pulls toward its center while you move, even if another control is closer. Lifting your finger stops the pull. Turn off to use low-speed magnetic attraction and centering on lift.</string>
     <string name="set_assist_snap_highlight">Show target highlight border</string>
     <string name="set_assist_snap_highlight_hint">Shows a glowing outline around clickable targets and edge-capture readiness. Turning this off hides the outline only while keeping center snap, deceleration, and click correction active. On by default.</string>
     <string name="set_assist_snap_strength">Snap strength</string>
-    <string name="set_assist_snap_strength_hint">Adjusts guidance while moving and how far the cursor settles on lift. Lower values preserve your aim. Values of 80% or more center the cursor. Set to 0% to disable guidance and centering.</string>
+    <string name="set_assist_snap_strength_hint">Sets how far the cursor moves toward the center. Lower values preserve your aim. Values of 80% or more center the cursor. Set to 0% to disable guidance and centering.</string>
     <string name="set_assist_snap_brake">Deceleration</string>
     <string name="set_assist_snap_brake_hint">Sets the maximum slowdown when aiming. Resistance eases after centering so you can fine-tune the landing point.</string>
     <string name="set_assist_snap_radius">Outer assist radius</string>
-    <string name="set_assist_snap_radius_hint">Limits motion assistance, edge highlights, centering on lift and click correction outside a target. The radius shrinks between adjacent controls. Set to 0 dp for assistance inside targets only.</string>
+    <string name="set_assist_snap_radius_hint">Limits how far a predicted target can attract the cursor from outside. Edge highlights and click correction use a smaller range between neighbors. Set to 0 dp for assistance inside targets only.</string>
     <string name="assist_snap_off_percent">0% (Off)</string>
     <string name="assist_snap_off_dp">0 dp (Off)</string>
     <string name="assist_tremor">Adaptive tremor stabilization</string>

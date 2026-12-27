@@ -223,7 +223,7 @@ class AssistanceRuntimeTest {
                     strengthPercent = prefs.assistSnapStrength,
                     brakePercent = prefs.assistSnapBrake,
                     radiusDp = prefs.assistSnapRadiusDp,
-                ).releaseCenterPullFraction
+                ).centerPullFraction
                 expectedSnapX = pos.first + (150f - pos.first) * frac
                 expectedSnapY = pos.second + (150f - pos.second) * frac
                 controller.touchUp()
