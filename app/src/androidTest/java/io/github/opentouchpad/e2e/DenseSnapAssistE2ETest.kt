@@ -1625,6 +1625,12 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                             "Hold-snap must advance asynchronously during hold (jitterMs=$latencyJitterMs, async2dpMs=$async2dpMs, asyncDp=${asyncAdvanceX / d}, holdDp=${(holdX - lastMoveX) / d})",
                             async2dpMs >= 0L && holdX >= lastMoveX + 10f * d,
                         )
+                        if (latencyJitterMs > 0L) {
+                            assertTrue(
+                                "Hold-snap must converge asynchronously while jitter is still active (async10dpMs=$async10dpMs, lastJitterMs=$lastJitterMs, jitterSamples=$jitterSamples, maxJitterGapMs=$maxJitterGapMs)",
+                                jitterSamples > 0 && async10dpMs in 0L until lastJitterMs,
+                            )
+                        }
                     } else if (!immediateEnd) {
                         if (expectedHoldMinAdvancePx > 0f) {
                             assertTrue(
