@@ -146,8 +146,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun moveAssistedCursor(dx: Float, dy: Float) {
         if (dx == 0f && dy == 0f) return
-        cursorX = clampGestureCoord(cursorX + dx, screenW)
-        cursorY = clampGestureCoord(cursorY + dy, screenH)
+        val prevX = cursorX
+        val prevY = cursorY
+        cursorX = clampGestureCoord(prevX + dx, screenW)
+        cursorY = clampGestureCoord(prevY + dy, screenH)
+        assistedMoveObserverForTest?.invoke(cursorX - prevX, cursorY - prevY)
         updateCursor()
         gestureDispatch.appendDragTrailPoint(cursorX, cursorY)
         assist?.onMotion()
@@ -3727,6 +3730,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         private set
     internal var cursorLayoutUpdateCountForTest = 0
         private set
+    internal var assistedMoveObserverForTest: ((Float, Float) -> Unit)? = null
     internal val padHoldMsForTest get() = hotPrefs.longPressMs
     internal val pendingLiveSwipeForTest get() = gestureDispatch.singleSwipe?.pending ?: 0L
     internal val isConservePowerForTest get() = powerThermal.isConservePower

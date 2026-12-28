@@ -1541,6 +1541,10 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     var holdX = startX
                     var lastMoveMs = downTime
                     var lastMoveHighlighted = false
+                    var firstAssistMs = -1L
+                    var firstAssistDxPx = 0f
+                    var assistSumDxPx = 0f
+                    var assist10dpMs = -1L
 
                     // Dispatch DOWN + synthetic-timestamped MOVEs in one main-thread batch so emulator stalls
                     // cannot stretch a 24ms frame past the 50-75ms hold-snap timer mid-stroke.
@@ -1554,6 +1558,21 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                         if (latencyJitterMs != null) {
                             lastMoveMs = SystemClock.uptimeMillis()
                             lastMoveHighlighted = rectsClose(service.snapHighlightRectForTest(), wide2x1Rect)
+                            if (!immediateEnd) {
+                                service.assistedMoveObserverForTest = { moveDx, moveDy ->
+                                    if (moveDx != 0f || moveDy != 0f) {
+                                        val elapsed = (SystemClock.uptimeMillis() - lastMoveMs).coerceAtLeast(0L)
+                                        if (firstAssistMs < 0L) {
+                                            firstAssistMs = elapsed
+                                            firstAssistDxPx = moveDx
+                                        }
+                                        assistSumDxPx += moveDx
+                                        if (assist10dpMs < 0L && assistSumDxPx >= 10f * d) {
+                                            assist10dpMs = elapsed
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if (immediateEnd) {
                             holdX = lastMoveX
@@ -1580,50 +1599,62 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                             if (async2dpMs < 0L && asyncAdvanceX >= 2f * d) async2dpMs = elapsed
                             if (async10dpMs < 0L && asyncAdvanceX >= 10f * d) async10dpMs = elapsed
                         }
-                        while (latencyJitterMs > 0L && SystemClock.uptimeMillis() - lastMoveMs < latencyJitterMs) {
-                            SystemClock.sleep(20L)
-                            endY = padStartY + if (++jitterSamples % 2 == 1) 0.25f * d else 0f
-                            var sampleMs = prevJitterMs
-                            instrumentation.runOnMainSync {
-                                val beforeX = service.snapshotOverlayStateForTest().cursorX
-                                sampleMs = SystemClock.uptimeMillis()
-                                recordAsync(beforeX, sampleMs)
-                                dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, nextEventTime(sampleMs), padStartX + dx, endY)
-                                prevAfterMoveX = service.snapshotOverlayStateForTest().cursorX
+                        try {
+                            while (latencyJitterMs > 0L && SystemClock.uptimeMillis() - lastMoveMs < latencyJitterMs) {
+                                SystemClock.sleep(20L)
+                                endY = padStartY + if (++jitterSamples % 2 == 1) 0.25f * d else 0f
+                                var sampleMs = prevJitterMs
+                                instrumentation.runOnMainSync {
+                                    val beforeX = service.snapshotOverlayStateForTest().cursorX
+                                    sampleMs = SystemClock.uptimeMillis()
+                                    recordAsync(beforeX, sampleMs)
+                                    dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, nextEventTime(sampleMs), padStartX + dx, endY)
+                                    prevAfterMoveX = service.snapshotOverlayStateForTest().cursorX
+                                }
+                                maxJitterGapMs = maxOf(maxJitterGapMs, (sampleMs - prevJitterMs).coerceAtLeast(0L))
+                                prevJitterMs = sampleMs
+                                lastJitterMs = (sampleMs - lastMoveMs).coerceAtLeast(0L)
                             }
-                            maxJitterGapMs = maxOf(maxJitterGapMs, (sampleMs - prevJitterMs).coerceAtLeast(0L))
-                            prevJitterMs = sampleMs
-                            lastJitterMs = (sampleMs - lastMoveMs).coerceAtLeast(0L)
-                        }
-                        val quietDeadlineMs = maxOf(lastMoveMs + holdWaitMs, if (latencyJitterMs > 0L) lastMoveMs + lastJitterMs + 1_000L else 0L)
-                        var settledAtMs = -1L
-                        while (true) {
-                            var nowMs = lastMoveMs
-                            instrumentation.runOnMainSync {
-                                nowMs = SystemClock.uptimeMillis()
-                                recordAsync(service.snapshotOverlayStateForTest().cursorX, nowMs)
+                            val quietDeadlineMs = maxOf(lastMoveMs + holdWaitMs, if (latencyJitterMs > 0L) lastMoveMs + lastJitterMs + 1_000L else 0L)
+                            var settledAtMs = -1L
+                            while (true) {
+                                var nowMs = lastMoveMs
+                                instrumentation.runOnMainSync {
+                                    nowMs = SystemClock.uptimeMillis()
+                                    recordAsync(service.snapshotOverlayStateForTest().cursorX, nowMs)
+                                }
+                                if (async10dpMs >= 0L && settledAtMs < 0L) settledAtMs = nowMs
+                                if ((settledAtMs >= 0L && nowMs - settledAtMs >= 120L) || nowMs >= quietDeadlineMs) break
+                                SystemClock.sleep(16L)
                             }
-                            if (async10dpMs >= 0L && settledAtMs < 0L) settledAtMs = nowMs
-                            if ((settledAtMs >= 0L && nowMs - settledAtMs >= 120L) || nowMs >= quietDeadlineMs) break
-                            SystemClock.sleep(16L)
-                        }
-                        instrumentation.runOnMainSync {
-                            val nowMs = SystemClock.uptimeMillis()
-                            holdX = service.snapshotOverlayStateForTest().cursorX
-                            recordAsync(holdX, nowMs)
-                            dispatchScreenTouch(padView, loc, endAction, downTime, nextEventTime(nowMs), padStartX + dx, endY)
+                            instrumentation.runOnMainSync {
+                                val nowMs = SystemClock.uptimeMillis()
+                                holdX = service.snapshotOverlayStateForTest().cursorX
+                                recordAsync(holdX, nowMs)
+                                service.assistedMoveObserverForTest = null
+                                dispatchScreenTouch(padView, loc, endAction, downTime, nextEventTime(nowMs), padStartX + dx, endY)
+                            }
+                        } finally {
+                            instrumentation.runOnMainSync {
+                                service.assistedMoveObserverForTest = null
+                            }
                         }
                         val line = String.format(
                             java.util.Locale.US,
-                            "group=%s startHighlight=%s lastMoveDp=%.2f async2dpMs=%d async10dpMs=%d lastJitterMs=%d jitterSamples=%d maxJitterGapMs=%d holdDp=%.2f",
+                            "group=%s startHighlight=%s lastMoveDp=%.2f async2dpMs=%d async10dpMs=%d lastJitterMs=%d jitterSamples=%d maxJitterGapMs=%d holdDp=%.2f firstAssistMs=%d firstAssistDp=%.2f assist10dpMs=%d",
                             if (latencyJitterMs > 0L) "jitter" else "still",
                             lastMoveHighlighted, (lastMoveX - startX) / d, async2dpMs, async10dpMs,
                             lastJitterMs, jitterSamples, maxJitterGapMs, (holdX - startX) / d,
+                            firstAssistMs, firstAssistDxPx / d, assist10dpMs,
                         )
                         instrumentation.sendStatus(2, android.os.Bundle().apply { putString("snapLatency", line) })
                         assertTrue(
                             "Hold-snap must advance asynchronously during hold (jitterMs=$latencyJitterMs, async2dpMs=$async2dpMs, asyncDp=${asyncAdvanceX / d}, holdDp=${(holdX - lastMoveX) / d})",
                             async2dpMs >= 0L && holdX >= lastMoveX + 10f * d,
+                        )
+                        assertTrue(
+                            "Hold-snap observer must capture first assisted move (jitterMs=$latencyJitterMs, firstAssistMs=$firstAssistMs, firstAssistDp=${firstAssistDxPx / d})",
+                            firstAssistMs >= 0L,
                         )
                         if (latencyJitterMs > 0L) {
                             assertTrue(

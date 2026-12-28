@@ -276,6 +276,57 @@ class HoldSnapJitterGuardTest {
     }
 
     @Test
+    fun holdSnapCallbackDecisionSeparatesEarlyStartFromConfirmedFirstFrame() {
+        val fallback = 1_075L
+
+        // Normal path and pending-scan callbacks never defer or use the fast first frame.
+        assertEquals(
+            HoldSnapTiming.CallbackAction.NORMAL,
+            HoldSnapTiming.resolveCallbackDecision(false, 0L, 1_050L, lowSpeedInsideEligible = true, scanSettled = true),
+        )
+        assertEquals(
+            HoldSnapTiming.CallbackAction.NORMAL,
+            HoldSnapTiming.resolveCallbackDecision(true, fallback, 1_050L, lowSpeedInsideEligible = true, scanSettled = true),
+        )
+
+        // Settled early callback runs immediately with fast first frame.
+        assertEquals(
+            HoldSnapTiming.CallbackAction.FAST,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_050L, lowSpeedInsideEligible = true, scanSettled = true),
+        )
+
+        // Unsettled scan before cutoff defers strictly to the original 75ms deadline without fast start yet.
+        assertEquals(
+            HoldSnapTiming.CallbackAction.DEFER,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_050L, lowSpeedInsideEligible = true, scanSettled = false),
+        )
+
+        // At/past cutoff never reschedules; eligible low-speed inside snap may still use fast first frame once confirmed.
+        assertEquals(
+            HoldSnapTiming.CallbackAction.FAST,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_075L, lowSpeedInsideEligible = true, scanSettled = false),
+        )
+        assertEquals(
+            HoldSnapTiming.CallbackAction.FAST,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_090L, lowSpeedInsideEligible = true, scanSettled = false),
+        )
+
+        // Drift or moved-outside defers before cutoff and falls back to normal 80ms animation at/past cutoff.
+        assertEquals(
+            HoldSnapTiming.CallbackAction.DEFER,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_050L, lowSpeedInsideEligible = false, scanSettled = true),
+        )
+        assertEquals(
+            HoldSnapTiming.CallbackAction.NORMAL,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_075L, lowSpeedInsideEligible = false, scanSettled = true),
+        )
+        assertEquals(
+            HoldSnapTiming.CallbackAction.NORMAL,
+            HoldSnapTiming.resolveCallbackDecision(false, fallback, 1_090L, lowSpeedInsideEligible = false, scanSettled = true),
+        )
+    }
+
+    @Test
     fun fastPathInitialAnimationFractionAndDurationStayBounded() {
         assertEquals(80L, HoldSnapTiming.resolveAnimDurationMs(fastPath = false))
         assertEquals(60L, HoldSnapTiming.resolveAnimDurationMs(fastPath = true))

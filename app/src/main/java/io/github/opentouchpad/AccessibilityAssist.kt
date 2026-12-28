@@ -318,29 +318,27 @@ internal class AccessibilityAssist(
             return false
         }
         val fallbackDeadlineMs = holdSnapFallbackDeadlineMs
-        holdSnapFallbackDeadlineMs = 0L
-        var useFastHoldAnim = false
-        if (!fromScanCallback && fallbackDeadlineMs > 0L) {
-            val fastStillValid = expectedHoldRect != null &&
-                expectedHoldRect != snapState.centeredTargetRect &&
-                !targetsDirty &&
-                !scanInFlight &&
-                !holdSnapJitter.sawSameDirectionDrift &&
-                x.isFinite() &&
-                y.isFinite() &&
-                expectedHoldRect.contains(x, y)
-            val deferUntilMs = HoldSnapTiming.deferDeadlineMs(
-                fallbackDeadlineMs = fallbackDeadlineMs,
-                nowMs = SystemClock.uptimeMillis(),
-                fastStillValid = fastStillValid,
-            )
-            if (deferUntilMs > 0L) {
-                holdSnapArmed = true
-                handler.postAtTime(holdSnapRunnable, deferUntilMs)
-                return false
-            }
-            useFastHoldAnim = fastStillValid
+        val lowSpeedInsideEligible = expectedHoldRect != null &&
+            expectedHoldRect != snapState.centeredTargetRect &&
+            !holdSnapJitter.sawSameDirectionDrift &&
+            x.isFinite() &&
+            y.isFinite() &&
+            expectedHoldRect.contains(x, y)
+        val action = HoldSnapTiming.resolveCallbackDecision(
+            fromScanCallback = fromScanCallback,
+            fallbackDeadlineMs = fallbackDeadlineMs,
+            nowMs = SystemClock.uptimeMillis(),
+            lowSpeedInsideEligible = lowSpeedInsideEligible,
+            scanSettled = !targetsDirty && !scanInFlight,
+        )
+        if (action == HoldSnapTiming.CallbackAction.DEFER) {
+            // Keep holdSnapFallbackDeadlineMs so a confirmed low-speed inside snap at the 75ms cutoff
+            // can still use the bounded first frame; resolveCallbackDecision never defers past it.
+            holdSnapArmed = true
+            handler.postAtTime(holdSnapRunnable, fallbackDeadlineMs)
+            return false
         }
+        holdSnapFallbackDeadlineMs = 0L
         if (snapshot.smallTargets.isNotEmpty()) {
             val settle = snapState.resolveReleaseSnapPoint(
                 x = x,
@@ -364,7 +362,7 @@ internal class AccessibilityAssist(
                     settle.second,
                     targetRect = targetRect,
                     fromHold = true,
-                    fastHoldStart = useFastHoldAnim,
+                    fastHoldStart = action == HoldSnapTiming.CallbackAction.FAST,
                 )
                 return true
             }
@@ -1281,8 +1279,6 @@ internal class AccessibilityAssist(
             val eligibleFastTarget = postTarget != null &&
                 postTarget.edgeCaptureEligible &&
                 postTarget.rect != snapState.centeredTargetRect &&
-                !scanInFlight &&
-                !targetsDirty &&
                 scanResult.snapSnapshot.smallTargets.isNotEmpty() &&
                 adjusted.first.isFinite() &&
                 adjusted.second.isFinite() &&
@@ -1774,6 +1770,12 @@ internal object HoldSnapTiming {
         return maxOf(FAST_PAUSE_MS, twoSamplesMs).coerceAtMost(BASE_PAUSE_MS)
     }
 
+    enum class CallbackAction {
+        DEFER,
+        FAST,
+        NORMAL,
+    }
+
     /** Returns [fallbackDeadlineMs] to defer once when fast mode becomes invalid before that deadline, else `0L`. */
     fun deferDeadlineMs(
         fallbackDeadlineMs: Long,
@@ -1783,6 +1785,26 @@ internal object HoldSnapTiming {
         fallbackDeadlineMs
     } else {
         0L
+    }
+
+    /**
+     * Separates early check execution from confirmed first-frame feedback:
+     * - Early firing requires both [lowSpeedInsideEligible] and [scanSettled]; otherwise defer once to [fallbackDeadlineMs].
+     * - Once at/past [fallbackDeadlineMs], never defer again and still allow bounded first-frame feedback if
+     *   [lowSpeedInsideEligible] holds and the caller confirms the target with `resolveReleaseSnapPoint(expectedRect)`.
+     */
+    fun resolveCallbackDecision(
+        fromScanCallback: Boolean,
+        fallbackDeadlineMs: Long,
+        nowMs: Long,
+        lowSpeedInsideEligible: Boolean,
+        scanSettled: Boolean,
+    ): CallbackAction {
+        if (fromScanCallback || fallbackDeadlineMs <= 0L) return CallbackAction.NORMAL
+        if (deferDeadlineMs(fallbackDeadlineMs, nowMs, fastStillValid = lowSpeedInsideEligible && scanSettled) > 0L) {
+            return CallbackAction.DEFER
+        }
+        return if (lowSpeedInsideEligible) CallbackAction.FAST else CallbackAction.NORMAL
     }
 
     fun resolveInitialAnimFraction(
