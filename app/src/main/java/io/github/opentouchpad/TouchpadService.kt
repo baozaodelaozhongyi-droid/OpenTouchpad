@@ -727,6 +727,10 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 syncAssistBlocked()
             }
 
+            override fun onMultiPointerDown() {
+                assist?.cancelPendingSnap()
+            }
+
             override fun onPadFingerUp(allowReleaseSnap: Boolean) {
                 assist?.touchUp(allowReleaseSnap = allowReleaseSnap)
                 assist?.setBlocked(gestureDispatch.activeMode != null)
@@ -1309,6 +1313,19 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             allowOwnPackageScan = { allowOwnPackageAssistScanForTest },
             asyncScanning = true,
             screenBounds = { screenW to screenH },
+            canHoldSnap = {
+                touchpadGesture.isFingerDown &&
+                    touchpadGesture.isMoved &&
+                    !touchpadGesture.isTouchIgnored &&
+                    !touchpadGesture.isLongPressFired &&
+                    !touchpadGesture.isCustomSwipeArmed &&
+                    !touchpadGesture.hasLiveSwipe &&
+                    !touchpadGesture.hasLivePair &&
+                    gestureDispatch.activeMode == null &&
+                    !gestureDispatch.isBusy &&
+                    !isShortcutStrokeActive &&
+                    !touchpadInput.isMultiTouch
+            },
         ).also { it.refresh() }
         KeepAliveService.onAccessibilityConnected(this)
         TouchpadTileService.requestTileUpdate(this)

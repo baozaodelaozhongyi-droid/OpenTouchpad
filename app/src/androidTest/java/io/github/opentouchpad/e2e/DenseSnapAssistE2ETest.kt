@@ -1462,4 +1462,209 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             }
         }
     }
+
+    @Test
+    fun sameDistanceSlowVsFastHoldStillConvergesWithoutLiftDoublePullAndGuardsCancel() {
+        val sensitivity = 1.5f
+        val prefs = Prefs(targetContext).apply {
+            setFeatureEnabled("snap", true)
+            assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
+            assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
+            assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
+            assistSnapHighlight = true
+            pointerAccelEnabled = false
+            this.sensitivity = sensitivity
+            touchRingEnabled = true
+            cursorStartDeadzoneDp = 0
+            padEdgeDeadZoneDp = 0
+            padDragLockGestureEnabled = false
+            longPressMs = 2000
+            panelWidthDp = 220
+            extraHeightDp = 0
+        }
+        val service = enableAccessibilityService()
+        assertTrue(waitForPadReady(service))
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val arena = mountDenseArena(scenario)
+            val d = arena.density
+            try {
+                instrumentation.runOnMainSync {
+                    service.allowOwnPackageAssistScanForTest = true
+                    service.refreshAssistTargetsForTest()
+                }
+                assertTrue(
+                    "Async scanner should discover targets before hold-snap test",
+                    waitUntil(timeoutMs = 5_000L, stepMs = 60L) { service.snapTargetCountForTest() >= 20 },
+                )
+
+                val wide2x1Rect = screenRect(arena.wideIcon2x1)
+                val startX = wide2x1Rect.left + 10f * d
+                val startY = wide2x1Rect.centerY
+                val fingerDx = 14f * d
+                val unassistedDx = fingerDx * sensitivity
+
+                fun parkAndPlace() {
+                    instrumentation.runOnMainSync {
+                        service.moveCursorForTest(4f * d, 4f * d)
+                        service.moveCursorForTest(startX, startY)
+                    }
+                    SystemClock.sleep(80L)
+                }
+
+                fun runStroke(
+                    dx: Float,
+                    frames: Int,
+                    frameMs: Long,
+                    holdWaitMs: Long,
+                    expectedHoldMinAdvancePx: Float = 0f,
+                    immediateLift: Boolean = false,
+                    cancel: Boolean = false,
+                ): Triple<Float, Float, Float> {
+                    val padRef = AtomicReference<View>()
+                    val loc = IntArray(2)
+                    var padStartX = 0f
+                    var padStartY = 0f
+                    instrumentation.runOnMainSync {
+                        val p = requireNotNull(service.padAreaForTest())
+                        p.getLocationOnScreen(loc)
+                        padStartX = loc[0] + p.width * 0.5f - dx * 0.5f
+                        padStartY = loc[1] + p.height * 0.5f
+                        padRef.set(p)
+                    }
+                    val padView = padRef.get()
+                    val downTime = SystemClock.uptimeMillis()
+                    val endAction = if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+                    val immediateEnd = immediateLift || (cancel && holdWaitMs <= 0L && expectedHoldMinAdvancePx <= 0f)
+                    var lastMoveX = startX
+                    var holdX = startX
+
+                    // Dispatch DOWN + synthetic-timestamped MOVEs in one main-thread batch so emulator stalls
+                    // cannot stretch a 24ms frame past the 75ms hold-snap timer mid-stroke.
+                    instrumentation.runOnMainSync {
+                        dispatchScreenTouch(padView, loc, MotionEvent.ACTION_DOWN, downTime, downTime, padStartX, padStartY)
+                        for (f in 1..frames) {
+                            val t = f.toFloat() / frames
+                            dispatchScreenTouch(padView, loc, MotionEvent.ACTION_MOVE, downTime, downTime + f * frameMs, padStartX + dx * t, padStartY)
+                        }
+                        lastMoveX = service.snapshotOverlayStateForTest().cursorX
+                        if (immediateEnd) {
+                            holdX = lastMoveX
+                            dispatchScreenTouch(padView, loc, endAction, downTime, downTime + (frames + 1) * frameMs, padStartX + dx, padStartY)
+                        }
+                    }
+                    if (!immediateEnd) {
+                        if (expectedHoldMinAdvancePx > 0f) {
+                            assertTrue(
+                                "Hold-still snap must converge while finger stays down (lastMoveX=$lastMoveX)",
+                                waitUntil(timeoutMs = 1_500L, stepMs = 30L) {
+                                    snapshotOnMain(service).cursorX >= lastMoveX + expectedHoldMinAdvancePx
+                                },
+                            )
+                            SystemClock.sleep(120L)
+                        } else if (holdWaitMs > 0L) {
+                            SystemClock.sleep(holdWaitMs)
+                        }
+                        holdX = snapshotOnMain(service).cursorX
+                        instrumentation.runOnMainSync {
+                            val endTime = downTime + frames * frameMs + (SystemClock.uptimeMillis() - downTime)
+                            dispatchScreenTouch(padView, loc, endAction, downTime, endTime, padStartX + dx, padStartY)
+                        }
+                    }
+                    SystemClock.sleep(200L)
+                    val finalX = snapshotOnMain(service).cursorX
+                    return Triple(lastMoveX, holdX, finalX)
+                }
+
+                // 1. Slow move -> clear inward pull on last MOVE -> hold-still converges before UP -> UP does not double-pull.
+                parkAndPlace()
+                val (slowLastX, slowHoldX, slowFinalX) = runStroke(
+                    dx = fingerDx,
+                    frames = 14,
+                    frameMs = 24L,
+                    holdWaitMs = 200L,
+                    expectedHoldMinAdvancePx = 10f * d,
+                )
+
+                // 2. Fast swipe same distance + hold -> 1:1 on last MOVE, no hold-still snap; immediate lift stays 1:1 too.
+                parkAndPlace()
+                val (fastLastX, fastHoldX, _) = runStroke(
+                    dx = fingerDx,
+                    frames = 2,
+                    frameMs = 12L,
+                    holdWaitMs = 220L,
+                    cancel = true,
+                )
+
+                parkAndPlace()
+                val (fastImmLastX, _, fastImmFinalX) = runStroke(
+                    dx = fingerDx,
+                    frames = 2,
+                    frameMs = 12L,
+                    holdWaitMs = 0L,
+                    immediateLift = true,
+                )
+
+                val evidence = String.format(
+                    java.util.Locale.US,
+                    "slowLast=%.2fdp slowHold=%.2fdp slowFinal=%.2fdp fastLast=%.2fdp fastHold=%.2fdp fastImmediateFinal=%.2fdp",
+                    (slowLastX - startX) / d,
+                    (slowHoldX - startX) / d,
+                    (slowFinalX - startX) / d,
+                    (fastLastX - startX) / d,
+                    (fastHoldX - startX) / d,
+                    (fastImmFinalX - startX) / d,
+                )
+                instrumentation.sendStatus(2, android.os.Bundle().apply { putString("snapProbe", evidence) })
+
+                assertTrue(
+                    "Hold-still must converge clearly toward center (last=$slowLastX, hold=$slowHoldX, center=${wide2x1Rect.centerX})",
+                    slowHoldX >= slowLastX + 10f * d && slowHoldX <= wide2x1Rect.centerX + 4f * d,
+                )
+                assertEquals("Lift after hold-still must not double-pull", slowHoldX, slowFinalX, 1.5f * d)
+                assertEquals("Fast swipe must pass 1:1 on last MOVE", unassistedDx, fastLastX - startX, 2.5f * d)
+                assertTrue("Slow move must pull closer than fast swipe of same distance (slow=${slowLastX - startX}, fast=${fastLastX - startX})", slowLastX > fastLastX + 3f * d)
+                assertEquals("Fast swipe last frame must not trigger hold-still snap", fastLastX, fastHoldX, 1.5f * d)
+                assertEquals("Fast immediate lift must stay 1:1 (last=$fastImmLastX, final=$fastImmFinalX)", fastImmLastX, fastImmFinalX, 2.5f * d)
+                assertEquals("Fast immediate lift travel must stay 1:1", unassistedDx, fastImmFinalX - startX, 2.5f * d)
+
+                // 3. Highlight OFF keeps hold-still snap working without double pull on lift.
+                prefs.assistSnapHighlight = false
+                assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { !service.currentSnapConfigForTest().showHighlight })
+                parkAndPlace()
+                val (hlOffLastX, hlOffHoldX, hlOffFinalX) = runStroke(
+                    dx = fingerDx,
+                    frames = 14,
+                    frameMs = 24L,
+                    holdWaitMs = 200L,
+                    expectedHoldMinAdvancePx = 10f * d,
+                )
+                assertNull("Highlight border must stay hidden when OFF", service.snapHighlightRectForTest())
+                assertTrue(hlOffHoldX >= hlOffLastX + 10f * d)
+                assertEquals(hlOffHoldX, hlOffFinalX, 1.5f * d)
+                prefs.assistSnapHighlight = true
+
+                // 4. Zero strength, sub-slop tentative move, and early CANCEL never trigger hold-still snap.
+                applySnapSliders(prefs, service, strength = 0, brake = 45, radiusDp = 12)
+                parkAndPlace()
+                val (zeroLastX, zeroHoldX, zeroFinalX) = runStroke(dx = fingerDx, frames = 14, frameMs = 24L, holdWaitMs = 220L)
+                assertEquals("0% strength must not hold-snap", zeroLastX, zeroHoldX, 1.5f * d)
+                assertEquals("0% strength must not release-snap", zeroLastX, zeroFinalX, 1.5f * d)
+                applySnapSliders(prefs, service, strength = 60, brake = 45, radiusDp = 12)
+
+                parkAndPlace()
+                val (subLastX, subHoldX, _) = runStroke(dx = 3f * d, frames = 4, frameMs = 24L, holdWaitMs = 220L, cancel = true)
+                assertEquals("Sub-slop tentative move must not trigger hold-snap", subLastX, subHoldX, 1.5f * d)
+
+                parkAndPlace()
+                val (cancelLastX, cancelHoldX, cancelFinalX) = runStroke(dx = fingerDx, frames = 14, frameMs = 24L, holdWaitMs = 0L, cancel = true)
+                assertEquals("ACTION_CANCEL before hold pause must not converge", cancelLastX, cancelHoldX, 1.5f * d)
+                assertEquals("ACTION_CANCEL must not release-snap", cancelLastX, cancelFinalX, 1.5f * d)
+            } finally {
+                instrumentation.runOnMainSync {
+                    service.allowOwnPackageAssistScanForTest = false
+                }
+            }
+        }
+    }
 }

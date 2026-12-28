@@ -93,6 +93,7 @@ class TouchpadGestureEngineTest {
         override fun setLiveSwipeInput(active: Boolean) { liveInput += active }
         override var dwellClickEnabled = false
         var adjustedStep: Pair<Float, Float>? = null
+        var adjustCallCount = 0
         var lastAdjustSpeedDpPerSec: Float = -1f
         var lastAdjustBallisticsMul: Float = -1f
         var lastAdjustDtSec: Float = -1f
@@ -106,6 +107,7 @@ class TouchpadGestureEngineTest {
             dtSec: Float,
             sensitivity: Float,
         ): Pair<Float, Float>? {
+            adjustCallCount++
             lastAdjustSpeedDpPerSec = cursorSpeedDpPerSec
             lastAdjustBallisticsMul = ballisticsMultiplier
             lastAdjustDtSec = dtSec
@@ -2439,5 +2441,116 @@ class TouchpadGestureEngineTest {
         scheduler.advanceBy(16L)
         engine.onTouchCancel()
         assertEquals(false, host.lastAllowReleaseSnap)
+    }
+
+    @Test
+    fun snapGetsFastStartStepEvidenceWithoutNoiseFalsePositiveAndSkipsZeroDeltaMove() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            pointerAccelEnabled = false
+            pointerSmoothingMs = 14
+            pointerSmoothingDragOnly = true
+            cursorStartDeadzoneDp = 0
+            sensitivity = 1.5f
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. Frame 1 fast flick from rest (12dp finger travel in 16ms = 750 dp/s finger = 1125 dp/s cursor)
+        //    must report raw step speed immediately without 45ms EMA lag.
+        downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 16L
+        engine.onTouchMove(0, 324f, 1500f, 224f, 200f, clock.nowNs)
+        assertTrue("Expected fast-start cursor speed > 900 dp/s, got ${host.lastAdjustSpeedDpPerSec}", host.lastAdjustSpeedDpPerSec > 900f)
+        assertEquals("Ordinary pointer curve must stay untouched (24px * 1.5x = 36px)", 576f, host.cursorX, 0.01f)
+
+        // 2. Zero-displacement duplicate MOVE must not invoke adjustCursorStep (preserves hold pause).
+        val callsBeforeZero = host.adjustCallCount
+        clock.nowMs += 16L
+        engine.onTouchMove(0, 324f, 1500f, 224f, 200f, clock.nowNs)
+        assertEquals("Zero-delta duplicate MOVE must skip adjustCursorStep", callsBeforeZero, host.adjustCallCount)
+        engine.onTouchUp(clock.nowNs, 324f, 1500f)
+
+        // 3. Tiny sampling noise (2px = 1dp at 4ms, even at 4.0x sensitivity) must not spike fast-start speed.
+        host.sensitivity = 4f
+        downInsidePad(engine, clock, pointerId = 1, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 4L
+        engine.onTouchMove(1, 302f, 1500f, 202f, 200f, clock.nowNs)
+        assertTrue("Tiny 1dp noise spike must rely on smoothed speed (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 400f)
+        engine.onTouchUp(clock.nowNs, 302f, 1500f)
+    }
+
+    @Test
+    fun snapFastStartRecognizesHighRateTwoFrameSameDirectionStepsWithoutCrossStrokeLeak() {
+        val clock = FakeClock()
+        val scheduler = FakeScheduler(clock)
+        val host = FakeTouchpadGestureHost().apply {
+            pointerAccelEnabled = false
+            pointerSmoothingMs = 14
+            pointerSmoothingDragOnly = true
+            cursorStartDeadzoneDp = 0
+            sensitivity = 1.5f
+        }
+        val engine = host.engine(scheduler, clock)
+
+        // 1. 240Hz fast flick: 1.67dp (3.34px @ density=2) every 4ms.
+        //    Single small step stays quiet; second adjacent same-direction step reaches >= 3dp and reports ~626 dp/s cursor.
+        downInsidePad(engine, clock, pointerId = 0, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 4L
+        engine.onTouchMove(0, 303.34f, 1500f, 203.34f, 200f, clock.nowNs)
+        assertTrue("Single 1.67dp frame must not spike fast-start speed (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        clock.nowMs += 4L
+        engine.onTouchMove(0, 306.68f, 1500f, 206.68f, 200f, clock.nowNs)
+        assertTrue("Two adjacent 240Hz same-direction steps must report > 550 dp/s cursor speed (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec > 550f)
+        assertEquals("Ordinary pointer step must stay untouched (6.68px * 1.5x)", 550.02f, host.cursorX, 0.02f)
+
+        // 2. Touch switch / reset must not carry the previous stroke's frame into the next touch.
+        engine.onTouchUp(clock.nowNs, 306.68f, 1500f)
+        downInsidePad(engine, clock, pointerId = 1, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 4L
+        engine.onTouchMove(1, 303.34f, 1500f, 203.34f, 200f, clock.nowNs)
+        assertTrue("New touch frame 1 must not pair with previous stroke (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        engine.onTouchUp(clock.nowNs, 303.34f, 1500f)
+
+        // 3. 120Hz fast flick: 2.5dp (5px) every 8ms.
+        downInsidePad(engine, clock, pointerId = 2, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 8L
+        engine.onTouchMove(2, 305f, 1500f, 205f, 200f, clock.nowNs)
+        assertTrue("Single 2.5dp frame must not spike fast-start speed (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        clock.nowMs += 8L
+        engine.onTouchMove(2, 310f, 1500f, 210f, 200f, clock.nowNs)
+        assertTrue("Two adjacent 120Hz same-direction steps must report > 420 dp/s cursor speed (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec > 420f)
+        engine.onTouchUp(clock.nowNs, 310f, 1500f)
+
+        // 4. Opposing steps, pause gap (> 25ms), zero-delta separator, and explicit reset never combine.
+        downInsidePad(engine, clock, pointerId = 3, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 4L
+        engine.onTouchMove(3, 303.34f, 1500f, 203.34f, 200f, clock.nowNs)
+        clock.nowMs += 4L
+        engine.onTouchMove(3, 300f, 1500f, 200f, 200f, clock.nowNs)
+        assertTrue("Opposing 1.67dp steps must not spike (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        clock.nowMs += 30L
+        engine.onTouchMove(3, 303.34f, 1500f, 203.34f, 200f, clock.nowNs)
+        assertTrue("Pause > 25ms must break fast-start pairing (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        clock.nowMs += 4L
+        engine.onTouchMove(3, 303.34f, 1500f, 203.34f, 200f, clock.nowNs)
+        clock.nowMs += 4L
+        engine.onTouchMove(3, 306.68f, 1500f, 206.68f, 200f, clock.nowNs)
+        assertTrue("Zero-delta MOVE must break fast-start pairing (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        engine.resetPointerTrackers()
+        clock.nowMs += 4L
+        engine.onTouchMove(3, 310.02f, 1500f, 210.02f, 200f, clock.nowNs)
+        assertTrue("resetPointerTrackers must clear fast-start history (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 200f)
+        engine.onTouchCancel()
+
+        // 5. Two consecutive tiny 1dp noise steps (sum 2dp < 3dp) stay quiet even at 4.0x sensitivity.
+        host.sensitivity = 4f
+        downInsidePad(engine, clock, pointerId = 4, rawX = 300f, rawY = 1500f)
+        clock.nowMs += 4L
+        engine.onTouchMove(4, 302f, 1500f, 202f, 200f, clock.nowNs)
+        clock.nowMs += 4L
+        engine.onTouchMove(4, 304f, 1500f, 204f, 200f, clock.nowNs)
+        assertTrue("Two 1dp noise steps summing < 3dp must stay quiet (got ${host.lastAdjustSpeedDpPerSec})", host.lastAdjustSpeedDpPerSec < 250f)
+        engine.onTouchUp(clock.nowNs, 304f, 1500f)
     }
 }

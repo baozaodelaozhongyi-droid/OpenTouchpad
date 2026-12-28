@@ -19,6 +19,7 @@ internal interface TouchpadInputHost {
     fun prepareTouchDown(): Boolean
     fun onPadFingerDown() {}
     fun onPadHold() {}
+    fun onMultiPointerDown() {}
     fun onPadFingerUp(allowReleaseSnap: Boolean = true) {}
     val trackDragEdge: Boolean get() = false
     fun onDragEdge(x: Float, y: Float) {}
@@ -32,6 +33,8 @@ internal class TouchpadInputController(
     private var useLocalCoords = false
     private var livePad: View? = null
     private val padNormOut = FloatArray(2)
+    private var multiTouch = false
+    val isMultiTouch: Boolean get() = multiTouch
 
     // The hold timer runs outside MotionEvent dispatch. Subscribe before the
     // first MOVE and release the exact view even if the panel was replaced.
@@ -47,6 +50,7 @@ internal class TouchpadInputController(
     fun handleTouch(e: MotionEvent, touchpadGesture: TouchpadGestureEngine) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                multiTouch = e.pointerCount > 1
                 if (!host.prepareTouchDown()) return
                 val pad = host.padArea
                 val p = host.panel
@@ -86,7 +90,18 @@ internal class TouchpadInputController(
                 }
             }
 
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!multiTouch) {
+                    multiTouch = true
+                    host.onMultiPointerDown()
+                }
+            }
+
             MotionEvent.ACTION_MOVE -> {
+                if (e.pointerCount > 1 && !multiTouch) {
+                    multiTouch = true
+                    host.onMultiPointerDown()
+                }
                 val activeId = touchpadGesture.activePointerId
                 if (activeId == TouchpadGestureEngine.INVALID_POINTER_ID) return
                 val ptrIdx = e.findPointerIndex(activeId)
@@ -121,10 +136,12 @@ internal class TouchpadInputController(
             }
 
             MotionEvent.ACTION_UP -> {
+                multiTouch = false
                 touchpadGesture.onTouchUp(motionEventTimeNs(e), e.rawX, e.rawY)
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                multiTouch = false
                 touchpadGesture.onTouchCancel()
             }
         }

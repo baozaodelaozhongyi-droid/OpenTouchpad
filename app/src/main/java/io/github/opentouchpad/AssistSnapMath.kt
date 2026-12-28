@@ -277,7 +277,10 @@ private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
 private const val SNAP_RELEASE_DECEL_TAU_SEC = 0.018f
-private const val SNAP_RELEASE_IDLE_TAU_MS = 35f
+private const val SNAP_RELEASE_DECEL_CONFIRM_FRAMES = 2
+private const val SNAP_RELEASE_DECEL_CONFIRM_SEC = 0.024f
+private const val SNAP_RELEASE_IDLE_GRACE_MS = 25L
+private const val SNAP_RELEASE_IDLE_TAU_MS = 20f
 private const val SNAP_RELEASE_PAUSE_MS = 80L
 internal const val SNAP_NEIGHBOR_GAP_DP = 32f
 private const val SNAP_CLOSE_NEIGHBOR_GAP_DP = 24f
@@ -967,6 +970,9 @@ internal class MutableSnapAssistState {
     private var awayTravelPx: Float = 0f
     private var awayTravelTargetRect: SnapRect? = null
     private var releaseSpeedDpPerSec: Float = 0f
+    private var motionSpeedDpPerSec: Float = 0f
+    private var releaseDecelFrames: Int = 0
+    private var releaseDecelSec: Float = 0f
     private var hasReleaseSpeed: Boolean = false
     private var touchOriginCaptured: Boolean = false
     private var touchOriginInsideRect: SnapRect? = null
@@ -977,27 +983,37 @@ internal class MutableSnapAssistState {
         awayTravelPx = 0f
         awayTravelTargetRect = null
         releaseSpeedDpPerSec = 0f
+        motionSpeedDpPerSec = 0f
+        releaseDecelFrames = 0
+        releaseDecelSec = 0f
         hasReleaseSpeed = false
         touchOriginCaptured = false
         touchOriginInsideRect = null
     }
 
-    fun reset() {
+    private fun clearTargetState() {
         highlightedTarget = null
         highlightedInside = false
         lockedTarget = null
         currentGain = 1f
         lastApproachSteerPx = 0f
-        lastSpeedDpPerSec = 0f
         centeredTargetRect = null
         transitSuppression = 0f
         lastEngagedTargetRect = null
         awayTravelPx = 0f
         awayTravelTargetRect = null
-        releaseSpeedDpPerSec = 0f
-        hasReleaseSpeed = false
         touchOriginCaptured = false
         touchOriginInsideRect = null
+    }
+
+    fun reset() {
+        clearTargetState()
+        lastSpeedDpPerSec = 0f
+        releaseSpeedDpPerSec = 0f
+        motionSpeedDpPerSec = 0f
+        releaseDecelFrames = 0
+        releaseDecelSec = 0f
+        hasReleaseSpeed = false
     }
 
     private fun recordTargetEngagement(
@@ -1077,7 +1093,7 @@ internal class MutableSnapAssistState {
             reset()
             return dx to dy
         }
-        if (dragging || snapshot.smallTargets.isEmpty()) {
+        if (dragging) {
             reset()
             return dx to dy
         }
@@ -1093,16 +1109,57 @@ internal class MutableSnapAssistState {
         val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.1f) else 0.016f
         val instSpeedDp = (stepLenRaw / (safeDensity * sensScale)) / safeDt
         if (!hasReleaseSpeed) {
+            motionSpeedDpPerSec = speedDp
             releaseSpeedDpPerSec = speedDp
+            releaseDecelFrames = 0
+            releaseDecelSec = 0f
             hasReleaseSpeed = true
-        } else if (instSpeedDp < releaseSpeedDpPerSec) {
-            val targetSpeed = min(speedDp, instSpeedDp)
-            val decayAlpha = computeVrrEmaAlpha(safeDt, SNAP_RELEASE_DECEL_TAU_SEC)
-            releaseSpeedDpPerSec += (targetSpeed - releaseSpeedDpPerSec) * decayAlpha
         } else {
-            releaseSpeedDpPerSec = speedDp
+            if (instSpeedDp < motionSpeedDpPerSec) {
+                val targetSpeed = min(speedDp, instSpeedDp)
+                val decayAlpha = computeVrrEmaAlpha(safeDt, SNAP_RELEASE_DECEL_TAU_SEC)
+                motionSpeedDpPerSec += (targetSpeed - motionSpeedDpPerSec) * decayAlpha
+            } else {
+                motionSpeedDpPerSec = speedDp
+            }
+            val targetSpeed = min(speedDp, instSpeedDp)
+            if (instSpeedDp < releaseSpeedDpPerSec) {
+                if (releaseSpeedDpPerSec > config.releaseSpeedCutoffOutsideDpPerSec) {
+                    if (targetSpeed <= config.releaseSpeedCutoffInsideDpPerSec) {
+                        releaseDecelFrames++
+                        releaseDecelSec += safeDt
+                        if (releaseDecelFrames >= SNAP_RELEASE_DECEL_CONFIRM_FRAMES &&
+                            releaseDecelSec >= SNAP_RELEASE_DECEL_CONFIRM_SEC
+                        ) {
+                            val decayDt = if (releaseDecelSec - safeDt < SNAP_RELEASE_DECEL_CONFIRM_SEC) {
+                                releaseDecelSec.coerceAtMost(0.05f)
+                            } else {
+                                safeDt
+                            }
+                            val decayAlpha = computeVrrEmaAlpha(decayDt, SNAP_RELEASE_DECEL_TAU_SEC)
+                            releaseSpeedDpPerSec += (targetSpeed - releaseSpeedDpPerSec) * decayAlpha
+                        }
+                    } else {
+                        releaseDecelFrames = 0
+                        releaseDecelSec = 0f
+                    }
+                } else {
+                    releaseDecelFrames = 0
+                    releaseDecelSec = 0f
+                    val decayAlpha = computeVrrEmaAlpha(safeDt, SNAP_RELEASE_DECEL_TAU_SEC)
+                    releaseSpeedDpPerSec += (targetSpeed - releaseSpeedDpPerSec) * decayAlpha
+                }
+            } else {
+                releaseDecelFrames = 0
+                releaseDecelSec = 0f
+                releaseSpeedDpPerSec = speedDp
+            }
         }
-        val effectiveSpeedDp = releaseSpeedDpPerSec
+        if (snapshot.smallTargets.isEmpty()) {
+            clearTargetState()
+            return dx to dy
+        }
+        val effectiveSpeedDp = motionSpeedDpPerSec
         val speedWeight = 1f - smoothRamp(effectiveSpeedDp, config.speedFullDpPerSec, config.speedCutoffDpPerSec)
         val minGainAllowed = (1f - config.maxInsideBrake * speedWeight).coerceIn(0f, 1f)
 
@@ -1245,8 +1302,10 @@ internal class MutableSnapAssistState {
                         1f - (1f - crowdExit) * smoothRamp(-motionDotToAnchor, 0f, 0.25f)
                     }
                     val strengthFactor = sqrt(config.strengthPercent / 100f)
-                    val insideSteerRatio = 0.75f * strengthFactor * speedWeight *
-                        target.sizeFactor * target.densityFactor * dirScale * transitPullScale
+                    val currentBrake = (1f - currentGain).coerceIn(0f, 1f)
+                    val inwardAlign = motionDotToAnchor.coerceIn(0f, 1f)
+                    val insideSteerRatio = (0.75f + currentBrake * inwardAlign) * strengthFactor *
+                        speedWeight * target.sizeFactor * target.densityFactor * dirScale * transitPullScale
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     if (pullMag > 0f) {
                         stepX += (remX / remDist) * pullMag
@@ -1497,6 +1556,7 @@ internal class MutableSnapAssistState {
         snapshot: SnapTargetSnapshot,
         config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
         idleMs: Long = 0L,
+        expectedRect: SnapRect? = null,
     ): Pair<Float, Float>? {
         if (!config.snapEnabled ||
             !x.isFinite() ||
@@ -1516,6 +1576,7 @@ internal class MutableSnapAssistState {
             config = config,
         )
         val target = aim.target ?: return null
+        if (expectedRect != null && target.rect != expectedRect) return null
         val effectiveReleaseSpeed = computeEffectiveReleaseSpeed(releaseSpeedDpPerSec, idleMs)
         val maxReleaseSpeed = if (aim.inside) {
             config.releaseSpeedCutoffInsideDpPerSec
@@ -1544,12 +1605,16 @@ internal class MutableSnapAssistState {
         return tx to ty
     }
 
+    /** Returns false when the most recent fast-flick velocity disqualifies hold-still snap. */
+    fun isHoldSnapSpeedAllowed(config: AssistSnapConfig): Boolean =
+        !hasReleaseSpeed || releaseSpeedDpPerSec <= config.releaseSpeedCutoffInsideDpPerSec
+
     private fun computeEffectiveReleaseSpeed(speedDpPerSec: Float, idleMs: Long): Float {
         if (speedDpPerSec <= 0f || !speedDpPerSec.isFinite()) return 0f
         val safeIdle = idleMs.coerceAtLeast(0L)
-        if (safeIdle == 0L) return speedDpPerSec
+        if (safeIdle <= SNAP_RELEASE_IDLE_GRACE_MS) return speedDpPerSec
         if (safeIdle >= SNAP_RELEASE_PAUSE_MS) return 0f
-        return speedDpPerSec * exp(-safeIdle.toFloat() / SNAP_RELEASE_IDLE_TAU_MS)
+        return speedDpPerSec * exp(-(safeIdle - SNAP_RELEASE_IDLE_GRACE_MS).toFloat() / SNAP_RELEASE_IDLE_TAU_MS)
     }
 
     private fun releaseGain(dtSec: Float, minGain: Float) {

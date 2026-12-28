@@ -1606,4 +1606,144 @@ class AssistSnapMathTest {
             }
         }
     }
+
+    @Test
+    fun insideBrakeCompensationDeliversClearInwardPullAndPreservesSlowVsFastWithRealAccumulation() {
+        val d = 2f
+        val dt = 1f / 120f
+        val icon = dpRect(100, 120, 48, 48, d)
+        val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+
+        // Consistent timestep + real position accumulation: slow inward motion inside compact target
+        // must overcome braking and show unmistakable net inward pull for both default and max configs.
+        fun runInwardAccumulated(cfg: AssistSnapConfig, stepSpeedDp: Float, totalDp: Float): Float {
+            val s = MutableSnapAssistState()
+            s.beginTouch()
+            val startX = icon.left + 4f * d
+            var x = startX
+            var y = icon.centerY
+            val dx = stepSpeedDp * d * dt
+            val frames = (totalDp / (stepSpeedDp * dt) + 0.5f).toInt().coerceAtLeast(1)
+            repeat(frames) {
+                val (sx, sy) = s.adjustStep(x, y, dx, 0f, stepSpeedDp, 1f, dt, d, snap, false, cfg)
+                x += sx
+                y += sy
+            }
+            return x - startX
+        }
+
+        val totalDp = 8f
+        val slowSpeed = 120f
+        val fastSpeed = 480f
+        val brakeOnlyTravel = runInwardAccumulated(AssistSnapConfig.fromSettings(0, 45, 12), slowSpeed, totalDp)
+        val defaultSlowTravel = runInwardAccumulated(AssistSnapConfig.DEFAULT, slowSpeed, totalDp)
+        val defaultFastTravel = runInwardAccumulated(AssistSnapConfig.DEFAULT, fastSpeed, totalDp)
+        val maxSlowTravel = runInwardAccumulated(AssistSnapConfig.fromSettings(100, 80, 24), slowSpeed, totalDp)
+        val maxFastTravel = runInwardAccumulated(AssistSnapConfig.fromSettings(100, 80, 24), fastSpeed, totalDp)
+
+        assertTrue("Default slow inward pull must clearly exceed unassisted 1.0x (got ${defaultSlowTravel / (totalDp * d)}x)", defaultSlowTravel >= totalDp * d * 1.30f)
+        assertTrue("Default slow inward pull must clearly beat brake-only", defaultSlowTravel > brakeOnlyTravel * 1.8f)
+        assertTrue("Max slow inward pull must clearly exceed unassisted 1.0x (got ${maxSlowTravel / (totalDp * d)}x)", maxSlowTravel >= totalDp * d * 1.50f)
+        assertEquals("Default fast sweep must stay 1:1", totalDp * d, defaultFastTravel, 0.5f)
+        assertEquals("Max fast sweep must stay 1:1", totalDp * d, maxFastTravel, 0.5f)
+        assertTrue("Slow inward travel must clearly exceed fast sweep of same raw distance", defaultSlowTravel > defaultFastTravel * 1.25f)
+
+        // Empty snapshot must clear stale target state while retaining fast velocity so a late-arriving scan cannot snap back.
+        val emptyState = MutableSnapAssistState()
+        emptyState.beginTouch()
+        emptyState.adjustStep(icon.left + 6f * d, icon.centerY, 1f * d, 0f, 120f, 1f, dt, d, snap, false, AssistSnapConfig.DEFAULT)
+        assertNotNull(emptyState.highlightedTarget)
+        emptyState.adjustStep(icon.left + 6f * d, icon.centerY, 10f * d, 0f, 600f, 1f, dt, d, SnapTargetSnapshot.EMPTY, false, AssistSnapConfig.DEFAULT)
+        assertNull("Empty snapshot must clear highlightedTarget", emptyState.highlightedTarget)
+        assertNull("Empty snapshot must clear lockedTarget", emptyState.lockedTarget)
+        assertNull("Empty snapshot must clear centeredTargetRect", emptyState.centeredTargetRect)
+        assertEquals("Empty snapshot must reset currentGain", 1f, emptyState.currentGain, 0f)
+        assertEquals("Empty snapshot must reset transitSuppression", 0f, emptyState.transitSuppression, 0f)
+        assertFalse(emptyState.isHoldSnapSpeedAllowed(AssistSnapConfig.DEFAULT))
+        assertNull(emptyState.resolveReleaseSnapPoint(icon.left + 6f * d, icon.centerY, d, snap, AssistSnapConfig.DEFAULT, idleMs = 16L))
+    }
+
+    @Test
+    fun fastFlickSingleFrameJitterAndShortLiftGapStayOneToOneWhileRealDecelAndPauseSnap() {
+        val d = 2f
+        val icon = dpRect(100, 120, 48, 48, d)
+        val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+        val cfg = AssistSnapConfig.DEFAULT
+
+        // 1. Fast flick + single noisy jitter frame + 0..25ms release gap must stay 1:1 (no snapback or hold-snap).
+        for (idleMs in listOf(0L, 16L, 25L)) {
+            val s = MutableSnapAssistState()
+            s.beginTouch()
+            var x = icon.left - 24f * d
+            val dt = 1f / 60f
+            repeat(3) {
+                val dx = 10f * d
+                val (sx, _) = s.adjustStep(x, icon.centerY, dx, 0f, 600f, 1f, dt, d, snap, false, cfg)
+                x += sx
+            }
+            val (jx, _) = s.adjustStep(x, icon.centerY, 0.5f * d, 0f, 420f, 1f, dt, d, snap, false, cfg)
+            x += jx
+            assertFalse("Single jitter frame after fast flick must not enable hold-snap", s.isHoldSnapSpeedAllowed(cfg))
+            assertNull("Single jitter frame + ${idleMs}ms gap must not snap back", s.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = idleMs))
+        }
+
+        // 2. Pure fast flick with 20ms lift gap stays 1:1; explicit 50ms pause still snaps cleanly.
+        val noJitter = MutableSnapAssistState()
+        noJitter.beginTouch()
+        noJitter.adjustStep(icon.left + 6f * d, icon.centerY, 10f * d, 0f, 600f, 1f, 1f / 60f, d, snap, false, cfg)
+        assertNull("20ms release gap after fast flick must not snap back", noJitter.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 20L))
+        assertNotNull("Explicit 50ms pause after fast flick must still allow release snap", noJitter.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 50L))
+
+        // 3. Real multi-frame deceleration (2 frames at 60Hz, 3 frames at 120Hz) allows hold & release snap.
+        for ((dt, decelFrames) in listOf((1f / 60f) to 2, (1f / 120f) to 3)) {
+            val decel = MutableSnapAssistState()
+            decel.beginTouch()
+            var x = icon.left - 24f * d
+            repeat(3) {
+                val (sx, _) = decel.adjustStep(x, icon.centerY, 600f * d * dt, 0f, 600f, 1f, dt, d, snap, false, cfg)
+                x += sx
+            }
+            repeat(decelFrames) { idx ->
+                val ema = 360f - idx * 80f
+                val (sx, _) = decel.adjustStep(icon.left + (4f + idx * 2f) * d, icon.centerY, 1f * d, 0f, ema, 1f, dt, d, snap, false, cfg)
+                x += sx
+            }
+            assertTrue("Real deceleration (${decelFrames}f @ dt=$dt) must enable hold-snap", decel.isHoldSnapSpeedAllowed(cfg))
+            assertNotNull("Real deceleration (${decelFrames}f @ dt=$dt) must allow release snap", decel.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 0L))
+        }
+
+        // 4. Slight high-speed drift (650 -> 620 -> 600, all still above cutoff) must NOT pre-accumulate
+        //    deceleration counters; a single subsequent low-speed frame must still stay 1:1.
+        val drift = MutableSnapAssistState()
+        drift.beginTouch()
+        val driftDt = 1f / 60f
+        var driftX = icon.left - 24f * d
+        for (spd in listOf(650f, 620f, 600f)) {
+            val (sx, _) = drift.adjustStep(driftX, icon.centerY, spd * d * driftDt, 0f, spd, 1f, driftDt, d, snap, false, cfg)
+            driftX += sx
+        }
+        drift.adjustStep(icon.left + 6f * d, icon.centerY, 0.5f * d, 0f, 200f, 1f, driftDt, d, snap, false, cfg)
+        assertFalse("650->620->600->single low frame must not enable hold-snap", drift.isHoldSnapSpeedAllowed(cfg))
+        assertNull("650->620->600->single low frame must not release-snap", drift.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 16L))
+        // A second consecutive low-speed frame confirms real deceleration and allows snap.
+        drift.adjustStep(icon.left + 7f * d, icon.centerY, 0.5f * d, 0f, 160f, 1f, driftDt, d, snap, false, cfg)
+        assertTrue("Sustained low speed after high-speed drift must enable hold-snap", drift.isHoldSnapSpeedAllowed(cfg))
+        assertNotNull("Sustained low speed after high-speed drift must allow release-snap", drift.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 0L))
+
+        // 5. 600 -> sustained 300 dp/s must unlock inside snap while keeping outside disallowed.
+        val midSpeed = MutableSnapAssistState()
+        midSpeed.beginTouch()
+        var midX = icon.left - 100f * d
+        repeat(3) {
+            val (sx, _) = midSpeed.adjustStep(midX, icon.centerY, 600f * d * driftDt, 0f, 600f, 1f, driftDt, d, snap, false, cfg)
+            midX += sx
+        }
+        repeat(6) {
+            val (sx, _) = midSpeed.adjustStep(midX, icon.centerY, 300f * d * driftDt, 0f, 300f, 1f, driftDt, d, snap, false, cfg)
+            midX += sx
+        }
+        assertTrue("Sustained 300 dp/s after 600 dp/s must enable hold-snap", midSpeed.isHoldSnapSpeedAllowed(cfg))
+        assertNull("Sustained 300 dp/s must still disallow outside release-snap", midSpeed.resolveReleaseSnapPoint(icon.left - 6f * d, icon.centerY, d, snap, cfg, idleMs = 0L))
+        assertNotNull("Sustained 300 dp/s must allow inside release-snap", midSpeed.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 0L))
+    }
 }

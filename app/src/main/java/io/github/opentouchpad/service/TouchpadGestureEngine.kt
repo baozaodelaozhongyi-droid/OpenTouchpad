@@ -149,6 +149,10 @@ internal class TouchpadGestureEngine(
         const val INVALID_POINTER_ID = -1
         private const val PAD_MOVE_SLOP_DP = 6
         private const val DROP_CONTACT_ROLL_NS = 60_000_000L
+        private const val SNAP_FAST_START_MIN_FINGER_DP = 3.0f
+        private const val SNAP_FAST_START_MIN_DT_SEC = 0.004f
+        private const val SNAP_FAST_START_MAX_GAP_SEC = 0.025f
+        private const val SNAP_FAST_START_MAX_GAP_NS = 25_000_000L
     }
 
     // 触控板手指与指针状态
@@ -174,6 +178,11 @@ internal class TouchpadGestureEngine(
     private var lastMotionNs = 0L
     private var lastDx = 0f
     private var lastDy = 0f
+    private var hasSnapPrev = false
+    private var snapPrevRawDx = 0f
+    private var snapPrevRawDy = 0f
+    private var snapPrevDtSec = 0f
+    private var snapPrevMotionNs = 0L
     private var activeLongPressMs = 0L
     private var moved = false
     private var longPressFired = false
@@ -304,10 +313,19 @@ internal class TouchpadGestureEngine(
         resetPointerTrackers()
     }
 
+    private fun clearSnapFastStart() {
+        hasSnapPrev = false
+        snapPrevRawDx = 0f
+        snapPrevRawDy = 0f
+        snapPrevDtSec = 0f
+        snapPrevMotionNs = 0L
+    }
+
     fun resetPointerTrackers() {
         pointerFilter.reset()
         lastDx = 0f
         lastDy = 0f
+        clearSnapFastStart()
         swipeVelocityTracker.reset()
         pointerBallistics.reset()
     }
@@ -580,8 +598,40 @@ internal class TouchpadGestureEngine(
         val rawStepX = dx * effectiveGain
         val rawStepY = dy * effectiveGain
         // Target snap would change the path of an injected contact.
-        val adjusted = if (dual == null && liveSwipe == null) {
-            val cursorSpeedDpPerSec = maxOf(pointerFilter.speed, pointerBallistics.smoothedSpeedDpPerSec) * effectiveGain
+        // Skip zero-displacement repeats so duplicate MOVE packets never swallow a hold pause
+        // or poison release velocity with fake zero-speed samples.
+        val adjusted = if (dual == null && liveSwipe == null && (rawStepX != 0f || rawStepY != 0f)) {
+            val smoothCursorSpeedDpPerSec = maxOf(pointerFilter.speed, pointerBallistics.smoothedSpeedDpPerSec) * effectiveGain
+            val rawFingerStepDp = hypot(lastDx, lastDy) / density
+            val singleStepSpeed = if (rawFingerStepDp >= SNAP_FAST_START_MIN_FINGER_DP) {
+                (rawFingerStepDp * effectiveGain) / dtSec.coerceAtLeast(SNAP_FAST_START_MIN_DT_SEC)
+            } else {
+                0f
+            }
+            val gapNs = eventTimeNs - snapPrevMotionNs
+            val twoFrameSpeed = if (
+                hasSnapPrev &&
+                gapNs in 0L..SNAP_FAST_START_MAX_GAP_NS &&
+                dtSec <= SNAP_FAST_START_MAX_GAP_SEC &&
+                snapPrevDtSec in 0.001f..SNAP_FAST_START_MAX_GAP_SEC &&
+                lastDx * snapPrevRawDx + lastDy * snapPrevRawDy > 0f
+            ) {
+                val combinedFingerDp = hypot(snapPrevRawDx + lastDx, snapPrevRawDy + lastDy) / density
+                if (combinedFingerDp >= SNAP_FAST_START_MIN_FINGER_DP) {
+                    (combinedFingerDp * effectiveGain) /
+                        (snapPrevDtSec + dtSec).coerceAtLeast(SNAP_FAST_START_MIN_DT_SEC)
+                } else {
+                    0f
+                }
+            } else {
+                0f
+            }
+            hasSnapPrev = true
+            snapPrevRawDx = lastDx
+            snapPrevRawDy = lastDy
+            snapPrevDtSec = dtSec
+            snapPrevMotionNs = eventTimeNs
+            val cursorSpeedDpPerSec = maxOf(smoothCursorSpeedDpPerSec, singleStepSpeed, twoFrameSpeed)
             host.adjustCursorStep(
                 dx = rawStepX,
                 dy = rawStepY,
@@ -591,7 +641,10 @@ internal class TouchpadGestureEngine(
                 dtSec = dtSec,
                 sensitivity = prefs.sensitivity,
             )
-        } else null
+        } else {
+            clearSnapFastStart()
+            null
+        }
         val stepX = adjusted?.first ?: rawStepX
         val stepY = adjusted?.second ?: rawStepY
         val rawNextX = host.cursorX + stepX
