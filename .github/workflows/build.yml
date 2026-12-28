@@ -84,6 +84,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
 
       - name: Run coverage & lint gates
+        # Sample the trajectory sweep on this duplicate coverage worker; default stays full sweep.
+        env:
+          SNAP_SWEEP_COVERAGE_SAMPLE: 'true'
         run: ./gradlew --no-daemon koverVerify koverXmlReport koverHtmlReport koverLog lintDebug
 
       - name: Upload Kover & Lint reports

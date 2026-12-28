@@ -41,7 +41,10 @@ class SnapAngleSpeedBenchmarkTest {
         const val BASE_MS = 1000L
         const val RAD_TO_DEG = 180.0 / PI
         const val DEG_TO_RAD = PI / 180.0
-        const val EXPECTED_TOTAL = 41_472
+        // Only the two duplicate coverage workers set this env var to sample every 30 deg; default runs the full sweep.
+        const val COVERAGE_SAMPLE_ENV = "SNAP_SWEEP_COVERAGE_SAMPLE"
+        const val EXPECTED_TOTAL_FULL = 41_472
+        const val EXPECTED_TOTAL_COVERAGE_SAMPLE = 6_048
         const val CSV_HEADER =
             "width_dp,height_dp,angle_deg,speed_dp_s,offset_dp,mode,fps," +
                 "actual_entry_speed,actual_angle,hit,control_hit,centered," +
@@ -88,16 +91,23 @@ class SnapAngleSpeedBenchmarkTest {
 
     @Test
     fun benchmarkAngleSpeedSweep() {
+        val coverageSample = System.getenv(COVERAGE_SAMPLE_ENV) == "true"
         val specs = arrayOf(
-            TargetSpec(32, 32, 1), TargetSpec(16, 16, 10), TargetSpec(24, 24, 10),
-            TargetSpec(48, 48, 10), TargetSpec(80, 80, 10), TargetSpec(96, 40, 10), TargetSpec(40, 96, 10),
+            TargetSpec(32, 32, if (coverageSample) 30 else 1),
+            TargetSpec(16, 16, if (coverageSample) 30 else 10),
+            TargetSpec(24, 24, if (coverageSample) 30 else 10),
+            TargetSpec(48, 48, if (coverageSample) 30 else 10),
+            TargetSpec(80, 80, if (coverageSample) 30 else 10),
+            TargetSpec(96, 40, if (coverageSample) 30 else 10),
+            TargetSpec(40, 96, if (coverageSample) 30 else 10),
         )
+        val expectedTotal = if (coverageSample) EXPECTED_TOTAL_COVERAGE_SAMPLE else EXPECTED_TOTAL_FULL
         val auto = AssistSnapConfig.AUTOMATIC
         val stateC = MutableSnapAssistState(predictIntent = true)
         val stateN = MutableSnapAssistState(predictIntent = true)
         val rs = RunState()
         val sb = StringBuilder(192)
-        val coverage = BooleanArray(EXPECTED_TOTAL)
+        val coverage = BooleanArray(expectedTotal)
         val aimBySpeed = Agg(SPEEDS.size)
         val passBySpeed = Agg(SPEEDS.size)
         val aimBySize = Agg(specs.size)
@@ -268,7 +278,7 @@ class SnapAngleSpeedBenchmarkTest {
             }
         }
 
-        assertEquals("Total trajectory count mismatch", EXPECTED_TOTAL, totalRows)
+        assertEquals("Total trajectory count mismatch", expectedTotal, totalRows)
         for (i in coverage.indices) assertTrue("Missing grid slot $i", coverage[i])
         printSummary(aimBySpeed, passBySpeed, specs, aimBySize, totalRows, csvFile)
 

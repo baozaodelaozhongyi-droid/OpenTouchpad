@@ -62,6 +62,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
 
       - name: Run JVM unit tests with JaCoCo coverage
+        # Sample the trajectory sweep on this duplicate coverage worker; default stays full sweep.
+        env:
+          SNAP_SWEEP_COVERAGE_SAMPLE: 'true'
         run: ./gradlew --no-daemon testDebugUnitTest -PenableUnitTestCoverage=true
 
       - name: Upload JVM unit test JaCoCo exec
