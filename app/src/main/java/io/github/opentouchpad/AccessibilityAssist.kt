@@ -43,6 +43,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.hypot
 
 /** Optional assistance. All callbacks and node ownership are confined to the main thread. */
@@ -97,6 +98,7 @@ internal class AccessibilityAssist(
     private var holdSnapArmed = false
     private var holdSnapWaitingScan = false
     private var holdSnapDeadlineMs: Long = 0L
+    private var holdSnapFallbackDeadlineMs: Long = 0L
     private var holdSnapAnchorX: Float = Float.NaN
     private var holdSnapAnchorY: Float = Float.NaN
     private var holdSnapTargetRect: SnapRect? = null
@@ -263,19 +265,26 @@ internal class AccessibilityAssist(
         holdSnapArmed = false
         holdSnapWaitingScan = false
         holdSnapDeadlineMs = 0L
+        holdSnapFallbackDeadlineMs = 0L
         holdSnapAnchorX = Float.NaN
         holdSnapAnchorY = Float.NaN
         holdSnapTargetRect = null
         if (resetJitter) holdSnapJitter.reset()
     }
 
-    private fun armHoldSnap(targetRect: SnapRect?) {
+    private fun armHoldSnap(targetRect: SnapRect?, delayMs: Long) {
+        val safeDelayMs = delayMs.coerceIn(HoldSnapTiming.FAST_PAUSE_MS, HoldSnapTiming.BASE_PAUSE_MS)
         holdSnapArmed = true
+        holdSnapFallbackDeadlineMs = if (safeDelayMs < HoldSnapTiming.BASE_PAUSE_MS) {
+            SystemClock.uptimeMillis() + HoldSnapTiming.BASE_PAUSE_MS
+        } else {
+            0L
+        }
         holdSnapAnchorX = Float.NaN
         holdSnapAnchorY = Float.NaN
         holdSnapTargetRect = targetRect
         holdSnapJitter.begin(targetRect)
-        handler.postDelayed(holdSnapRunnable, HOLD_SNAP_PAUSE_MS)
+        handler.postDelayed(holdSnapRunnable, safeDelayMs)
     }
 
     private fun canSnapNow(): Boolean =
@@ -308,6 +317,30 @@ internal class AccessibilityAssist(
             clearHoldSnap()
             return false
         }
+        val fallbackDeadlineMs = holdSnapFallbackDeadlineMs
+        holdSnapFallbackDeadlineMs = 0L
+        var useFastHoldAnim = false
+        if (!fromScanCallback && fallbackDeadlineMs > 0L) {
+            val fastStillValid = expectedHoldRect != null &&
+                expectedHoldRect != snapState.centeredTargetRect &&
+                !targetsDirty &&
+                !scanInFlight &&
+                !holdSnapJitter.sawSameDirectionDrift &&
+                x.isFinite() &&
+                y.isFinite() &&
+                expectedHoldRect.contains(x, y)
+            val deferUntilMs = HoldSnapTiming.deferDeadlineMs(
+                fallbackDeadlineMs = fallbackDeadlineMs,
+                nowMs = SystemClock.uptimeMillis(),
+                fastStillValid = fastStillValid,
+            )
+            if (deferUntilMs > 0L) {
+                holdSnapArmed = true
+                handler.postAtTime(holdSnapRunnable, deferUntilMs)
+                return false
+            }
+            useFastHoldAnim = fastStillValid
+        }
         if (snapshot.smallTargets.isNotEmpty()) {
             val settle = snapState.resolveReleaseSnapPoint(
                 x = x,
@@ -326,7 +359,13 @@ internal class AccessibilityAssist(
                 }
                 val keepJitter = expectedHoldRect != null && holdSnapJitter.matchesTarget(expectedHoldRect)
                 clearHoldSnap(resetJitter = !keepJitter)
-                animateCursorToCenter(settle.first, settle.second, targetRect = targetRect, fromHold = true)
+                animateCursorToCenter(
+                    settle.first,
+                    settle.second,
+                    targetRect = targetRect,
+                    fromHold = true,
+                    fastHoldStart = useFastHoldAnim,
+                )
                 return true
             }
         }
@@ -1054,13 +1093,15 @@ internal class AccessibilityAssist(
         targetY: Float,
         targetRect: SnapRect? = null,
         fromHold: Boolean = false,
+        fastHoldStart: Boolean = false,
     ) {
         val keepJitter = fromHold && targetRect != null && holdSnapJitter.matchesTarget(targetRect)
         cancelCenterSnap(resetJitter = !keepJitter)
         val (startX, startY) = position()
         val totalDx = targetX - startX
         val totalDy = targetY - startY
-        if (hypot(totalDx, totalDy) <= 1f) {
+        val totalDist = hypot(totalDx, totalDy)
+        if (totalDist <= 1f) {
             if (keepJitter) holdSnapJitter.reset()
             return
         }
@@ -1077,6 +1118,12 @@ internal class AccessibilityAssist(
             }
             return
         }
+        val initialFraction = HoldSnapTiming.resolveInitialAnimFraction(
+            totalDistancePx = totalDist,
+            density = density,
+            fastPath = fromHold && fastHoldStart,
+        )
+        val useFastAnim = fromHold && fastHoldStart && initialFraction > 0f
         activeSnapTargetRect = targetRect
         activeSnapFromHold = fromHold
         centerSnapExpectedX = startX
@@ -1084,8 +1131,8 @@ internal class AccessibilityAssist(
         var appliedX = 0f
         var appliedY = 0f
         var cancelled = false
-        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = CENTER_SNAP_ANIM_MS
+        val anim = ValueAnimator.ofFloat(initialFraction, 1f).apply {
+            duration = HoldSnapTiming.resolveAnimDurationMs(useFastAnim)
             interpolator = DecelerateInterpolator()
             addUpdateListener { animation ->
                 if (centerSnapAnim !== animation) return@addUpdateListener
@@ -1204,15 +1251,13 @@ internal class AccessibilityAssist(
             snapState.highlightedTarget,
             edgeCapture = snapState.highlightedTarget != null && !snapState.highlightedInside,
         )
-        val postTargetRect = (snapState.highlightedTarget ?: snapState.lockedTarget)?.rect
-        if (preservePendingSnap) {
-            if (postTargetRect != expectedTargetRect || !snapState.isHoldSnapSpeedAllowed(snapConfig)) {
-                cancelPendingSnap()
-                lastAdjustUptimeMs = SystemClock.uptimeMillis()
-                if (canRunHoldSnapNow()) {
-                    armHoldSnap(postTargetRect)
-                }
-            } else if (adjusted.first.isFinite() && adjusted.second.isFinite()) {
+        val postTarget = snapState.highlightedTarget ?: snapState.lockedTarget
+        val postTargetRect = postTarget?.rect
+        if (preservePendingSnap &&
+            postTargetRect == expectedTargetRect &&
+            snapState.isHoldSnapSpeedAllowed(snapConfig)
+        ) {
+            if (adjusted.first.isFinite() && adjusted.second.isFinite()) {
                 // Compensate only for the snap delta so user micro-jitter still counts against the hold distance.
                 val driftX = adjusted.first - dx
                 val driftY = adjusted.second - dy
@@ -1224,8 +1269,42 @@ internal class AccessibilityAssist(
                     centerSnapExpectedY += driftY
                 }
             }
-        } else if (canRunHoldSnapNow()) {
-            armHoldSnap(postTargetRect)
+            return adjusted
+        }
+        if (preservePendingSnap) {
+            cancelPendingSnap()
+            lastAdjustUptimeMs = SystemClock.uptimeMillis()
+        }
+        if (canRunHoldSnapNow()) {
+            val postX = x + adjusted.first
+            val postY = y + adjusted.second
+            val eligibleFastTarget = postTarget != null &&
+                postTarget.edgeCaptureEligible &&
+                postTarget.rect != snapState.centeredTargetRect &&
+                !scanInFlight &&
+                !targetsDirty &&
+                scanResult.snapSnapshot.smallTargets.isNotEmpty() &&
+                adjusted.first.isFinite() &&
+                adjusted.second.isFinite() &&
+                postX.isFinite() &&
+                postY.isFinite() &&
+                postTarget.rect.contains(postX, postY) &&
+                (snapState.highlightedTarget == null || snapState.highlightedInside) &&
+                snapState.isHoldSnapSpeedAllowed(snapConfig)
+            val delayMs = if (eligibleFastTarget) {
+                HoldSnapTiming.resolveLowSpeedDelayMs(
+                    cursorSpeedDpPerSec = cursorSpeedDpPerSec,
+                    dx = dx,
+                    dy = dy,
+                    density = density,
+                    dtSec = dtSec,
+                    sensitivity = sensitivity,
+                    speedFullDpPerSec = snapConfig.speedFullDpPerSec,
+                )
+            } else {
+                HoldSnapTiming.BASE_PAUSE_MS
+            }
+            armHoldSnap(postTargetRect, delayMs)
         }
         return adjusted
     }
@@ -1641,27 +1720,109 @@ internal class AccessibilityAssist(
         private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
         private const val MAX_CONTENT_SCAN_DEFER_MS = 250L
         private const val PENDING_RELEASE_SNAP_WINDOW_MS = 260L
-        private const val HOLD_SNAP_PAUSE_MS = 75L
         private const val PENDING_HOLD_SNAP_SCAN_WINDOW_MS = 260L
         private const val HOLD_SNAP_CANCEL_DIST_DP = 2f
-        private const val CENTER_SNAP_ANIM_MS = 80L
     }
+}
+
+/**
+ * Pure timing and initial-frame rules for hold-still snap:
+ * - For eligible inside-target stops, shortens the pause from [BASE_PAUSE_MS] down to `max(50ms, 2 * dtMs)`
+ *   (capped at 75ms) when normalized speed and sample interval are within low-speed/normal-cadence bounds;
+ * - Defers an invalidated fast-path callback once to its original [BASE_PAUSE_MS] deadline;
+ * - Gives the fast path a bounded first-frame animation offset (`<= 15%` and `<= 4dp`) over [FAST_ANIM_DURATION_MS]
+ *   while leaving fallback/scan-delayed hold snaps and release snaps on the 0 -> 1 / [CENTER_SNAP_ANIM_MS] curve.
+ */
+internal object HoldSnapTiming {
+    const val BASE_PAUSE_MS = 75L
+    const val FAST_PAUSE_MS = 50L
+    const val MIN_FAST_DT_SEC = 0.001f
+    const val MAX_FAST_DT_SEC = 0.030f
+    const val FAST_ANIM_INITIAL_FRACTION = 0.15f
+    const val FAST_ANIM_MAX_INITIAL_DP = 4f
+    const val FAST_ANIM_DURATION_MS = 60L
+    const val CENTER_SNAP_ANIM_MS = 80L
+
+    fun resolveLowSpeedDelayMs(
+        cursorSpeedDpPerSec: Float,
+        dx: Float,
+        dy: Float,
+        density: Float,
+        dtSec: Float,
+        sensitivity: Float,
+        speedFullDpPerSec: Float,
+    ): Long {
+        if (!dtSec.isFinite() || dtSec < MIN_FAST_DT_SEC || dtSec > MAX_FAST_DT_SEC) {
+            return BASE_PAUSE_MS
+        }
+        if (!cursorSpeedDpPerSec.isFinite() || cursorSpeedDpPerSec < 0f ||
+            !dx.isFinite() || !dy.isFinite() ||
+            !density.isFinite() || density <= 0f ||
+            !speedFullDpPerSec.isFinite() || speedFullDpPerSec <= 0f
+        ) {
+            return BASE_PAUSE_MS
+        }
+        val sensScale = computeSnapSensitivitySpeedScale(sensitivity)
+        val normalizedSpeedDp = cursorSpeedDpPerSec / sensScale
+        val instSpeedDp = (hypot(dx, dy) / (density * sensScale)) / dtSec
+        if (!normalizedSpeedDp.isFinite() || !instSpeedDp.isFinite() ||
+            maxOf(normalizedSpeedDp, instSpeedDp) > speedFullDpPerSec
+        ) {
+            return BASE_PAUSE_MS
+        }
+        val twoSamplesMs = ceil(dtSec.toDouble() * 2000.0 - 1e-4).toLong()
+        return maxOf(FAST_PAUSE_MS, twoSamplesMs).coerceAtMost(BASE_PAUSE_MS)
+    }
+
+    /** Returns [fallbackDeadlineMs] to defer once when fast mode becomes invalid before that deadline, else `0L`. */
+    fun deferDeadlineMs(
+        fallbackDeadlineMs: Long,
+        nowMs: Long,
+        fastStillValid: Boolean,
+    ): Long = if (fallbackDeadlineMs > 0L && !fastStillValid && nowMs < fallbackDeadlineMs) {
+        fallbackDeadlineMs
+    } else {
+        0L
+    }
+
+    fun resolveInitialAnimFraction(
+        totalDistancePx: Float,
+        density: Float,
+        fastPath: Boolean,
+    ): Float {
+        if (!fastPath ||
+            !totalDistancePx.isFinite() || totalDistancePx <= 0f ||
+            !density.isFinite() || density <= 0f
+        ) {
+            return 0f
+        }
+        val maxInitialPx = FAST_ANIM_MAX_INITIAL_DP * density
+        if (!maxInitialPx.isFinite() || maxInitialPx <= 0f) return 0f
+        return minOf(FAST_ANIM_INITIAL_FRACTION, maxInitialPx / totalDistancePx)
+            .coerceIn(0f, FAST_ANIM_INITIAL_FRACTION)
+    }
+
+    fun resolveAnimDurationMs(fastPath: Boolean): Long =
+        if (fastPath) FAST_ANIM_DURATION_MS else CENTER_SNAP_ANIM_MS
 }
 
 /**
  * Accumulates net sensitivity-scaled, pre-snap cursor displacement for the pending hold-snap target.
  * Oscillating micro-jitter cancels out within [MAX_NET_DP], while steady same-direction nudges
- * accumulate past the bound and cancel the hold-snap.
+ * flag [sawSameDirectionDrift] past [DRIFT_FALLBACK_NET_DP] and cancel past [MAX_NET_DP].
  */
 internal class HoldSnapJitterGuard {
     private var trackedTarget: SnapRect? = null
     private var netDx: Float = 0f
     private var netDy: Float = 0f
+    var sawSameDirectionDrift: Boolean = false
+        private set
 
     fun begin(target: SnapRect?) {
         trackedTarget = target
         netDx = 0f
         netDy = 0f
+        sawSameDirectionDrift = false
     }
 
     fun reset() = begin(null)
@@ -1686,7 +1847,17 @@ internal class HoldSnapJitterGuard {
         if (!maxNetPx.isFinite() || maxNetPx <= 0f) return false
         val nextX = netDx + dx
         val nextY = netDy + dy
-        if (!nextX.isFinite() || !nextY.isFinite() || hypot(nextX, nextY) > maxNetPx) return false
+        val nextNetLen = hypot(nextX, nextY)
+        if (!nextX.isFinite() || !nextY.isFinite() || !nextNetLen.isFinite() || nextNetLen > maxNetPx) return false
+        val prevNetLen = hypot(netDx, netDy)
+        val stepLen = hypot(dx, dy)
+        val sameDirection = prevNetLen > 1e-4f &&
+            stepLen > 1e-4f &&
+            (netDx * dx + netDy * dy) > SAME_DIR_COS_MIN * prevNetLen * stepLen &&
+            nextNetLen > prevNetLen
+        if (sameDirection && nextNetLen >= DRIFT_FALLBACK_NET_DP * density) {
+            sawSameDirectionDrift = true
+        }
         netDx = nextX
         netDy = nextY
         return true
@@ -1694,6 +1865,8 @@ internal class HoldSnapJitterGuard {
 
     companion object {
         const val MAX_NET_DP = 0.75f
+        const val DRIFT_FALLBACK_NET_DP = 0.40f
+        private const val SAME_DIR_COS_MIN = 0.5f
     }
 }
 

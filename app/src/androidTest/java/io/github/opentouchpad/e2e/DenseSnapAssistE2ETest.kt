@@ -1543,7 +1543,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                     var lastMoveHighlighted = false
 
                     // Dispatch DOWN + synthetic-timestamped MOVEs in one main-thread batch so emulator stalls
-                    // cannot stretch a 24ms frame past the 75ms hold-snap timer mid-stroke.
+                    // cannot stretch a 24ms frame past the 50-75ms hold-snap timer mid-stroke.
                     instrumentation.runOnMainSync {
                         dispatchScreenTouch(padView, loc, MotionEvent.ACTION_DOWN, downTime, downTime, padStartX, padStartY)
                         for (f in 1..frames) {
