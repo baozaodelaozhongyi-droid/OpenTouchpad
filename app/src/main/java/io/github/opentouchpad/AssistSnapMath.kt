@@ -1605,6 +1605,16 @@ internal class MutableSnapAssistState {
         return tx to ty
     }
 
+    /**
+     * Revokes the snap-once latch only if it still points to [targetRect], so cancelling an
+     * unfinished hold-triggered snap animation never clears completed latches or other targets.
+     */
+    fun clearCenteredTargetIfMatches(targetRect: SnapRect) {
+        if (centeredTargetRect == targetRect) {
+            centeredTargetRect = null
+        }
+    }
+
     /** Returns false when the most recent fast-flick velocity disqualifies hold-still snap. */
     fun isHoldSnapSpeedAllowed(config: AssistSnapConfig): Boolean =
         !hasReleaseSpeed || releaseSpeedDpPerSec <= config.releaseSpeedCutoffInsideDpPerSec

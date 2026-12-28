@@ -1012,7 +1012,11 @@ internal class AccessibilityAssist(
 
     private fun cancelCenterSnap() {
         val anim = centerSnapAnim
+        val undoHoldRect = if (activeSnapFromHold) activeSnapTargetRect else null
         clearCenterSnapState()
+        if (undoHoldRect != null) {
+            snapState.clearCenteredTargetIfMatches(undoHoldRect)
+        }
         anim?.cancel()
     }
 
@@ -1045,10 +1049,12 @@ internal class AccessibilityAssist(
         centerSnapExpectedY = startY
         var appliedX = 0f
         var appliedY = 0f
-        centerSnapAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+        var cancelled = false
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = CENTER_SNAP_ANIM_MS
             interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
+            addUpdateListener { animation ->
+                if (centerSnapAnim !== animation) return@addUpdateListener
                 val allowedNow = if (activeSnapFromHold) {
                     fingerDown && canHoldSnap()
                 } else {
@@ -1061,7 +1067,7 @@ internal class AccessibilityAssist(
                     cancelCenterSnap()
                     return@addUpdateListener
                 }
-                val frac = anim.animatedValue as Float
+                val frac = animation.animatedValue as Float
                 val nextX = totalDx * frac
                 val nextY = totalDy * frac
                 val stepDx = nextX - appliedX
@@ -1072,27 +1078,37 @@ internal class AccessibilityAssist(
                     applyingCenterSnapMove = true
                     try {
                         move(stepDx, stepDy)
-                        val (postX, postY) = position()
-                        centerSnapExpectedX = postX
-                        centerSnapExpectedY = postY
+                        if (centerSnapAnim === animation) {
+                            val (postX, postY) = position()
+                            centerSnapExpectedX = postX
+                            centerSnapExpectedY = postY
+                        }
                     } finally {
                         applyingCenterSnapMove = false
                     }
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
                 override fun onAnimationEnd(animation: Animator) {
                     if (centerSnapAnim === animation) {
                         val wasFromHold = activeSnapFromHold
+                        val undoHoldRect = if (cancelled && wasFromHold) activeSnapTargetRect else null
                         clearCenterSnapState()
-                        if (wasFromHold && !disposed && enabled("snap") && active() && !blocked && snapConfig.showHighlight) {
+                        if (undoHoldRect != null) {
+                            snapState.clearCenteredTargetIfMatches(undoHoldRect)
+                        } else if (!cancelled && wasFromHold && !disposed && enabled("snap") && active() && !blocked && snapConfig.showHighlight) {
                             updateSnapHover()
                         }
                     }
                 }
             })
-            start()
         }
+        centerSnapAnim = anim
+        anim.start()
     }
 
     fun adjust(

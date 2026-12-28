@@ -1746,4 +1746,66 @@ class AssistSnapMathTest {
         assertNull("Sustained 300 dp/s must still disallow outside release-snap", midSpeed.resolveReleaseSnapPoint(icon.left - 6f * d, icon.centerY, d, snap, cfg, idleMs = 0L))
         assertNotNull("Sustained 300 dp/s must allow inside release-snap", midSpeed.resolveReleaseSnapPoint(icon.left + 8f * d, icon.centerY, d, snap, cfg, idleMs = 0L))
     }
+
+    @Test
+    fun cancellingHoldSnapLatchRestoresSlowPullAndReleaseWithoutClearingOtherOrCompletedLatches() {
+        val d = 2f
+        val dt = 1f / 60f
+        val plus = dpRect(100, 120, 48, 48, d)
+        val other = dpRect(260, 120, 48, 48, d)
+        val snap = buildSnapTargetSnapshot(listOf(plus, other), d, (412 * d).toInt(), (915 * d).toInt())
+        val cfg = AssistSnapConfig.DEFAULT
+        val state = MutableSnapAssistState()
+        val startX = plus.left - 6f * d
+
+        state.beginTouch()
+        val firstStep = state.adjustStep(startX, plus.centerY, 1f * d, 0f, 60f, 1f, dt, d, snap, false, cfg)
+        val firstSteer = state.lastApproachSteerPx
+        val curX = startX + firstStep.first
+        assertTrue("Initial slow approach must engage magnetic pull", firstSteer > 0f)
+
+        // Mismatched expectedRect must return null without latching.
+        assertNull(state.resolveReleaseSnapPoint(curX, plus.centerY, d, snap, cfg, idleMs = 0L, expectedRect = other))
+        assertNull(state.centeredTargetRect)
+
+        // Hold snap resolves a candidate and latches `plus` before the animation arrives.
+        val holdSettle = state.resolveReleaseSnapPoint(curX, plus.centerY, d, snap, cfg, idleMs = 0L)
+        assertNotNull(holdSettle)
+        assertEquals(plus, state.centeredTargetRect)
+
+        // Cancelling a different target must never clear the active latch.
+        state.clearCenteredTargetIfMatches(other)
+        assertEquals(plus, state.centeredTargetRect)
+
+        // Cancelling the unfinished hold snap clears only its matching latch so slow motion and UP still snap.
+        state.clearCenteredTargetIfMatches(plus)
+        assertNull(state.centeredTargetRect)
+
+        val afterCancelStep = state.adjustStep(curX, plus.centerY, 1f * d, 0f, 60f, 1f, dt, d, snap, false, cfg)
+        val nextX = curX + afterCancelStep.first
+        assertTrue("Slow motion after cancelling hold snap must keep full magnetic pull", state.lastApproachSteerPx > firstSteer * 0.9f)
+        val releaseSettle = state.resolveReleaseSnapPoint(nextX, plus.centerY, d, snap, cfg, idleMs = 0L)
+        assertNotNull("Finger lift after cancelled hold snap must still settle toward target", releaseSettle)
+        assertEquals(plus, state.centeredTargetRect)
+
+        // Completed latch on the same target suppresses both re-pull and un-cancelled exterior steer.
+        state.clearCenteredTargetIfMatches(other)
+        assertEquals(plus, state.centeredTargetRect)
+        assertNull(state.resolveReleaseSnapPoint(plus.left + 6f * d, plus.centerY, d, snap, cfg, idleMs = 0L))
+        state.adjustStep(nextX, plus.centerY, 1f * d, 0f, 60f, 1f, dt, d, snap, false, cfg)
+        assertTrue("Completed latch must keep exterior steer attenuated", state.lastApproachSteerPx < firstSteer * 0.35f)
+
+        // Safe no-op on empty latch, and user-initiated outward-travel latch stays intact against mismatched cancel.
+        val away = MutableSnapAssistState()
+        away.clearCenteredTargetIfMatches(plus)
+        assertNull(away.centeredTargetRect)
+        away.beginTouch()
+        repeat(4) {
+            away.adjustStep(plus.right - 2f * d, plus.centerY, 4f, 0f, 25f, 1f, 0.016f, d, snap, false, cfg)
+        }
+        assertEquals(plus, away.centeredTargetRect)
+        away.clearCenteredTargetIfMatches(other)
+        assertEquals(plus, away.centeredTargetRect)
+        assertNull(away.resolveReleaseSnapPoint(plus.right - 2f * d, plus.centerY, d, snap, cfg, idleMs = 0L))
+    }
 }
