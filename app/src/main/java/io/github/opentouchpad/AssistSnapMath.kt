@@ -971,6 +971,7 @@ internal class MutableSnapAssistState {
     private var awayTravelTargetRect: SnapRect? = null
     private var releaseSpeedDpPerSec: Float = 0f
     private var motionSpeedDpPerSec: Float = 0f
+    private var motionDecelSec: Float = 0f
     private var releaseDecelFrames: Int = 0
     private var releaseDecelSec: Float = 0f
     private var hasReleaseSpeed: Boolean = false
@@ -984,6 +985,7 @@ internal class MutableSnapAssistState {
         awayTravelTargetRect = null
         releaseSpeedDpPerSec = 0f
         motionSpeedDpPerSec = 0f
+        motionDecelSec = 0f
         releaseDecelFrames = 0
         releaseDecelSec = 0f
         hasReleaseSpeed = false
@@ -1011,6 +1013,7 @@ internal class MutableSnapAssistState {
         lastSpeedDpPerSec = 0f
         releaseSpeedDpPerSec = 0f
         motionSpeedDpPerSec = 0f
+        motionDecelSec = 0f
         releaseDecelFrames = 0
         releaseDecelSec = 0f
         hasReleaseSpeed = false
@@ -1111,18 +1114,13 @@ internal class MutableSnapAssistState {
         if (!hasReleaseSpeed) {
             motionSpeedDpPerSec = speedDp
             releaseSpeedDpPerSec = speedDp
+            motionDecelSec = 0f
             releaseDecelFrames = 0
             releaseDecelSec = 0f
             hasReleaseSpeed = true
         } else {
-            if (instSpeedDp < motionSpeedDpPerSec) {
-                val targetSpeed = min(speedDp, instSpeedDp)
-                val decayAlpha = computeVrrEmaAlpha(safeDt, SNAP_RELEASE_DECEL_TAU_SEC)
-                motionSpeedDpPerSec += (targetSpeed - motionSpeedDpPerSec) * decayAlpha
-            } else {
-                motionSpeedDpPerSec = speedDp
-            }
             val targetSpeed = min(speedDp, instSpeedDp)
+            updateMotionSpeed(speedDp, instSpeedDp, safeDt, config.highlightHideSpeedDpPerSec)
             if (instSpeedDp < releaseSpeedDpPerSec) {
                 if (releaseSpeedDpPerSec > config.releaseSpeedCutoffOutsideDpPerSec) {
                     if (targetSpeed <= config.releaseSpeedCutoffInsideDpPerSec) {
@@ -1625,6 +1623,52 @@ internal class MutableSnapAssistState {
         if (safeIdle <= SNAP_RELEASE_IDLE_GRACE_MS) return speedDpPerSec
         if (safeIdle >= SNAP_RELEASE_PAUSE_MS) return 0f
         return speedDpPerSec * exp(-(safeIdle - SNAP_RELEASE_IDLE_GRACE_MS).toFloat() / SNAP_RELEASE_IDLE_TAU_MS)
+    }
+
+    /**
+     * Tracks [motionSpeedDpPerSec] with normal EMA below or within the fast band, and requires
+     * a second frame totaling >= [SNAP_RELEASE_DECEL_CONFIRM_SEC] only when dropping from above
+     * [hideSpeedDp] to <= [hideSpeedDp] (filtering isolated jitter frames without stalling).
+     * [motionDecelSec] encodes state with zero extra fields:
+     * `0f` = idle, `> 0f` = pending elapsed duration (s), `< 0f` = already confirmed.
+     */
+    private fun updateMotionSpeed(
+        speedDp: Float,
+        instSpeedDp: Float,
+        safeDt: Float,
+        hideSpeedDp: Float,
+    ) {
+        val prevSpeed = motionSpeedDpPerSec
+        if (instSpeedDp >= prevSpeed) {
+            motionDecelSec = 0f
+            motionSpeedDpPerSec = speedDp
+            return
+        }
+        val targetSpeed = min(speedDp, instSpeedDp)
+        val decayDt = if (prevSpeed <= hideSpeedDp || targetSpeed > hideSpeedDp) {
+            motionDecelSec = 0f
+            safeDt
+        } else if (speedDp > prevSpeed) {
+            motionDecelSec = 0f
+            motionSpeedDpPerSec = speedDp
+            return
+        } else {
+            val prevSec = motionDecelSec
+            if (prevSec < 0f) {
+                safeDt
+            } else {
+                val totalSec = prevSec + safeDt
+                if (prevSec > 0f && totalSec >= SNAP_RELEASE_DECEL_CONFIRM_SEC) {
+                    motionDecelSec = -1f
+                    totalSec.coerceAtMost(0.05f)
+                } else {
+                    motionDecelSec = totalSec
+                    return
+                }
+            }
+        }
+        motionSpeedDpPerSec = prevSpeed +
+            (targetSpeed - prevSpeed) * computeVrrEmaAlpha(decayDt, SNAP_RELEASE_DECEL_TAU_SEC)
     }
 
     private fun releaseGain(dtSec: Float, minGain: Float) {

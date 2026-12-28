@@ -1808,4 +1808,280 @@ class AssistSnapMathTest {
         assertEquals(plus, away.centeredTargetRect)
         assertNull(away.resolveReleaseSnapPoint(plus.right - 2f * d, plus.centerY, d, snap, cfg, idleMs = 0L))
     }
+
+    private fun assertExactOneToOne(
+        s: MutableSnapAssistState,
+        dx: Float,
+        dy: Float,
+        step: Pair<Float, Float>,
+        msg: String,
+    ) {
+        assertEquals("$msg (dx)", dx, step.first, 0f)
+        assertEquals("$msg (dy)", dy, step.second, 0f)
+        assertEquals("$msg (gain)", 1f, s.currentGain, 0f)
+        assertEquals("$msg (steer)", 0f, s.lastApproachSteerPx, 0f)
+        assertNull("$msg (highlight)", s.highlightedTarget)
+        assertNull("$msg (locked)", s.lockedTarget)
+    }
+
+    @Test
+    fun fastSweepJitterStaysOneToOneAndRealDecelRecovers() {
+        val d = 2f
+        val dt60 = 1f / 60f
+        val icon = dpRect(100, 120, 48, 48, d)
+        val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+        val cfgDef = AssistSnapConfig.DEFAULT
+        val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24)
+        val cfgBrake = AssistSnapConfig.fromSettings(0, 80, 12)
+        val inPos = (icon.left + 6f * d) to (icon.top + 6f * d)
+        val outPos = (icon.left - 6f * d) to icon.centerY
+
+        fun MutableSnapAssistState.step(
+            pos: Pair<Float, Float>,
+            dx: Float,
+            dy: Float,
+            spd: Float,
+            dt: Float = dt60,
+            cfg: AssistSnapConfig = cfgDef,
+            sens: Float = SNAP_BASELINE_SENSITIVITY,
+        ) = adjustStep(pos.first, pos.second, dx, dy, spd, 1f, dt, d, snap, false, cfg, sens)
+
+        // (config, dt, maxSub24msFrames): 30/60Hz hold 1 frame; 90/120Hz hold 2; 240Hz holds 5.
+        val jitterCases = listOf(
+            Triple(cfgDef, 1f / 30f, 1),
+            Triple(cfgDef, dt60, 1),
+            Triple(cfgDef, 1f / 90f, 2),
+            Triple(cfgDef, 1f / 120f, 2),
+            Triple(cfgDef, 1f / 240f, 5),
+            Triple(cfgMax, dt60, 1),
+            Triple(cfgMax, 1f / 120f, 2),
+            Triple(cfgBrake, dt60, 1),
+        )
+        for ((cfg, dt, hold) in jitterCases) {
+            val fastDx = 600f * d * dt
+            for ((label, pos) in listOf("in" to inPos, "out" to outPos)) {
+                val s = MutableSnapAssistState()
+                s.beginTouch()
+                repeat(2) {
+                    val fastStep = s.step(pos, fastDx, 0f, 600f, dt, cfg)
+                    assertExactOneToOne(s, fastDx, 0f, fastStep, "fast $label")
+                }
+                repeat(hold) { f ->
+                    val jSpd = if (f == 0) 420f else 200f
+                    val jitterStep = s.step(pos, 0.5f * d, 0.1f * d, jSpd, dt, cfg)
+                    assertExactOneToOne(s, 0.5f * d, 0.1f * d, jitterStep, "jitter $label dt=$dt f=$f")
+                }
+                val resumeStep = s.step(pos, fastDx, 0f, 600f, dt, cfg)
+                assertExactOneToOne(s, fastDx, 0f, resumeStep, "resume $label dt=$dt")
+            }
+        }
+
+        // Pre-braked inside -> fast -> jitter, and 2.8x sensitivity (2x scale) stay exact 1:1.
+        val pre = MutableSnapAssistState()
+        prewarmBrakedInside(pre, icon, snap, d, dt60, cfgDef)
+        assertExactOneToOne(pre, 10f * d, 0f, pre.step(inPos, 10f * d, 0f, 600f), "pre fast")
+        assertExactOneToOne(pre, 0.5f * d, 0.1f * d, pre.step(inPos, 0.5f * d, 0.1f * d, 200f), "pre jitter")
+
+        val hi = MutableSnapAssistState()
+        hi.beginTouch()
+        hi.step(inPos, 20f * d, 0f, 1200f, sens = 2.8f)
+        val hiJitter = hi.step(inPos, 1f * d, 0.2f * d, 840f, sens = 2.8f)
+        assertExactOneToOne(hi, 1f * d, 0.2f * d, hiJitter, "hiSens jitter")
+
+        // Real slowdown (600 -> 200) inside and outside recovers right after hold frames at 30/60/120 Hz.
+        for ((dt, hold) in listOf((1f / 30f) to 1, dt60 to 1, (1f / 120f) to 2)) {
+            val slowDx = 200f * d * dt
+            val sIn = MutableSnapAssistState()
+            sIn.beginTouch()
+            sIn.step(inPos, 600f * d * dt, 0f, 600f, dt)
+            val sOut = MutableSnapAssistState()
+            sOut.beginTouch()
+            sOut.step(outPos, 600f * d * dt, 0f, 600f, dt)
+            repeat(hold) { f ->
+                assertExactOneToOne(sIn, slowDx, 0f, sIn.step(inPos, slowDx, 0f, 200f, dt), "in hold dt=$dt f=$f")
+                assertExactOneToOne(sOut, slowDx, 0f, sOut.step(outPos, slowDx, 0f, 200f, dt), "out hold dt=$dt f=$f")
+            }
+            val (_, recSy) = sIn.step(inPos, slowDx, 0f, 200f, dt)
+            assertEquals(icon, sIn.highlightedTarget?.rect)
+            assertTrue(
+                "in confirm dt=$dt gain=${sIn.currentGain}",
+                sIn.currentGain < 0.95f && sIn.lastApproachSteerPx > 0f && recSy > 0f,
+            )
+            repeat(4) {
+                sIn.step(inPos, slowDx, 0f, 200f, dt)
+            }
+            assertTrue("in converge dt=$dt gain=${sIn.currentGain}", sIn.currentGain < 0.68f)
+
+            val (outSx, outSy) = sOut.step(outPos, slowDx, 0f, 200f, dt)
+            assertEquals(icon, sOut.highlightedTarget?.rect)
+            assertEquals(0f, outSy, 0f)
+            assertTrue("out confirm dt=$dt sx=$outSx", sOut.lastApproachSteerPx > 0f && outSx > slowDx)
+        }
+
+        // Variable interval (33ms -> 4ms): first slow frame stays 1:1; second uses cumulative 37ms to recover.
+        val vrr = MutableSnapAssistState()
+        vrr.beginTouch()
+        vrr.step(inPos, 600f * d * dt60, 0f, 600f, dt60)
+        val firstSlowDx = 60f * d * 0.033f
+        val firstSlow = vrr.step(inPos, firstSlowDx, 0f, 60f, 0.033f)
+        assertExactOneToOne(vrr, firstSlowDx, 0f, firstSlow, "vrr 33ms hold")
+        val secondSlowDx = 60f * d * 0.004f
+        val (_, vrrSy) = vrr.step(inPos, secondSlowDx, 0f, 60f, 0.004f)
+        assertEquals(icon, vrr.highlightedTarget?.rect)
+        assertTrue(
+            "vrr 33ms->4ms confirm gain=${vrr.currentGain} steer=${vrr.lastApproachSteerPx} sy=$vrrSy",
+            vrr.currentGain < 1f && vrr.lastApproachSteerPx > 0f && vrrSy > 0f,
+        )
+    }
+
+    @Test
+    fun fastSweepLaggingEmaHighSpeedTrackingMidSpeedsJitterAndResetsWork() {
+        val d = 2f
+        val dt = 1f / 60f
+        val icon = dpRect(100, 120, 48, 48, d)
+        val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+        val cfgDef = AssistSnapConfig.DEFAULT
+        val cfgMax = AssistSnapConfig.fromSettings(100, 80, 24)
+        val inX = icon.left + 6f * d
+        val inY = icon.top + 6f * d
+
+        fun MutableSnapAssistState.step(
+            dx: Float,
+            dy: Float,
+            spd: Float,
+            targetSnap: SnapTargetSnapshot = snap,
+            dragging: Boolean = false,
+            cfg: AssistSnapConfig = cfgDef,
+        ) = adjustStep(inX, inY, dx, dy, spd, 1f, dt, d, targetSnap, dragging, cfg)
+
+        // 1. Sustained slow motion (1dp = 60 dp/s) with lagging upstream EMA (420->400->390->350->300):
+        //    must stay continuously assisted with monotonic gain and no rebound at 390.
+        val lag = MutableSnapAssistState()
+        lag.beginTouch()
+        lag.step(10f * d, 0f, 600f)
+        assertExactOneToOne(lag, 1f * d, 0f, lag.step(1f * d, 0f, 420f), "lag f1")
+        var prevGain = 1f
+        for (ema in listOf(400f, 390f, 350f, 300f)) {
+            val (_, sy) = lag.step(1f * d, 0f, ema)
+            assertEquals("lag ema=$ema hl", icon, lag.highlightedTarget?.rect)
+            assertTrue(
+                "lag ema=$ema g=${lag.currentGain} prev=$prevGain",
+                lag.currentGain < prevGain && lag.lastApproachSteerPx > 0f && sy > 0f,
+            )
+            prevGain = lag.currentGain
+        }
+
+        // 2. Sustained high speed (1200 -> 600 x8) tracks down via EMA instead of freezing at peak 1200.
+        val base = MutableSnapAssistState()
+        base.beginTouch()
+        base.step(10f * d, 0f, 600f)
+        val high = MutableSnapAssistState()
+        high.beginTouch()
+        high.step(20f * d, 0f, 1200f)
+        repeat(8) {
+            assertExactOneToOne(high, 10f * d, 0f, high.step(10f * d, 0f, 600f), "high cruise")
+        }
+        repeat(2) {
+            base.step(200f * d * dt, 0f, 200f)
+            high.step(200f * d * dt, 0f, 200f)
+        }
+        assertEquals("high cruise must match 600->200 recovery", base.currentGain, high.currentGain, 0.02f)
+
+        // 3. Sustained mid-speeds never get stuck (DEFAULT 380 / max 420 unlock brake+steer; DEFAULT 450 unlocks hl at 1:1).
+        for ((cfg, spd, maxG) in listOf(Triple(cfgDef, 380f, 0.9999f), Triple(cfgMax, 420f, 0.99f))) {
+            val mid = MutableSnapAssistState()
+            mid.beginTouch()
+            mid.step(10f * d, 0f, 600f, cfg = cfg)
+            repeat(6) {
+                mid.step(spd * d * dt, 0f, spd, cfg = cfg)
+            }
+            assertEquals(icon, mid.highlightedTarget?.rect)
+            assertTrue(
+                "mid $spd g=${mid.currentGain}",
+                mid.currentGain < maxG && mid.lastApproachSteerPx > 0f,
+            )
+        }
+        val midHl = MutableSnapAssistState()
+        midHl.beginTouch()
+        midHl.step(10f * d, 0f, 600f)
+        repeat(2) {
+            val (sx, sy) = midHl.step(450f * d * dt, 0f, 450f)
+            assertEquals(450f * d * dt, sx, 0f)
+            assertEquals(0f, sy, 0f)
+            assertEquals(1f, midHl.currentGain, 0f)
+            assertEquals(0f, midHl.lastApproachSteerPx, 0f)
+        }
+        assertEquals(icon, midHl.highlightedTarget?.rect)
+
+        // 4. Alternating jitter, re-acceleration (8dp, 650), and exact highlightHideSpeed boundary (== vs >).
+        val rep = MutableSnapAssistState()
+        rep.beginTouch()
+        val repSeq = listOf(
+            Triple(10f * d, 0f, 600f),
+            Triple(0.5f * d, 0.1f * d, 420f),
+            Triple(10f * d, 0f, 600f),
+            Triple(0.5f * d, 0.1f * d, 200f),
+            Triple(550f * d * dt, 0f, 550f),
+            Triple(0.5f * d, 0.1f * d, 200f),
+            Triple(8f * d, 0f, 650f),
+            Triple(0.5f * d, 0.1f * d, 200f),
+        )
+        for ((dx, dy, spd) in repSeq) {
+            assertExactOneToOne(rep, dx, dy, rep.step(dx, dy, spd), "rep spd=$spd")
+        }
+        val (_, repSy) = rep.step(0.5f * d, 0.1f * d, 200f)
+        assertEquals(icon, rep.highlightedTarget?.rect)
+        assertTrue(repSy > 0.1f * d && rep.currentGain < 1f)
+
+        val hl = cfgDef.highlightHideSpeedDpPerSec
+        val atHl = MutableSnapAssistState()
+        atHl.beginTouch()
+        atHl.step(hl * d * dt, 0f, hl)
+        atHl.step(0.5f * d, 0.1f * d, 25f)
+        assertEquals(icon, atHl.highlightedTarget?.rect)
+        assertTrue(atHl.currentGain < 1f && atHl.lastApproachSteerPx > 0f)
+
+        val overHl = MutableSnapAssistState()
+        overHl.beginTouch()
+        overHl.step((hl + 1f) * d * dt, 0f, hl + 1f)
+        assertExactOneToOne(overHl, 0.5f * d, 0.1f * d, overHl.step(0.5f * d, 0.1f * d, 25f), "over hl")
+
+        // 5. Empty snapshot preserves fast speed & pending decel; fast EMPTY resets timer; beginTouch/reset/drag clear.
+        val eKeep = MutableSnapAssistState()
+        eKeep.beginTouch()
+        eKeep.step(10f * d, 0f, 600f)
+        eKeep.step(10f * d, 0f, 600f, SnapTargetSnapshot.EMPTY)
+        assertExactOneToOne(eKeep, 0.5f * d, 0.1f * d, eKeep.step(0.5f * d, 0.1f * d, 200f), "empty keep")
+
+        val eAccum = MutableSnapAssistState()
+        eAccum.beginTouch()
+        eAccum.step(10f * d, 0f, 600f)
+        eAccum.step(0.5f * d, 0.1f * d, 200f, SnapTargetSnapshot.EMPTY)
+        eAccum.step(0.5f * d, 0.1f * d, 200f)
+        assertEquals(icon, eAccum.highlightedTarget?.rect)
+        assertTrue(eAccum.currentGain < 1f && eAccum.lastApproachSteerPx > 0f)
+
+        val eReset = MutableSnapAssistState()
+        eReset.beginTouch()
+        eReset.step(10f * d, 0f, 600f)
+        eReset.step(0.5f * d, 0.1f * d, 200f)
+        eReset.step(10f * d, 0f, 600f, SnapTargetSnapshot.EMPTY)
+        assertExactOneToOne(eReset, 0.5f * d, 0.1f * d, eReset.step(0.5f * d, 0.1f * d, 200f), "empty fast reset")
+
+        val clearActions = listOf<(MutableSnapAssistState) -> Unit>(
+            { it.beginTouch() },
+            { it.reset() },
+            { it.step(0.5f * d, 0.1f * d, 200f, dragging = true) },
+        )
+        for (clear in clearActions) {
+            val s = MutableSnapAssistState()
+            s.beginTouch()
+            s.step(10f * d, 0f, 600f)
+            s.step(0.5f * d, 0.1f * d, 200f)
+            clear(s)
+            s.step(0.5f * d, 0.1f * d, 25f)
+            assertEquals(icon, s.highlightedTarget?.rect)
+            assertTrue(s.currentGain < 1f && s.lastApproachSteerPx > 0f)
+        }
+    }
 }
