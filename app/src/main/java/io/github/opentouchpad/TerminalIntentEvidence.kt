@@ -673,7 +673,6 @@ internal class TerminalIntentTracker {
     private fun updateCruiseAndDecelMemory(rawStepDp: Float, dt: Float, turnVol: Float) {
         val rawDecel = (-rawSmoothedAccelDpPerSec2).coerceAtLeast(0f)
         val rawRelDecel = rawDecel / rawFastSpeedDp.coerceAtLeast(1f)
-        val rawDrop = ((rawPeakSpeedDp - rawFastSpeedDp) / rawPeakSpeedDp.coerceAtLeast(1f)).coerceIn(0f, 1f)
         val isStraight = turnVol < STEADY_MAX_TURN_VOL
 
         // Track sustained scale-free deceleration on raw unassisted speed so slow off-center aims
@@ -716,17 +715,17 @@ internal class TerminalIntentTracker {
             }
         }
 
+        // Ignore stale peak speed here so an earlier fast swipe cannot block a new steady cruise.
         val isSteadySample = isStraight &&
             !hasRecentDecel &&
             !activeDecelSample &&
             rawRelDecel < STEADY_MAX_REL_DECEL &&
-            rawDrop < STEADY_MAX_PEAK_DROP &&
             rawFastSpeedDp >= rawSlowSpeedDp * STEADY_FAST_SLOW_RATIO &&
             rawFastSpeedDp >= rawLongSpeedDp * STEADY_FAST_LONG_RATIO
         if (isSteadySample) {
             steadyCruiseDistDp = (steadyCruiseDistDp + rawStepDp).coerceAtMost(120f)
             steadyCruiseSec = (steadyCruiseSec + dt).coerceAtMost(2f)
-        } else if (!isStraight || hasRecentDecel || activeDecelSample || rawDrop >= STEADY_MAX_PEAK_DROP + 0.05f) {
+        } else if (!isStraight || hasRecentDecel || activeDecelSample) {
             steadyCruiseDistDp = 0f
             steadyCruiseSec = 0f
         } else {
@@ -972,7 +971,6 @@ internal class TerminalIntentTracker {
         private const val RECENT_DECEL_CONFIRM_SEC = 0.032f
         private const val STEADY_MAX_TURN_VOL = 0.20f
         private const val STEADY_MAX_REL_DECEL = 0.25f
-        private const val STEADY_MAX_PEAK_DROP = 0.16f
         private const val STEADY_FAST_SLOW_RATIO = 0.96f
         private const val STEADY_FAST_LONG_RATIO = 0.94f
         private const val DECEL_CLEAR_CRUISE_DP = 20f

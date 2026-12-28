@@ -1658,9 +1658,10 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     }
                     val strengthFactor = sqrt(config.strengthPercent / 100f)
                     val pullWeight = if (predictIntent) prediction.pullWeight else 1f
+                    // Only fully suppress ordinary inside steering after brief steady-cruise evidence accrues.
                     val insideSteerRatio = 0.75f * strengthFactor * effSpeedWeight * aimWeight * pullWeight *
                         target.sizeFactor * target.densityFactor * dirScale * transitPullScale *
-                        (1f - stepSteadyCenterSuppress)
+                        (1f - stepSteadyCenterSuppress * smoothRamp(tracker?.rawSteadyCruiseSec ?: 0f, 0.016f, 0.048f))
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     if (pullMag > 0f) {
                         stepX += (remX / remDist) * pullMag
