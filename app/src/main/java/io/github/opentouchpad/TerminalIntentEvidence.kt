@@ -47,6 +47,18 @@ internal class TerminalIntentTracker {
         get() = rawSlowDirX
     val approachDirY: Float
         get() = rawSlowDirY
+    val rawSpeedDp: Float
+        get() = rawFastSpeedDp
+    val rawHeadingVol: Float
+        get() = headingVol
+    val rawHasDirection: Boolean
+        get() = hasPrevDir
+    val rawSteadyCruiseDistDp: Float
+        get() = steadyCruiseDistDp
+    val rawSteadyCruiseSec: Float
+        get() = steadyCruiseSec
+    val rawHasRecentDecel: Boolean
+        get() = hasRecentDecel
     var rawX: Float = 0f
         private set
     var rawY: Float = 0f
@@ -92,6 +104,13 @@ internal class TerminalIntentTracker {
     private var headingVol: Float = 0f
     private var hasPrevDir: Boolean = false
     private var postTurnSec: Float = 0f
+    private var steadyCruiseDistDp: Float = 0f
+    private var steadyCruiseSec: Float = 0f
+    private var decelEvidenceSec: Float = 0f
+    private var hasRecentDecel: Boolean = false
+    private var decelRefSpeedDp: Float = 0f
+    private var steadyAfterDecelDistDp: Float = 0f
+    private var steadyAfterDecelSec: Float = 0f
 
     private var lockDirX: Float = 0f
     private var lockDirY: Float = 0f
@@ -203,6 +222,13 @@ internal class TerminalIntentTracker {
         headingVol = 0f
         hasPrevDir = false
         turnInstability = 0f
+        steadyCruiseDistDp = 0f
+        steadyCruiseSec = 0f
+        decelEvidenceSec = 0f
+        hasRecentDecel = false
+        decelRefSpeedDp = 0f
+        steadyAfterDecelDistDp = 0f
+        steadyAfterDecelSec = 0f
     }
 
     fun step(
@@ -303,6 +329,7 @@ internal class TerminalIntentTracker {
             clearOutput()
             return
         }
+        updateCruiseAndDecelMemory(rawStepDp, safeDt, turnInstability)
 
         val decelDpPerSec2 = (-rawSmoothedAccelDpPerSec2).coerceAtLeast(0f)
         val minDecel = maxOf(MIN_BASE_DECEL_DP_PER_SEC2 * safeSens, rawLongSpeedDp * 0.90f) *
@@ -643,6 +670,71 @@ internal class TerminalIntentTracker {
         return maxOf(turnVol, headingVol).coerceIn(0f, 1f)
     }
 
+    private fun updateCruiseAndDecelMemory(rawStepDp: Float, dt: Float, turnVol: Float) {
+        val rawDecel = (-rawSmoothedAccelDpPerSec2).coerceAtLeast(0f)
+        val rawRelDecel = rawDecel / rawFastSpeedDp.coerceAtLeast(1f)
+        val rawDrop = ((rawPeakSpeedDp - rawFastSpeedDp) / rawPeakSpeedDp.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val isStraight = turnVol < STEADY_MAX_TURN_VOL
+
+        // Track sustained scale-free deceleration on raw unassisted speed so slow off-center aims
+        // remain distinguishable from steady cruises even on long targets where peak decay catches up.
+        val activeDecelSample = rawRelDecel >= RECENT_DECEL_MIN_REL_RATE &&
+            rawFastSpeedDp < rawLongSpeedDp * RECENT_DECEL_FAST_LONG_RATIO
+        if (activeDecelSample) {
+            decelEvidenceSec = (decelEvidenceSec + dt).coerceAtMost(0.50f)
+            if (decelEvidenceSec >= RECENT_DECEL_CONFIRM_SEC) {
+                hasRecentDecel = true
+                decelRefSpeedDp = rawSlowSpeedDp
+                steadyAfterDecelDistDp = 0f
+                steadyAfterDecelSec = 0f
+            }
+        } else {
+            decelEvidenceSec = (decelEvidenceSec - dt * 3f).coerceAtLeast(0f)
+        }
+
+        if (hasRecentDecel) {
+            if (!isStraight || rawFastSpeedDp > decelRefSpeedDp * 1.15f) {
+                hasRecentDecel = false
+                decelRefSpeedDp = 0f
+                steadyAfterDecelDistDp = 0f
+                steadyAfterDecelSec = 0f
+            } else if (rawFastSpeedDp >= decelRefSpeedDp * 0.94f && rawRelDecel < STEADY_MAX_REL_DECEL) {
+                steadyAfterDecelDistDp = (steadyAfterDecelDistDp + rawStepDp).coerceAtMost(120f)
+                steadyAfterDecelSec = (steadyAfterDecelSec + dt).coerceAtMost(2f)
+                if (steadyAfterDecelDistDp >= DECEL_CLEAR_CRUISE_DP &&
+                    steadyAfterDecelSec >= DECEL_CLEAR_CRUISE_SEC
+                ) {
+                    hasRecentDecel = false
+                    decelRefSpeedDp = 0f
+                    steadyAfterDecelDistDp = 0f
+                    steadyAfterDecelSec = 0f
+                }
+            } else {
+                decelRefSpeedDp = minOf(decelRefSpeedDp, rawSlowSpeedDp)
+                steadyAfterDecelDistDp = 0f
+                steadyAfterDecelSec = 0f
+            }
+        }
+
+        val isSteadySample = isStraight &&
+            !hasRecentDecel &&
+            !activeDecelSample &&
+            rawRelDecel < STEADY_MAX_REL_DECEL &&
+            rawDrop < STEADY_MAX_PEAK_DROP &&
+            rawFastSpeedDp >= rawSlowSpeedDp * STEADY_FAST_SLOW_RATIO &&
+            rawFastSpeedDp >= rawLongSpeedDp * STEADY_FAST_LONG_RATIO
+        if (isSteadySample) {
+            steadyCruiseDistDp = (steadyCruiseDistDp + rawStepDp).coerceAtMost(120f)
+            steadyCruiseSec = (steadyCruiseSec + dt).coerceAtMost(2f)
+        } else if (!isStraight || hasRecentDecel || activeDecelSample || rawDrop >= STEADY_MAX_PEAK_DROP + 0.05f) {
+            steadyCruiseDistDp = 0f
+            steadyCruiseSec = 0f
+        } else {
+            steadyCruiseDistDp = (steadyCruiseDistDp - rawStepDp).coerceAtLeast(0f)
+            steadyCruiseSec = (steadyCruiseSec - dt * 2f).coerceAtLeast(0f)
+        }
+    }
+
     private fun checkSharpTurnOrEscape(
         dirX: Float,
         dirY: Float,
@@ -875,5 +967,15 @@ internal class TerminalIntentTracker {
         private const val STOP_INTERIOR_MARGIN_MAX_DP = 4f
         private const val STOP_INTERIOR_MARGIN_FRAC = 0.16f
         private const val EVIDENCE_ATTACK_TAU_SEC = 0.020f
+        private const val RECENT_DECEL_MIN_REL_RATE = 0.45f
+        private const val RECENT_DECEL_FAST_LONG_RATIO = 0.94f
+        private const val RECENT_DECEL_CONFIRM_SEC = 0.032f
+        private const val STEADY_MAX_TURN_VOL = 0.20f
+        private const val STEADY_MAX_REL_DECEL = 0.25f
+        private const val STEADY_MAX_PEAK_DROP = 0.16f
+        private const val STEADY_FAST_SLOW_RATIO = 0.96f
+        private const val STEADY_FAST_LONG_RATIO = 0.94f
+        private const val DECEL_CLEAR_CRUISE_DP = 20f
+        private const val DECEL_CLEAR_CRUISE_SEC = 0.30f
     }
 }

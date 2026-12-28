@@ -113,6 +113,10 @@ class SnapAngleSpeedBenchmarkTest {
         val aimBySize = Agg(specs.size)
 
         var totalRows = 0; var fastPassTotal = 0; var fastPassCentered = 0
+        var lowAimTotal = 0; var lowAimOvershootC = 0; var lowAimMissC = 0; var lowAimMissN = 0
+        var slowAimN = 0; var slowAimErrSum = 0.0; var slowAimCtrlErrSum = 0.0; var slowAimRawErrSum = 0.0
+        var slowPassN = 0; var slowPassCentered = 0
+        var pass90_110N = 0; var pass90_110StillInsideC = 0
         var midLowN = 0; var midLowCtr = 0; var midLowGainSum = 0.0; var midLowMaxGain = Double.NEGATIVE_INFINITY
 
         val csvFile = File("build/reports/snap-sweep/angle-speed.csv")
@@ -240,6 +244,18 @@ class SnapAngleSpeedBenchmarkTest {
                                 if (isAim) {
                                     aimBySpeed.add(speedIdx, rs, hitC, hitN, err, ctrlErr)
                                     aimBySize.add(sizeIdx, rs, hitC, hitN, err, ctrlErr)
+                                    if (speedInt in 5..45) {
+                                        lowAimTotal++
+                                        if (!hitC) lowAimMissC++
+                                        if (!hitN) lowAimMissN++
+                                        if (hitN && !hitC) lowAimOvershootC++
+                                    }
+                                    if (speedInt in 5..24) {
+                                        slowAimN++
+                                        slowAimErrSum += err
+                                        slowAimCtrlErrSum += ctrlErr
+                                        slowAimRawErrSum += rawErr
+                                    }
                                     if (sizeIdx == 0 && speedInt in 45..220) {
                                         midLowN++
                                         if (rs.centered) midLowCtr++
@@ -249,6 +265,14 @@ class SnapAngleSpeedBenchmarkTest {
                                     }
                                 } else {
                                     passBySpeed.add(speedIdx, rs, hitC, hitN, err, ctrlErr)
+                                    if (speedInt in 5..90) {
+                                        slowPassN++
+                                        if (rs.centered) slowPassCentered++
+                                    }
+                                    if (speedInt == 90 || speedInt == 110) {
+                                        pass90_110N++
+                                        if (hitC) pass90_110StillInsideC++
+                                    }
                                     if (speedInt >= 440) {
                                         fastPassTotal++
                                         if (rs.centered) fastPassCentered++
@@ -289,6 +313,28 @@ class SnapAngleSpeedBenchmarkTest {
             "Expected centering gain on 32x32 mid-low aim (45..220): ctr=$midLowCtr/$midLowN meanGain=$midLowMeanGain maxGain=$midLowMaxGain",
             midLowCtr > 0 && midLowMeanGain > 0.1 && midLowMaxGain > 0.5,
         )
+
+        assertTrue("Expected low-speed aim rows (5..45 dp/s)", lowAimTotal > 0)
+        assertEquals(
+            "Low-speed aim (5..45 dp/s) centering must not overshoot outside target (missC=$lowAimMissC missN=$lowAimMissN/$lowAimTotal)",
+            0,
+            lowAimOvershootC,
+        )
+        assertEquals("Low-speed aim (5..45 dp/s) must keep all hits inside target", 0, lowAimMissC)
+
+        assertTrue("Expected slow aim rows (5..24 dp/s)", slowAimN > 0)
+        val slowAimMeanErr = slowAimErrSum / slowAimN
+        val slowAimCtrlMeanErr = slowAimCtrlErrSum / slowAimN
+        val slowAimRawMeanErr = slowAimRawErrSum / slowAimN
+        assertTrue(
+            "Slow aim (5..24 dp/s) mean center error must beat baseline (15.47dp), control ($slowAimCtrlMeanErr), and raw ($slowAimRawMeanErr): got=$slowAimMeanErr",
+            slowAimMeanErr < slowAimRawMeanErr && slowAimMeanErr < slowAimCtrlMeanErr && slowAimMeanErr < 6.0,
+        )
+
+        assertTrue("Expected slow steady pass rows (5..90 dp/s)", slowPassN > 0)
+        assertEquals("Slow steady off-center pass (5..90 dp/s) must not trigger active centering", 0, slowPassCentered)
+        assertTrue("Expected 90/110 dp/s steady pass rows", pass90_110N > 0)
+        assertEquals("Steady off-center pass at 90/110 dp/s must exit target cleanly", 0, pass90_110StillInsideC)
     }
 
     private fun stepPair(

@@ -295,6 +295,17 @@ private const val TERMINAL_OUTSIDE_CENTER_SCALE = 0.55f
 private const val TERMINAL_OVERRIDE_MIN_EVIDENCE = 0.40f
 private const val TERMINAL_ACTIVE_MIN_EVIDENCE = 0.35f
 private const val TERMINAL_BLEND_MIN_EVIDENCE = 0.20f
+private const val OFF_CENTER_PERP_LOW = 0.16f
+private const val OFF_CENTER_PERP_HIGH = 0.36f
+private const val STEADY_STRAIGHT_TURN_LOW = 0.14f
+private const val STEADY_STRAIGHT_TURN_HIGH = 0.30f
+private const val STEADY_CRUISE_DIST_LOW_DP = 8f
+private const val STEADY_CRUISE_DIST_HIGH_DP = 18f
+private const val STEADY_CRUISE_SEC_LOW = 0.10f
+private const val STEADY_CRUISE_SEC_HIGH = 0.20f
+private const val WEAK_STOP_SPEED_MAX_DP = 110f
+private const val LEAD_GUARD_RELEASE_LOW = 0.08f
+private const val LEAD_GUARD_RELEASE_HIGH = 0.55f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
@@ -998,6 +1009,12 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private var termOverrideStrokeId = -1L
     private var appliedCenterPar = 0f
     private var appliedCenterPerp = 0f
+    private var stepOffCenterWeight = 0f
+    private var stepSteadyCenterSuppress = 0f
+    private var stepSteadyBrakeRelief = 0f
+    private var stepRawProjPar = 0f
+    private var stepHalfExtentPx = 1f
+    private var stepUseLeadGuard = false
     val targetLockBoost: Float
         get() {
             val lockedIdx = lockedTarget?.intentIndex ?: -1
@@ -1049,6 +1066,15 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
     private var touchOriginCaptured: Boolean = false
     private var touchOriginInsideRect: SnapRect? = null
 
+    private fun clearRawRayContext() {
+        stepOffCenterWeight = 0f
+        stepSteadyCenterSuppress = 0f
+        stepSteadyBrakeRelief = 0f
+        stepRawProjPar = 0f
+        stepHalfExtentPx = 1f
+        stepUseLeadGuard = false
+    }
+
     private fun resetCentering() {
         centeringRect = null
         centeringSec = 0f
@@ -1065,6 +1091,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         lastTermEvidence = 0f
         lastTermOverride = false
         lastTermUsedOutside = false
+        clearRawRayContext()
         if (predictIntent) {
             resetCentering()
             lockedTarget = null
@@ -1111,6 +1138,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         lastTermEvidence = 0f
         lastTermOverride = false
         lastTermUsedOutside = false
+        clearRawRayContext()
         if (predictIntent) {
             resetCentering()
             lockedTarget = null
@@ -1128,6 +1156,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         lastTermEvidence = 0f
         lastTermOverride = false
         lastTermUsedOutside = false
+        clearRawRayContext()
         transitSuppression = 0f
         lastEngagedTargetRect = null
         awayTravelPx = 0f
@@ -1308,6 +1337,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         lastTermEvidence = 0f
         lastTermOverride = false
         lastTermUsedOutside = false
+        clearRawRayContext()
 
         val tracker = terminalTracker
         val basePredictor = predictor
@@ -1505,6 +1535,17 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         var stepX: Float
         var stepY: Float
         var appliedGuidance = false
+        if (predictIntent && config.snapEnabled && candidate != null && tracker != null) {
+            evaluateRawRayContext(
+                target = candidate,
+                rawDx = dx,
+                rawDy = dy,
+                stepLenRaw = stepLenRaw,
+                density = safeDensity,
+                tracker = tracker,
+                termActive = lastTermEvidence >= TERMINAL_ACTIVE_MIN_EVIDENCE,
+            )
+        }
         if (candidate != null && motionAim.inside) {
             val target = candidate
             val aimWeight = if (predictIntent) prediction.assistance else 1f
@@ -1561,7 +1602,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     brakeDensityFactor *
                     effSpeedWeight *
                     centeredBrakeScale *
-                    transitBrakeScale
+                    transitBrakeScale *
+                    (1f - stepSteadyBrakeRelief)
                 val rawTargetGain = (1f - brake).coerceIn(1f - config.maxInsideBrake, 1f)
                 val safeBallistics = if (ballisticsMultiplier.isFinite() && ballisticsMultiplier > 0.05f) {
                     ballisticsMultiplier
@@ -1617,7 +1659,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     val strengthFactor = sqrt(config.strengthPercent / 100f)
                     val pullWeight = if (predictIntent) prediction.pullWeight else 1f
                     val insideSteerRatio = 0.75f * strengthFactor * effSpeedWeight * aimWeight * pullWeight *
-                        target.sizeFactor * target.densityFactor * dirScale * transitPullScale
+                        target.sizeFactor * target.densityFactor * dirScale * transitPullScale *
+                        (1f - stepSteadyCenterSuppress)
                     val pullMag = min(stepLen * insideSteerRatio, remDist * 0.40f)
                     if (pullMag > 0f) {
                         stepX += (remX / remDist) * pullMag
@@ -1796,7 +1839,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
             } else {
                 0f
             }
-            val centerScale = max(baseCenterScale, termCenterScale).coerceIn(0f, 1.0f)
+            val rawCenterScale = max(baseCenterScale, termCenterScale).coerceIn(0f, 1.0f)
+            val centerScale = (rawCenterScale * (1f - stepSteadyCenterSuppress)).coerceIn(0f, 1.0f)
             val minCenterFraction = if (termActive) 0.16f else 0.20f
             val speedGateOk = moveSpeedDp <= config.speedFullDpPerSec || termActive
             if (allowCenter && target != null && config.snapEnabled && target.edgeCaptureEligible &&
@@ -1809,7 +1853,8 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                 val remX = ax - (x + stepX)
                 val remY = ay - (y + stepY)
                 val termTracker = terminalTracker
-                val useLeadAware = termActive && stepLenRaw > 1e-4f && termTracker != null
+                val useLeadAware = stepLenRaw > 1e-4f && termTracker != null && termTracker.hasRawAnchor &&
+                    (termActive || stepUseLeadGuard)
                 val confirmScale = (if (termActive) 1f - smoothRamp(lastTermEvidence, 0.25f, 0.70f) else 1f) *
                     (habitMods?.confirmTimeScale ?: 1f)
                 val centerSpeedScale = habitMods?.centerSpeedScale ?: 1f
@@ -1826,7 +1871,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     val py = ux
                     val rawRemPar = remX * ux + remY * uy
                     val rawRemPerp = remX * px + remY * py
-                    val stopDistPx = termTracker.stopDistDp * safeDensity
+                    val stopDistPx = if (termActive) termTracker.stopDistDp * safeDensity else 0f
                     val insideNow = target.rect.contains(x, y)
                     val conservativeTerm = termTracker.requiresDualAgreement ||
                         termTracker.recentlyTurned ||
@@ -1841,7 +1886,22 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     // Converge longitudinal margin and lateral offset independently so early
                     // lateral centering never consumes the longitudinal budget; in crowded,
                     // neighbor, transit, or turning contexts center laterally without extra forward push.
-                    val adjPar = if (conservativeTerm) 0f else max(0f, rawRemPar - estRemainPx)
+                    // For slow off-center approaches with weak stop estimates, fix lateral offset first
+                    // and hold back longitudinal lead until the unassisted projection nears center.
+                    val adjPar = if (conservativeTerm) {
+                        0f
+                    } else if (stepUseLeadGuard) {
+                        val rawLeadRatio = (stepRawProjPar / stepHalfExtentPx).coerceIn(0f, 1f)
+                        val parHold = smoothRamp(rawLeadRatio, LEAD_GUARD_RELEASE_LOW, LEAD_GUARD_RELEASE_HIGH) *
+                            stepOffCenterWeight
+                        val allowedRemPar = max(
+                            max(0f, stepRawProjPar),
+                            max(0f, rawRemPar) * parHold,
+                        )
+                        max(0f, rawRemPar - allowedRemPar)
+                    } else {
+                        max(0f, rawRemPar - estRemainPx)
+                    }
                     val maxLatPar = 0.35f * min(target.rect.width, target.rect.height)
                     val approaching = dx * (ax - x) + dy * (ay - y) > 0f ||
                         (insideNow && rawRemPar > -maxLatPar && abs(rawRemPerp) > 0.2f * safeDensity)
@@ -1852,11 +1912,30 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         )
                         val dtSafe = min(safeDt, INTENT_CONFIRM_SEC)
                         val maxStep = prediction.centerSpeedDpPerSec * safeDensity * dtSafe
-                        var parFrac = computeCenterAxisFraction(adjPar, goal, maxStep, appliedCenterPar)
                         var perpFrac = computeCenterAxisFraction(abs(rawRemPerp), goal, maxStep, appliedCenterPerp)
-                        val totalMove = hypot(adjPar * parFrac, rawRemPerp * perpFrac)
+                        var perpStep = rawRemPerp * perpFrac
+                        var parFrac: Float
+                        var parStep: Float
+                        if (stepUseLeadGuard) {
+                            // Spend longitudinal progress only in proportion to the actual distance closed
+                            // so lead-limited early frames never exhaust appliedCenterPar prematurely.
+                            val parRoom = 1f - appliedCenterPar
+                            val parMaxByGoal = if (goal > appliedCenterPar && parRoom > 0f && rawRemPar > 1e-4f) {
+                                rawRemPar * ((goal - appliedCenterPar) / parRoom)
+                            } else {
+                                0f
+                            }
+                            parStep = min(min(adjPar, parMaxByGoal), maxStep)
+                            parFrac = if (rawRemPar > 1e-4f) parStep / rawRemPar else 0f
+                        } else {
+                            parFrac = computeCenterAxisFraction(adjPar, goal, maxStep, appliedCenterPar)
+                            parStep = adjPar * parFrac
+                        }
+                        val totalMove = hypot(parStep, perpStep)
                         if (totalMove > maxStep && totalMove > 1e-4f) {
                             val budgetScale = maxStep / totalMove
+                            parStep *= budgetScale
+                            perpStep *= budgetScale
                             parFrac *= budgetScale
                             perpFrac *= budgetScale
                         }
@@ -1869,8 +1948,13 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         val baseReleasePx = SNAP_CENTER_ARRIVAL_MAX_DP * 0.45f * safeDensity
                         val forwardRoomPx = rawRemPar.coerceIn(0f, baseReleasePx)
                         val releaseTravelPx = baseReleasePx + forwardRoomPx * smoothRamp(centerSpeedScale, 1f, 1.4f)
+                        val stopOrRawNearCenter = if (stepUseLeadGuard) {
+                            insideNow && stepRawProjPar <= releaseTravelPx
+                        } else {
+                            stopDistPx <= releaseTravelPx
+                        }
                         if (!conservativeTerm &&
-                            stopDistPx <= releaseTravelPx &&
+                            stopOrRawNearCenter &&
                             arriveDistPx <= SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity &&
                             !lastTermUsedOutside &&
                             centerScale >= 0.75f &&
@@ -1879,8 +1963,6 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                         ) {
                             centeredTargetRect = target.rect
                         }
-                        val parStep = adjPar * parFrac
-                        val perpStep = rawRemPerp * perpFrac
                         var pStepX = px * perpStep
                         var pStepY = py * perpStep
                         // Remove any forward projection of lateral centering along the noisy/curving raw step.
@@ -1895,7 +1977,7 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
                     } else {
                         resetCentering()
                     }
-                } else if (!termActive && dx * (ax - x) + dy * (ay - y) > 0f) {
+                } else if (!termActive && !stepUseLeadGuard && dx * (ax - x) + dy * (ay - y) > 0f) {
                     val fraction = advanceCenterPull(
                         target.rect, hypot(remX, remY), safeDt, safeDensity, config, centerScale,
                         confirmScale, centerSpeedScale,
@@ -1933,6 +2015,88 @@ internal class MutableSnapAssistState(val predictIntent: Boolean = false) {
         lastStrokeCursorY = y + stepY
         terminalTracker?.notifyAssistedStepEnd(lastStrokeCursorX, lastStrokeCursorY)
         return stepX to stepY
+    }
+
+    // Classify straight unassisted rays through the target relative to its center anchor without
+    // allocating; shared by braking (regardless of allowCenter) and centering.
+    private fun evaluateRawRayContext(
+        target: SnapTarget,
+        rawDx: Float,
+        rawDy: Float,
+        stepLenRaw: Float,
+        density: Float,
+        tracker: TerminalIntentTracker,
+        termActive: Boolean,
+    ) {
+        if (!target.edgeCaptureEligible || !tracker.hasRawAnchor || stepLenRaw <= 1e-4f) return
+        val rect = target.rect
+        if (rect.isEmpty) return
+        val invStep = 1f / stepLenRaw
+        val sdx = tracker.approachDirX
+        val sdy = tracker.approachDirY
+        val sMag = hypot(sdx, sdy)
+        val ux = if (tracker.rawHasDirection && sMag > 1e-4f) sdx / sMag else rawDx * invStep
+        val uy = if (tracker.rawHasDirection && sMag > 1e-4f) sdy / sMag else rawDy * invStep
+        val px = -uy
+        val py = ux
+
+        val rectW = rect.width.toFloat()
+        val rectH = rect.height.toFloat()
+        val wDp = rectW / density
+        val hDp = rectH / density
+        val isWideRow = wDp > SNAP_CENTER_FULL_MAX_DIM_DP && hDp <= SNAP_CENTER_FULL_MAX_DIM_DP
+        val isTallRail = hDp > SNAP_CENTER_FULL_MAX_DIM_DP && wDp <= SNAP_CENTER_FULL_MAX_DIM_DP
+        val rawToAx = if (isWideRow) 0f else rect.centerX - tracker.rawX
+        val rawToAy = if (isTallRail) 0f else rect.centerY - tracker.rawY
+        val rawProjPar = rawToAx * ux + rawToAy * uy
+        val rawProjPerp = rawToAx * px + rawToAy * py
+
+        val halfExtentPx = (0.5f * (rectW * abs(ux) + rectH * abs(uy))).coerceAtLeast(1f)
+        val perpHalfExtentPx = (0.5f * (rectW * abs(px) + rectH * abs(py))).coerceAtLeast(1f)
+        val rawToCx = rect.centerX - tracker.rawX
+        val rawToCy = rect.centerY - tracker.rawY
+        val rawCenterPerp = abs(rawToCx * px + rawToCy * py)
+        val rawCenterPar = rawToCx * ux + rawToCy * uy
+        if (rawCenterPerp > perpHalfExtentPx + 0.5f * density) return
+
+        val minHalfDimPx = (0.5f * min(rectW, rectH)).coerceAtLeast(1f)
+        val rawPerpFrac = abs(rawProjPerp) / minHalfDimPx
+        val straight = 1f - smoothRamp(tracker.rawHeadingVol, STEADY_STRAIGHT_TURN_LOW, STEADY_STRAIGHT_TURN_HIGH)
+        val offCenter = smoothRamp(rawPerpFrac, OFF_CENTER_PERP_LOW, OFF_CENTER_PERP_HIGH) * straight
+        if (offCenter <= 0.01f) return
+
+        stepOffCenterWeight = offCenter
+        stepRawProjPar = rawProjPar
+        stepHalfExtentPx = halfExtentPx
+
+        val hasDecel = tracker.rawHasRecentDecel
+        val noDecelEvidence = !hasDecel && !termActive
+        if (noDecelEvidence) {
+            stepSteadyCenterSuppress = offCenter
+            val cruiseDistWeight = smoothRamp(
+                tracker.rawSteadyCruiseDistDp, STEADY_CRUISE_DIST_LOW_DP, STEADY_CRUISE_DIST_HIGH_DP,
+            )
+            val cruiseSecWeight = smoothRamp(
+                tracker.rawSteadyCruiseSec, STEADY_CRUISE_SEC_LOW, STEADY_CRUISE_SEC_HIGH,
+            )
+            val pastCenterBoost = if (rawProjPar < 0f) {
+                smoothRamp(-rawProjPar / halfExtentPx, 0f, 0.50f)
+            } else {
+                0f
+            }
+            val opennessScale = 0.5f + 0.5f * target.intentOpenness(density)
+            stepSteadyBrakeRelief = (
+                offCenter * max(cruiseDistWeight * cruiseSecWeight, pastCenterBoost * cruiseDistWeight) *
+                    opennessScale
+                ).coerceIn(0f, 1f)
+        } else if (hasDecel && rawCenterPar > -halfExtentPx) {
+            val stopDistPx = if (termActive) tracker.stopDistDp * density else 0f
+            val isWeakStop = !termActive || (
+                tracker.rawSpeedDp <= WEAK_STOP_SPEED_MAX_DP &&
+                    rawProjPar > max(4f * density, stopDistPx * 2.2f + 3f * density)
+                )
+            stepUseLeadGuard = isWeakStop && offCenter > 0.15f
+        }
     }
 
     // Attenuate forward in-motion centering as raw stroke travel grows so long aiming strokes do not jump
