@@ -59,6 +59,15 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Upload snap angle-speed benchmark CSV
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: snap-angle-speed
+          path: app/build/reports/snap-sweep/*.csv
+          retention-days: 7
+          if-no-files-found: ignore
+
   kover-lint:
     name: Kover & Lint
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.fast_unit_only }}
