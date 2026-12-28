@@ -39,8 +39,9 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import java.util.ArrayDeque
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -62,6 +63,7 @@ internal class AccessibilityAssist(
     private val asyncScanning: Boolean = false,
     private val screenBounds: () -> Pair<Int, Int> = { 0 to 0 },
     private val canHoldSnap: () -> Boolean = { true },
+    private var scanExecutor: ThreadPoolExecutor? = null,
 ) : SensorEventListener {
     private data class TargetScanResult(
         val snapSnapshot: SnapTargetSnapshot,
@@ -105,7 +107,6 @@ internal class AccessibilityAssist(
     private var centerSnapExpectedX: Float = Float.NaN
     private var centerSnapExpectedY: Float = Float.NaN
     private var centerSnapAnim: ValueAnimator? = null
-    private var scanExecutor: ExecutorService? = null
     private var scanInFlight = false
     private var rescanPending = false
     private var scanGeneration = 0
@@ -170,6 +171,7 @@ internal class AccessibilityAssist(
 
     fun refresh() {
         if (disposed) return
+        val prevTalkback = enabled("talkback")
         defaultLauncherResolved = false
         featureKeys = listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")
             .filter { prefs.featureEnabled(it) }.toSet()
@@ -204,9 +206,10 @@ internal class AccessibilityAssist(
         } else if (active() && !blocked) {
             updateSnapHover()
         }
-        if (!needsTargetScan()) {
+        if (!needsTargetScan() || enabled("talkback") != prevTalkback) {
             clearTargets()
-        } else if (active()) {
+        }
+        if (needsTargetScan() && active()) {
             triggerTargetScan(force = true)
         }
         syncSensors()
@@ -426,7 +429,11 @@ internal class AccessibilityAssist(
     @Suppress("DEPRECATION")
     private fun clearTargets() {
         scanGeneration++
+        // suspend() removes queued handler callbacks, including a posted scan completion;
+        // release scanInFlight here so old-generation callbacks cannot touch new scans.
+        scanInFlight = false
         rescanPending = false
+        scanExecutor?.queue?.clear()
         firstDirtyUptimeMs = 0L
         lastScan = 0L
         cancelPendingSnap()
@@ -438,9 +445,15 @@ internal class AccessibilityAssist(
         clearSnapHighlight()
     }
 
-    private fun ensureScanExecutor(): ExecutorService {
+    private fun ensureScanExecutor(): ThreadPoolExecutor {
         scanExecutor?.let { return it }
-        return Executors.newSingleThreadExecutor { runnable ->
+        return ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue<Runnable>(1),
+        ) { runnable ->
             Thread(runnable, "OpenTouchpad-A11yScan").apply { isDaemon = true }
         }.also { scanExecutor = it }
     }
@@ -475,25 +488,27 @@ internal class AccessibilityAssist(
         val panelSnapRect = panelBounds()
         val allowOwn = allowOwnPackageScan()
         val ownPkg = service.packageName
-        val exec = runCatching { ensureScanExecutor() }.getOrNull() ?: run {
-            scanInFlight = false
-            return
-        }
-        runCatching {
-            exec.execute {
-                val result = collectTargetsOffThread(
-                    ownPkg = ownPkg,
-                    allowOwnPackage = allowOwn,
-                    density = snapDensity,
-                    screenW = screenW,
-                    screenH = screenH,
-                    panelRect = panelSnapRect,
-                )
+        try {
+            ensureScanExecutor().execute {
+                val result = try {
+                    collectTargetsOffThread(
+                        ownPkg = ownPkg,
+                        allowOwnPackage = allowOwn,
+                        density = snapDensity,
+                        screenW = screenW,
+                        screenH = screenH,
+                        panelRect = panelSnapRect,
+                    )
+                } catch (_: Exception) {
+                    null
+                }
                 handler.post {
+                    if (disposed || generation != scanGeneration) return@post
                     scanInFlight = false
-                    if (disposed) return@post
                     val willRescan = rescanPending && active() && needsTargetScan()
-                    if (generation == scanGeneration && needsTargetScan()) {
+                    if (result == null) {
+                        targetsDirty = true
+                    } else if (needsTargetScan()) {
                         scanResult = result
                         val animRect = activeSnapTargetRect
                         if (animRect != null && result.snapSnapshot.smallTargets.none { it.rect == animRect }) {
@@ -520,8 +535,9 @@ internal class AccessibilityAssist(
                     }
                 }
             }
-        }.onFailure {
+        } catch (_: Exception) {
             scanInFlight = false
+            targetsDirty = true
         }
     }
 

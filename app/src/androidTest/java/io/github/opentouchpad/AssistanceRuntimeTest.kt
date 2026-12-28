@@ -17,6 +17,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -305,6 +309,154 @@ class AssistanceRuntimeTest {
                 controller.touchUp()
             } finally {
                 controller.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    private class ManualScanExecutor : ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1),
+    ) {
+        var executeCount = 0
+        var rejectNext = false
+
+        override fun execute(command: Runnable) {
+            executeCount++
+            if (rejectNext) {
+                rejectNext = false
+                throw RejectedExecutionException("rejected")
+            }
+            queue.add(command)
+        }
+    }
+
+    private fun configureSnapOnlyPrefs(prefs: Prefs) {
+        prefs.setFeatureEnabled("snap", true)
+        prefs.setFeatureEnabled("talkback", false)
+        prefs.setFeatureEnabled("dwell", false)
+        prefs.setFeatureEnabled("advanced_haptics", false)
+        prefs.assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
+        prefs.assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
+        prefs.assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
+    }
+
+    private fun assertSnapAndBrakeActive(controller: AccessibilityAssist) {
+        assertEquals(1, controller.snapTargetCountForTest())
+        assertTrue(controller.adjust(1f, 1f, false).first < 1f)
+        val click = controller.resolveClickPoint(99f, 150f)
+        assertTrue(click.wasEdgeSnapped)
+        assertTrue("Expected snapped x in [100, 200), got ${click.x}", click.x >= 100f && click.x < 200f)
+    }
+
+    @Test
+    fun suspendClearsPostedAsyncCompletionAndKeepsOneQueued() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        val executor = ManualScanExecutor()
+        var assist: AccessibilityAssist? = null
+        var active = true
+        try {
+            instrumentation.runOnMainSync {
+                configureSnapOnlyPrefs(prefs)
+                assist = AccessibilityAssist(
+                    AssistService(context, true), prefs, { active }, { 150f to 150f },
+                    { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                    asyncScanning = true,
+                    scanExecutor = executor,
+                )
+                val controller = requireNotNull(assist)
+                controller.refresh()
+                assertEquals(1, executor.queue.size)
+                // Run inline on main thread so handler.post stays queued when suspend() runs.
+                executor.queue.remove().run()
+                active = false
+                controller.suspend()
+            }
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(0, controller.snapTargetCountForTest())
+                repeat(5) {
+                    active = false
+                    controller.suspend()
+                    active = true
+                    controller.refresh()
+                }
+                assertEquals(1, executor.queue.size)
+                executor.queue.remove().run()
+            }
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertSnapAndBrakeActive(controller)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun staleCallbackAndRejectedSubmitDoNotBlockNewAsyncScan() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        val executor = ManualScanExecutor()
+        var assist: AccessibilityAssist? = null
+        try {
+            instrumentation.runOnMainSync {
+                configureSnapOnlyPrefs(prefs)
+                assist = AccessibilityAssist(
+                    AssistService(context, true), prefs, { true }, { 150f to 150f },
+                    { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                    asyncScanning = true,
+                    scanExecutor = executor,
+                )
+                val controller = requireNotNull(assist)
+                controller.refresh()
+                executor.queue.remove().run()
+                // Toggle snap off/on so stale completion #1 stays queued while scan #2 waits.
+                prefs.setFeatureEnabled("snap", false)
+                controller.refresh()
+                prefs.setFeatureEnabled("snap", true)
+                controller.refresh()
+                assertEquals(1, executor.queue.size)
+                assertEquals(2, executor.executeCount)
+            }
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(0, controller.snapTargetCountForTest())
+                controller.invalidateTargets(immediate = true)
+                assertEquals(1, executor.queue.size)
+                assertEquals(2, executor.executeCount)
+                executor.queue.remove().run()
+            }
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertSnapAndBrakeActive(controller)
+                prefs.setFeatureEnabled("snap", false)
+                controller.refresh()
+                prefs.setFeatureEnabled("snap", true)
+                executor.rejectNext = true
+                val beforeReject = executor.executeCount
+                controller.refresh()
+                assertEquals(beforeReject + 1, executor.executeCount)
+                assertEquals(0, executor.queue.size)
+                controller.refresh()
+                assertEquals(beforeReject + 2, executor.executeCount)
+                assertEquals(1, executor.queue.size)
+                executor.queue.remove().run()
+            }
+            instrumentation.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertSnapAndBrakeActive(controller)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                assist?.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
             }
         }
