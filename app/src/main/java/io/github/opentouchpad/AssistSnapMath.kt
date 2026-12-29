@@ -239,6 +239,23 @@ internal data class SnapAimResult(
     val inside: Boolean,
 )
 
+/** Reusable scratch buffer populated by [resolveSnapAimInto] to avoid per-frame allocations. */
+internal class SnapAimMetrics {
+    var target: SnapTarget? = null
+    var inside: Boolean = false
+    var targetDistancePx: Float = Float.POSITIVE_INFINITY
+    var outerRadiusPx: Float = 0f
+    var nearestSiblingDistancePx: Float = Float.POSITIVE_INFINITY
+
+    fun reset() {
+        target = null
+        inside = false
+        targetDistancePx = Float.POSITIVE_INFINITY
+        outerRadiusPx = 0f
+        nearestSiblingDistancePx = Float.POSITIVE_INFINITY
+    }
+}
+
 internal data class ClickSnapOutcome(
     val x: Float,
     val y: Float,
@@ -794,6 +811,56 @@ internal fun buildSnapTargetSnapshot(
 }
 
 /**
+ * Computes the Euclidean distance (px) from `(x, y)` to the nearest competing non-ancestor
+ * clickable control in [allClickables], or `Float.POSITIVE_INFINITY` when none exists.
+ */
+internal fun computeNearestNonAncestorDistancePx(
+    targetRect: SnapRect,
+    x: Float,
+    y: Float,
+    containTolPx: Int,
+    allClickables: List<SnapRect>,
+): Float {
+    var minOther = Float.POSITIVE_INFINITY
+    for (i in 0 until allClickables.size) {
+        val other = allClickables[i]
+        if (other == targetRect) continue
+        if (other.containsRect(targetRect, containTolPx) || targetRect.containsRect(other, containTolPx)) continue
+        val dOther = other.distanceTo(x, y)
+        if (dOther < minOther) minOther = dOther
+    }
+    return minOther
+}
+
+/**
+ * Derives the non-overlapping outer capture/click radius (px) from precomputed target distance
+ * [dTargetPx] and nearest competing non-ancestor distance [minOtherPx].
+ */
+internal fun deriveDirectionalOuterRadiusPx(
+    dTargetPx: Float,
+    minOtherPx: Float,
+    maxRadiusPx: Float,
+    gapRadiusRatio: Float,
+): Float {
+    var radius = maxRadiusPx
+    if (minOtherPx.isFinite()) {
+        val limit = (dTargetPx + minOtherPx) * gapRadiusRatio
+        if (limit < radius) radius = limit
+    }
+    return radius.coerceAtLeast(0f)
+}
+
+/**
+ * Derives the local whitespace seam width (dp) through `(x, y)` from precomputed [dTargetPx]
+ * and nearest competing non-ancestor distance [minOtherPx].
+ */
+internal fun deriveDirectionalSeamWidthDp(
+    dTargetPx: Float,
+    minOtherPx: Float,
+    safeDensity: Float,
+): Float = if (minOtherPx.isFinite()) (dTargetPx + minOtherPx) / safeDensity else Float.POSITIVE_INFINITY
+
+/**
  * Computes the non-overlapping outer capture/click radius for [target] at whitespace point `(x, y)`:
  * bounded by [maxRadiusDp] and strictly `< gapRadiusRatio * (d_target + d_other)` against every
  * non-ancestor clickable control in [allClickables].
@@ -813,18 +880,23 @@ internal fun computeDirectionalOuterRadiusPx(
 ): Float {
     if (!target.edgeCaptureEligible || maxRadiusDp <= 0f) return 0f
     val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-    var radius = maxRadiusDp * safeDensity
+    val maxRadiusPx = maxRadiusDp * safeDensity
     val dTarget = target.rect.distanceTo(x, y)
-    if (dTarget > radius) return radius
+    if (dTarget > maxRadiusPx) return maxRadiusPx
     val containTolPx = (SNAP_CONTAIN_TOLERANCE_DP * safeDensity).toInt().coerceAtLeast(1)
-    for (other in allClickables) {
-        if (other == target.rect) continue
-        if (other.containsRect(target.rect, containTolPx) || target.rect.containsRect(other, containTolPx)) continue
-        val dOther = other.distanceTo(x, y)
-        val limit = (dTarget + dOther) * gapRadiusRatio
-        if (limit < radius) radius = limit
-    }
-    return radius.coerceAtLeast(0f)
+    val minOther = computeNearestNonAncestorDistancePx(
+        targetRect = target.rect,
+        x = x,
+        y = y,
+        containTolPx = containTolPx,
+        allClickables = allClickables,
+    )
+    return deriveDirectionalOuterRadiusPx(
+        dTargetPx = dTarget,
+        minOtherPx = minOther,
+        maxRadiusPx = maxRadiusPx,
+        gapRadiusRatio = gapRadiusRatio,
+    )
 }
 
 /**
@@ -843,14 +915,14 @@ internal fun computeDirectionalSeamWidthDp(
     val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
     val dTarget = target.rect.distanceTo(x, y)
     val containTolPx = (SNAP_CONTAIN_TOLERANCE_DP * safeDensity).toInt().coerceAtLeast(1)
-    var minOther = Float.POSITIVE_INFINITY
-    for (other in allClickables) {
-        if (other == target.rect) continue
-        if (other.containsRect(target.rect, containTolPx) || target.rect.containsRect(other, containTolPx)) continue
-        val dOther = other.distanceTo(x, y)
-        if (dOther < minOther) minOther = dOther
-    }
-    return if (minOther.isFinite()) (dTarget + minOther) / safeDensity else Float.POSITIVE_INFINITY
+    val minOther = computeNearestNonAncestorDistancePx(
+        targetRect = target.rect,
+        x = x,
+        y = y,
+        containTolPx = containTolPx,
+        allClickables = allClickables,
+    )
+    return deriveDirectionalSeamWidthDp(dTarget, minOther, safeDensity)
 }
 
 private fun computeCrowdedExitScale(target: SnapTarget, density: Float): Float {
@@ -859,6 +931,102 @@ private fun computeCrowdedExitScale(target: SnapTarget, density: Float): Float {
         smoothRamp(target.densityFactor, 0.35f, 0.90f),
         smoothRamp(gapDp, 4f, 14f),
     )
+}
+
+/**
+ * Populates [out] with the active/highlighted target at screen coordinate `(x, y)` for [config],
+ * along with the winning exterior target's exact distance, directional outer radius, and nearest
+ * non-ancestor sibling distance so callers at the same point `(x, y)` can derive seam width without
+ * rescanning `snapshot.allClickables`.
+ */
+internal fun resolveSnapAimInto(
+    x: Float,
+    y: Float,
+    density: Float,
+    snapshot: SnapTargetSnapshot,
+    allowEdgeCapture: Boolean,
+    previous: SnapTarget? = null,
+    config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
+    out: SnapAimMetrics,
+) {
+    out.reset()
+    val smallTargets = snapshot.smallTargets
+    if (!x.isFinite() || !y.isFinite() || smallTargets.isEmpty()) {
+        return
+    }
+    for (i in 0 until smallTargets.size) {
+        val target = smallTargets[i]
+        if (target.rect.contains(x, y)) {
+            out.target = target
+            out.inside = true
+            out.targetDistancePx = 0f
+            return
+        }
+    }
+    if (!allowEdgeCapture) return
+
+    val allClickables = snapshot.allClickables
+    for (i in 0 until allClickables.size) {
+        if (allClickables[i].contains(x, y)) {
+            return
+        }
+    }
+
+    val maxRadiusDp = config.maxOuterRadiusDp
+    if (maxRadiusDp <= 0f) return
+
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
+    val maxRadiusPx = maxRadiusDp * safeDensity
+    val containTolPx = (SNAP_CONTAIN_TOLERANCE_DP * safeDensity).toInt().coerceAtLeast(1)
+    val hysteresisBiasPx = SNAP_HYSTERESIS_BIAS_DP * safeDensity
+    val gapRadiusRatio = config.gapRadiusRatio
+    var bestTarget: SnapTarget? = null
+    var bestScore = Float.POSITIVE_INFINITY
+    var bestDistance = Float.POSITIVE_INFINITY
+    var bestRadius = 0f
+    var bestMinOther = Float.POSITIVE_INFINITY
+
+    for (i in 0 until smallTargets.size) {
+        val target = smallTargets[i]
+        if (!target.edgeCaptureEligible) continue
+        val distance = target.rect.distanceTo(x, y)
+        if (distance > maxRadiusPx) continue
+        val minOther = computeNearestNonAncestorDistancePx(
+            targetRect = target.rect,
+            x = x,
+            y = y,
+            containTolPx = containTolPx,
+            allClickables = allClickables,
+        )
+        val radius = deriveDirectionalOuterRadiusPx(
+            dTargetPx = distance,
+            minOtherPx = minOther,
+            maxRadiusPx = maxRadiusPx,
+            gapRadiusRatio = gapRadiusRatio,
+        )
+        if (radius <= 0f) continue
+        if (distance <= radius) {
+            val score = if (previous != null && target.rect == previous.rect) {
+                (distance - hysteresisBiasPx).coerceAtLeast(0f)
+            } else {
+                distance
+            }
+            if (score < bestScore) {
+                bestScore = score
+                bestTarget = target
+                bestDistance = distance
+                bestRadius = radius
+                bestMinOther = minOther
+            }
+        }
+    }
+    if (bestTarget != null) {
+        out.target = bestTarget
+        out.inside = false
+        out.targetDistancePx = bestDistance
+        out.outerRadiusPx = bestRadius
+        out.nearestSiblingDistancePx = bestMinOther
+    }
 }
 
 /**
@@ -878,53 +1046,18 @@ internal fun resolveSnapAim(
     previous: SnapTarget? = null,
     config: AssistSnapConfig = AssistSnapConfig.DEFAULT,
 ): SnapAimResult {
-    if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
-        return SnapAimResult(null, false)
-    }
-    for (target in snapshot.smallTargets) {
-        if (target.rect.contains(x, y)) {
-            return SnapAimResult(target, inside = true)
-        }
-    }
-    if (!allowEdgeCapture) return SnapAimResult(null, false)
-
-    for (clickable in snapshot.allClickables) {
-        if (clickable.contains(x, y)) {
-            return SnapAimResult(null, inside = false)
-        }
-    }
-
-    val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-    val hysteresisBiasPx = SNAP_HYSTERESIS_BIAS_DP * safeDensity
-    val maxRadiusDp = config.maxOuterRadiusDp
-    var bestTarget: SnapTarget? = null
-    var bestScore = Float.POSITIVE_INFINITY
-
-    for (target in snapshot.smallTargets) {
-        val radius = computeDirectionalOuterRadiusPx(
-            target = target,
-            x = x,
-            y = y,
-            maxRadiusDp = maxRadiusDp,
-            gapRadiusRatio = config.gapRadiusRatio,
-            density = safeDensity,
-            allClickables = snapshot.allClickables,
-        )
-        if (radius <= 0f) continue
-        val distance = target.rect.distanceTo(x, y)
-        if (distance <= radius) {
-            val score = if (previous != null && target.rect == previous.rect) {
-                (distance - hysteresisBiasPx).coerceAtLeast(0f)
-            } else {
-                distance
-            }
-            if (score < bestScore) {
-                bestScore = score
-                bestTarget = target
-            }
-        }
-    }
-    return SnapAimResult(bestTarget, inside = false)
+    val metrics = SnapAimMetrics()
+    resolveSnapAimInto(
+        x = x,
+        y = y,
+        density = density,
+        snapshot = snapshot,
+        allowEdgeCapture = allowEdgeCapture,
+        previous = previous,
+        config = config,
+        out = metrics,
+    )
+    return SnapAimResult(metrics.target, metrics.inside)
 }
 
 /**
@@ -977,6 +1110,7 @@ internal class MutableSnapAssistState {
     private var hasReleaseSpeed: Boolean = false
     private var touchOriginCaptured: Boolean = false
     private var touchOriginInsideRect: SnapRect? = null
+    private val aimScratch = SnapAimMetrics()
 
     fun beginTouch() {
         transitSuppression = 0f
@@ -1162,7 +1296,7 @@ internal class MutableSnapAssistState {
         val minGainAllowed = (1f - config.maxInsideBrake * speedWeight).coerceIn(0f, 1f)
 
         // 1. Inside a target: velocity-gated full deceleration across all directions + omnidirectional guidance.
-        val insideAim = resolveSnapAim(
+        resolveSnapAimInto(
             x = x,
             y = y,
             density = safeDensity,
@@ -1170,8 +1304,10 @@ internal class MutableSnapAssistState {
             allowEdgeCapture = false,
             previous = lockedTarget ?: highlightedTarget,
             config = config,
+            out = aimScratch,
         )
-        val currentInsideRect = if (insideAim.target != null && insideAim.inside) insideAim.target.rect else null
+        val insideTarget = if (aimScratch.inside) aimScratch.target else null
+        val currentInsideRect = insideTarget?.rect
         if (!touchOriginCaptured) {
             touchOriginCaptured = true
             touchOriginInsideRect = currentInsideRect
@@ -1198,8 +1334,8 @@ internal class MutableSnapAssistState {
         var stepX: Float
         var stepY: Float
         var appliedGuidance = false
-        if (insideAim.target != null && insideAim.inside) {
-            val target = insideAim.target
+        if (insideTarget != null) {
+            val target = insideTarget
             lockedTarget = target
             pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = target.rect)
             recordTargetEngagement(target, safeDt, effectiveSpeedDp, safeDensity)
@@ -1330,7 +1466,7 @@ internal class MutableSnapAssistState {
             if (effectiveMaxSteer > 0f && config.outerSnapEnabled && speedWeight > 0.001f) {
                 val stepLen = hypot(stepX, stepY)
                 if (stepLen > 1e-4f) {
-                    val approachAim = resolveSnapAim(
+                    resolveSnapAimInto(
                         x = x,
                         y = y,
                         density = safeDensity,
@@ -1338,9 +1474,10 @@ internal class MutableSnapAssistState {
                         allowEdgeCapture = true,
                         previous = lockedTarget ?: highlightedTarget,
                         config = config,
+                        out = aimScratch,
                     )
-                    val target = approachAim.target
-                    if (target != null && !approachAim.inside) {
+                    val target = aimScratch.target
+                    if (target != null && !aimScratch.inside) {
                         engagedExteriorTarget = true
                         recordTargetEngagement(target, safeDt, effectiveSpeedDp, safeDensity)
                         val (anchorX, anchorY) = target.rect.centerSnapPoint(x, y, safeDensity)
@@ -1351,24 +1488,14 @@ internal class MutableSnapAssistState {
                             lockedTarget = target
                             val ux = toAnchorX / toAnchorDist
                             val uy = toAnchorY / toAnchorDist
-                            val radius = computeDirectionalOuterRadiusPx(
-                                target = target,
-                                x = x,
-                                y = y,
-                                maxRadiusDp = config.maxOuterRadiusDp,
-                                gapRadiusRatio = config.gapRadiusRatio,
-                                density = safeDensity,
-                                allClickables = snapshot.allClickables,
-                            ).coerceAtLeast(1f)
-                            val seamWidthDp = computeDirectionalSeamWidthDp(
-                                target = target,
-                                x = x,
-                                y = y,
-                                density = safeDensity,
-                                allClickables = snapshot.allClickables,
+                            val dist = aimScratch.targetDistancePx
+                            val radius = aimScratch.outerRadiusPx.coerceAtLeast(1f)
+                            val seamWidthDp = deriveDirectionalSeamWidthDp(
+                                dTargetPx = dist,
+                                minOtherPx = aimScratch.nearestSiblingDistancePx,
+                                safeDensity = safeDensity,
                             )
                             val seamFactor = smoothRamp(seamWidthDp, SNAP_SEAM_SILENCE_DP, SNAP_SEAM_FULL_DP)
-                            val dist = target.rect.distanceTo(x, y)
                             val prox = (1f - dist / radius).coerceIn(0f, 1f)
                             val proxCurve = smoothRamp(prox, 0f, 0.25f) * (0.65f + 0.35f * prox)
                             val centeredSteerScale = if (target.rect == centeredTargetRect) {
@@ -1445,7 +1572,7 @@ internal class MutableSnapAssistState {
         }
 
         if (config.showHighlight) {
-            val postAim = resolveSnapAim(
+            resolveSnapAimInto(
                 x = x + stepX,
                 y = y + stepY,
                 density = safeDensity,
@@ -1453,9 +1580,10 @@ internal class MutableSnapAssistState {
                 allowEdgeCapture = config.outerSnapEnabled && effectiveSpeedDp <= config.speedCutoffDpPerSec,
                 previous = highlightedTarget ?: lockedTarget,
                 config = config,
+                out = aimScratch,
             )
-            highlightedTarget = postAim.target
-            highlightedInside = postAim.inside
+            highlightedTarget = aimScratch.target
+            highlightedInside = aimScratch.inside
         } else {
             highlightedTarget = null
             highlightedInside = false
@@ -1478,7 +1606,7 @@ internal class MutableSnapAssistState {
             highlightedInside = false
             return SnapAimResult(null, false)
         }
-        val aim = resolveSnapAim(
+        resolveSnapAimInto(
             x = x,
             y = y,
             density = density,
@@ -1486,16 +1614,19 @@ internal class MutableSnapAssistState {
             allowEdgeCapture = config.outerSnapEnabled,
             previous = highlightedTarget,
             config = config,
+            out = aimScratch,
         )
-        pruneCenteredTargetIfExited(x, y, density, config, activeRect = aim.target?.rect)
+        val aimTarget = aimScratch.target
+        val aimInside = aimScratch.inside
+        pruneCenteredTargetIfExited(x, y, density, config, activeRect = aimTarget?.rect)
         if (!config.showHighlight) {
             highlightedTarget = null
             highlightedInside = false
             return SnapAimResult(null, false)
         }
-        highlightedTarget = aim.target
-        highlightedInside = aim.inside
-        return aim
+        highlightedTarget = aimTarget
+        highlightedInside = aimInside
+        return SnapAimResult(aimTarget, aimInside)
     }
 
     /**
@@ -1515,7 +1646,7 @@ internal class MutableSnapAssistState {
         if (!x.isFinite() || !y.isFinite() || snapshot.smallTargets.isEmpty()) {
             return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
         }
-        val aim = resolveSnapAim(
+        resolveSnapAimInto(
             x = x,
             y = y,
             density = density,
@@ -1523,13 +1654,16 @@ internal class MutableSnapAssistState {
             allowEdgeCapture = config.outerSnapEnabled,
             previous = highlightedTarget,
             config = config,
+            out = aimScratch,
         )
+        val target = aimScratch.target
+        val inside = aimScratch.inside
         if (config.showHighlight) {
-            highlightedTarget = aim.target
-            highlightedInside = aim.inside
+            highlightedTarget = target
+            highlightedInside = inside
         }
-        val target = aim.target ?: return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
-        if (aim.inside) {
+        if (target == null) return ClickSnapOutcome(x, y, null, wasEdgeSnapped = false)
+        if (inside) {
             return ClickSnapOutcome(x, y, target, wasEdgeSnapped = false)
         }
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
@@ -1564,7 +1698,7 @@ internal class MutableSnapAssistState {
             return null
         }
         val safeDensity = if (density.isFinite()) density.coerceAtLeast(1f) else 1f
-        val aim = resolveSnapAim(
+        resolveSnapAimInto(
             x = x,
             y = y,
             density = safeDensity,
@@ -1572,11 +1706,13 @@ internal class MutableSnapAssistState {
             allowEdgeCapture = config.outerSnapEnabled,
             previous = highlightedTarget ?: lockedTarget,
             config = config,
+            out = aimScratch,
         )
-        val target = aim.target ?: return null
+        val target = aimScratch.target ?: return null
+        val inside = aimScratch.inside
         if (expectedRect != null && target.rect != expectedRect) return null
         val effectiveReleaseSpeed = computeEffectiveReleaseSpeed(releaseSpeedDpPerSec, idleMs)
-        val maxReleaseSpeed = if (aim.inside) {
+        val maxReleaseSpeed = if (inside) {
             config.releaseSpeedCutoffInsideDpPerSec
         } else {
             config.releaseSpeedCutoffOutsideDpPerSec
@@ -1588,7 +1724,7 @@ internal class MutableSnapAssistState {
         val pullFrac = config.releaseCenterPullFraction
         var tx = x + (anchorX - x) * pullFrac
         var ty = y + (anchorY - y) * pullFrac
-        if (!aim.inside) {
+        if (!inside) {
             val safeInsetX = min(SNAP_CLICK_INSET_DP * safeDensity, target.rect.width * 0.35f)
             val safeInsetY = min(SNAP_CLICK_INSET_DP * safeDensity, target.rect.height * 0.35f)
             tx = tx.coerceIn(target.rect.left + safeInsetX, target.rect.right - safeInsetX)

@@ -158,9 +158,18 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         assist?.onMotion()
     }
 
-    private fun placeAdaptivePanel(side: Int) {
-        if (!isFullPanelVisible() || isUserTouchingOverlay() || prefs.panelPositionLocked) return
-        val lp = panelParams ?: return
+    private fun canPlaceAdaptivePanelNow(): Boolean =
+        !cleanedUp &&
+            this::prefs.isInitialized &&
+            isFullPanelVisible() &&
+            !isUserTouchingOverlay() &&
+            !panelDragDeform.isMovingOrGliding &&
+            !prefs.panelPositionLocked &&
+            panelParams != null
+
+    private fun placeAdaptivePanel(side: Int): Boolean {
+        if (!canPlaceAdaptivePanelNow()) return false
+        val lp = panelParams ?: return false
         lp.x = when (side) {
             0 -> 0
             2 -> (screenW - lp.width).coerceAtLeast(0)
@@ -170,6 +179,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         keepPanelInBounds()
         layoutBatcher.markPanelDirty()
         scheduleLayoutFlush()
+        return true
+    }
+
+    private fun maybeRetryAdaptivePlacement() {
+        if (canPlaceAdaptivePanelNow()) {
+            assist?.onAdaptivePlacementConflictCleared()
+        }
     }
 
     private var cachedScaledTouchSlopPx = 0f
@@ -976,6 +992,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (gestureDispatch.twoFinger != null && (key == null || key.startsWith("button") || key.startsWith("customLayout"))) {
             checkTwoFingerExit(prefs.buttonPages())
         }
+        if (key == null || key == "panelPositionLocked") {
+            prefRefreshHandler.post { maybeRetryAdaptivePlacement() }
+        }
         prefRefreshCoalescer.onKeyChanged(key)
     }
 
@@ -1125,6 +1144,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun flushPendingBoundsRebuild() {
         displayStateSync.flushPendingRebuild()
+        maybeRetryAdaptivePlacement()
     }
 
     private var activeDialog: AlertDialog? = null

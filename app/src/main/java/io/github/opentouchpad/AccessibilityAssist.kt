@@ -58,6 +58,11 @@ internal interface VoiceRecognizerBackend {
     fun createRecognizer(): VoiceRecognizerSession?
 }
 
+internal interface AssistSensorBackend {
+    fun register(rate: AssistSensorRate, listener: SensorEventListener): Boolean
+    fun unregister(listener: SensorEventListener)
+}
+
 /** Optional assistance. All callbacks and node ownership are confined to the main thread. */
 internal class AccessibilityAssist(
     private val service: AccessibilityService,
@@ -67,7 +72,7 @@ internal class AccessibilityAssist(
     private val move: (Float, Float) -> Unit,
     private val click: () -> Unit,
     private val action: (PadAction) -> Unit,
-    private val placePanel: (Int) -> Unit,
+    private val placePanel: (Int) -> Boolean,
     private val rotation: () -> Int,
     private val busy: () -> Boolean = { false },
     private val panelBounds: () -> SnapRect? = { null },
@@ -82,14 +87,47 @@ internal class AccessibilityAssist(
     private val voiceBackendOverride: VoiceRecognizerBackend? = null,
     private val onMessage: ((Int) -> Unit)? = null,
     private val windowLayersOverrideForTest: (() -> List<SnapWindowLayer>)? = null,
+    private val sensorBackendOverride: AssistSensorBackend? = null,
+    private val onVibrateForTest: ((LongArray, IntArray) -> Unit)? = null,
 ) : SensorEventListener {
-    private data class TargetScanResult(
+    private class FocusNextBuildInput(
+        val windowLayers: List<SnapWindowLayer>,
+        val density: Float,
+        val screenW: Int,
+        val screenH: Int,
+        val panelRect: SnapRect?,
+    )
+
+    private class TargetScanResult(
         val snapSnapshot: SnapTargetSnapshot,
         val targetRects: List<SnapRect>,
-        val focusNextRects: List<SnapRect>,
+        precomputedFocusNextRects: List<SnapRect>? = null,
+        private var focusNextInput: FocusNextBuildInput? = null,
     ) {
+        private var cachedFocusNextRects: List<SnapRect>? = precomputedFocusNextRects
+
+        fun focusNextRects(): List<SnapRect> {
+            cachedFocusNextRects?.let { return it }
+            val input = focusNextInput ?: return emptyList()
+            val built = FocusNextSelector.buildCandidatesFromWindows(
+                windowsTopToBottom = input.windowLayers,
+                density = input.density,
+                screenW = input.screenW,
+                screenH = input.screenH,
+                panelRect = input.panelRect,
+            )
+            cachedFocusNextRects = built
+            focusNextInput = null
+            return built
+        }
+
+        fun hasBuiltFocusNextForTest(): Boolean = cachedFocusNextRects != null
+
         companion object {
-            val EMPTY = TargetScanResult(SnapTargetSnapshot.EMPTY, emptyList(), emptyList())
+            val EMPTY = TargetScanResult(
+                snapSnapshot = SnapTargetSnapshot.EMPTY,
+                targetRects = emptyList(),
+            )
         }
     }
 
@@ -153,12 +191,10 @@ internal class AccessibilityAssist(
     private var edgeX = 0f
     private var edgeY = 0f
     private var edgeRunning = false
-    private var gravityBase: Pair<Float, Float>? = null
-    private var lastSensorTime = 0L
-    private var postureCandidate = -1
-    private var postureStart = 0L
-    private var appliedPosture = -1
-    private var sensorRegistered = false
+    private val sensorSubState = AssistSensorSubscriptionState()
+    private val gyroStepper = AssistGyroStepper()
+    private val adaptivePolicy = AdaptivePlacementPolicy()
+    private val sensorBackend: AssistSensorBackend by lazy { sensorBackendOverride ?: defaultSensorBackend() }
     private val voicePolicy = OfflineVoicePolicy()
     private val voiceBackend: VoiceRecognizerBackend by lazy { voiceBackendOverride ?: defaultVoiceBackend() }
     private var recognizer: VoiceRecognizerSession? = null
@@ -193,6 +229,15 @@ internal class AccessibilityAssist(
     internal fun snapTargetCountForTest(): Int = scanResult.snapSnapshot.smallTargets.size
     internal fun lastSnapSteerForTest(): Float = snapState.lastApproachSteerPx
     internal fun currentSnapConfigForTest(): AssistSnapConfig = snapConfig
+    internal fun hasBuiltFocusNextCandidatesForTest(): Boolean = scanResult.hasBuiltFocusNextForTest()
+    internal var motionTargetHitTestCountForTest: Int = 0
+        private set
+    internal var dwellMaintenanceCountForTest: Int = 0
+        private set
+    internal fun hasTargetBoundsForTest(): Boolean = targetBounds != null
+    internal fun hasDwellBoundsForTest(): Boolean = dwellBounds != null
+    internal fun currentSensorRateForTest(): AssistSensorRate? = sensorSubState.registeredRate
+    internal fun appliedAdaptivePostureForTest(): Int = adaptivePolicy.appliedPosture
 
     private fun needsTargetScan(): Boolean =
         enabled("snap") || enabled("talkback") || enabled("advanced_haptics") || enabled("dwell")
@@ -242,10 +287,10 @@ internal class AccessibilityAssist(
         }
         handler.removeCallbacks(dwellTick)
         handler.removeCallbacks(debouncedScanRunnable)
-        resetDwell()
         targetsDirty = true
         hasFreshScanCache = false
         targetBounds = null
+        resetDwell()
         if (!enabled("snap") || !snapConfig.showHighlight) {
             clearSnapHighlight()
         } else if (active() && !blocked) {
@@ -256,6 +301,11 @@ internal class AccessibilityAssist(
         }
         if (needsTargetScan() && active()) {
             triggerTargetScan(force = true)
+        }
+        if (!enabled("adaptive")) {
+            adaptivePolicy.reset()
+        } else if (!active() || !unlocked()) {
+            adaptivePolicy.clearTransientState()
         }
         syncSensors()
         if (!enabled("voice")) {
@@ -575,7 +625,11 @@ internal class AccessibilityAssist(
         }
         if (!asyncScanning || enabled("talkback")) {
             firstDirtyUptimeMs = 0L
-            scanTargetsSync(now, force = force)
+            scanTargetsSync(
+                now = now,
+                force = force,
+                buildFocusNextEagerly = allowOnDemand || pendingFocusNext.isActive,
+            )
             return true
         }
         if (scanInFlight) {
@@ -595,6 +649,8 @@ internal class AccessibilityAssist(
         val panelSnapRect = panelBounds()
         val allowOwn = allowOwnPackageScan()
         val ownPkg = service.packageName
+        val includeSnap = enabled("snap")
+        val buildFocusNextEagerly = allowOnDemand || pendingFocusNext.isActive
         try {
             ensureScanExecutor().execute {
                 if (generation != scanGeneration) return@execute
@@ -606,6 +662,8 @@ internal class AccessibilityAssist(
                         screenW = screenW,
                         screenH = screenH,
                         panelRect = panelSnapRect,
+                        includeSnap = includeSnap,
+                        buildFocusNextEagerly = buildFocusNextEagerly,
                     )
                 } catch (_: Exception) {
                     null
@@ -959,25 +1017,47 @@ internal class AccessibilityAssist(
         screenW: Int,
         screenH: Int,
         panelRect: SnapRect?,
+        includeSnap: Boolean,
+        buildFocusNextEagerly: Boolean,
     ): TargetScanResult {
-        val snapshot = buildSnapTargetSnapshotFromWindows(
-            windowsTopToBottom = windowLayers,
-            density = density,
-            screenW = screenW,
-            screenH = screenH,
-            panelRect = panelRect,
-        )
-        val focusNextRects = FocusNextSelector.buildCandidatesFromWindows(
-            windowsTopToBottom = windowLayers,
-            density = density,
-            screenW = screenW,
-            screenH = screenH,
-            panelRect = panelRect,
-        )
+        val snapshot = if (includeSnap) {
+            buildSnapTargetSnapshotFromWindows(
+                windowsTopToBottom = windowLayers,
+                density = density,
+                screenW = screenW,
+                screenH = screenH,
+                panelRect = panelRect,
+            )
+        } else {
+            SnapTargetSnapshot.EMPTY
+        }
+        val precomputedFocusNext = if (buildFocusNextEagerly) {
+            FocusNextSelector.buildCandidatesFromWindows(
+                windowsTopToBottom = windowLayers,
+                density = density,
+                screenW = screenW,
+                screenH = screenH,
+                panelRect = panelRect,
+            )
+        } else {
+            null
+        }
+        val lazyFocusNextInput = if (!buildFocusNextEagerly && windowLayers.isNotEmpty()) {
+            FocusNextBuildInput(
+                windowLayers = windowLayers,
+                density = density,
+                screenW = screenW,
+                screenH = screenH,
+                panelRect = panelRect,
+            )
+        } else {
+            null
+        }
         return TargetScanResult(
             snapSnapshot = snapshot,
             targetRects = rawAllTargets,
-            focusNextRects = focusNextRects,
+            precomputedFocusNextRects = precomputedFocusNext,
+            focusNextInput = lazyFocusNextInput,
         )
     }
 
@@ -990,6 +1070,8 @@ internal class AccessibilityAssist(
         panelRect: SnapRect?,
         includeTalkback: Boolean,
         retainTalkbackNodes: Boolean,
+        includeSnap: Boolean,
+        buildFocusNextEagerly: Boolean,
     ): TargetScanResult {
         if (windowRoots.isEmpty()) return TargetScanResult.EMPTY
         val windowLayers = ArrayList<SnapWindowLayer>(windowRoots.size)
@@ -1111,6 +1193,8 @@ internal class AccessibilityAssist(
             screenW = screenW,
             screenH = screenH,
             panelRect = panelRect,
+            includeSnap = includeSnap,
+            buildFocusNextEagerly = buildFocusNextEagerly,
         )
     }
 
@@ -1129,6 +1213,8 @@ internal class AccessibilityAssist(
         screenW: Int,
         screenH: Int,
         panelRect: SnapRect?,
+        includeSnap: Boolean,
+        buildFocusNextEagerly: Boolean,
     ): TargetScanResult {
         windowLayersOverrideForTest?.invoke()?.let { layers ->
             return buildTargetScanResultFromLayers(
@@ -1138,6 +1224,8 @@ internal class AccessibilityAssist(
                 screenW = screenW,
                 screenH = screenH,
                 panelRect = panelRect,
+                includeSnap = includeSnap,
+                buildFocusNextEagerly = buildFocusNextEagerly,
             )
         }
         val windowRoots = collectInteractiveWindowRoots(
@@ -1156,11 +1244,17 @@ internal class AccessibilityAssist(
             panelRect = panelRect,
             includeTalkback = false,
             retainTalkbackNodes = false,
+            includeSnap = includeSnap,
+            buildFocusNextEagerly = buildFocusNextEagerly,
         )
     }
 
     @Suppress("DEPRECATION")
-    private fun scanTargetsSync(now: Long = uptimeMs(), force: Boolean = false) {
+    private fun scanTargetsSync(
+        now: Long = uptimeMs(),
+        force: Boolean = false,
+        buildFocusNextEagerly: Boolean = false,
+    ) {
         if (!force && !targetsDirty && lastScan > 0L && now - lastScan < 1000L) return
         if (!force && lastScan > 0L && now - lastScan < 150L) return
         targets.forEach { it.recycle() }
@@ -1172,6 +1266,7 @@ internal class AccessibilityAssist(
 
         val snapDensity = service.resources.displayMetrics.density
         val (screenW, screenH) = resolveRealScreenSize()
+        val includeSnap = enabled("snap")
         val overrideLayers = windowLayersOverrideForTest?.invoke()
         scanResult = if (overrideLayers != null) {
             buildTargetScanResultFromLayers(
@@ -1181,6 +1276,8 @@ internal class AccessibilityAssist(
                 screenW = screenW,
                 screenH = screenH,
                 panelRect = panelBounds(),
+                includeSnap = includeSnap,
+                buildFocusNextEagerly = buildFocusNextEagerly,
             )
         } else {
             val windowRoots = collectInteractiveWindowRoots(
@@ -1200,6 +1297,8 @@ internal class AccessibilityAssist(
                 panelRect = panelBounds(),
                 includeTalkback = includeTalkback,
                 retainTalkbackNodes = includeTalkback,
+                includeSnap = includeSnap,
+                buildFocusNextEagerly = buildFocusNextEagerly,
             )
         }
         hasFreshScanCache = true
@@ -1485,49 +1584,81 @@ internal class AccessibilityAssist(
                 }
             }
         }
+        val talkbackEnabled = enabled("talkback")
+        val advancedHapticsEnabled = enabled("advanced_haptics")
+        val dwellEnabled = enabled("dwell")
         if (needsTargetScan()) {
             triggerTargetScan(force = false)
-            var matchedRect: Rect? = null
-            var talkbackNode: AccessibilityNodeInfo? = null
-            var smallestArea = Long.MAX_VALUE
-            if (enabled("talkback")) {
-                for (candidate in targets) {
-                    val rect = nodeBounds(candidate)
-                    val area = rect.width().toLong() * rect.height()
-                    if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
-                        talkbackNode = candidate
-                        matchedRect = rect
-                        smallestArea = area
+            if (talkbackEnabled || advancedHapticsEnabled || dwellEnabled) {
+                motionTargetHitTestCountForTest++
+                var matchedRect: Rect? = null
+                var talkbackNode: AccessibilityNodeInfo? = null
+                var smallestArea = Long.MAX_VALUE
+                if (talkbackEnabled) {
+                    for (candidate in targets) {
+                        val rect = nodeBounds(candidate)
+                        val area = rect.width().toLong() * rect.height()
+                        if (rect.contains(x.toInt(), y.toInt()) && area < smallestArea) {
+                            talkbackNode = candidate
+                            matchedRect = rect
+                            smallestArea = area
+                        }
+                    }
+                } else {
+                    var matchedSnapRect: SnapRect? = null
+                    for (candidate in scanResult.targetRects) {
+                        if (candidate.contains(x, y) && candidate.area < smallestArea) {
+                            matchedSnapRect = candidate
+                            smallestArea = candidate.area
+                        }
+                    }
+                    if (matchedSnapRect != null) {
+                        val prev = targetBounds
+                        matchedRect = if (prev != null &&
+                            prev.left == matchedSnapRect.left &&
+                            prev.top == matchedSnapRect.top &&
+                            prev.right == matchedSnapRect.right &&
+                            prev.bottom == matchedSnapRect.bottom
+                        ) {
+                            prev
+                        } else {
+                            Rect(
+                                matchedSnapRect.left,
+                                matchedSnapRect.top,
+                                matchedSnapRect.right,
+                                matchedSnapRect.bottom,
+                            )
+                        }
                     }
                 }
-            } else {
-                for (candidate in scanResult.targetRects) {
-                    if (candidate.contains(x, y) && candidate.area < smallestArea) {
-                        matchedRect = Rect(candidate.left, candidate.top, candidate.right, candidate.bottom)
-                        smallestArea = candidate.area
-                    }
+                if (matchedRect != targetBounds) {
+                    targetBounds = matchedRect
+                    if (advancedHapticsEnabled && matchedRect != null) vibrate(longArrayOf(0, 25), intArrayOf(0, 100))
                 }
-            }
-            if (matchedRect != targetBounds) {
-                targetBounds = matchedRect
-                if (enabled("advanced_haptics") && matchedRect != null) vibrate(longArrayOf(0, 25), intArrayOf(0, 100))
-            }
-            val now = SystemClock.uptimeMillis()
-            if (enabled("talkback") && talkbackNode != null && matchedRect != focusedBounds && now - lastFocusTime > 300) {
-                if (runCatching { talkbackNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)) {
-                    focusedBounds = matchedRect
-                    lastFocusTime = now
+                if (talkbackEnabled && talkbackNode != null && matchedRect != focusedBounds) {
+                    val now = uptimeMs()
+                    if (now - lastFocusTime > 300 &&
+                        runCatching { talkbackNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) }.getOrDefault(false)
+                    ) {
+                        focusedBounds = matchedRect
+                        lastFocusTime = now
+                    }
                 }
             }
         }
-        val now = SystemClock.uptimeMillis()
-        if (enabled("advanced_haptics") && targetBounds == null && fingerDown && now - motionHapticTime > 180) {
-            motionHapticTime = now
-            vibrate(longArrayOf(0, 6), intArrayOf(0, 30))
+        if (advancedHapticsEnabled && targetBounds == null && fingerDown) {
+            val now = uptimeMs()
+            if (now - motionHapticTime > 180) {
+                motionHapticTime = now
+                vibrate(longArrayOf(0, 6), intArrayOf(0, 30))
+            }
         }
-        if (dwellBounds == null && targetBounds != null && !dwellFired) dwellBounds = targetBounds?.let(::Rect)
-        val stillInTarget = dwellBounds?.contains(x.toInt(), y.toInt()) == true
-        if (!stillInTarget && hypot(x - dwellAnchor.first, y - dwellAnchor.second) > 12 * density) resetDwell()
+        if (dwellEnabled) {
+            dwellMaintenanceCountForTest++
+            if (dwellBounds == null && targetBounds != null && !dwellFired) dwellBounds = targetBounds?.let(::Rect)
+            val stillInTarget = dwellBounds?.contains(x.toInt(), y.toInt()) == true
+            if (!stillInTarget && hypot(x - dwellAnchor.first, y - dwellAnchor.second) > 12 * density) resetDwell()
+        }
         if (enabled("snap") && !fingerDown) updateSnapHover()
     }
 
@@ -1539,8 +1670,8 @@ internal class AccessibilityAssist(
         snapState.beginTouch()
         handler.removeCallbacks(dwellTick)
         fingerDown = true
+        gyroStepper.reset()
         syncSensors()
-        gravityBase = null
         resetDwell()
         if (enabled("snap") && active() && (targetsDirty || scanResult.snapSnapshot.smallTargets.isEmpty())) {
             triggerTargetScan(force = false)
@@ -1556,6 +1687,10 @@ internal class AccessibilityAssist(
     }
 
     fun touchUp(allowReleaseSnap: Boolean = true) {
+        finishTouchUp(allowReleaseSnap = allowReleaseSnap, syncSensorsAfter = true)
+    }
+
+    private fun finishTouchUp(allowReleaseSnap: Boolean, syncSensorsAfter: Boolean) {
         val movedPx = movedPxSinceTouchDown
         val lastMoveMs = lastAdjustUptimeMs
         val wasWaitingHoldScan = holdSnapWaitingScan
@@ -1564,6 +1699,8 @@ internal class AccessibilityAssist(
         clearPendingReleaseSnap()
         clearHoldSnap()
         fingerDown = false
+        gyroStepper.reset()
+        if (syncSensorsAfter) syncSensors()
         edgeX = 0f
         edgeY = 0f
         handler.removeCallbacks(edgeTick)
@@ -1616,7 +1753,12 @@ internal class AccessibilityAssist(
     }
 
     fun setBlocked(value: Boolean) {
+        val changed = blocked != value
         blocked = value
+        if (changed) {
+            gyroStepper.reset()
+            syncSensors()
+        }
         if (value) {
             clearPendingFocusNext()
             cancelPendingSnap()
@@ -1627,8 +1769,33 @@ internal class AccessibilityAssist(
         }
     }
 
+    fun onAdaptivePlacementConflictCleared() {
+        if (disposed || !enabled("adaptive") || !active() || !unlocked() || fingerDown) return
+        val now = uptimeMs()
+        val posture = adaptivePolicy.onConflictCleared(now) ?: return
+        val applied = placePanel(posture)
+        adaptivePolicy.onPlacementResult(
+            posture = posture,
+            applied = applied,
+            nowUptimeMs = now,
+            fromSensorSample = false,
+        )
+    }
+
+    private fun clearDwellState() {
+        dwellStart = 0L
+        dwellAnchor = 0f to 0f
+        dwellBounds = null
+        dwellFired = false
+        dwellPulse = 0L
+    }
+
     private fun resetDwell() {
-        dwellStart = SystemClock.uptimeMillis()
+        if (!enabled("dwell")) {
+            clearDwellState()
+            return
+        }
+        dwellStart = uptimeMs()
         dwellAnchor = position()
         dwellBounds = targetBounds?.let(::Rect)
         dwellFired = false
@@ -1641,14 +1808,15 @@ internal class AccessibilityAssist(
             if (blocked) resetDwell()
             else if (active()) {
                 onMotion()
-                val elapsed = SystemClock.uptimeMillis() - dwellStart
+                val now = uptimeMs()
+                val elapsed = now - dwellStart
                 if (!dwellFired && elapsed >= prefs.dwellDelayMs) {
                     dwellFired = true
                     click()
                 } else if (!dwellFired && enabled("advanced_haptics") && elapsed > 250) {
                     val interval = (500L - 380L * elapsed / prefs.dwellDelayMs).coerceAtLeast(100)
-                    if (SystemClock.uptimeMillis() - dwellPulse >= interval) {
-                        dwellPulse = SystemClock.uptimeMillis()
+                    if (now - dwellPulse >= interval) {
+                        dwellPulse = now
                         vibrate(longArrayOf(0, 10), intArrayOf(0, 55))
                     }
                 }
@@ -1677,51 +1845,88 @@ internal class AccessibilityAssist(
         }
     }
 
-    private fun syncSensors() {
-        val wanted = active() && unlocked() && (enabled("gyro") || enabled("adaptive"))
-        if (!wanted) {
-            sensors?.unregisterListener(this)
-            sensorRegistered = false
-            gravityBase = null
-            return
+    private fun defaultSensorBackend(): AssistSensorBackend = object : AssistSensorBackend {
+        override fun register(rate: AssistSensorRate, listener: SensorEventListener): Boolean {
+            val mgr = sensors ?: return false
+            val sensor = mgr.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                ?: return false
+            val samplingPeriodUs = when (rate) {
+                AssistSensorRate.HIGH -> SensorManager.SENSOR_DELAY_GAME
+                AssistSensorRate.LOW -> SensorManager.SENSOR_DELAY_NORMAL
+            }
+            return mgr.registerListener(listener, sensor, samplingPeriodUs)
         }
-        if (!sensorRegistered) {
-            val sensor = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)
-                ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            sensorRegistered = sensor != null && sensors?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME) == true
+
+        override fun unregister(listener: SensorEventListener) {
+            sensors?.unregisterListener(listener)
+        }
+    }
+
+    private fun unregisterSensorIfNeeded() {
+        if (sensorSubState.registeredRate != null) {
+            sensorBackend.unregister(this)
+            sensorSubState.onUnregistered()
+        }
+        gyroStepper.reset()
+    }
+
+    private fun syncSensors() {
+        val desired = sensorSubState.desiredRate(
+            disposed = disposed,
+            active = active(),
+            unlocked = unlocked(),
+            gyroEnabled = enabled("gyro"),
+            adaptiveEnabled = enabled("adaptive"),
+            fingerDown = fingerDown,
+            blocked = blocked,
+        )
+        val transition = sensorSubState.planSync(desired)
+        if (transition.unregisterPrevious) {
+            sensorBackend.unregister(this)
+            sensorSubState.onUnregistered()
+        }
+        if (transition.resetGyroCalibration) {
+            gyroStepper.reset()
+        }
+        val nextRate = transition.registerRate
+        if (nextRate != null) {
+            val registered = sensorBackend.register(nextRate, this)
+            sensorSubState.onRegistered(nextRate, registered)
         }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (!active() || !unlocked()) {
+        if (disposed || !active() || !unlocked()) {
+            adaptivePolicy.clearTransientState()
             syncSensors()
             return
         }
+        val rot = rotation()
         val rawX = event.values[0]
         val rawY = event.values[1]
-        val (gx, gy) = when (rotation()) {
+        val (gx, gy) = when (rot) {
             Surface.ROTATION_90 -> -rawY to rawX
             Surface.ROTATION_180 -> -rawX to -rawY
             Surface.ROTATION_270 -> rawY to -rawX
             else -> rawX to rawY
         }
-        val now = SystemClock.uptimeMillis()
+        val now = uptimeMs()
         if (enabled("gyro") && fingerDown && !blocked) {
-            val base = gravityBase ?: (gx to gy).also { gravityBase = it }
-            val dt = ((now - lastSensorTime) / 1000f).coerceIn(0f, 0.05f)
-            fun velocity(value: Float): Float = if (abs(value) < 0.2f) 0f else value.coerceIn(-2f, 2f) * 32f * density * dt
-            move(velocity(gx - base.first), velocity(base.second - gy))
-        }
-        lastSensorTime = now
-        if (enabled("adaptive") && !fingerDown) {
-            val posture = if (abs(gx) > 4f) { if (gx > 0f) 0 else 2 } else 1
-            if (posture != postureCandidate) {
-                postureCandidate = posture
-                postureStart = now
+            gyroStepper.step(gx, gy, rot, now, density)?.let { (dx, dy) ->
+                move(dx, dy)
             }
-            if (posture != appliedPosture && now - postureStart > 1500) {
-                appliedPosture = posture
-                placePanel(posture)
+        }
+        if (enabled("adaptive") && !fingerDown) {
+            val posture = adaptivePolicy.onIdleSample(gx, now)
+            if (posture != null) {
+                val applied = placePanel(posture)
+                adaptivePolicy.onPlacementResult(
+                    posture = posture,
+                    applied = applied,
+                    nowUptimeMs = now,
+                    fromSensorSample = true,
+                )
             }
         }
     }
@@ -1732,11 +1937,11 @@ internal class AccessibilityAssist(
         clearPendingFocusNext()
         clearLastFocusNext()
         cancelPendingSnap()
-        touchUp(allowReleaseSnap = false)
+        finishTouchUp(allowReleaseSnap = false, syncSensorsAfter = false)
+        clearDwellState()
         stopVoice()
-        sensors?.unregisterListener(this)
-        sensorRegistered = false
-        gravityBase = null
+        unregisterSensorIfNeeded()
+        adaptivePolicy.clearTransientState()
         handler.removeCallbacksAndMessages(null)
         clearTargets()
         targetsDirty = true
@@ -1756,7 +1961,12 @@ internal class AccessibilityAssist(
     }
 
     private fun vibrate(timings: LongArray, amplitudes: IntArray) {
-        if (prefs.haptics && vibrator?.hasVibrator() == true) {
+        if (!prefs.haptics) return
+        if (onVibrateForTest != null) {
+            onVibrateForTest.invoke(timings, amplitudes)
+            return
+        }
+        if (vibrator?.hasVibrator() == true) {
             runCatching { vibrator?.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1)) }
         }
     }
@@ -1788,7 +1998,7 @@ internal class AccessibilityAssist(
         !disposed && !blocked && !busy() && active() && unlocked() && canUseTargetCache()
 
     private fun performFocusNextMove(x: Float, y: Float): Boolean {
-        val candidates = scanResult.focusNextRects
+        val candidates = scanResult.focusNextRects()
         if (candidates.isEmpty()) return false
         val target = FocusNextSelector.selectNext(
             candidates = candidates,
@@ -1816,7 +2026,7 @@ internal class AccessibilityAssist(
         val now = uptimeMs()
         val (x, y) = position()
         val cacheUsable = hasFreshScanCache && !targetsDirty &&
-            (scanResult.focusNextRects.isNotEmpty() || (lastScan > 0L && now - lastScan < 1000L))
+            (scanResult.focusNextRects().isNotEmpty() || (lastScan > 0L && now - lastScan < 1000L))
         if (cacheUsable) {
             clearPendingFocusNext()
             performFocusNextMove(x, y)
@@ -1827,7 +2037,7 @@ internal class AccessibilityAssist(
         }
         if (!asyncScanning || enabled("talkback")) {
             clearPendingFocusNext()
-            scanTargetsSync(now, force = true)
+            scanTargetsSync(now, force = true, buildFocusNextEagerly = true)
             performFocusNextMove(x, y)
             return
         }

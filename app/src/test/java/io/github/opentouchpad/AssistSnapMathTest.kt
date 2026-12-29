@@ -1,5 +1,6 @@
 package io.github.opentouchpad
 
+import java.util.AbstractList
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sqrt
@@ -2082,6 +2083,317 @@ class AssistSnapMathTest {
             s.step(0.5f * d, 0.1f * d, 25f)
             assertEquals(icon, s.highlightedTarget?.rect)
             assertTrue(s.currentGain < 1f && s.lastApproachSteerPx > 0f)
+        }
+    }
+
+    private class CountingSnapRectList(
+        private val delegate: List<SnapRect>,
+    ) : AbstractList<SnapRect>() {
+        var elementReads: Long = 0L
+            private set
+
+        override val size: Int
+            get() = delegate.size
+
+        override fun get(index: Int): SnapRect {
+            elementReads++
+            return delegate[index]
+        }
+
+        fun resetReads() {
+            elementReads = 0L
+        }
+    }
+
+    @Test
+    fun resolveSnapAimIntoDerivedRadiusAndSeamMatchStandaloneHelpersAcrossGeometries() {
+        val d = 2f
+        val cfg = AssistSnapConfig.DEFAULT
+        val metrics = SnapAimMetrics()
+
+        fun assertEquivalent(
+            label: String,
+            snapshot: SnapTargetSnapshot,
+            points: List<Pair<Float, Float>>,
+            previousCandidates: List<SnapTarget?>,
+        ) {
+            for (prev in previousCandidates) {
+                for ((x, y) in points) {
+                    val expectedAim = resolveSnapAim(
+                        x = x,
+                        y = y,
+                        density = d,
+                        snapshot = snapshot,
+                        allowEdgeCapture = true,
+                        previous = prev,
+                        config = cfg,
+                    )
+                    resolveSnapAimInto(
+                        x = x,
+                        y = y,
+                        density = d,
+                        snapshot = snapshot,
+                        allowEdgeCapture = true,
+                        previous = prev,
+                        config = cfg,
+                        out = metrics,
+                    )
+                    assertEquals("$label target mismatch at ($x,$y)", expectedAim.target, metrics.target)
+                    assertEquals("$label inside mismatch at ($x,$y)", expectedAim.inside, metrics.inside)
+                    val target = metrics.target
+                    if (target != null && !metrics.inside) {
+                        val expectedDist = target.rect.distanceTo(x, y)
+                        val expectedRadius = computeDirectionalOuterRadiusPx(
+                            target = target,
+                            x = x,
+                            y = y,
+                            maxRadiusDp = cfg.maxOuterRadiusDp,
+                            gapRadiusRatio = cfg.gapRadiusRatio,
+                            density = d,
+                            allClickables = snapshot.allClickables,
+                        )
+                        val expectedSeam = computeDirectionalSeamWidthDp(
+                            target = target,
+                            x = x,
+                            y = y,
+                            density = d,
+                            allClickables = snapshot.allClickables,
+                        )
+                        val derivedSeam = deriveDirectionalSeamWidthDp(
+                            dTargetPx = metrics.targetDistancePx,
+                            minOtherPx = metrics.nearestSiblingDistancePx,
+                            safeDensity = d,
+                        )
+                        assertEquals("$label dist mismatch at ($x,$y)", expectedDist, metrics.targetDistancePx, 0f)
+                        assertEquals("$label radius mismatch at ($x,$y)", expectedRadius, metrics.outerRadiusPx, 0f)
+                        assertEquals("$label seam mismatch at ($x,$y)", expectedSeam, derivedSeam, 0f)
+                    }
+                }
+            }
+        }
+
+        // 1. Empty neighbors (solo target): all 8 cardinal + diagonal directions must yield infinite seam.
+        val solo = dpRect(120, 120, 32, 32, d)
+        val soloSnap = buildSnapTargetSnapshot(listOf(solo), d)
+        val soloTarget = soloSnap.smallTargets.single()
+        val soloPoints = listOf(
+            solo.left - 6f * d to solo.centerY,
+            solo.right + 6f * d to solo.centerY,
+            solo.centerX to solo.top - 6f * d,
+            solo.centerX to solo.bottom + 6f * d,
+            solo.left - 5f * d to solo.top - 5f * d,
+            solo.right + 5f * d to solo.top - 5f * d,
+            solo.left - 5f * d to solo.bottom + 5f * d,
+            solo.right + 5f * d to solo.bottom + 5f * d,
+        )
+        assertEquivalent("solo", soloSnap, soloPoints, listOf(null, soloTarget))
+        resolveSnapAimInto(solo.left - 6f * d, solo.centerY, d, soloSnap, allowEdgeCapture = true, config = cfg, out = metrics)
+        assertEquals(Float.POSITIVE_INFINITY, metrics.nearestSiblingDistancePx, 0f)
+        assertEquals(
+            Float.POSITIVE_INFINITY,
+            deriveDirectionalSeamWidthDp(metrics.targetDistancePx, metrics.nearestSiblingDistancePx, d),
+            0f,
+        )
+
+        // 2. Nested ancestor & descendant clickables (must be ignored by both radius and seam).
+        val nestedTargetRect = dpRect(100, 100, 36, 36, d)
+        val nestedWrapper = dpRect(99, 99, 38, 38, d) // ancestor within contain tolerance
+        val nestedChild = dpRect(108, 108, 16, 16, d) // descendant inside target
+        val farSibling = dpRect(156, 100, 36, 36, d) // competing non-ancestor 20dp to the right
+        val nestedBuilt = buildSnapTargetSnapshot(listOf(nestedTargetRect, farSibling), d)
+        val nestedSnap = SnapTargetSnapshot(
+            smallTargets = nestedBuilt.smallTargets,
+            allClickables = listOf(nestedWrapper, nestedTargetRect, nestedChild, farSibling),
+        )
+        val nestedPoints = listOf(
+            nestedWrapper.left - 5f * d to nestedTargetRect.centerY,
+            nestedWrapper.right + 5f * d to nestedTargetRect.centerY,
+            nestedTargetRect.centerX to nestedWrapper.top - 5f * d,
+            nestedTargetRect.centerX to nestedWrapper.bottom + 5f * d,
+            nestedWrapper.right + 4f * d to nestedWrapper.top - 4f * d,
+        )
+        assertEquivalent("nested", nestedSnap, nestedPoints, listOf(null, nestedSnap.smallTargets[0], nestedSnap.smallTargets[1]))
+
+        // 3. Touching / abutting siblings (0px seam between tabs, open sides unobstructed).
+        val tabA = dpRect(100, 200, 48, 36, d)
+        val tabB = dpRect(148, 200, 48, 36, d)
+        val tabC = dpRect(196, 200, 48, 36, d)
+        val tabSnap = buildSnapTargetSnapshot(listOf(tabA, tabB, tabC), d)
+        val tabPoints = listOf(
+            tabA.left - 6f * d to tabA.centerY, // open left side
+            tabA.centerX to tabA.top - 6f * d, // open top of tabA
+            tabA.right - 3f * d to tabA.top - 4f * d, // tight seam side above tabA/tabB border
+            tabA.right.toFloat() to tabA.top - 4f * d, // directly above seam
+            tabB.centerX to tabB.bottom + 6f * d, // bottom of middle tab
+            tabC.right + 6f * d to tabC.centerY, // open right side
+            tabC.right + 4f * d to tabC.bottom + 4f * d, // diagonal outer corner
+        )
+        assertEquivalent("touching", tabSnap, tabPoints, listOf(null, tabSnap.smallTargets[0], tabSnap.smallTargets[1]))
+
+        // 4. Multi-directional 2x2 grid with asymmetric gaps and multiple offset radii.
+        val g00 = dpRect(100, 100, 32, 32, d)
+        val g10 = dpRect(142, 100, 32, 32, d) // 10dp horizontal gap
+        val g01 = dpRect(100, 148, 32, 32, d) // 16dp vertical gap
+        val g11 = dpRect(142, 148, 32, 32, d)
+        val gridSnap = buildSnapTargetSnapshot(listOf(g00, g10, g01, g11), d)
+        val dirOffsets = listOf(
+            -1f to 0f, 1f to 0f, 0f to -1f, 0f to 1f,
+            -0.7f to -0.7f, 0.7f to -0.7f, -0.7f to 0.7f, 0.7f to 0.7f,
+        )
+        val gridPoints = mutableListOf<Pair<Float, Float>>()
+        for (distDp in listOf(2f, 5f, 9f, 11.5f)) {
+            for ((ox, oy) in dirOffsets) {
+                val px = when {
+                    ox < 0f -> g00.left + ox * distDp * d
+                    ox > 0f -> g00.right + ox * distDp * d
+                    else -> g00.centerX
+                }
+                val py = when {
+                    oy < 0f -> g00.top + oy * distDp * d
+                    oy > 0f -> g00.bottom + oy * distDp * d
+                    else -> g00.centerY
+                }
+                gridPoints.add(px to py)
+            }
+        }
+        assertEquivalent("grid", gridSnap, gridPoints, listOf(null, gridSnap.smallTargets[0]))
+    }
+
+    @Test
+    fun outerApproachReusesResolveSnapAimMetricsToReduceAllClickablesScansDeterministically() {
+        val d = 2f
+        val cfgNoHighlight = AssistSnapConfig.DEFAULT.copy(showHighlight = false)
+        val cfgWithHighlight = AssistSnapConfig.DEFAULT.copy(showHighlight = true)
+
+        for (n in listOf(50, 200, 500)) {
+            // Grid of n non-overlapping 28dp targets spaced 60dp apart (32dp gap => K=1 nearby target).
+            val cols = 25
+            val rects = ArrayList<SnapRect>(n)
+            for (i in 0 until n) {
+                val col = i % cols
+                val row = i / cols
+                rects.add(dpRect(60 + col * 60, 60 + row * 60, 28, 28, d))
+            }
+            val base = buildSnapTargetSnapshot(rects, d)
+            assertEquals(n, base.allClickables.size)
+            assertEquals(n, base.smallTargets.size)
+
+            val target0 = base.smallTargets.first { it.rect == rects[0] }
+            val counting = CountingSnapRectList(base.allClickables)
+            val snap = SnapTargetSnapshot(base.smallTargets, counting)
+
+            val startX = target0.rect.left - 7f * d
+            val startY = target0.rect.centerY
+            val dx = 1.0f * d
+            val dy = 0.25f * d
+
+            // Baseline scan count for the pre-optimization outer approach path (without highlight):
+            // resolveSnapAim + redundant computeDirectionalOuterRadiusPx + redundant computeDirectionalSeamWidthDp.
+            counting.resetReads()
+            val aimRef = resolveSnapAim(startX, startY, d, snap, allowEdgeCapture = true, config = cfgNoHighlight)
+            assertEquals(target0.rect, aimRef.target?.rect)
+            assertFalse(aimRef.inside)
+            computeDirectionalOuterRadiusPx(
+                target = aimRef.target!!,
+                x = startX,
+                y = startY,
+                maxRadiusDp = cfgNoHighlight.maxOuterRadiusDp,
+                gapRadiusRatio = cfgNoHighlight.gapRadiusRatio,
+                density = d,
+                allClickables = counting,
+            )
+            computeDirectionalSeamWidthDp(
+                target = aimRef.target!!,
+                x = startX,
+                y = startY,
+                density = d,
+                allClickables = counting,
+            )
+            val baselineNoHighlightReads = counting.elementReads
+            assertEquals(4L * n, baselineNoHighlightReads)
+
+            // Optimized adjustStep (showHighlight = false): saves exact 2*n reads (50% reduction for K=1).
+            val stateNoHl = MutableSnapAssistState()
+            stateNoHl.beginTouch()
+            counting.resetReads()
+            val (stepXNoHl, stepYNoHl) = stateNoHl.adjustStep(
+                x = startX,
+                y = startY,
+                dx = dx,
+                dy = dy,
+                cursorSpeedDpPerSec = 30f,
+                ballisticsMultiplier = 1f,
+                dtSec = 0.016f,
+                density = d,
+                snapshot = snap,
+                dragging = false,
+                config = cfgNoHighlight,
+            )
+            val optimizedNoHighlightReads = counting.elementReads
+            assertTrue("Exterior approach must steer for n=$n", stateNoHl.lastApproachSteerPx > 0f)
+            assertFalse("Post-step must remain in whitespace for n=$n", target0.rect.contains(startX + stepXNoHl, startY + stepYNoHl))
+            assertEquals(2L * n, optimizedNoHighlightReads)
+            assertEquals(2L * n, baselineNoHighlightReads - optimizedNoHighlightReads)
+
+            // Optimized adjustStep (showHighlight = true): postAim scans at (x+stepX, y+stepY), still saves exact 2*n reads.
+            val stateHl = MutableSnapAssistState()
+            stateHl.beginTouch()
+            counting.resetReads()
+            val (stepXHl, stepYHl) = stateHl.adjustStep(
+                x = startX,
+                y = startY,
+                dx = dx,
+                dy = dy,
+                cursorSpeedDpPerSec = 30f,
+                ballisticsMultiplier = 1f,
+                dtSec = 0.016f,
+                density = d,
+                snapshot = snap,
+                dragging = false,
+                config = cfgWithHighlight,
+            )
+            val optimizedWithHighlightReads = counting.elementReads
+            assertEquals(stepXNoHl, stepXHl, 0f)
+            assertEquals(stepYNoHl, stepYHl, 0f)
+            assertEquals(target0.rect, stateHl.highlightedTarget?.rect)
+            assertEquals(4L * n, optimizedWithHighlightReads)
+            val baselineWithHighlightReads = baselineNoHighlightReads + 2L * n
+            assertEquals(2L * n, baselineWithHighlightReads - optimizedWithHighlightReads)
+
+            // Multi-candidate vicinity (K=2 targets within maxOuterRadiusDp): still saves exact 2*n reads.
+            val denseRects = ArrayList<SnapRect>(n)
+            denseRects.add(dpRect(60, 60, 28, 28, d))
+            denseRects.add(dpRect(60 + 28 + 18, 60, 28, 28, d)) // 18dp gap from target 0
+            for (i in 2 until n) {
+                val col = i % cols
+                val row = 1 + i / cols
+                denseRects.add(dpRect(60 + col * 60, 60 + row * 60, 28, 28, d))
+            }
+            val denseBase = buildSnapTargetSnapshot(denseRects, d)
+            assertEquals(n, denseBase.allClickables.size)
+            val denseCounting = CountingSnapRectList(denseBase.allClickables)
+            val denseSnap = SnapTargetSnapshot(denseBase.smallTargets, denseCounting)
+            val probeX = denseRects[0].right + 7f * d // 7dp from #0, 11dp from #1 -> K=2 within 12dp
+            val probeY = denseRects[0].centerY
+
+            val denseState = MutableSnapAssistState()
+            denseState.beginTouch()
+            denseCounting.resetReads()
+            denseState.adjustStep(
+                x = probeX,
+                y = probeY,
+                dx = -1.0f * d,
+                dy = 0.2f * d,
+                cursorSpeedDpPerSec = 30f,
+                ballisticsMultiplier = 1f,
+                dtSec = 0.016f,
+                density = d,
+                snapshot = denseSnap,
+                dragging = false,
+                config = cfgNoHighlight,
+            )
+            assertTrue("Dense exterior approach must steer for n=$n", denseState.lastApproachSteerPx > 0f)
+            assertEquals(3L * n, denseCounting.elementReads) // vs 5*n before optimization (2*n saved)
         }
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
 import android.gesture.Gesture
 import android.gesture.GestureLibraries
 import android.gesture.GesturePoint
@@ -190,7 +191,7 @@ class AssistanceRuntimeTest {
                 assist = AccessibilityAssist(
                     AssistService(context, false), prefs, { active }, { pos },
                     { dx, dy -> pos = pos.first + dx to pos.second + dy; moves++ },
-                    { clicks++ }, { actions.add(it) }, { assertTrue(it in 0..2) }, { sensorRotation },
+                    { clicks++ }, { actions.add(it) }, { assertTrue(it in 0..2); true }, { sensorRotation },
                     busy = { gestureBusy },
                 )
                 val controller = requireNotNull(assist)
@@ -248,12 +249,9 @@ class AssistanceRuntimeTest {
                     controller.onSensorChanged(event)
                 }
                 controller.touchUp()
+                sensorRotation = Surface.ROTATION_0
                 controller.onSensorChanged(event)
                 controller.onAccuracyChanged(null, 0)
-                val postureStart = AccessibilityAssist::class.java.getDeclaredField("postureStart").apply { isAccessible = true }
-                postureStart.setLong(controller, SystemClock.uptimeMillis() - 2000L)
-                AccessibilityAssist::class.java.getDeclaredField("postureCandidate").apply { isAccessible = true }.setInt(controller, 0)
-                controller.onSensorChanged(event)
                 assertTrue(pos.first.isFinite() && pos.second.isFinite())
                 controller.invalidateTargets()
                 controller.onMotion()
@@ -328,7 +326,7 @@ class AssistanceRuntimeTest {
         instrumentation.runOnMainSync {
             val controller = AccessibilityAssist(
                 AssistService(context, true), prefs, { true }, { 0f to 0f },
-                { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                { _, _ -> }, {}, {}, { true }, { Surface.ROTATION_0 },
             )
             try {
                 for (key in listOf("gyro", "adaptive", "voice", "advanced_haptics")) prefs.setFeatureEnabled(key, true)
@@ -359,7 +357,7 @@ class AssistanceRuntimeTest {
             prefs.setFeatureEnabled("snap", true)
             val controller = AccessibilityAssist(
                 AssistService(context, false, ownRoot = true), prefs, { true }, { 0f to 0f },
-                { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                { _, _ -> }, {}, {}, { true }, { Surface.ROTATION_0 },
             )
             try {
                 controller.refresh()
@@ -423,7 +421,7 @@ class AssistanceRuntimeTest {
                 configureSnapOnlyPrefs(prefs)
                 assist = AccessibilityAssist(
                     AssistService(context, true), prefs, { active }, { 150f to 150f },
-                    { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                    { _, _ -> }, {}, {}, { true }, { Surface.ROTATION_0 },
                     asyncScanning = true,
                     scanExecutor = executor,
                 )
@@ -472,7 +470,7 @@ class AssistanceRuntimeTest {
                 configureSnapOnlyPrefs(prefs)
                 assist = AccessibilityAssist(
                     AssistService(context, true), prefs, { true }, { 150f to 150f },
-                    { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                    { _, _ -> }, {}, {}, { true }, { Surface.ROTATION_0 },
                     asyncScanning = true,
                     scanExecutor = executor,
                 )
@@ -543,7 +541,7 @@ class AssistanceRuntimeTest {
                 configureSnapOnlyPrefs(prefs)
                 env.controller = AccessibilityAssist(
                     AssistService(context, true, targetBounds = { env.bounds }), prefs, { true }, { env.pos },
-                    { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                    { _, _ -> }, {}, {}, { true }, { Surface.ROTATION_0 },
                     onSnapHighlightChanged = { target, _ -> env.highlight = target?.rect },
                     // Keep both mock targets within screen bounds regardless of emulator dimensions.
                     screenBounds = { 800 to 800 },
@@ -699,7 +697,7 @@ class AssistanceRuntimeTest {
                 assist = AccessibilityAssist(
                     AssistService(context, true), prefs, { active }, { pos },
                     { dx, dy -> pos = pos.first + dx to pos.second + dy },
-                    {}, {}, {}, { Surface.ROTATION_0 },
+                    {}, {}, { true }, { Surface.ROTATION_0 },
                     busy = { busy },
                     asyncScanning = true,
                     screenBounds = { 1080 to 1920 },
@@ -900,7 +898,7 @@ class AssistanceRuntimeTest {
                     AssistService(context, true, targetBounds = { bounds }, nullRoot = { returnNullRoot }),
                     prefs, { true }, { pos },
                     { dx, dy -> pos = pos.first + dx to pos.second + dy },
-                    {}, {}, {}, { Surface.ROTATION_0 },
+                    {}, {}, { true }, { Surface.ROTATION_0 },
                     asyncScanning = true,
                     screenBounds = { 800 to 800 },
                     scanExecutor = executor,
@@ -1080,7 +1078,7 @@ class AssistanceRuntimeTest {
                 prefs.setFeatureEnabled("voice", true)
                 assist = AccessibilityAssist(
                     AssistService(context, true), prefs, { active }, { 0f to 0f },
-                    { _, _ -> }, {}, { actions.add(it) }, {}, { Surface.ROTATION_0 },
+                    { _, _ -> }, {}, { actions.add(it) }, { true }, { Surface.ROTATION_0 },
                     uptimeMs = { nowMs },
                     isUnlocked = { unlocked },
                     voiceBackendOverride = backend,
@@ -1262,6 +1260,409 @@ class AssistanceRuntimeTest {
                 prefs.setFeatureEnabled("voice", false)
                 controller.refresh()
                 assertTrue(session10.destroyed)
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    private class FakeSensorBackend : AssistSensorBackend {
+        val registerRates = mutableListOf<AssistSensorRate>()
+        var unregisterCount = 0
+        var failNextRegister = false
+
+        override fun register(rate: AssistSensorRate, listener: SensorEventListener): Boolean {
+            registerRates += rate
+            if (failNextRegister) {
+                failNextRegister = false
+                return false
+            }
+            return true
+        }
+
+        override fun unregister(listener: SensorEventListener) {
+            unregisterCount++
+        }
+    }
+
+    private fun fakeGravityEvent(gx: Float, gy: Float): SensorEvent =
+        SensorEvent::class.java.getDeclaredConstructor(Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .newInstance(3)
+            .apply {
+                values[0] = gx
+                values[1] = gy
+                values[2] = 0f
+            }
+
+    @Test
+    fun gyroAndAdaptiveSensorLifecycleCalibrationAndPlacementRetry() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        var assist: AccessibilityAssist? = null
+        var active = true
+        var unlocked = true
+        var nowMs = 1_000L
+        var pos = 200f to 200f
+        var moveCalls = 0
+        var allowPlace = false
+        val placeAttempts = mutableListOf<Int>()
+        val placedSides = mutableListOf<Int>()
+        val sensorBackend = FakeSensorBackend()
+        try {
+            main.runOnMainSync {
+                for (key in listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+                    prefs.setFeatureEnabled(key, false)
+                }
+                prefs.setFeatureEnabled("gyro", true)
+                assist = AccessibilityAssist(
+                    AssistService(context, true), prefs, { active }, { pos },
+                    { dx, dy -> pos = pos.first + dx to pos.second + dy; moveCalls++ },
+                    {}, {},
+                    { side ->
+                        placeAttempts += side
+                        if (allowPlace) {
+                            placedSides += side
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    { Surface.ROTATION_0 },
+                    uptimeMs = { nowMs },
+                    isUnlocked = { unlocked },
+                    sensorBackendOverride = sensorBackend,
+                )
+                val controller = requireNotNull(assist)
+
+                // 1. Gyro-only stays unregistered in idle and avoids redundant unregister calls.
+                controller.refresh()
+                assertTrue(sensorBackend.registerRates.isEmpty())
+                assertEquals(0, sensorBackend.unregisterCount)
+                assertNull(controller.currentSensorRateForTest())
+
+                // Finger down registers HIGH; first sample calibrates without jumping; second sample moves.
+                controller.touchDown()
+                assertEquals(listOf(AssistSensorRate.HIGH), sensorBackend.registerRates)
+                assertEquals(0, sensorBackend.unregisterCount)
+                assertEquals(AssistSensorRate.HIGH, controller.currentSensorRateForTest())
+
+                controller.onSensorChanged(fakeGravityEvent(5.0f, 1.0f))
+                assertEquals(0, moveCalls)
+                assertEquals(200f to 200f, pos)
+
+                nowMs += 20L
+                controller.onSensorChanged(fakeGravityEvent(6.0f, 1.0f))
+                assertEquals(1, moveCalls)
+                assertTrue(pos.first > 200f)
+
+                // Blocking while held unregisters; unblocking re-registers HIGH and recalibrates without jump.
+                val posBeforeBlock = pos
+                controller.setBlocked(true)
+                assertEquals(1, sensorBackend.unregisterCount)
+                assertNull(controller.currentSensorRateForTest())
+
+                controller.setBlocked(false)
+                assertEquals(listOf(AssistSensorRate.HIGH, AssistSensorRate.HIGH), sensorBackend.registerRates)
+                nowMs += 20L
+                controller.onSensorChanged(fakeGravityEvent(-4.0f, 3.0f))
+                assertEquals(1, moveCalls)
+                assertEquals(posBeforeBlock, pos)
+
+                // Release unregisters once; extra release/suspend does NOT unregister again.
+                controller.touchUp()
+                assertEquals(2, sensorBackend.unregisterCount)
+                assertNull(controller.currentSensorRateForTest())
+                controller.touchUp()
+                controller.suspend()
+                assertEquals(2, sensorBackend.unregisterCount)
+
+                // 2. Adaptive-only idles at LOW, stays LOW during touch, and unregisters cleanly on suspend.
+                prefs.setFeatureEnabled("gyro", false)
+                prefs.setFeatureEnabled("adaptive", true)
+                controller.refresh()
+                assertEquals(AssistSensorRate.LOW, sensorBackend.registerRates.last())
+                val regAfterAdaptiveRefresh = sensorBackend.registerRates.size
+                val unregAfterAdaptiveRefresh = sensorBackend.unregisterCount
+
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(regAfterAdaptiveRefresh, sensorBackend.registerRates.size)
+                assertEquals(unregAfterAdaptiveRefresh, sensorBackend.unregisterCount)
+
+                // Suspend while active is still true must NOT re-register sensor inside touchUp.
+                controller.touchDown()
+                controller.suspend()
+                assertEquals(regAfterAdaptiveRefresh, sensorBackend.registerRates.size)
+                assertEquals(unregAfterAdaptiveRefresh + 1, sensorBackend.unregisterCount)
+                assertNull(controller.currentSensorRateForTest())
+
+                // 3. Adaptive + gyro switches LOW -> HIGH on press, recalibrates without jump,
+                // switches HIGH -> LOW on release, and never re-registers LOW on suspend.
+                prefs.setFeatureEnabled("gyro", true)
+                controller.refresh()
+                assertEquals(AssistSensorRate.LOW, controller.currentSensorRateForTest())
+
+                val regsBeforePress = sensorBackend.registerRates.size
+                val unregsBeforePress = sensorBackend.unregisterCount
+                controller.touchDown()
+                assertEquals(regsBeforePress + 1, sensorBackend.registerRates.size)
+                assertEquals(AssistSensorRate.HIGH, sensorBackend.registerRates.last())
+                assertEquals(unregsBeforePress + 1, sensorBackend.unregisterCount)
+
+                val movesBeforePressSample = moveCalls
+                nowMs += 20L
+                controller.onSensorChanged(fakeGravityEvent(7.0f, -2.0f))
+                assertEquals(movesBeforePressSample, moveCalls)
+
+                controller.touchUp()
+                assertEquals(AssistSensorRate.LOW, controller.currentSensorRateForTest())
+
+                controller.touchDown()
+                assertEquals(AssistSensorRate.HIGH, controller.currentSensorRateForTest())
+                val regsBeforeSuspend = sensorBackend.registerRates.size
+                val unregsBeforeSuspend = sensorBackend.unregisterCount
+                controller.suspend()
+                assertEquals(regsBeforeSuspend, sensorBackend.registerRates.size)
+                assertEquals(unregsBeforeSuspend + 1, sensorBackend.unregisterCount)
+                assertNull(controller.currentSensorRateForTest())
+
+                // 4. Adaptive placement: conflict failure is NOT marked applied, suppresses busy retries,
+                // retries ONCE on conflict clear while fresh, and drops stale/superseded postures.
+                controller.refresh()
+                allowPlace = false
+                nowMs += 100L
+                controller.onSensorChanged(fakeGravityEvent(5.0f, 0f))
+                nowMs += 1_550L
+                controller.onSensorChanged(fakeGravityEvent(5.0f, 0f))
+                assertEquals(listOf(0), placeAttempts)
+                assertTrue(placedSides.isEmpty())
+                assertEquals(AdaptivePlacementPolicy.NO_POSTURE, controller.appliedAdaptivePostureForTest())
+
+                // Subsequent ticks in LEFT must not busy-retry while locked/dragging/resizing.
+                for (i in 0 until 4) {
+                    nowMs += 200L
+                    controller.onSensorChanged(fakeGravityEvent(5.0f, 0f))
+                }
+                assertEquals(1, placeAttempts.size)
+
+                // Conflict clears while fresh -> retries ONCE and marks applied.
+                allowPlace = true
+                nowMs += 200L
+                controller.onAdaptivePlacementConflictCleared()
+                assertEquals(listOf(0, 0), placeAttempts)
+                assertEquals(listOf(0), placedSides)
+                assertEquals(0, controller.appliedAdaptivePostureForTest())
+
+                // Further conflict clears do NOT re-place.
+                nowMs += 100L
+                controller.onAdaptivePlacementConflictCleared()
+                assertEquals(listOf(0, 0), placeAttempts)
+
+                // Expired deferred posture must NOT be replayed when conflict clears late.
+                allowPlace = false
+                nowMs += 200L
+                controller.onSensorChanged(fakeGravityEvent(-5.0f, 0f))
+                nowMs += 1_550L
+                controller.onSensorChanged(fakeGravityEvent(-5.0f, 0f))
+                assertEquals(listOf(0, 0, 2), placeAttempts)
+                assertEquals(0, controller.appliedAdaptivePostureForTest())
+
+                allowPlace = true
+                nowMs += AdaptivePlacementPolicy.STALE_POSTURE_MS + 100L
+                controller.onAdaptivePlacementConflictCleared()
+                assertEquals(listOf(0, 0, 2), placeAttempts)
+                assertEquals(listOf(0), placedSides)
+                assertEquals(0, controller.appliedAdaptivePostureForTest())
+
+                // Posture changed before conflict clear cancels deferred posture.
+                allowPlace = false
+                nowMs += 200L
+                controller.onSensorChanged(fakeGravityEvent(-5.0f, 0f))
+                nowMs += 1_550L
+                controller.onSensorChanged(fakeGravityEvent(-5.0f, 0f))
+                assertEquals(listOf(0, 0, 2, 2), placeAttempts)
+                nowMs += 200L
+                controller.onSensorChanged(fakeGravityEvent(0f, 0f)) // back to CENTER
+                allowPlace = true
+                nowMs += 100L
+                controller.onAdaptivePlacementConflictCleared()
+                assertEquals(listOf(0, 0, 2, 2), placeAttempts)
+                assertEquals(listOf(0), placedSides)
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun onMotionSkipsTargetHitTestAndDwellWhenSnapOnlyAndPreservesFeatureCombinations() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        var assist: AccessibilityAssist? = null
+        var nowMs = 1_000L
+        var pos = 150f to 150f
+        var highlight: SnapRect? = null
+        var clicks = 0
+        val vibrations = mutableListOf<Pair<LongArray, IntArray>>()
+        val targetRect = SnapRect(100, 100, 200, 200)
+        try {
+            main.runOnMainSync {
+                for (key in listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+                    prefs.setFeatureEnabled(key, false)
+                }
+                prefs.haptics = true
+                prefs.dwellDelayMs = 400
+                prefs.setFeatureEnabled("snap", true)
+                assist = AccessibilityAssist(
+                    AssistService(context, true, targetBounds = { Rect(100, 100, 200, 200) }),
+                    prefs,
+                    { true },
+                    { pos },
+                    { dx, dy -> pos = pos.first + dx to pos.second + dy },
+                    { clicks++ },
+                    {},
+                    { true },
+                    { Surface.ROTATION_0 },
+                    onSnapHighlightChanged = { target, _ -> highlight = target?.rect },
+                    screenBounds = { 800 to 800 },
+                    uptimeMs = { nowMs },
+                    onVibrateForTest = { timings, amplitudes -> vibrations += timings to amplitudes },
+                )
+                val controller = requireNotNull(assist)
+
+                // 1. Snap-only: scan builds snap snapshot without eagerly building focus_next candidates.
+                controller.refresh()
+                assertEquals(1, controller.snapTargetCountForTest())
+                assertFalse(controller.hasBuiltFocusNextCandidatesForTest())
+
+                // onMotion skips targetRects hit-test and dwell maintenance while keeping snap hover & dirty rescan.
+                controller.onMotion()
+                assertEquals(0, controller.motionTargetHitTestCountForTest)
+                assertEquals(0, controller.dwellMaintenanceCountForTest)
+                assertFalse(controller.hasTargetBoundsForTest())
+                assertFalse(controller.hasDwellBoundsForTest())
+                assertEquals(targetRect, highlight)
+
+                controller.invalidateTargets(clearHighlight = false)
+                nowMs += 200L
+                controller.onMotion()
+                assertEquals(1, controller.snapTargetCountForTest())
+                assertFalse(controller.hasBuiltFocusNextCandidatesForTest())
+                assertEquals(0, controller.motionTargetHitTestCountForTest)
+                assertEquals(0, controller.dwellMaintenanceCountForTest)
+                assertEquals(targetRect, highlight)
+
+                // Touch + snap adjust + move-away cancel still skips targetRects hit-test and dwell state.
+                controller.touchDown()
+                controller.adjust(4f, 4f, dragging = false, cursorSpeedDpPerSec = 20f)
+                pos = 400f to 400f
+                controller.onMotion()
+                controller.touchUp(allowReleaseSnap = false)
+                assertEquals(0, controller.motionTargetHitTestCountForTest)
+                assertEquals(0, controller.dwellMaintenanceCountForTest)
+                assertFalse(controller.hasDwellBoundsForTest())
+                assertTrue(vibrations.isEmpty())
+                assertNull(highlight)
+
+                // On-demand focus_next still works in snap-only mode and caches candidates lazily.
+                pos = 0f to 0f
+                controller.execute("focus_next")
+                assertTrue(controller.hasBuiltFocusNextCandidatesForTest())
+                assertEquals(150f, pos.first, 0.5f)
+                assertEquals(150f, pos.second, 0.5f)
+
+                // 2. Snap + advanced_haptics: hit-tests targetRects and vibrates, still skips dwell.
+                prefs.setFeatureEnabled("advanced_haptics", true)
+                controller.refresh()
+                controller.onMotion()
+                assertEquals(1, controller.motionTargetHitTestCountForTest)
+                assertEquals(0, controller.dwellMaintenanceCountForTest)
+                assertTrue(controller.hasTargetBoundsForTest())
+                assertFalse(controller.hasDwellBoundsForTest())
+                assertEquals(1, vibrations.size)
+                assertEquals(targetRect, highlight)
+
+                // Staying inside the same target does not re-trigger entry vibration.
+                pos = 160f to 160f
+                controller.onMotion()
+                assertEquals(1, vibrations.size)
+
+                // Moving outside while fingerDown triggers motion haptic after >180ms cooldown.
+                controller.touchDown()
+                pos = 400f to 400f
+                nowMs += 200L
+                controller.onMotion()
+                assertFalse(controller.hasTargetBoundsForTest())
+                assertEquals(2, vibrations.size)
+                controller.touchUp(allowReleaseSnap = false)
+
+                // 3. Snap + dwell + advanced_haptics: maintains dwell bounds alongside snap hover & haptics.
+                prefs.setFeatureEnabled("dwell", true)
+                controller.refresh()
+                pos = 150f to 150f
+                controller.onMotion()
+                assertEquals(4, controller.motionTargetHitTestCountForTest)
+                assertEquals(1, controller.dwellMaintenanceCountForTest)
+                assertTrue(controller.hasTargetBoundsForTest())
+                assertTrue(controller.hasDwellBoundsForTest())
+                assertEquals(targetRect, highlight)
+
+                // Moving far outside target resets dwell bounds cleanly.
+                pos = 500f to 500f
+                controller.onMotion()
+                assertEquals(2, controller.dwellMaintenanceCountForTest)
+                assertFalse(controller.hasTargetBoundsForTest())
+                assertFalse(controller.hasDwellBoundsForTest())
+
+                // Disabling dwell clears dwell bounds and stops dwell maintenance on motion.
+                pos = 150f to 150f
+                controller.onMotion()
+                assertTrue(controller.hasDwellBoundsForTest())
+                prefs.setFeatureEnabled("dwell", false)
+                controller.refresh()
+                assertFalse(controller.hasDwellBoundsForTest())
+                val dwellCountBefore = controller.dwellMaintenanceCountForTest
+                controller.onMotion()
+                assertEquals(dwellCountBefore, controller.dwellMaintenanceCountForTest)
+                assertFalse(controller.hasDwellBoundsForTest())
+
+                // 4. Snap + talkback: hit-tests TalkBack AccessibilityNodeInfo targets without dwell, keeps snap hover.
+                prefs.setFeatureEnabled("advanced_haptics", false)
+                prefs.setFeatureEnabled("talkback", true)
+                controller.refresh()
+                val hitCountBeforeTalkback = controller.motionTargetHitTestCountForTest
+                controller.onMotion()
+                assertEquals(hitCountBeforeTalkback + 1, controller.motionTargetHitTestCountForTest)
+                assertEquals(dwellCountBefore, controller.dwellMaintenanceCountForTest)
+                assertTrue(controller.hasTargetBoundsForTest())
+                assertFalse(controller.hasDwellBoundsForTest())
+                assertEquals(targetRect, highlight)
+
+                // 5. Dwell-only (snap off): hit-tests targetRects and maintains dwell without snap highlight.
+                prefs.setFeatureEnabled("talkback", false)
+                prefs.setFeatureEnabled("snap", false)
+                prefs.setFeatureEnabled("dwell", true)
+                controller.refresh()
+                assertNull(highlight)
+                val hitCountBeforeDwellOnly = controller.motionTargetHitTestCountForTest
+                controller.onMotion()
+                assertEquals(hitCountBeforeDwellOnly + 1, controller.motionTargetHitTestCountForTest)
+                assertEquals(dwellCountBefore + 1, controller.dwellMaintenanceCountForTest)
+                assertTrue(controller.hasTargetBoundsForTest())
+                assertTrue(controller.hasDwellBoundsForTest())
+                assertNull(highlight)
+                assertEquals(0, clicks)
             }
         } finally {
             main.runOnMainSync {
