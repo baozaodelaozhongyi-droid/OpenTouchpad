@@ -111,7 +111,7 @@ internal class AccessibilityAssist(
     private var centerSnapAnim: ValueAnimator? = null
     private var scanInFlight = false
     private var rescanPending = false
-    private var scanGeneration = 0
+    @Volatile private var scanGeneration = 0
     private var targetsDirty = true
     private var lastScan = 0L
     private var focusedBounds: Rect? = null
@@ -224,6 +224,7 @@ internal class AccessibilityAssist(
         targetsDirty = true
         targetBounds = null
         if (clearHighlight) {
+            invalidateAsyncScans()
             cancelPendingSnap()
             scanResult = TargetScanResult.EMPTY
             clearSnapHighlight()
@@ -235,18 +236,18 @@ internal class AccessibilityAssist(
                 firstDirtyUptimeMs = 0L
                 handler.removeCallbacks(debouncedScanRunnable)
                 triggerTargetScan(force = true)
-            } else if (clearHighlight) {
-                firstDirtyUptimeMs = now
-                handler.removeCallbacks(debouncedScanRunnable)
-                handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
             } else {
-                if (firstDirtyUptimeMs == 0L) {
+                val deadlineMs = TargetScanTiming.resolveDebouncedDeadlineUptimeMs(
+                    nowUptimeMs = now,
+                    firstDirtyUptimeMs = firstDirtyUptimeMs,
+                    resetWindow = clearHighlight,
+                )
+                if (clearHighlight || firstDirtyUptimeMs == 0L) {
                     firstDirtyUptimeMs = now
+                }
+                if (deadlineMs > 0L) {
                     handler.removeCallbacks(debouncedScanRunnable)
-                    handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
-                } else if (now - firstDirtyUptimeMs < MAX_CONTENT_SCAN_DEFER_MS) {
-                    handler.removeCallbacks(debouncedScanRunnable)
-                    handler.postDelayed(debouncedScanRunnable, ASYNC_SCAN_DEBOUNCE_MS)
+                    handler.postAtTime(debouncedScanRunnable, deadlineMs)
                 }
             }
         }
@@ -463,14 +464,19 @@ internal class AccessibilityAssist(
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun clearTargets() {
+    private fun invalidateAsyncScans() {
         scanGeneration++
         // suspend() removes queued handler callbacks, including a posted scan completion;
-        // release scanInFlight here so old-generation callbacks cannot touch new scans.
+        // strong invalidations also discard in-flight/posted stale results. Release scanInFlight
+        // and drop any queued stale scan here so old-generation callbacks cannot touch new scans.
         scanInFlight = false
         rescanPending = false
         scanExecutor?.queue?.clear()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun clearTargets() {
+        invalidateAsyncScans()
         firstDirtyUptimeMs = 0L
         lastScan = 0L
         cancelPendingSnap()
@@ -527,6 +533,7 @@ internal class AccessibilityAssist(
         val ownPkg = service.packageName
         try {
             ensureScanExecutor().execute {
+                if (generation != scanGeneration) return@execute
                 val result = try {
                     collectTargetsOffThread(
                         ownPkg = ownPkg,
@@ -1713,8 +1720,6 @@ internal class AccessibilityAssist(
         private const val MAX_RAW_CHILDREN_TOTAL = 4500
         private const val MAX_WINDOW_REGION_RECTS = 24
         private const val ROLE_DESCRIPTION_KEY = "AccessibilityNodeInfo.roleDescription"
-        private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
-        private const val MAX_CONTENT_SCAN_DEFER_MS = 250L
         private const val PENDING_RELEASE_SNAP_WINDOW_MS = 260L
         private const val PENDING_HOLD_SNAP_SCAN_WINDOW_MS = 260L
         private const val HOLD_SNAP_CANCEL_DIST_DP = 2f
@@ -1905,5 +1910,22 @@ internal object VoiceCommands {
         if (command.isEmpty()) return null
         val index = phrases.indexOfFirst { group -> group.split('|').any { normalized(it) == command } }
         return actions.getOrNull(index)
+    }
+}
+
+internal object TargetScanTiming {
+    private const val ASYNC_SCAN_DEBOUNCE_MS = 90L
+    private const val MAX_CONTENT_SCAN_DEFER_MS = 250L
+
+    // Returns 0L once the max-defer cap is reached so callers keep the already-due task.
+    fun resolveDebouncedDeadlineUptimeMs(
+        nowUptimeMs: Long,
+        firstDirtyUptimeMs: Long,
+        resetWindow: Boolean = false,
+    ): Long {
+        if (resetWindow || firstDirtyUptimeMs <= 0L) return nowUptimeMs + ASYNC_SCAN_DEBOUNCE_MS
+        val capUptimeMs = firstDirtyUptimeMs + MAX_CONTENT_SCAN_DEFER_MS
+        if (nowUptimeMs >= capUptimeMs) return 0L
+        return minOf(nowUptimeMs + ASYNC_SCAN_DEBOUNCE_MS, capUptimeMs)
     }
 }

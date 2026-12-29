@@ -89,7 +89,10 @@ class AssistanceRuntimeTest {
         }
     }
 
-    private class AssistService(context: Context, private val missingHardware: Boolean, private val ownRoot: Boolean = false) : AccessibilityService() {
+    private class AssistService(
+        context: Context, private val missingHardware: Boolean, private val ownRoot: Boolean = false,
+        private val targetBounds: () -> Rect = { Rect(100, 100, 200, 200) },
+    ) : AccessibilityService() {
         init { attachBaseContext(context) }
         override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
         override fun onInterrupt() = Unit
@@ -103,7 +106,7 @@ class AssistanceRuntimeTest {
             isVisibleToUser = true
             isEnabled = true
             isClickable = true
-            setBoundsInScreen(Rect(100, 100, 200, 200))
+            setBoundsInScreen(Rect(targetBounds()))
         }
     }
 
@@ -338,14 +341,16 @@ class AssistanceRuntimeTest {
         prefs.assistSnapStrength = AssistSnapConfig.DEFAULT_STRENGTH
         prefs.assistSnapBrake = AssistSnapConfig.DEFAULT_BRAKE
         prefs.assistSnapRadiusDp = AssistSnapConfig.DEFAULT_RADIUS_DP
+        prefs.assistSnapHighlight = true
     }
 
-    private fun assertSnapAndBrakeActive(controller: AccessibilityAssist) {
+    private fun assertSnapAndBrakeActive(controller: AccessibilityAssist, bounds: Rect = Rect(100, 100, 200, 200)) {
         assertEquals(1, controller.snapTargetCountForTest())
         assertTrue(controller.adjust(1f, 1f, false).first < 1f)
-        val click = controller.resolveClickPoint(99f, 150f)
+        val click = controller.resolveClickPoint(bounds.left - 1f, bounds.exactCenterY())
         assertTrue(click.wasEdgeSnapped)
-        assertTrue("Expected snapped x in [100, 200), got ${click.x}", click.x >= 100f && click.x < 200f)
+        assertTrue("Expected snapped x in [${bounds.left}, ${bounds.right}), got ${click.x}",
+            click.x >= bounds.left.toFloat() && click.x < bounds.right.toFloat())
     }
 
     @Test
@@ -459,6 +464,138 @@ class AssistanceRuntimeTest {
                 assist?.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
             }
+        }
+    }
+
+    private class AsyncAssistEnv(val executor: ManualScanExecutor, private val runOnMain: (() -> Unit) -> Unit) {
+        lateinit var controller: AccessibilityAssist
+        var bounds: Rect = Rect(100, 100, 200, 200)
+        var pos: Pair<Float, Float> = 150f to 150f
+        var highlight: SnapRect? = null
+        fun onMain(block: () -> Unit) = runOnMain(block)
+    }
+
+    private fun withAsyncAssist(block: (AsyncAssistEnv) -> Unit) {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        val env = AsyncAssistEnv(ManualScanExecutor()) { task -> main.runOnMainSync { task() } }
+        var initialized = false
+        try {
+            env.onMain {
+                configureSnapOnlyPrefs(prefs)
+                env.controller = AccessibilityAssist(
+                    AssistService(context, true, targetBounds = { env.bounds }), prefs, { true }, { env.pos },
+                    { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
+                    onSnapHighlightChanged = { target, _ -> env.highlight = target?.rect },
+                    asyncScanning = true, scanExecutor = env.executor,
+                )
+                initialized = true
+                env.controller.refresh()
+                env.executor.queue.remove().run()
+            }
+            block(env)
+        } finally {
+            env.onMain {
+                if (initialized) env.controller.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun strongInvalidationDiscardsStaleScansAndKeepsInFlightBounded() = withAsyncAssist { env ->
+        val boundsA = Rect(100, 100, 200, 200)
+        val boundsB = Rect(300, 300, 400, 400)
+        env.onMain {
+            assertEquals(SnapRect(100, 100, 200, 200), env.highlight)
+            assertSnapAndBrakeActive(env.controller, boundsA)
+            // Post an old-screen completion, then strongly invalidate before main drains it.
+            env.controller.invalidateTargets(immediate = true)
+            env.executor.queue.remove().run()
+            env.bounds = boundsB
+            env.controller.invalidateTargets(clearHighlight = true)
+            assertNull(env.highlight)
+            assertEquals(0, env.controller.snapTargetCountForTest())
+        }
+        env.onMain {
+            assertEquals(0, env.controller.snapTargetCountForTest())
+            assertNull(env.highlight)
+            val staleClick = env.controller.resolveClickPoint(99f, 150f)
+            assertFalse(staleClick.wasEdgeSnapped)
+            assertEquals(99f, staleClick.x, 0.01f)
+            assertEquals(150f, staleClick.y, 0.01f)
+            assertEquals(1f to 1f, env.controller.adjust(1f, 1f, false))
+
+            // Fresh scan for the new target restores highlight, braking, and click snap.
+            env.pos = 350f to 350f
+            env.controller.invalidateTargets(immediate = true, clearHighlight = true)
+            env.executor.queue.remove().run()
+        }
+        env.onMain {
+            assertEquals(SnapRect(300, 300, 400, 400), env.highlight)
+            assertSnapAndBrakeActive(env.controller, boundsB)
+            assertFalse(env.controller.resolveClickPoint(99f, 150f).wasEdgeSnapped)
+
+            // Late off-thread task & posted stale callback must not disrupt a newer in-flight scan,
+            // and repeated strong invalidations keep the single-slot executor queue bounded.
+            env.controller.invalidateTargets(immediate = true)
+            val staleTask = env.executor.queue.remove()
+            env.bounds = boundsA
+            env.pos = 150f to 150f
+            env.controller.invalidateTargets(immediate = true, clearHighlight = true)
+            staleTask.run()
+            val afterStaleRun = env.executor.executeCount
+            env.controller.invalidateTargets(immediate = true)
+            assertEquals(afterStaleRun, env.executor.executeCount)
+            assertEquals(1, env.executor.queue.size)
+
+            env.executor.queue.remove().run()
+            repeat(4) { env.controller.invalidateTargets(immediate = true, clearHighlight = true) }
+            assertEquals(1, env.executor.queue.size)
+        }
+        env.onMain {
+            assertEquals(0, env.controller.snapTargetCountForTest())
+            assertNull(env.highlight)
+            val latestCount = env.executor.executeCount
+            env.controller.invalidateTargets(immediate = true)
+            assertEquals(latestCount, env.executor.executeCount)
+            assertEquals(1, env.executor.queue.size)
+            env.executor.queue.remove().run()
+        }
+        env.onMain {
+            assertEquals(SnapRect(100, 100, 200, 200), env.highlight)
+            assertSnapAndBrakeActive(env.controller, boundsA)
+        }
+    }
+
+    @Test
+    fun normalInvalidationPreservesCachedTargetsAndInFlightScan() = withAsyncAssist { env ->
+        val boundsA = Rect(100, 100, 200, 200)
+        val boundsB = Rect(300, 300, 400, 400)
+        env.onMain {
+            assertEquals(SnapRect(100, 100, 200, 200), env.highlight)
+            env.controller.invalidateTargets(clearHighlight = false)
+            assertEquals(SnapRect(100, 100, 200, 200), env.highlight)
+            assertSnapAndBrakeActive(env.controller, boundsA)
+
+            env.controller.invalidateTargets(immediate = true, clearHighlight = false)
+            val inFlightCount = env.executor.executeCount
+            env.controller.invalidateTargets(clearHighlight = false)
+            env.controller.invalidateTargets(immediate = true, clearHighlight = false)
+            assertEquals(inFlightCount, env.executor.executeCount)
+            assertEquals(1, env.executor.queue.size)
+            assertEquals(SnapRect(100, 100, 200, 200), env.highlight)
+            assertSnapAndBrakeActive(env.controller, boundsA)
+
+            env.bounds = boundsB
+            env.pos = 350f to 350f
+            env.executor.queue.remove().run()
+        }
+        env.onMain {
+            assertEquals(SnapRect(300, 300, 400, 400), env.highlight)
+            assertSnapAndBrakeActive(env.controller, boundsB)
         }
     }
 
