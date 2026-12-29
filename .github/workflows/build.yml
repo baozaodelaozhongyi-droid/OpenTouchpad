@@ -16,7 +16,7 @@ on:
         default: ''
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ (github.event_name == 'workflow_dispatch' && inputs.fast_unit_only) && 'fast' || 'full' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
 permissions:
@@ -29,6 +29,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+
+      - name: Test CI helper script (ci_run.sh)
+        run: bash scripts/test_ci_run.sh
 
       - name: Validate Gradle Wrapper
         uses: gradle/actions/wrapper-validation@v6

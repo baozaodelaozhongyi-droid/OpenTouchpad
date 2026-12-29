@@ -74,11 +74,12 @@ flowchart TD
 
 | Layer | Mechanism | Enforcement |
 | --- | --- | --- |
-| Policy & DAG invariants | `RepoPolicyTest.kt` (44 JVM unit test files total) | Every `testDebugUnitTest` run |
+| Policy & DAG invariants | `RepoPolicyTest.kt` & JVM unit test suite (`app/src/test/`) | Every `testDebugUnitTest` run |
 | Pure unit coverage | Kover (`app/build.gradle.kts`) | Line `>= 92%`, Branch `>= 76%` |
 | Static checks | Android Lint (`lintDebug`) | `abortOnError = true` |
+| CI helper regression | Offline mock-`gh` tests for `scripts/ci_run.sh` (`build.yml` isolates fast vs. full concurrency groups; full runs reuse same-workflow/branch/SHA `push` runs and verify jobs/APK) | Every `build.yml` `unit-test` run |
 | Release R8 smoke | `scripts/ci_release_apk_smoke.sh` on API 35 | Every `build.yml` run |
-| Multi-API UI/Render/E2E | `smoke-gmd.yml` (22 instrumentation test files across API 28, 31, 35 Phone & Tablet) | Merged JaCoCo Line `>= 95%` |
+| Multi-API UI/Render/E2E | `smoke-gmd.yml` (`app/src/androidTest/` across API 28, 31, 35 Phone & Tablet; standalone `snap-demo-recording` runs by default on `main` push and via manual `include_snap_recording`, skipped by default on non-`main` pushes and PRs) | Merged JaCoCo Line `>= 95%` |
 | Android 16 coexistence | `scripts/ci_two_finger_probe.py` on API 36 emulator via gRPC virtual touch | `two-finger-api36` job in `smoke-gmd.yml` |
 
 > **Empirical API 36 floor note:** Isolated virtual-touchscreen probes across API 26–35 (preserved in git history at `dafac69` / `f83e20f`) confirmed that same-display live gesture injection cannot coexist reliably with simultaneous physical touch on Android 8–15 (injected strokes are cancelled or dropped, and short closed swipes cancel frequently), whereas Android 16 supports continuous coexistence. Production builds therefore keep `LIVE_GESTURE_MIN_API = 36`.

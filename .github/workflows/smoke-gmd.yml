@@ -447,7 +447,7 @@ jobs:
 
   snap-demo-recording:
     name: API 35 · Dense Snap High-Freq Recording
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_snap_recording }}
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.include_snap_recording) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -522,9 +522,12 @@ jobs:
           else
             echo "Device screenrecord exited early; falling back to adb emu screenrecord"
             cat "$RUNNER_TEMP/screenrecord.log" || true
-            if adb emu screenrecord start "$PWD/snap-tiers-highfreq-demo.webm"; then
+            if adb emu screenrecord start "$PWD/snap-tiers-highfreq-demo.webm" >"$RUNNER_TEMP/emu-screenrecord.log" 2>&1; then
               REC_MODE="emu"
               echo "Recording started via adb emu screenrecord"
+            else
+              echo "::warning::Fallback adb emu screenrecord start failed"
+              cat "$RUNNER_TEMP/emu-screenrecord.log" || true
             fi
           fi
 
@@ -537,6 +540,7 @@ jobs:
             TEST_STATUS=1
           fi
 
+          REC_FAIL_REASON=""
           if [ "$REC_MODE" = "device" ]; then
             adb shell 'pkill -2 screenrecord || true'
             for _ in {1..12}; do
@@ -545,17 +549,43 @@ jobs:
             done
             wait "$REC_PID" || true
             sleep 1
-            adb pull /sdcard/snap_tiers_highfreq_demo.mp4 snap-tiers-highfreq-demo.mp4
-          elif [ "$REC_MODE" = "emu" ]; then
-            adb emu screenrecord stop || true
-            sleep 2
-            if [ -s snap-tiers-highfreq-demo.webm ] && command -v ffmpeg >/dev/null 2>&1; then
-              ffmpeg -y -i snap-tiers-highfreq-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart snap-tiers-highfreq-demo.mp4
+            if ! adb pull /sdcard/snap_tiers_highfreq_demo.mp4 snap-tiers-highfreq-demo.mp4; then
+              REC_FAIL_REASON="adb pull /sdcard/snap_tiers_highfreq_demo.mp4 failed"
+              cat "$RUNNER_TEMP/screenrecord.log" || true
+            elif [ ! -s snap-tiers-highfreq-demo.mp4 ]; then
+              REC_FAIL_REASON="device screenrecord produced an empty snap-tiers-highfreq-demo.mp4"
+              cat "$RUNNER_TEMP/screenrecord.log" || true
             fi
+          elif [ "$REC_MODE" = "emu" ]; then
+            if ! adb emu screenrecord stop; then
+              echo "::warning::adb emu screenrecord stop returned non-zero"
+            fi
+            sleep 2
+            if [ ! -s snap-tiers-highfreq-demo.webm ]; then
+              REC_FAIL_REASON="adb emu screenrecord did not produce a non-empty snap-tiers-highfreq-demo.webm"
+            elif ! command -v ffmpeg >/dev/null 2>&1; then
+              REC_FAIL_REASON="ffmpeg is not installed; cannot transcode snap-tiers-highfreq-demo.webm to MP4"
+            elif ! ffmpeg -y -i snap-tiers-highfreq-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart snap-tiers-highfreq-demo.mp4; then
+              REC_FAIL_REASON="ffmpeg failed to transcode snap-tiers-highfreq-demo.webm to snap-tiers-highfreq-demo.mp4"
+            elif [ ! -s snap-tiers-highfreq-demo.mp4 ]; then
+              REC_FAIL_REASON="ffmpeg produced an empty snap-tiers-highfreq-demo.mp4"
+            fi
+          else
+            REC_FAIL_REASON="both device screenrecord and fallback adb emu screenrecord failed to start"
           fi
 
           ls -lh snap-tiers-highfreq-demo.* || true
-          test -s snap-tiers-highfreq-demo.mp4
+          if [ "$TEST_STATUS" -ne 0 ]; then
+            echo "::error::DenseSnapAssistE2ETest failed (see snap-tiers-demo-test.log)"
+          fi
+          if [ -n "$REC_FAIL_REASON" ]; then
+            echo "::error::Snap demo recording failed (mode=${REC_MODE}): ${REC_FAIL_REASON}"
+            exit 1
+          fi
+          if [ ! -s snap-tiers-highfreq-demo.mp4 ]; then
+            echo "::error::Expected non-empty snap-tiers-highfreq-demo.mp4 was not produced (mode=${REC_MODE})"
+            exit 1
+          fi
           if command -v ffprobe >/dev/null 2>&1; then
             ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height,avg_frame_rate -of default=noprint_wrappers=1 snap-tiers-highfreq-demo.mp4 | tee -a "$GITHUB_STEP_SUMMARY"
           fi
