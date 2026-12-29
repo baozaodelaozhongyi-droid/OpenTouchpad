@@ -489,6 +489,8 @@ class AssistanceRuntimeTest {
                     AssistService(context, true, targetBounds = { env.bounds }), prefs, { true }, { env.pos },
                     { _, _ -> }, {}, {}, {}, { Surface.ROTATION_0 },
                     onSnapHighlightChanged = { target, _ -> env.highlight = target?.rect },
+                    // Keep both mock targets within screen bounds regardless of emulator dimensions.
+                    screenBounds = { 800 to 800 },
                     asyncScanning = true, scanExecutor = env.executor,
                 )
                 initialized = true
