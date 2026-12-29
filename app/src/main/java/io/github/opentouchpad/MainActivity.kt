@@ -551,6 +551,9 @@ class MainActivity : Activity() {
                     } else {
                         ConfigImportResult.Error("Unable to read config file or file exceeds size limit")
                     }
+                    if (result is ConfigImportResult.Success) {
+                        runCatching { GestureShortcuts.names(appContext) }
+                    }
                     mainHandler.post {
                         if (!isFinishing && !isDestroyed) {
                             handleConfigImportResult(result)
@@ -567,47 +570,67 @@ class MainActivity : Activity() {
                 toast(getString(R.string.config_import_failed))
             }
             is ConfigImportResult.Success -> {
-                when (result.confirmationKind) {
-                    ConfigImportConfirmation.NONE -> {
-                        applyImportedConfig(result.settings, allowEmptySnapshot = false)
-                    }
-                    ConfigImportConfirmation.PARTIAL_IGNORED -> {
-                        val message = when {
-                            result.repairedKeys.isEmpty() -> getString(
-                                R.string.config_import_partial_message,
-                                result.settings.size,
-                                result.ignoredKeyCount,
-                            )
-                            result.ignoredKeyCount == 0 -> getString(
-                                R.string.config_import_repaired_message,
-                                result.settings.size,
-                                result.repairedKeyCount,
-                                result.repairedKeys.joinToString(", "),
-                            )
-                            else -> getString(
-                                R.string.config_import_partial_repaired_message,
-                                result.settings.size,
-                                result.ignoredKeyCount,
-                                result.repairedKeyCount,
-                                result.repairedKeys.joinToString(", "),
-                            )
-                        }
-                        showConfigImportConfirmDialog(
-                            message = message,
-                            settings = result.settings,
-                            allowEmptySnapshot = false,
-                        )
-                    }
-                    ConfigImportConfirmation.EMPTY_SNAPSHOT -> {
-                        showConfigImportConfirmDialog(
-                            message = getString(R.string.config_import_empty_message),
-                            settings = result.settings,
-                            allowEmptySnapshot = true,
-                        )
-                    }
+                val review = reviewConfigImport(
+                    result = result,
+                    currentVoiceEnabled = prefs.featureEnabled("voice"),
+                    existingGestureNames = GestureShortcuts.names(this),
+                    currentGestureAction = prefs::gestureAction,
+                )
+                if (!review.requiresConfirmation) {
+                    applyImportedConfig(result.settings, allowEmptySnapshot = false)
+                    return
+                }
+                showConfigImportConfirmDialog(
+                    message = buildConfigImportConfirmMessage(result, review),
+                    settings = result.settings,
+                    allowEmptySnapshot = review.baseConfirmation == ConfigImportConfirmation.EMPTY_SNAPSHOT,
+                )
+            }
+        }
+    }
+
+    private fun buildConfigImportConfirmMessage(
+        result: ConfigImportResult.Success,
+        review: ConfigImportReview,
+    ): String {
+        val parts = ArrayList<String>(3)
+        when (review.baseConfirmation) {
+            ConfigImportConfirmation.NONE -> Unit
+            ConfigImportConfirmation.EMPTY_SNAPSHOT ->
+                parts += getString(R.string.config_import_empty_message)
+            ConfigImportConfirmation.PARTIAL_IGNORED -> {
+                parts += when {
+                    result.repairedKeys.isEmpty() -> getString(
+                        R.string.config_import_partial_message,
+                        result.settings.size,
+                        result.ignoredKeyCount,
+                    )
+                    result.ignoredKeyCount == 0 -> getString(
+                        R.string.config_import_repaired_message,
+                        result.settings.size,
+                        result.repairedKeyCount,
+                        result.repairedKeys.joinToString(", "),
+                    )
+                    else -> getString(
+                        R.string.config_import_partial_repaired_message,
+                        result.settings.size,
+                        result.ignoredKeyCount,
+                        result.repairedKeyCount,
+                        result.repairedKeys.joinToString(", "),
+                    )
                 }
             }
         }
+        if (review.enablesOfflineVoice) {
+            parts += getString(R.string.config_import_voice_enable_warning)
+        }
+        if (review.reboundExistingGestures.isNotEmpty()) {
+            parts += getString(
+                R.string.config_import_gesture_rebind_warning,
+                review.reboundExistingGestures.joinToString(", "),
+            )
+        }
+        return parts.joinToString("\n\n")
     }
 
     private fun showConfigImportConfirmDialog(
@@ -822,16 +845,24 @@ class MainActivity : Activity() {
             }
 
     private fun chooseAssistAction(onPicked: (String) -> Unit) {
-        val actions = listOf("click", "longpress", "back", "home", "recents", "scrollup", "scrolldown", "focus_next", "dwell_toggle", "camera", "wechat")
+        val actions = AssistActions.SELECTABLE_ACTIONS
         val labels = actions.map(::assistActionLabel)
-        showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_choose_action)
-            .setItems(labels.toTypedArray()) { _, index -> onPicked(actions[index]) }.create())
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.assist_choose_action)
+                .setItems(labels.toTypedArray()) { _, index -> onPicked(actions[index]) }
+                .setNegativeButton(android.R.string.cancel, null)
+                .create(),
+        )
     }
 
     private fun showSwitchConfiguration() {
-        val labels = (0..3).map { slot -> "${slot + 1} · ${android.view.KeyEvent.keyCodeToString(prefs.switchKey(slot))} · ${prefs.switchAction(slot)}" }
+        val labels = (0..3).map { slot ->
+            "${slot + 1} · ${android.view.KeyEvent.keyCodeToString(prefs.switchKey(slot))} · ${assistActionLabel(prefs.switchAction(slot))}"
+        }
         showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_switch_config)
             .setItems(labels.toTypedArray()) { _, slot ->
+                val maxKeyCode = android.view.KeyEvent.getMaxKeyCode().coerceAtMost(AssistActions.MAX_SWITCH_KEY_CODE)
                 val input = EditText(this).apply {
                     inputType = android.text.InputType.TYPE_CLASS_NUMBER
                     setText(prefs.switchKey(slot).toString())
@@ -839,9 +870,23 @@ class MainActivity : Activity() {
                 val capture = AlertDialog.Builder(this).setTitle(R.string.assist_press_switch).setView(input)
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(android.R.string.ok) { _, _ ->
-                        input.text.toString().toIntOrNull()?.takeIf { it in 1..android.view.KeyEvent.getMaxKeyCode() }?.let { code ->
-                            prefs.setSwitchKey(slot, code)
-                            chooseAssistAction { prefs.setSwitchAction(slot, it) }
+                        val code = input.text.toString().trim().toIntOrNull()
+                        if (code == null || code !in AssistActions.MIN_SWITCH_KEY_CODE..maxKeyCode) {
+                            toast(getString(R.string.assist_switch_key_invalid, maxKeyCode))
+                            return@setPositiveButton
+                        }
+                        prefs.findDuplicateSwitchSlot(slot, code)?.let { dup ->
+                            toast(getString(R.string.assist_switch_key_duplicate, dup + 1))
+                            return@setPositiveButton
+                        }
+                        chooseAssistAction { action ->
+                            when (prefs.setSwitchBinding(slot, code, action, maxKeyCode)) {
+                                SwitchBindingSaveResult.DUPLICATE_KEY ->
+                                    toast(getString(R.string.assist_switch_key_duplicate, (prefs.findDuplicateSwitchSlot(slot, code) ?: slot) + 1))
+                                SwitchBindingSaveResult.INVALID_KEY ->
+                                    toast(getString(R.string.assist_switch_key_invalid, maxKeyCode))
+                                SwitchBindingSaveResult.SAVED, SwitchBindingSaveResult.INVALID_ACTION -> Unit
+                            }
                         }
                     }.create()
                 capture.setOnKeyListener { _, code, event ->

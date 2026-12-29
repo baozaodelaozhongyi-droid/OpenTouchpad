@@ -361,6 +361,36 @@ class MainActivitySmokeTest {
             assertEquals("click", prefs.switchAction(0))
             assertEquals(200, prefs.switchKey(0))
 
+            // Cancelling action picker must not persist the entered key code.
+            clickTextRow(scenario, targetContext.getString(R.string.assist_switch_config))
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText("205")
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+            scenario.onActivity { activity ->
+                val picker = requireNotNull(activity.activeDialogForTest)
+                picker.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).performClick()
+            }
+            waitForIdle()
+            assertEquals(200, prefs.switchKey(0))
+            assertEquals("click", prefs.switchAction(0))
+
+            // Duplicate key already assigned to slot 1 is rejected before opening action picker.
+            clickTextRow(scenario, targetContext.getString(R.string.assist_switch_config))
+            selectDialogItem(scenario, 0)
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                requireNotNull(findEditText(dialog.window!!.decorView)).setText(prefs.switchKey(1).toString())
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            }
+            waitForIdle()
+            scenario.onActivity { activity -> assertNull(activity.activeDialogForTest) }
+            assertEquals(200, prefs.switchKey(0))
+            assertEquals("click", prefs.switchAction(0))
+
             clickTextRow(scenario, targetContext.getString(R.string.assist_record))
             scenario.onActivity { activity ->
                 val dialog = requireNotNull(activity.activeDialogForTest)
@@ -1302,6 +1332,79 @@ class MainActivitySmokeTest {
             assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
             scenario.onActivity { it.activeDialogForTest?.dismiss() }
             assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+
+            // Clean snapshot turning offline voice OFF -> ON requires explicit confirmation.
+            val voiceEnable = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.25,"assist_voice":true}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.NONE, voiceEnable.confirmationKind)
+            scenario.onActivity { activity -> activity.handleConfigImportResult(voiceEnable) }
+            assertTrue(
+                "Turning offline voice from off to on must require confirmation",
+                waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
+            )
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val msg = dialog.findViewById<android.widget.TextView>(android.R.id.message)?.text?.toString().orEmpty()
+                assertTrue(msg.contains(targetContext.getString(R.string.config_import_voice_enable_warning)))
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)?.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+            assertFalse(Prefs(targetContext).featureEnabled("voice"))
+            assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
+
+            // Combined partial-ignored + voice-enable keeps original warning alongside voice warning.
+            val partialWithVoice = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.3,"assist_voice":true,"assistKey_0":0}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, partialWithVoice.confirmationKind)
+            scenario.onActivity { activity -> activity.handleConfigImportResult(partialWithVoice) }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+            scenario.onActivity { activity ->
+                val dialog = requireNotNull(activity.activeDialogForTest)
+                val msg = dialog.findViewById<android.widget.TextView>(android.R.id.message)?.text?.toString().orEmpty()
+                assertTrue(msg.contains(targetContext.getString(R.string.config_import_voice_enable_warning)))
+                assertTrue(msg.contains(targetContext.getString(R.string.config_import_partial_message, 2, 1)))
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)?.performClick()
+            }
+            assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+            assertFalse(Prefs(targetContext).featureEnabled("voice"))
+            assertEquals(2.75f, Prefs(targetContext).sensitivity, 0.001f)
+
+            // Clean snapshot binding/rebinding an existing local gesture also requires confirmation.
+            val confirmGesture = "import-confirm-${SystemClock.uptimeMillis()}"
+            val gestureShape = android.gesture.Gesture().apply {
+                addStroke(android.gesture.GestureStroke(arrayListOf(
+                    android.gesture.GesturePoint(0f, 0f, 0L),
+                    android.gesture.GesturePoint(120f, 0f, 30L),
+                    android.gesture.GesturePoint(120f, 120f, 60L),
+                )))
+            }
+            try {
+                assertTrue(GestureShortcuts.save(targetContext, confirmGesture, gestureShape))
+                val gestureAndVoice = ConfigBackupCodec.decode(
+                    """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.4,"assist_voice":true,"assistGesture_$confirmGesture":"wechat"}}""",
+                ) as ConfigImportResult.Success
+                assertEquals(ConfigImportConfirmation.NONE, gestureAndVoice.confirmationKind)
+                scenario.onActivity { activity -> activity.handleConfigImportResult(gestureAndVoice) }
+                assertTrue(waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true })
+                scenario.onActivity { activity ->
+                    val dialog = requireNotNull(activity.activeDialogForTest)
+                    val msg = dialog.findViewById<android.widget.TextView>(android.R.id.message)?.text?.toString().orEmpty()
+                    assertTrue(msg.contains(targetContext.getString(R.string.config_import_voice_enable_warning)))
+                    assertTrue(msg.contains(confirmGesture))
+                    dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.performClick()
+                }
+                assertTrue(
+                    "Confirmed import should apply voice and gesture binding",
+                    waitForCondition(scenario, timeoutMs = 5_000L) {
+                        val current = Prefs(targetContext)
+                        current.featureEnabled("voice") && current.gestureAction(confirmGesture) == "wechat"
+                    },
+                )
+            } finally {
+                GestureShortcuts.remove(targetContext, confirmGesture, Prefs(targetContext))
+            }
         }
 
         // 4. Applying decoded round-trip snapshot clears legacy 'buttons' and preserves non-default buttons_4

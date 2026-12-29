@@ -310,6 +310,53 @@ class ReceiversAndKeepAliveTest {
             } finally {
                 streamDecoded?.recycle()
             }
+            // Tight byte budget, pixel budget, and pre-cancellation reject cleanly and leave no temp files.
+            assertEquals(
+                null,
+                CustomBackgroundManager.decodeFromTempStreamViaBitmapFactory(
+                    targetContext.contentResolver,
+                    Uri.fromFile(jpgFile),
+                    targetContext.cacheDir,
+                    maxDim = 400,
+                    maxBytes = 16L,
+                ),
+            )
+            assertEquals(
+                null,
+                CustomBackgroundManager.decodeFromTempStreamViaBitmapFactory(
+                    targetContext.contentResolver,
+                    Uri.fromFile(jpgFile),
+                    targetContext.cacheDir,
+                    maxDim = 400,
+                    maxSourcePixels = 100L,
+                ),
+            )
+            assertEquals(
+                null,
+                CustomBackgroundManager.decodeFromTempStreamViaBitmapFactory(
+                    targetContext.contentResolver,
+                    Uri.fromFile(jpgFile),
+                    targetContext.cacheDir,
+                    maxDim = 400,
+                    isCancelled = { true },
+                ),
+            )
+            assertTrue(
+                targetContext.cacheDir.listFiles().orEmpty().none { it.name.startsWith("bg_decode_") },
+            )
+            // Stale slot epoch is intercepted before decoding and preserves existing saved background.
+            val staleEpoch = CustomBackgroundManager.beginTouchpadBgSave()
+            CustomBackgroundManager.beginTouchpadBgSave()
+            assertFalse(
+                CustomBackgroundManager.saveBackgroundFromUri(
+                    targetContext,
+                    Uri.fromFile(jpgFile),
+                    targetSave,
+                    maxDim = 400,
+                    expectedEpoch = staleEpoch,
+                ),
+            )
+            assertTrue(saved.contentEquals(targetSave.readBytes()))
             val wide = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
             val rotated = CustomBackgroundManager.applyExifOrientationIfNeeded(wide, jpgFile.absolutePath)
             assertEquals("90-degree EXIF rotation must swap width and height", 200, rotated.width)

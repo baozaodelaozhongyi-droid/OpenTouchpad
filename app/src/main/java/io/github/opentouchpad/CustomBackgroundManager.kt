@@ -14,6 +14,108 @@ import android.os.Looper
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.CancellationException
+
+internal const val FALLBACK_BG_MAX_STREAM_BYTES: Long = 64L * 1024L * 1024L
+internal const val FALLBACK_BG_COPY_CHUNK_BYTES: Int = 16 * 1024
+// Allows high-megapixel phone photos (up to 200 MP, e.g. 16320x12240) while blocking decode bombs.
+internal const val FALLBACK_BG_MAX_SOURCE_PIXELS: Long = 250_000_000L
+internal const val FALLBACK_BG_MAX_SOURCE_DIM: Int = 32_768
+internal const val FALLBACK_BG_MAX_DECODED_PIXELS: Long = 16_000_000L
+
+internal enum class FallbackStreamCopyStatus { OK, EMPTY, EXCEEDED_BUDGET, CANCELLED }
+
+internal data class FallbackDecodePlan(val inSampleSize: Int, val estimatedWidth: Int, val estimatedHeight: Int)
+
+internal fun copyStreamWithBudget(
+    input: InputStream,
+    output: OutputStream,
+    maxBytes: Long = FALLBACK_BG_MAX_STREAM_BYTES,
+    chunkSize: Int = FALLBACK_BG_COPY_CHUNK_BYTES,
+    isCancelled: () -> Boolean = { false },
+): FallbackStreamCopyStatus {
+    if (isCancelled()) return FallbackStreamCopyStatus.CANCELLED
+    if (maxBytes <= 0L) return FallbackStreamCopyStatus.EXCEEDED_BUDGET
+    val buf = ByteArray(chunkSize.coerceAtLeast(1))
+    var total = 0L
+    while (true) {
+        if (isCancelled()) return FallbackStreamCopyStatus.CANCELLED
+        val remaining = maxBytes - total
+        val toRead = if (remaining >= buf.size.toLong()) buf.size else (remaining + 1L).toInt()
+        val read = input.read(buf, 0, toRead)
+        if (read < 0) break
+        if (read == 0) continue
+        total += read
+        if (total > maxBytes) return FallbackStreamCopyStatus.EXCEEDED_BUDGET
+        output.write(buf, 0, read)
+    }
+    return when {
+        isCancelled() -> FallbackStreamCopyStatus.CANCELLED
+        total > 0L -> FallbackStreamCopyStatus.OK
+        else -> FallbackStreamCopyStatus.EMPTY
+    }
+}
+
+internal fun planFallbackDecode(
+    srcWidth: Int,
+    srcHeight: Int,
+    maxDim: Int,
+    maxSourcePixels: Long = FALLBACK_BG_MAX_SOURCE_PIXELS,
+    maxSourceDim: Int = FALLBACK_BG_MAX_SOURCE_DIM,
+    maxDecodedPixels: Long = FALLBACK_BG_MAX_DECODED_PIXELS,
+): FallbackDecodePlan? {
+    if (srcWidth <= 0 || srcHeight <= 0 || maxDim <= 0 ||
+        maxSourcePixels <= 0L || maxSourceDim <= 0 || maxDecodedPixels <= 0L ||
+        srcWidth > maxSourceDim || srcHeight > maxSourceDim
+    ) return null
+    val sourcePixels = srcWidth.toLong() * srcHeight.toLong()
+    if (sourcePixels <= 0L || sourcePixels > maxSourcePixels) return null
+
+    var inSample = 1
+    val maxSrc = maxOf(srcWidth, srcHeight)
+    while (maxSrc / (inSample * 2) >= maxDim && inSample <= Int.MAX_VALUE / 2) inSample *= 2
+    fun estDim(dim: Int, sample: Int): Long = ((dim.toLong() + sample - 1L) / sample).coerceAtLeast(1L)
+    while (estDim(srcWidth, inSample) * estDim(srcHeight, inSample) > maxDecodedPixels && inSample <= Int.MAX_VALUE / 2) {
+        val next = inSample * 2
+        if (estDim(srcWidth, next) == estDim(srcWidth, inSample) &&
+            estDim(srcHeight, next) == estDim(srcHeight, inSample)
+        ) break
+        inSample = next
+    }
+    val estW = estDim(srcWidth, inSample)
+    val estH = estDim(srcHeight, inSample)
+    return if (estW * estH <= maxDecodedPixels) FallbackDecodePlan(inSample, estW.toInt(), estH.toInt()) else null
+}
+
+internal fun <T> withBoundedTempStreamFile(
+    cacheDir: File,
+    openStream: () -> InputStream?,
+    maxBytes: Long = FALLBACK_BG_MAX_STREAM_BYTES,
+    chunkSize: Int = FALLBACK_BG_COPY_CHUNK_BYTES,
+    isCancelled: () -> Boolean = { false },
+    decode: (File) -> T?,
+): T? {
+    if (isCancelled()) return null
+    val tempCacheFile = File.createTempFile("bg_decode_", ".tmp", cacheDir)
+    return try {
+        val status = openStream()?.use { input ->
+            FileOutputStream(tempCacheFile).use { output ->
+                copyStreamWithBudget(input, output, maxBytes, chunkSize, isCancelled)
+            }
+        } ?: return null
+        if (status != FallbackStreamCopyStatus.OK || isCancelled() ||
+            !tempCacheFile.exists() || tempCacheFile.length() == 0L
+        ) return null
+        decode(tempCacheFile)
+    } catch (_: IOException) {
+        null
+    } finally {
+        tempCacheFile.delete()
+    }
+}
 
 /**
  * Pure-JVM per-slot epoch guard ensuring an in-flight background save cannot write stale pixels
@@ -32,6 +134,9 @@ internal class BackgroundSlotEpoch(private val postChange: () -> Unit = {}) {
 
     @Synchronized
     fun current(): Long = currentEpoch
+
+    @Synchronized
+    fun isCurrent(expectedEpoch: Long): Boolean = currentEpoch == expectedEpoch
 
     @Synchronized
     fun commitIfCurrent(expectedEpoch: Long, action: () -> Boolean): Boolean? {
@@ -141,6 +246,10 @@ object CustomBackgroundManager {
     ): Boolean {
         val slotEpoch = slotEpochFor(targetFile)
         val effectiveEpoch = expectedEpoch ?: slotEpoch?.beginSave()
+        val isCancelled: () -> Boolean = {
+            slotEpoch != null && effectiveEpoch != null && !slotEpoch.isCurrent(effectiveEpoch)
+        }
+        if (isCancelled()) return false
         var decodedBitmap: Bitmap? = null
         try {
             val cr = context.contentResolver
@@ -154,6 +263,7 @@ object CustomBackgroundManager {
                 try {
                     val source = ImageDecoder.createSource(cr, uri)
                     decodedBitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        if (isCancelled()) throw CancellationException("Background save superseded")
                         val srcW = info.size.width
                         val srcH = info.size.height
                         val maxSrc = maxOf(srcW, srcH)
@@ -167,17 +277,36 @@ object CustomBackgroundManager {
                         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     }
                 } catch (e: Throwable) {
-                    // Provider exception messages and causes can contain the original URI.
-                    Log.w(TAG, "ImageDecoder failed (${e.javaClass.simpleName}), trying cached stream")
+                    if (!isCancelled()) {
+                        // Provider exception messages and causes can contain the original URI.
+                        Log.w(TAG, "ImageDecoder failed (${e.javaClass.simpleName}), trying cached stream")
+                    }
                     decodedBitmap = null
                 }
             }
 
+            if (isCancelled()) {
+                decodedBitmap?.recycle()
+                decodedBitmap = null
+                return false
+            }
+
             // 2. 降级方案（API < 28 或 ImageDecoder 解码失败时）：
-            // 先将输入流单次拷贝到应用内部沙箱临时缓存文件中，再通过本地文件路径安全探测尺寸、解码并应用 EXIF 旋转。
+            // 先将输入流单次有界拷贝到应用内部沙箱临时缓存文件中，再通过本地文件路径安全探测尺寸、解码并应用 EXIF 旋转。
             if (decodedBitmap == null) {
-                decodedBitmap = decodeFromTempStreamViaBitmapFactory(cr, uri, context.cacheDir, maxDim)
-                    ?: return false
+                decodedBitmap = decodeFromTempStreamViaBitmapFactory(
+                    cr = cr,
+                    uri = uri,
+                    cacheDir = context.cacheDir,
+                    maxDim = maxDim,
+                    isCancelled = isCancelled,
+                ) ?: return false
+            }
+
+            if (isCancelled()) {
+                decodedBitmap?.recycle()
+                decodedBitmap = null
+                return false
             }
 
             val bmp = decodedBitmap ?: return false
@@ -245,43 +374,45 @@ object CustomBackgroundManager {
         uri: Uri,
         cacheDir: File,
         maxDim: Int,
-    ): Bitmap? {
-        val tempCacheFile = File.createTempFile("bg_decode_", ".tmp", cacheDir)
-        try {
-            cr.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempCacheFile).use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return null
+        maxBytes: Long = FALLBACK_BG_MAX_STREAM_BYTES,
+        maxSourcePixels: Long = FALLBACK_BG_MAX_SOURCE_PIXELS,
+        maxSourceDim: Int = FALLBACK_BG_MAX_SOURCE_DIM,
+        maxDecodedPixels: Long = FALLBACK_BG_MAX_DECODED_PIXELS,
+        isCancelled: () -> Boolean = { false },
+    ): Bitmap? = withBoundedTempStreamFile(
+        cacheDir = cacheDir,
+        openStream = { cr.openInputStream(uri) },
+        maxBytes = maxBytes,
+        isCancelled = isCancelled,
+    ) { tempCacheFile ->
+        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(tempCacheFile.absolutePath, boundsOptions)
+        val plan = planFallbackDecode(
+            srcWidth = boundsOptions.outWidth,
+            srcHeight = boundsOptions.outHeight,
+            maxDim = maxDim,
+            maxSourcePixels = maxSourcePixels,
+            maxSourceDim = maxSourceDim,
+            maxDecodedPixels = maxDecodedPixels,
+        ) ?: return@withBoundedTempStreamFile null
+        if (isCancelled()) return@withBoundedTempStreamFile null
 
-            if (!tempCacheFile.exists() || tempCacheFile.length() == 0L) return null
-
-            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(tempCacheFile.absolutePath, boundsOptions)
-            val srcW = boundsOptions.outWidth
-            val srcH = boundsOptions.outHeight
-            if (srcW <= 0 || srcH <= 0) return null
-
-            var inSample = 1
-            val maxSrc = maxOf(srcW, srcH)
-            while (maxSrc / (inSample * 2) >= maxDim) {
-                inSample *= 2
-            }
-
-            val decodeOptions = BitmapFactory.Options().apply {
-                inSampleSize = inSample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val rawBmp = BitmapFactory.decodeFile(tempCacheFile.absolutePath, decodeOptions)
-            return if (rawBmp != null) {
-                val oriented = applyExifOrientationIfNeeded(rawBmp, tempCacheFile.absolutePath)
-                downscaleIfExceedsMaxDim(oriented, maxDim)
-            } else {
-                null
-            }
-        } finally {
-            tempCacheFile.delete()
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = plan.inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
+        val rawBmp = BitmapFactory.decodeFile(tempCacheFile.absolutePath, decodeOptions)
+            ?: return@withBoundedTempStreamFile null
+        if (isCancelled()) {
+            rawBmp.recycle()
+            return@withBoundedTempStreamFile null
+        }
+        val oriented = applyExifOrientationIfNeeded(rawBmp, tempCacheFile.absolutePath)
+        if (isCancelled()) {
+            oriented.recycle()
+            return@withBoundedTempStreamFile null
+        }
+        downscaleIfExceedsMaxDim(oriented, maxDim)
     }
 
     internal fun downscaleIfExceedsMaxDim(bitmap: Bitmap, maxDim: Int): Bitmap {

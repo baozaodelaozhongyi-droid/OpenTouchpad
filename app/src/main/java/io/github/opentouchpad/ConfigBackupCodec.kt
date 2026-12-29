@@ -121,6 +121,7 @@ object ConfigBackupCodec {
         "ballLongSwipeHoldMsDownLeft",
         "ballLongSwipeHoldMsDownRight",
     )
+    private val ASSIST_SWITCH_KEY_KEYS: Set<String> = (0..3).mapTo(LinkedHashSet()) { "assistKey_$it" }
     private val ASSIST_STRING_KEYS: Set<String> = (0..3).mapTo(LinkedHashSet()) { "assistKeyAction_$it" }
 
     private val BALL_LONG_SWIPE_DISTANCE_KEYS: Set<String> = setOf(
@@ -190,7 +191,6 @@ object ConfigBackupCodec {
         put(AssistSnapConfig.KEY_STRENGTH, AssistSnapConfig.MIN_STRENGTH..AssistSnapConfig.MAX_STRENGTH)
         put(AssistSnapConfig.KEY_BRAKE, AssistSnapConfig.MIN_BRAKE..AssistSnapConfig.MAX_BRAKE)
         put(AssistSnapConfig.KEY_RADIUS, AssistSnapConfig.MIN_RADIUS_DP..AssistSnapConfig.MAX_RADIUS_DP)
-        for (slot in 0..3) put("assistKey_$slot", 0..Int.MAX_VALUE)
         put("settingsBgScrimPercent", SETTINGS_BG_SCRIM_MIN_PERCENT..SETTINGS_BG_SCRIM_MAX_PERCENT)
         put("touchpadBgFocusXPercent", 0..100)
         put("touchpadBgFocusYPercent", 0..100)
@@ -255,6 +255,7 @@ object ConfigBackupCodec {
         addAll(twoFingerSliders.keys)
         add(TwoFingerOrientation.KEY)
         addAll(BALL_ACTION_KEYS)
+        addAll(ASSIST_SWITCH_KEY_KEYS)
         addAll(ASSIST_STRING_KEYS)
         addAll(BALL_RADIAL_SLOT_KEYS)
         addAll(CUSTOM_LAYOUT_KEYS)
@@ -513,8 +514,13 @@ object ConfigBackupCodec {
 
     private fun sanitizeValueWithMetadata(key: String, raw: Any?): SanitizedValue? {
         if (raw == null) return null
+        if (key in ASSIST_SWITCH_KEY_KEYS) {
+            val code = asExactInt(raw) ?: return null
+            return if (AssistActions.isValidSwitchKeyCode(code)) SanitizedValue(code) else null
+        }
         if (key in ASSIST_STRING_KEYS || key.startsWith("assistGesture_")) {
-            return (raw as? String)?.takeIf { it.isNotBlank() }?.let { SanitizedValue(it) }
+            val action = (raw as? String)?.trim() ?: return null
+            return if (AssistActions.isValidAction(action)) SanitizedValue(action) else null
         }
         if (key in BOOLEAN_KEYS) {
             return (raw as? Boolean)?.let { SanitizedValue(it) }

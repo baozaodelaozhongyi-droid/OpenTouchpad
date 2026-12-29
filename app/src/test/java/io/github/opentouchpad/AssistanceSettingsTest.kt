@@ -236,4 +236,135 @@ class AssistanceSettingsTest {
             ),
         )
     }
+
+    @Test
+    fun sharedAssistActionCatalogPreservesPickerOrderAndValidation() {
+        assertEquals(
+            listOf(
+                "click", "longpress", "back", "home", "recents",
+                "scrollup", "scrolldown", "focus_next", "dwell_toggle", "camera", "wechat",
+            ),
+            AssistActions.SELECTABLE_ACTIONS,
+        )
+        for (action in AssistActions.SELECTABLE_ACTIONS) {
+            assertTrue("Expected selectable action '$action' to be valid", AssistActions.isValidAction(action))
+        }
+        for (invalid in listOf("", "   ", "none", "movepanel", "nextpage", "notifications", "unknown")) {
+            assertFalse("Expected '$invalid' to be invalid", AssistActions.isValidAction(invalid))
+        }
+    }
+
+    @Test
+    fun switchBindingSavesAtomicallyAndRejectsDuplicatesAndInvalidInputs() {
+        val backing = StrictFakeSharedPreferences()
+        var applyCount = 0
+        val counting = object : android.content.SharedPreferences by backing {
+            override fun edit(): android.content.SharedPreferences.Editor {
+                val delegate = backing.edit()
+                return object : android.content.SharedPreferences.Editor {
+                    override fun putString(key: String, value: String?) = apply { delegate.putString(key, value) }
+                    override fun putStringSet(key: String, values: MutableSet<String>?) = apply { delegate.putStringSet(key, values) }
+                    override fun putInt(key: String, value: Int) = apply { delegate.putInt(key, value) }
+                    override fun putLong(key: String, value: Long) = apply { delegate.putLong(key, value) }
+                    override fun putFloat(key: String, value: Float) = apply { delegate.putFloat(key, value) }
+                    override fun putBoolean(key: String, value: Boolean) = apply { delegate.putBoolean(key, value) }
+                    override fun remove(key: String) = apply { delegate.remove(key) }
+                    override fun clear() = apply { delegate.clear() }
+                    override fun commit(): Boolean {
+                        applyCount++
+                        return delegate.commit()
+                    }
+                    override fun apply() {
+                        applyCount++
+                        delegate.apply()
+                    }
+                }
+            }
+        }
+        val prefs = Prefs(counting)
+        applyCount = 0
+
+        // Valid save writes key and action in one atomic editor.apply() call.
+        assertEquals(SwitchBindingSaveResult.SAVED, prefs.setSwitchBinding(0, 200, "back", maxKeyCode = 318))
+        assertEquals(1, applyCount)
+        assertEquals(200, prefs.switchKey(0))
+        assertEquals("back", prefs.switchAction(0))
+
+        // Keeping the same slot's own key while changing action is allowed.
+        assertEquals(SwitchBindingSaveResult.SAVED, prefs.setSwitchBinding(0, 200, "home", maxKeyCode = 318))
+        assertEquals(2, applyCount)
+        assertEquals(200, prefs.switchKey(0))
+        assertEquals("home", prefs.switchAction(0))
+
+        // Duplicate key assigned to another slot is rejected with zero writes.
+        assertEquals(1, prefs.findDuplicateSwitchSlot(0, 139))
+        assertEquals(SwitchBindingSaveResult.DUPLICATE_KEY, prefs.setSwitchBinding(0, 139, "click", maxKeyCode = 318))
+        assertEquals(2, applyCount)
+        assertEquals(200, prefs.switchKey(0))
+        assertEquals("home", prefs.switchAction(0))
+
+        // Invalid key codes and unknown actions are rejected with zero writes.
+        assertEquals(SwitchBindingSaveResult.INVALID_KEY, prefs.setSwitchBinding(0, 0, "click", maxKeyCode = 318))
+        assertEquals(SwitchBindingSaveResult.INVALID_KEY, prefs.setSwitchBinding(0, 319, "click", maxKeyCode = 318))
+        assertEquals(SwitchBindingSaveResult.INVALID_ACTION, prefs.setSwitchBinding(0, 205, "unknown", maxKeyCode = 318))
+        assertEquals(SwitchBindingSaveResult.INVALID_ACTION, prefs.setSwitchBinding(0, 205, "movepanel", maxKeyCode = 318))
+        assertEquals(2, applyCount)
+        assertEquals(200, prefs.switchKey(0))
+        assertEquals("home", prefs.switchAction(0))
+
+        // Corrupted persisted values fall back cleanly to defaults.
+        backing.edit()
+            .putInt("assistKey_1", 0)
+            .putString("assistKeyAction_1", "bogus")
+            .apply()
+        assertEquals(139, prefs.switchKey(1))
+        assertEquals("focus_next", prefs.switchAction(1))
+    }
+
+    @Test
+    fun configImportReviewFlagsVoiceEnableAndExistingGestureRebindsWithoutBypassingBaseConfirmation() {
+        val voiceOnly = ConfigBackupCodec.decode(
+            ConfigBackupCodec.encode(mapOf("assist_voice" to true, "sensitivity" to 2.0f), "test"),
+        ) as ConfigImportResult.Success
+        val offToOn = reviewConfigImport(
+            result = voiceOnly,
+            currentVoiceEnabled = false,
+            existingGestureNames = emptyList(),
+            currentGestureAction = { null },
+        )
+        assertEquals(ConfigImportConfirmation.NONE, offToOn.baseConfirmation)
+        assertTrue(offToOn.enablesOfflineVoice)
+        assertTrue(offToOn.requiresConfirmation)
+
+        val alreadyOn = reviewConfigImport(
+            result = voiceOnly,
+            currentVoiceEnabled = true,
+            existingGestureNames = emptyList(),
+            currentGestureAction = { null },
+        )
+        assertFalse(alreadyOn.enablesOfflineVoice)
+        assertFalse(alreadyOn.requiresConfirmation)
+
+        // Partial/ignored import enabling voice and rebinding existing local gestures keeps base confirmation too.
+        val combined = ConfigBackupCodec.decode(
+            """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"assist_voice":true,"assistGesture_alpha":"home","assistGesture_beta":"click","assistGesture_same":"back","assistGesture_remote":"wechat","unknownKey":1}}""",
+        ) as ConfigImportResult.Success
+        val review = reviewConfigImport(
+            result = combined,
+            currentVoiceEnabled = false,
+            existingGestureNames = listOf("beta", "alpha", "same", "unboundOnly"),
+            currentGestureAction = { name ->
+                when (name) {
+                    "alpha" -> null // previously unbound local shape -> newly bound
+                    "beta" -> "home" // changed from home -> click
+                    "same" -> "back" // unchanged -> must not trigger warning
+                    else -> null
+                }
+            },
+        )
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, review.baseConfirmation)
+        assertTrue(review.enablesOfflineVoice)
+        assertEquals(listOf("alpha", "beta"), review.reboundExistingGestures)
+        assertTrue(review.requiresConfirmation)
+    }
 }

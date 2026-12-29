@@ -176,6 +176,8 @@
     <string name="config_import_repaired_message">该配置文件包含 %1$d 项有效设置，其中 %2$d 项按键列表存在部分损坏或超长（%3$s），无效动作将被清空。继续导入将覆盖当前的可迁移设置。</string>
     <string name="config_import_partial_repaired_message">该配置文件包含 %1$d 项有效设置、%2$d 项将被忽略的无效条目，以及 %3$d 项将被修复的按键列表（%4$s）。继续导入将覆盖当前的可迁移设置。</string>
     <string name="config_import_empty_message">该配置快照不包含任何自定义设置。继续导入会将当前可迁移设置恢复为默认值。</string>
+    <string name="config_import_voice_enable_warning">该备份将开启「离线语音指令」，在面板展开且屏幕解锁时使用麦克风监听（需已授予麦克风权限且具备设备端语音模型）。</string>
+    <string name="config_import_gesture_rebind_warning">该备份将为本机已录制的轨迹新增或更改动作绑定（%1$s）。导入后这些轨迹将执行导入配置中的动作。</string>
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
     <string name="btn_github">开源代码仓库 (GitHub)</string>
@@ -578,6 +580,8 @@
     <string name="assist_switch_hint">将四个外接按键映射为操作，默认使用 F8 至 F11。需要无障碍按键过滤权限，屏幕解锁且面板展开时生效。</string>
     <string name="assist_switch_config">配置外接按键</string>
     <string name="assist_press_switch">按下外接按键或输入 Android 键码</string>
+    <string name="assist_switch_key_invalid">请输入有效的 Android 键码（1–%1$d）</string>
+    <string name="assist_switch_key_duplicate">该按键已分配给开关 %1$d</string>
     <string name="assist_focus_next">切换到下一个目标</string>
     <string name="assist_toggle_dwell">切换悬停点击</string>
     <string name="assist_adaptive">自适应面板位置</string>
@@ -594,6 +598,7 @@
     <string name="assist_draw_prompt">请在触控板上绘制快捷轨迹</string>
     <string name="assist_gesture_no_match">未匹配到已录制轨迹</string>
     <string name="assist_gesture_too_short">轨迹过短（需 ≥ 40 dp），请重新绘制</string>
+    <string name="assist_gesture_save_failed">保存轨迹失败，请重试</string>
     <string name="assist_gestures_disabled_hint">请先在设置中开启「录制轨迹快捷动作」</string>
     <string name="assist_save">保存</string>
     <string name="assist_delete">删除</string>

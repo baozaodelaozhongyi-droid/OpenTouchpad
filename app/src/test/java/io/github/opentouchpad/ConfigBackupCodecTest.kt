@@ -790,4 +790,67 @@ class ConfigBackupCodecTest {
         assertNull(ConfigBackupCodec.sanitizeEntries(mapOf("buttonCount" to 4.5f))["buttonCount"])
         assertEquals(4, ConfigBackupCodec.sanitizeEntries(mapOf("buttonCount" to 4.0f))["buttonCount"])
     }
+
+    @Test
+    fun assistSwitchKeysAndActionsValidateBoundsAndCatalogWithoutClampingUnknownValues() {
+        // Round-trip all valid selectable actions and boundary switch key codes cleanly.
+        val validSettings = buildMap<String, Any> {
+            put("assistKey_0", AssistActions.MIN_SWITCH_KEY_CODE)
+            put("assistKey_1", 139)
+            put("assistKey_2", 303)
+            put("assistKey_3", AssistActions.MAX_SWITCH_KEY_CODE)
+            put("assistKeyAction_0", "click")
+            put("assistKeyAction_1", "focus_next")
+            put("assistKeyAction_2", "dwell_toggle")
+            put("assistKeyAction_3", "wechat")
+            for ((idx, action) in AssistActions.SELECTABLE_ACTIONS.withIndex()) {
+                put("assistGesture_g$idx", action)
+            }
+        }
+        val encoded = ConfigBackupCodec.encode(validSettings, "test")
+        val decoded = ConfigBackupCodec.decode(encoded) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, decoded.confirmationKind)
+        assertEquals(0, decoded.ignoredKeyCount)
+        assertEquals(validSettings, decoded.settings)
+
+        // Out-of-range key codes and invalid/non-selectable actions must be ignored (never clamped to valid values).
+        val mixedJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "sensitivity": 1.5,
+                "assistKey_0": 0,
+                "assistKey_1": -5,
+                "assistKey_2": 999,
+                "assistKey_3": 140.5,
+                "assistKeyAction_0": "unknown_action",
+                "assistKeyAction_1": "none",
+                "assistKeyAction_2": "movepanel",
+                "assistKeyAction_3": "   ",
+                "assistGesture_bad1": "unknown_action",
+                "assistGesture_bad2": "none",
+                "assistGesture_bad3": "notifications"
+              }
+            }
+        """.trimIndent()
+        val mixed = ConfigBackupCodec.decode(mixedJson) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, mixed.confirmationKind)
+        assertEquals(mapOf("sensitivity" to 1.5f), mixed.settings)
+        assertEquals(11, mixed.ignoredKeyCount)
+
+        // Snapshot with ONLY invalid assist keys/actions is rejected completely.
+        val allBadJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "assistKey_0": 0,
+                "assistKeyAction_0": "bogus",
+                "assistGesture_x": "movepanel"
+              }
+            }
+        """.trimIndent()
+        assertTrue(ConfigBackupCodec.decode(allBadJson) is ConfigImportResult.Error)
+    }
 }

@@ -85,34 +85,67 @@ class Prefs internal constructor(
 
     fun switchKey(slot: Int): Int {
         val safeSlot = slot.coerceIn(0, 3)
-        return sp.safeGetInt("assistKey_$safeSlot", 138 + safeSlot)
+        val defaultCode = AssistActions.defaultSwitchKey(safeSlot)
+        return sp.safeGetInt("assistKey_$safeSlot", defaultCode)
+            .takeIf(AssistActions::isValidSwitchKeyCode)
+            ?: defaultCode
     }
 
     fun setSwitchKey(slot: Int, code: Int) {
-        sp.edit().putInt("assistKey_${slot.coerceIn(0, 3)}", code.coerceAtLeast(0)).apply()
+        if (!AssistActions.isValidSwitchKeyCode(code)) return
+        sp.edit().putInt("assistKey_${slot.coerceIn(0, 3)}", code).apply()
     }
 
     fun switchAction(slot: Int): String {
         val safeSlot = slot.coerceIn(0, 3)
-        return sp.getString("assistKeyAction_$safeSlot", null)
-            ?: listOf("click", "focus_next", "scrolldown", "dwell_toggle")[safeSlot]
+        return sp.safeGetString("assistKeyAction_$safeSlot", null)
+            ?.trim()
+            ?.takeIf(AssistActions::isValidAction)
+            ?: AssistActions.defaultSwitchAction(safeSlot)
     }
 
     fun setSwitchAction(slot: Int, action: String) {
-        sp.edit().putString("assistKeyAction_${slot.coerceIn(0, 3)}", action).apply()
+        val normalized = action.trim()
+        if (!AssistActions.isValidAction(normalized)) return
+        sp.edit().putString("assistKeyAction_${slot.coerceIn(0, 3)}", normalized).apply()
     }
 
-    private fun isValidAssistGestureAction(action: String): Boolean = when (action) {
-        "focus_next", "dwell_toggle", "camera", "wechat" -> true
-        else -> PadAction.fromId(action)?.let { it != PadAction.NONE } == true
+    internal fun findDuplicateSwitchSlot(slot: Int, code: Int): Int? {
+        val safeSlot = slot.coerceIn(0, 3)
+        return (0..3).firstOrNull { other -> other != safeSlot && switchKey(other) == code }
+    }
+
+    internal fun setSwitchBinding(
+        slot: Int,
+        code: Int,
+        action: String,
+        maxKeyCode: Int = AssistActions.MAX_SWITCH_KEY_CODE,
+    ): SwitchBindingSaveResult {
+        val safeSlot = slot.coerceIn(0, 3)
+        val upperBound = maxKeyCode.coerceIn(AssistActions.MIN_SWITCH_KEY_CODE, AssistActions.MAX_SWITCH_KEY_CODE)
+        if (code !in AssistActions.MIN_SWITCH_KEY_CODE..upperBound) {
+            return SwitchBindingSaveResult.INVALID_KEY
+        }
+        val normalized = action.trim()
+        if (!AssistActions.isValidAction(normalized)) {
+            return SwitchBindingSaveResult.INVALID_ACTION
+        }
+        if (findDuplicateSwitchSlot(safeSlot, code) != null) {
+            return SwitchBindingSaveResult.DUPLICATE_KEY
+        }
+        sp.edit()
+            .putInt("assistKey_$safeSlot", code)
+            .putString("assistKeyAction_$safeSlot", normalized)
+            .apply()
+        return SwitchBindingSaveResult.SAVED
     }
 
     fun gestureAction(name: String): String? =
-        sp.safeGetString("assistGesture_$name", null)?.trim()?.takeIf(::isValidAssistGestureAction)
+        sp.safeGetString("assistGesture_$name", null)?.trim()?.takeIf(AssistActions::isValidAction)
 
     fun setGestureAction(name: String, action: String) {
         val normalized = action.trim()
-        if (isValidAssistGestureAction(normalized)) {
+        if (AssistActions.isValidAction(normalized)) {
             sp.edit().putString("assistGesture_$name", normalized).apply()
         } else {
             clearGestureAction(name)

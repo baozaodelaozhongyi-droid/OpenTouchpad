@@ -87,7 +87,10 @@ internal object GestureShortcuts {
                 override fun onGesture(overlay: GestureOverlayView, event: MotionEvent) = Unit
 
                 override fun onGestureEnded(overlay: GestureOverlayView, event: MotionEvent) {
-                    recorded = overlay.gesture?.clone() as? Gesture
+                    val strokes = overlay.gesture?.strokes?.takeIf { it.isNotEmpty() }
+                    recorded = strokes?.let { list ->
+                        Gesture().apply { list.forEach(::addStroke) }
+                    }
                 }
 
                 override fun onGestureCancelled(overlay: GestureOverlayView, event: MotionEvent) {
@@ -114,6 +117,8 @@ internal object GestureShortcuts {
                 if (save(context, name, gesture)) {
                     dialog.dismiss()
                     onSaved()
+                } else {
+                    Toast.makeText(context, R.string.assist_gesture_save_failed, Toast.LENGTH_SHORT).show()
                 }
             }
         }

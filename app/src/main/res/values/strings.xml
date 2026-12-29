@@ -170,6 +170,8 @@
     <string name="config_import_repaired_message">This configuration contains %1$d valid settings, including %2$d partially repaired button lists (%3$s) whose invalid or excess actions will be cleared. Continuing will replace your current portable settings.</string>
     <string name="config_import_partial_repaired_message">This configuration contains %1$d valid settings, %2$d skipped invalid entries, and %3$d partially repaired button lists (%4$s). Continuing will replace your current portable settings.</string>
     <string name="config_import_empty_message">This configuration snapshot contains no custom settings. Continuing will reset your portable settings to their defaults.</string>
+    <string name="config_import_voice_enable_warning">This backup will turn on offline voice commands, which uses the microphone while the panel is expanded and the screen is unlocked (subject to microphone permission and an on-device speech model).</string>
+    <string name="config_import_gesture_rebind_warning">This backup adds or changes action bindings for existing recorded gestures on this device (%1$s). Those shapes will run the imported actions once imported.</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>
     <string name="btn_github">Source Code Repository (GitHub)</string>
@@ -581,6 +583,8 @@
     <string name="assist_switch_hint">Map four external keys to actions. Defaults are F8 through F11. Key filtering requires accessibility permission. Screen must be unlocked and panel expanded.</string>
     <string name="assist_switch_config">Configure external keys</string>
     <string name="assist_press_switch">Press an external key or enter its Android key code</string>
+    <string name="assist_switch_key_invalid">Enter a valid Android key code (1–%1$d)</string>
+    <string name="assist_switch_key_duplicate">This key is already assigned to switch %1$d</string>
     <string name="assist_focus_next">Next target</string>
     <string name="assist_toggle_dwell">Toggle dwell click</string>
     <string name="assist_adaptive">Adaptive panel position</string>
@@ -597,6 +601,7 @@
     <string name="assist_draw_prompt">Draw a recorded shortcut on the touchpad</string>
     <string name="assist_gesture_no_match">No matching gesture found</string>
     <string name="assist_gesture_too_short">Stroke is too short (minimum 40 dp), please draw again</string>
+    <string name="assist_gesture_save_failed">Failed to save gesture, please try again</string>
     <string name="assist_gestures_disabled_hint">Enable Recorded gesture shortcuts in settings first</string>
     <string name="assist_save">Save</string>
     <string name="assist_delete">Delete</string>

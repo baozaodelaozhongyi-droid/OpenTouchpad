@@ -15,10 +15,12 @@ OpenTouchpad is a **strictly offline** Android accessibility application:
 - This invariant is enforced automatically on every build by [`RepoPolicyTest.manifestDeclaresNoNetworkOrTrackingPermissions`](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt) and [`RepoPolicyTest.appBuildGradleHasZeroRuntimeDependencies`](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt).
 
 ### 2. Local-Only Data Storage
-All data created or selected by you remains strictly on your device:
-- **Preferences (`SharedPreferences`)**: Touchpad geometry, button layouts, cursor settings, floating-ball bindings, and recorded gesture shapes are stored locally in app-private storage (`opentouchpad.xml`). Standard Android Backup/Device Transfer rules include portable preferences (`backup_rules.xml` / `data_extraction_rules.xml`) and explicitly exclude custom wallpaper files.
+All data created or selected by you remains strictly on your device (subject to Android's own OS-level backup/device-transfer settings below):
+- **Preferences (`SharedPreferences`)**: Touchpad geometry, button layouts, cursor settings, floating-ball bindings, and gesture shortcut action bindings (`assistGesture_*`) are stored locally in app-private storage (`opentouchpad.xml`).
+- **Recorded gesture shapes**: Drawn gesture stroke templates are stored separately in an app-private file (`assist-gestures` under `filesDir`), not inside `opentouchpad.xml`. Deleting a gesture removes both its shape and binding; resetting preferences or importing a JSON backup clears or replaces preference bindings while retaining local shape files—importing a valid binding with the same gesture name still activates that action (with explicit confirmation before adding or changing bindings for existing local shapes), and only shapes without a valid binding remain inactive until you rebind or delete them.
+- **Android Backup & Device Transfer**: Standard Android backup/device-transfer rules (`backup_rules.xml` / `data_extraction_rules.xml`) include `opentouchpad.xml` and app-private files (including `assist-gestures`), and explicitly exclude custom wallpaper files.
 - **Custom wallpapers**: Images you pick via the system photo picker are decoded and saved locally in app-private storage. Removing them deletes the local copies.
-- **Configuration export/import**: JSON backups are written only to the location you explicitly choose through Android's Storage Access Framework (SAF).
+- **Configuration export/import (JSON)**: JSON backups include portable preferences only (including gesture shortcut action bindings, **not** recorded gesture shape files in `assist-gestures` or custom wallpapers), and are read or written only at the location you explicitly choose through Android's Storage Access Framework (SAF).
 
 ### 3. Sensitive Permissions & Capabilities
 Because OpenTouchpad is an assistive touch tool, it requests sensitive system capabilities solely for on-device functionality:
@@ -51,10 +53,12 @@ OpenTouchpad 是一款**完全离线运行**的安卓无障碍辅助应用：
 - 上述红线由自动化策略测试 [`RepoPolicyTest`](app/src/test/java/io/github/opentouchpad/RepoPolicyTest.kt) 在每次 CI 构建中强制校验。
 
 ### 2. 仅本地存储的数据
-你配置或选择的所有数据仅保存在设备本地：
-- **应用偏好设置（`SharedPreferences`）**：触控板尺寸、按键布局、光标与悬浮球参数、录制的快捷轨迹等存储在应用私有目录（`opentouchpad.xml`）。系统备份规则（`backup_rules.xml` / `data_extraction_rules.xml`）仅包含可迁移配置，并明确排除自定义壁纸图片。
+你配置或选择的所有数据仅保存在设备本地（系统级备份与换机迁移遵循下方 Android 系统规则）：
+- **应用偏好设置（`SharedPreferences`）**：触控板尺寸、按键布局、光标与悬浮球参数，以及快捷轨迹的动作绑定关系（`assistGesture_*`）存储在应用私有目录的 `opentouchpad.xml` 中。
+- **录制的快捷轨迹形状**：绘制的轨迹形状模板单独保存在应用私有文件目录的 `assist-gestures`（`filesDir/assist-gestures`）中，而非 `opentouchpad.xml`。删除轨迹会同时删除形状与绑定；重置偏好设置或导入 JSON 备份会清空或替换偏好中的绑定关系并保留本地形状文件——若导入的备份包含同名有效绑定，该轨迹仍会启用对应动作（涉及本机已有轨迹的新增或变更绑定时会在导入前明确提示确认），只有无有效绑定的形状不会触发动作，直到重新绑定或删除。
+- **系统备份与设备迁移**：标准 Android 系统备份与设备迁移规则（`backup_rules.xml` / `data_extraction_rules.xml`）包含 `opentouchpad.xml` 以及应用私有文件目录（含 `assist-gestures` 轨迹形状文件），并明确排除自定义壁纸图片。
 - **自定义底图**：你通过系统相册挑选的触控板或设置页壁纸仅在本地解码保存于应用私有存储，点击清除即删除本地文件。
-- **JSON 配置导出/导入**：仅在由你手动通过系统文件选择器（SAF）指定的本地路径读写。
+- **JSON 配置导出/导入**：JSON 备份仅包含可迁移的偏好设置（包含快捷轨迹的动作绑定，**不包含** `assist-gestures` 轨迹形状文件或自定义壁纸），且仅在你手动通过系统文件选择器（SAF）指定的本地路径读写。
 
 ### 3. 敏感权限与系统能力用途说明
 作为无障碍触控工具，OpenTouchpad 仅在实现本地交互功能所必需的范围内使用以下系统能力：
