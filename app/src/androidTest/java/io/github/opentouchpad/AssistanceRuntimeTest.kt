@@ -9,7 +9,10 @@ import android.gesture.Gesture
 import android.gesture.GestureLibraries
 import android.gesture.GesturePoint
 import android.gesture.GestureStroke
+import android.os.Bundle
 import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.accessibility.AccessibilityEvent
@@ -141,6 +144,7 @@ class AssistanceRuntimeTest {
     private class AssistService(
         context: Context, private val missingHardware: Boolean, private val ownRoot: Boolean = false,
         private val targetBounds: () -> Rect = { Rect(100, 100, 200, 200) },
+        private val nullRoot: () -> Boolean = { false },
     ) : AccessibilityService() {
         init { attachBaseContext(context) }
         override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -150,12 +154,15 @@ class AssistanceRuntimeTest {
             else super.getSystemService(name)
 
         @Suppress("DEPRECATION")
-        override fun getRootInActiveWindow(): AccessibilityNodeInfo = AccessibilityNodeInfo.obtain().apply {
-            packageName = if (ownRoot) this@AssistService.packageName else "test.target"
-            isVisibleToUser = true
-            isEnabled = true
-            isClickable = true
-            setBoundsInScreen(Rect(targetBounds()))
+        override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
+            if (nullRoot()) return null
+            return AccessibilityNodeInfo.obtain().apply {
+                packageName = if (ownRoot) this@AssistService.packageName else "test.target"
+                isVisibleToUser = true
+                isEnabled = true
+                isClickable = true
+                setBoundsInScreen(Rect(targetBounds()))
+            }
         }
     }
 
@@ -647,6 +654,620 @@ class AssistanceRuntimeTest {
         env.onMain {
             assertEquals(SnapRect(300, 300, 400, 400), env.highlight)
             assertSnapAndBrakeActive(env.controller, boundsB)
+        }
+    }
+
+    private fun disableAllAssistFeatures(prefs: Prefs) {
+        for (key in listOf("snap", "dwell", "relay", "gyro", "voice", "switch", "adaptive", "advanced_haptics", "gestures", "talkback")) {
+            prefs.setFeatureEnabled(key, false)
+        }
+    }
+
+    @Test
+    fun asyncFocusNextSwitchOnlyCoversFirstRepeatCycleGuardsAndEmptyTargets() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        val executor = ManualScanExecutor()
+        var assist: AccessibilityAssist? = null
+        var active = true
+        var busy = false
+        var unlocked = true
+        var nowMs = 10_000L
+        var pos = 0f to 0f
+
+        val buttonA = SnapRect(40, 80, 160, 180)
+        val buttonADup = SnapRect(41, 80, 160, 181)
+        val tightWrapperA = SnapRect(28, 68, 172, 192)
+        // Large clickable card (> 145,000 dp^2 at density 1..2, ~49% of 1080x1920) with a corner icon.
+        val largeCard = SnapRect(40, 260, 940, 1380)
+        val cornerIcon = SnapRect(860, 280, 920, 340)
+        val fullBackdrop = SnapRect(0, 0, 1080, 1920)
+        var layers = listOf(
+            SnapWindowLayer(
+                windowBounds = SnapRect(0, 0, 1080, 1920),
+                rawClickables = listOf(fullBackdrop, tightWrapperA, buttonA, buttonADup, largeCard, cornerIcon),
+                occludesLowerWindows = true,
+            ),
+        )
+
+        try {
+            main.runOnMainSync {
+                disableAllAssistFeatures(prefs)
+                prefs.setFeatureEnabled("switch", true)
+                assist = AccessibilityAssist(
+                    AssistService(context, true), prefs, { active }, { pos },
+                    { dx, dy -> pos = pos.first + dx to pos.second + dy },
+                    {}, {}, {}, { Surface.ROTATION_0 },
+                    busy = { busy },
+                    asyncScanning = true,
+                    screenBounds = { 1080 to 1920 },
+                    scanExecutor = executor,
+                    uptimeMs = { nowMs },
+                    isUnlocked = { unlocked },
+                    windowLayersOverrideForTest = { layers },
+                )
+                val controller = requireNotNull(assist)
+                controller.refresh()
+                controller.onMotion()
+                controller.invalidateTargets()
+                controller.touchDown()
+                controller.touchUp()
+                // Switch-only mode must NOT continuously scan before focus_next is requested.
+                assertEquals(0, executor.executeCount)
+
+                // First press on cold cache triggers one async scan; double-press does not duplicate scan.
+                controller.execute("focus_next")
+                assertEquals(1, executor.executeCount)
+                assertEquals(1, executor.queue.size)
+                assertEquals(0f to 0f, pos)
+                controller.execute("focus_next")
+                assertEquals(1, executor.executeCount)
+                assertEquals(1, executor.queue.size)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                // Consumed once -> moved to buttonA.
+                assertEquals(buttonA.centerX, pos.first, 0.5f)
+                assertEquals(buttonA.centerY, pos.second, 0.5f)
+
+                // Repeated presses use valid cache immediately without extra scans and preserve largeCard + cornerIcon without looping.
+                controller.execute("focus_next")
+                assertEquals(largeCard.centerX, pos.first, 0.5f)
+                assertEquals(largeCard.centerY, pos.second, 0.5f)
+                controller.execute("focus_next")
+                assertEquals(cornerIcon.centerX, pos.first, 0.5f)
+                assertEquals(cornerIcon.centerY, pos.second, 0.5f)
+                controller.execute("focus_next")
+                assertEquals(buttonA.centerX, pos.first, 0.5f)
+                assertEquals(buttonA.centerY, pos.second, 0.5f)
+                assertEquals(1, executor.executeCount)
+
+                // Window switch invalidates pending focus_next and drops stale posted completion.
+                controller.invalidateTargets(clearHighlight = true)
+                assertEquals(1, executor.executeCount)
+                pos = 10f to 10f
+                controller.execute("focus_next")
+                assertEquals(2, executor.executeCount)
+                executor.queue.remove().run()
+                controller.invalidateTargets(clearHighlight = true)
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(10f, pos.first, 0.5f)
+                assertEquals(10f, pos.second, 0.5f)
+
+                // Expired pending scan does not move cursor.
+                controller.execute("focus_next")
+                assertEquals(3, executor.executeCount)
+                nowMs += FocusNextSelector.PENDING_SCAN_TIMEOUT_MS + 1L
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(10f, pos.first, 0.5f)
+                assertEquals(10f, pos.second, 0.5f)
+
+                // User moving cursor / touchDown / other execute / suspend while scan is in flight cancels pending focus_next.
+                controller.invalidateTargets(clearHighlight = true)
+                pos = 20f to 20f
+                controller.execute("focus_next")
+                assertEquals(4, executor.executeCount)
+                pos = 500f to 500f
+                controller.onMotion()
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+                assertEquals(500f, pos.second, 0.5f)
+
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                controller.touchDown()
+                controller.touchUp()
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                controller.execute("back")
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                controller.suspend()
+                assertEquals(0, executor.queue.size)
+                assertEquals(500f, pos.first, 0.5f)
+
+                // Blocked / busy / locked / inactive / disabled must not move on completion.
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                controller.setBlocked(true)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+                controller.setBlocked(false)
+
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                busy = true
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+                busy = false
+
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                unlocked = false
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+                unlocked = true
+
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                active = false
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+                active = true
+
+                // Empty targets: pending request is consumed once with no movement and will not fire later.
+                layers = emptyList()
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(500f, pos.first, 0.5f)
+                assertEquals(500f, pos.second, 0.5f)
+
+                // Disabling switch via refresh cancels pending focus_next cleanly.
+                layers = listOf(SnapWindowLayer(SnapRect(0, 0, 1080, 1920), listOf(buttonA)))
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                prefs.setFeatureEnabled("switch", false)
+                controller.refresh()
+                assertEquals(0, executor.queue.size)
+                assertEquals(500f, pos.first, 0.5f)
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun asyncFocusNextGesturesOnlyAndColdSnapFirstPressWorkEndToEnd() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        val executor = ManualScanExecutor()
+        var assist: AccessibilityAssist? = null
+        var bounds = Rect(100, 100, 200, 200)
+        var returnNullRoot = false
+        var pos = 0f to 0f
+        var nowMs = 20_000L
+
+        try {
+            // Part A: gestures-only with real AssistService node scanning in async mode.
+            main.runOnMainSync {
+                disableAllAssistFeatures(prefs)
+                prefs.setFeatureEnabled("gestures", true)
+                assist = AccessibilityAssist(
+                    AssistService(context, true, targetBounds = { bounds }, nullRoot = { returnNullRoot }),
+                    prefs, { true }, { pos },
+                    { dx, dy -> pos = pos.first + dx to pos.second + dy },
+                    {}, {}, {}, { Surface.ROTATION_0 },
+                    asyncScanning = true,
+                    screenBounds = { 800 to 800 },
+                    scanExecutor = executor,
+                    uptimeMs = { nowMs },
+                )
+                val controller = requireNotNull(assist)
+                controller.refresh()
+                controller.onMotion()
+                controller.invalidateTargets()
+                assertEquals(0, executor.executeCount)
+
+                controller.execute("focus_next")
+                assertEquals(1, executor.executeCount)
+                assertEquals(1, executor.queue.size)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(150f, pos.first, 0.5f)
+                assertEquals(150f, pos.second, 0.5f)
+
+                // Valid cache serves repeated press with no rescan.
+                pos = 10f to 10f
+                controller.execute("focus_next")
+                assertEquals(150f, pos.first, 0.5f)
+                assertEquals(150f, pos.second, 0.5f)
+                assertEquals(1, executor.executeCount)
+
+                // Dirty content invalidation does NOT scan continuously, but next focus_next scans on demand.
+                bounds = Rect(300, 300, 400, 400)
+                controller.invalidateTargets(clearHighlight = false)
+                assertEquals(1, executor.executeCount)
+                controller.execute("focus_next")
+                assertEquals(2, executor.executeCount)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(350f, pos.first, 0.5f)
+                assertEquals(350f, pos.second, 0.5f)
+
+                // Real null root produces empty targets without moving.
+                returnNullRoot = true
+                controller.invalidateTargets(clearHighlight = true)
+                controller.execute("focus_next")
+                assertEquals(3, executor.executeCount)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(350f, pos.first, 0.5f)
+                assertEquals(350f, pos.second, 0.5f)
+
+                // Part B: snap-only cold-cache first press reuses the in-flight scan without dropping or duplicating.
+                returnNullRoot = false
+                bounds = Rect(100, 100, 200, 200)
+                pos = 0f to 0f
+                prefs.setFeatureEnabled("gestures", false)
+                prefs.setFeatureEnabled("snap", true)
+                controller.refresh()
+                val afterRefreshCount = executor.executeCount
+                assertEquals(1, executor.queue.size)
+                controller.execute("focus_next")
+                controller.execute("focus_next")
+                assertEquals(afterRefreshCount, executor.executeCount)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(150f, pos.first, 0.5f)
+                assertEquals(150f, pos.second, 0.5f)
+
+                // Dirty cache while a prior scan is already in-flight waits for the fresh rescan before moving.
+                pos = 10f to 10f
+                controller.invalidateTargets(immediate = true, clearHighlight = false)
+                val staleTask = executor.queue.remove()
+                controller.invalidateTargets(clearHighlight = false)
+                bounds = Rect(500, 500, 600, 600)
+                controller.execute("focus_next")
+                staleTask.run()
+            }
+            main.runOnMainSync {
+                // Prior stale scan must NOT move cursor; fresh rescan is now queued.
+                assertEquals(10f, pos.first, 0.5f)
+                assertEquals(10f, pos.second, 0.5f)
+                assertEquals(1, executor.queue.size)
+                executor.queue.remove().run()
+            }
+            main.runOnMainSync {
+                assertEquals(550f, pos.first, 0.5f)
+                assertEquals(550f, pos.second, 0.5f)
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    private class FakeVoiceSession : VoiceRecognizerSession {
+        var callback: RecognitionListener? = null
+        var startListeningCalls = 0
+        var destroyed = false
+        var failOnStartListening = false
+
+        override fun setListener(listener: RecognitionListener) {
+            callback = listener
+        }
+
+        override fun startListening(intent: Intent) {
+            startListeningCalls++
+            if (failOnStartListening) throw IllegalStateException("start failed")
+        }
+
+        override fun destroy() {
+            destroyed = true
+        }
+    }
+
+    private class FakeVoiceBackend : VoiceRecognizerBackend {
+        var available = false
+        var permissionGranted = false
+        var availabilityChecks = 0
+        var permissionChecks = 0
+        var createCalls = 0
+        var failNextCreate = false
+        var failNextStartListening = false
+        val sessions = mutableListOf<FakeVoiceSession>()
+
+        override fun isOnDeviceAvailable(): Boolean {
+            availabilityChecks++
+            return available
+        }
+
+        override fun hasRecordAudioPermission(): Boolean {
+            permissionChecks++
+            return permissionGranted
+        }
+
+        override fun createRecognizer(): VoiceRecognizerSession? {
+            createCalls++
+            if (failNextCreate) {
+                failNextCreate = false
+                return null
+            }
+            return FakeVoiceSession().apply {
+                if (failNextStartListening) {
+                    failNextStartListening = false
+                    failOnStartListening = true
+                }
+            }.also { sessions += it }
+        }
+    }
+
+    private fun voiceResultBundle(word: String): Bundle = Bundle().apply {
+        putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(word))
+    }
+
+    @Test
+    fun offlineVoiceEnforcesUnifiedGuardsStaleSessionIsolationAndBackoffRecovery() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        var assist: AccessibilityAssist? = null
+        var active = false
+        var unlocked = false
+        var nowMs = 10_000L
+        val backend = FakeVoiceBackend()
+        val messages = mutableListOf<Int>()
+        val actions = mutableListOf<PadAction>()
+
+        try {
+            main.runOnMainSync {
+                disableAllAssistFeatures(prefs)
+                prefs.setFeatureEnabled("voice", true)
+                assist = AccessibilityAssist(
+                    AssistService(context, true), prefs, { active }, { 0f to 0f },
+                    { _, _ -> }, {}, { actions.add(it) }, {}, { Surface.ROTATION_0 },
+                    uptimeMs = { nowMs },
+                    isUnlocked = { unlocked },
+                    voiceBackendOverride = backend,
+                    onMessage = { messages.add(it) },
+                )
+                val controller = requireNotNull(assist)
+
+                // Inactive or locked: never probes availability/permission or starts listening.
+                controller.refresh()
+                controller.touchDown()
+                controller.touchUp()
+                active = true
+                controller.refresh()
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(0, backend.availabilityChecks)
+                assertEquals(0, backend.permissionChecks)
+                assertEquals(0, backend.createCalls)
+
+                // Expanded + unlocked + unavailable: notifies once, backs off touchDown checks.
+                unlocked = true
+                controller.refresh()
+                assertEquals(1, backend.availabilityChecks)
+                assertEquals(listOf(R.string.assist_voice_unavailable), messages)
+                repeat(5) {
+                    nowMs += 1_000L
+                    controller.touchDown()
+                    controller.touchUp()
+                }
+                assertEquals(1, backend.availabilityChecks)
+                assertEquals(listOf(R.string.assist_voice_unavailable), messages)
+
+                // After unavailable backoff elapses and recognition becomes available without mic permission:
+                // records short no-permission backoff and checks permission before availability on retry.
+                backend.available = true
+                nowMs += OfflineVoicePolicy.UNAVAILABLE_BACKOFF_MS
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(2, backend.availabilityChecks)
+                assertEquals(1, backend.permissionChecks)
+                assertEquals(0, backend.createCalls)
+                repeat(4) {
+                    nowMs += 500L
+                    controller.touchDown()
+                    controller.touchUp()
+                }
+                assertEquals(2, backend.availabilityChecks)
+                assertEquals(1, backend.permissionChecks)
+                nowMs += OfflineVoicePolicy.NO_PERMISSION_BACKOFF_MS
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(2, backend.availabilityChecks)
+                assertEquals(2, backend.permissionChecks)
+
+                // Grant permission: explicit refresh recovers immediately and starts session #1.
+                backend.permissionGranted = true
+                controller.refresh()
+                assertEquals(1, backend.sessions.size)
+                val session1 = backend.sessions[0]
+                assertEquals(1, session1.startListeningCalls)
+                assertFalse(session1.destroyed)
+
+                // Valid callback executes command.
+                session1.callback!!.onResults(voiceResultBundle("back"))
+                assertEquals(listOf(PadAction.BACK), actions)
+
+                // Suspend and re-expand -> session #1 destroyed, session #2 active.
+                active = false
+                controller.suspend()
+                assertTrue(session1.destroyed)
+                active = true
+                controller.refresh()
+                assertEquals(2, backend.sessions.size)
+                val session2 = backend.sessions[1]
+                assertEquals(1, session2.startListeningCalls)
+
+                // Stale callbacks from session #1 cannot execute commands or stop/toast session #2.
+                val messagesBeforeStale = messages.size
+                session1.callback!!.onResults(voiceResultBundle("home"))
+                session1.callback!!.onError(SpeechRecognizer.ERROR_AUDIO)
+                session1.callback!!.onError(SpeechRecognizer.ERROR_NO_MATCH)
+                assertEquals(listOf(PadAction.BACK), actions)
+                assertFalse(session2.destroyed)
+                assertEquals(messagesBeforeStale, messages.size)
+
+                // Revoking permission before callback stops session #2 without executing command.
+                backend.permissionGranted = false
+                session2.callback!!.onResults(voiceResultBundle("home"))
+                assertTrue(session2.destroyed)
+                assertEquals(listOf(PadAction.BACK), actions)
+
+                // Locking screen before callback stops session #3 without executing command.
+                backend.permissionGranted = true
+                controller.refresh()
+                val session3 = backend.sessions.last()
+                unlocked = false
+                session3.callback!!.onResults(voiceResultBundle("home"))
+                assertTrue(session3.destroyed)
+                assertEquals(listOf(PadAction.BACK), actions)
+
+                // Hard error stops session, notifies once, backs off touchDown retries, and recovers cleanly.
+                unlocked = true
+                controller.refresh()
+                val session4 = backend.sessions.last()
+                val errorsBefore = messages.count { it == R.string.assist_voice_error }
+                session4.callback!!.onError(SpeechRecognizer.ERROR_AUDIO)
+                assertTrue(session4.destroyed)
+                assertEquals(errorsBefore + 1, messages.count { it == R.string.assist_voice_error })
+
+                val createsBeforeBackoff = backend.createCalls
+                nowMs += 1_000L
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(createsBeforeBackoff, backend.createCalls)
+
+                // After initial 3s backoff elapses, touchDown retries; second hard error suppresses duplicate toast and doubles backoff to 6s.
+                nowMs += OfflineVoicePolicy.HARD_ERROR_INITIAL_BACKOFF_MS
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(createsBeforeBackoff + 1, backend.createCalls)
+                val session5 = backend.sessions.last()
+                session5.callback!!.onError(SpeechRecognizer.ERROR_AUDIO)
+                assertTrue(session5.destroyed)
+                assertEquals(errorsBefore + 1, messages.count { it == R.string.assist_voice_error })
+
+                nowMs += OfflineVoicePolicy.HARD_ERROR_INITIAL_BACKOFF_MS
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(createsBeforeBackoff + 1, backend.createCalls)
+
+                // After 6s backoff elapses, touchDown retries and onReadyForSpeech resets streak & toast cooldown.
+                nowMs += OfflineVoicePolicy.HARD_ERROR_INITIAL_BACKOFF_MS
+                controller.touchDown()
+                controller.touchUp()
+                assertEquals(createsBeforeBackoff + 2, backend.createCalls)
+                val session6 = backend.sessions.last()
+                session6.callback!!.onReadyForSpeech(null)
+                session6.callback!!.onError(SpeechRecognizer.ERROR_AUDIO)
+                assertTrue(session6.destroyed)
+                assertEquals(errorsBefore + 2, messages.count { it == R.string.assist_voice_error })
+
+                // Explicit refresh bypasses backoff and recovers immediately.
+                nowMs += 100L
+                controller.refresh()
+                assertEquals(createsBeforeBackoff + 3, backend.createCalls)
+                val session7 = backend.sessions.last()
+                assertFalse(session7.destroyed)
+
+                // Soft error on an active session stays alive and schedules restart; insufficient-permissions error stops & backs off.
+                session7.callback!!.onError(SpeechRecognizer.ERROR_NO_MATCH)
+                assertFalse(session7.destroyed)
+                session7.callback!!.onError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                assertTrue(session7.destroyed)
+                assertEquals(errorsBefore + 3, messages.count { it == R.string.assist_voice_error })
+
+                // Null recognizer creation and startListening exceptions both enter hard-error backoff safely.
+                nowMs += OfflineVoicePolicy.ERROR_TOAST_COOLDOWN_MS
+                backend.failNextCreate = true
+                controller.refresh()
+                assertEquals(errorsBefore + 4, messages.count { it == R.string.assist_voice_error })
+
+                backend.failNextStartListening = true
+                controller.refresh()
+                assertTrue(backend.sessions.last().destroyed)
+
+                // Refresh while session is active revokes listening if permission is removed.
+                controller.refresh()
+                val session9 = backend.sessions.last()
+                assertFalse(session9.destroyed)
+                backend.permissionGranted = false
+                controller.refresh()
+                assertTrue(session9.destroyed)
+
+                // Disabling voice destroys any active session cleanly.
+                backend.permissionGranted = true
+                controller.refresh()
+                val session10 = backend.sessions.last()
+                assertFalse(session10.destroyed)
+                prefs.setFeatureEnabled("voice", false)
+                controller.refresh()
+                assertTrue(session10.destroyed)
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
         }
     }
 

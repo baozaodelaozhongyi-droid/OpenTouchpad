@@ -1541,8 +1541,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (!this::prefs.isInitialized) return
         runCatching {
             val info = serviceInfo ?: return@runCatching
-            val needsNodes = !powerThermal.isScreenOff && !prefs.minimized && !isAutoHiddenInLandscape() &&
-                listOf("snap", "talkback", "dwell", "switch", "advanced_haptics").any { prefs.featureEnabled(it) }
+            val needsNodes = shouldSubscribeAccessibilityNodeEvents(
+                screenOff = powerThermal.isScreenOff,
+                minimized = prefs.minimized,
+                autoHiddenInLandscape = isAutoHiddenInLandscape(),
+                featureEnabled = prefs::featureEnabled,
+            )
             val needsWindowEvents = needsNodes || shouldSubscribeAccessibilityWindowEvents(
                 screenOff = powerThermal.isScreenOff,
                 minimizeOnKeyboard = prefs.minimizeOnKeyboard,
