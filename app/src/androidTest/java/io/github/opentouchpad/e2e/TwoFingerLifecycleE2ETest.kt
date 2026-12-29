@@ -73,14 +73,18 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
         var display: Int? = null
         var panel: Int? = null
         var landscape = false
+        val retryAt = SystemClock.uptimeMillis() + 2_000L
+        var retried = false
         val ready = waitUntil(timeoutMs = 10_000L) {
             var aligned = false
+            var screenOff = false
             instrumentation.runOnMainSync {
                 display = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
                 panel = service.panelViewForTest()?.display?.rotation
                 landscape = service.resources.configuration.orientation ==
                     android.content.res.Configuration.ORIENTATION_LANDSCAPE
                 val state = service.snapshotOverlayStateForTest()
+                screenOff = state.screenOff
                 aligned = display == expected && if (awake) {
                     !state.screenOff && panel == expected && state.rotation == expected && state.isLandscape == landscape &&
                         state.panelAttached && state.cursorAttached && state.cursorVisible
@@ -89,20 +93,29 @@ class TwoFingerLifecycleE2ETest : ServiceE2ETestBase() {
                     state.screenOff && landscape != state.isLandscape
                 }
             }
+            if (!awake && screenOff && display != null && display != expected &&
+                !retried && SystemClock.uptimeMillis() >= retryAt
+            ) {
+                // Re-issue once if the API 31 display rotation still lags while sleeping.
+                retried = true
+                setUserRotation(expected)
+            }
             aligned
         }
         if (!ready) throw AssertionError(
             "Expected rotation=$expected awake=$awake, display=$display panel=$panel landscape=$landscape " +
-                "state=${snapshotOnMain(service)}",
+                "retried=$retried state=${snapshotOnMain(service)}",
         )
     }
 
     @Test
     fun screenOffDuringPreviewDefersRotationAndSurvivesInterruptAndWake() {
         // Restoring automatic rotation in the preceding test may still be asynchronous.
+        setUserRotation(Surface.ROTATION_0)
         freezeRotation(UiAutomation.ROTATION_FREEZE_0)
         val service = enableAccessibilityService()
         ActivityScenario.launch(MainActivity::class.java).use {
+            instrumentation.waitForIdleSync()
             awaitRotation(service, Surface.ROTATION_0, awake = true)
             assertTrue(waitForPadReady(service))
             val initial = snapshotOnMain(service)
