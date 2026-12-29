@@ -811,16 +811,19 @@ class MainActivity : Activity() {
                 rows
         }
 
-    private fun chooseAssistAction(onPicked: (String) -> Unit) {
-        val actions = listOf("click", "longpress", "back", "home", "recents", "scrollup", "scrolldown", "focus_next", "dwell_toggle", "camera", "wechat")
-        val labels = actions.map { id ->
-            PadAction.fromId(id)?.let { getString(it.labelRes) } ?: when (id) {
+    private fun assistActionLabel(id: String?): String =
+        id?.let { PadAction.fromId(it) }?.takeIf { it != PadAction.NONE }?.let { getString(it.labelRes) }
+            ?: when (id) {
                 "focus_next" -> getString(R.string.assist_focus_next)
                 "dwell_toggle" -> getString(R.string.assist_toggle_dwell)
                 "camera" -> getString(R.string.assist_camera)
-                else -> getString(R.string.assist_wechat)
+                "wechat" -> getString(R.string.assist_wechat)
+                else -> getString(R.string.act_none)
             }
-        }
+
+    private fun chooseAssistAction(onPicked: (String) -> Unit) {
+        val actions = listOf("click", "longpress", "back", "home", "recents", "scrollup", "scrolldown", "focus_next", "dwell_toggle", "camera", "wechat")
+        val labels = actions.map(::assistActionLabel)
         showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_choose_action)
             .setItems(labels.toTypedArray()) { _, index -> onPicked(actions[index]) }.create())
     }
@@ -876,8 +879,9 @@ class MainActivity : Activity() {
             toast(getString(R.string.assist_no_gestures))
             return
         }
+        val items = names.map { name -> "$name · ${assistActionLabel(prefs.gestureAction(name))}" }
         showTrackedDialog(AlertDialog.Builder(this).setTitle(R.string.assist_manage)
-            .setItems(names.toTypedArray()) { _, index ->
+            .setItems(items.toTypedArray()) { _, index ->
                 val name = names[index]
                 showTrackedDialog(AlertDialog.Builder(this).setTitle(name)
                     .setItems(arrayOf(getString(R.string.assist_choose_action), getString(R.string.assist_delete))) { _, option ->

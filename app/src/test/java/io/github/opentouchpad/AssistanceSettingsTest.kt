@@ -127,16 +127,78 @@ class AssistanceSettingsTest {
         assertEquals("back", prefs.switchAction(-1))
         assertEquals("back", prefs.switchAction(999))
         val gesture = requireNotNull(zh.getProperty("gesture"))
-        assertEquals("home", prefs.gestureAction(gesture))
+        assertNull(prefs.gestureAction(gesture))
         prefs.setGestureAction(gesture, "click")
         val portable = prefs.exportPortableSnapshot()
         assertEquals("click", portable["assistGesture_$gesture"])
         prefs.clearGestureAction(gesture)
-        assertEquals("home", prefs.gestureAction(gesture))
+        assertNull(prefs.gestureAction(gesture))
         assertTrue(prefs.applyPortableSnapshot(portable))
         assertEquals("click", prefs.gestureAction(gesture))
         assertTrue(prefs.applyPortableSnapshot(mapOf("assist_dwell" to false)))
         assertFalse(storage.contains("assistGesture_$gesture"))
+        assertNull(prefs.gestureAction(gesture))
+    }
+
+    @Test
+    fun gestureBindingsRequireExplicitValidActionAcrossResetAndJsonImport() {
+        val storage = StrictFakeSharedPreferences()
+        val prefs = Prefs(storage)
+        val homeGesture = "shape-home"
+        val clickGesture = "shape-click"
+
+        assertNull(prefs.gestureAction(homeGesture))
+
+        // Explicit bindings (including Home and non-PadAction assist actions) are valid.
+        for (action in listOf("home", "click", "focus_next", "dwell_toggle", "camera", "wechat")) {
+            prefs.setGestureAction(homeGesture, action)
+            assertEquals(action, prefs.gestureAction(homeGesture))
+        }
+        prefs.setGestureAction(homeGesture, " home ")
+        assertEquals("home", prefs.gestureAction(homeGesture))
+        prefs.setGestureAction(clickGesture, "click")
+        assertEquals("click", prefs.gestureAction(clickGesture))
+
+        // Invalid or NONE bindings clear/resolve to null instead of falling back to home.
+        for (invalid in listOf("", "   ", "none", "unknown_action")) {
+            prefs.setGestureAction(clickGesture, invalid)
+            assertNull(prefs.gestureAction(clickGesture))
+            assertFalse(storage.contains("assistGesture_$clickGesture"))
+        }
+        storage.edit()
+            .putString("assistGesture_corrupt_none", "none")
+            .putString("assistGesture_corrupt_unknown", "not_real")
+            .putString("assistGesture_corrupt_blank", "   ")
+            .apply()
+        assertNull(prefs.gestureAction("corrupt_none"))
+        assertNull(prefs.gestureAction("corrupt_unknown"))
+        assertNull(prefs.gestureAction("corrupt_blank"))
+
+        // Export with explicit home binding round-trips cleanly.
+        prefs.setGestureAction(homeGesture, "home")
+        prefs.setGestureAction(clickGesture, "click")
+        val exportedJson = ConfigBackupCodec.encode(prefs.exportPortableSnapshot(), "test")
+        val decodedFull = ConfigBackupCodec.decode(exportedJson) as ConfigImportResult.Success
+        assertEquals("home", decodedFull.settings["assistGesture_$homeGesture"])
+        assertEquals("click", decodedFull.settings["assistGesture_$clickGesture"])
+
+        // resetAll clears bindings and never defaults back to home.
+        prefs.resetAll()
+        assertNull(prefs.gestureAction(homeGesture))
+        assertNull(prefs.gestureAction(clickGesture))
+
+        // Re-importing the full JSON restores explicit home and click bindings.
+        assertTrue(prefs.applyPortableSnapshot(decodedFull.settings))
+        assertEquals("home", prefs.gestureAction(homeGesture))
+        assertEquals("click", prefs.gestureAction(clickGesture))
+
+        // Importing a JSON snapshot without assistGesture_* entries leaves bindings null (not home).
+        val partialJson = ConfigBackupCodec.encode(mapOf("assist_gestures" to true), "test")
+        val decodedPartial = ConfigBackupCodec.decode(partialJson) as ConfigImportResult.Success
+        assertTrue(prefs.applyPortableSnapshot(decodedPartial.settings))
+        assertTrue(prefs.featureEnabled("gestures"))
+        assertNull(prefs.gestureAction(homeGesture))
+        assertNull(prefs.gestureAction(clickGesture))
     }
 
     @Test

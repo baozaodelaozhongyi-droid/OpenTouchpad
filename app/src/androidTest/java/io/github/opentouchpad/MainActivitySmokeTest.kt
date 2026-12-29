@@ -199,6 +199,63 @@ class MainActivitySmokeTest {
         return null
     }
 
+    private fun findGestureOverlay(root: View): android.gesture.GestureOverlayView? {
+        if (root is android.gesture.GestureOverlayView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findGestureOverlay(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun dispatchOverlayStroke(
+        overlay: android.gesture.GestureOverlayView,
+        points: List<Pair<Float, Float>>,
+        cancel: Boolean = false,
+    ) {
+        require(points.size >= 2)
+        val downTime = SystemClock.uptimeMillis()
+        val first = points.first()
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, first.first, first.second, 0)
+        try {
+            overlay.dispatchTouchEvent(down)
+        } finally {
+            down.recycle()
+        }
+        for (i in 1 until points.size) {
+            val p = points[i]
+            val move = MotionEvent.obtain(
+                downTime,
+                downTime + i * 16L,
+                MotionEvent.ACTION_MOVE,
+                p.first,
+                p.second,
+                0,
+            )
+            try {
+                overlay.dispatchTouchEvent(move)
+            } finally {
+                move.recycle()
+            }
+        }
+        val last = points.last()
+        val endAction = if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        val end = MotionEvent.obtain(
+            downTime,
+            downTime + points.size * 16L,
+            endAction,
+            last.first,
+            last.second,
+            0,
+        )
+        try {
+            overlay.dispatchTouchEvent(end)
+        } finally {
+            end.recycle()
+        }
+    }
+
     private fun selectDialogItem(scenario: ActivityScenario<MainActivity>, index: Int) {
         scenario.onActivity { activity ->
             val dialog = requireNotNull(activity.activeDialogForTest)
@@ -352,10 +409,175 @@ class MainActivitySmokeTest {
                 selectDialogItem(scenario, gestureIndex)
                 selectDialogItem(scenario, 1)
                 assertFalse(GestureShortcuts.names(targetContext).contains(storedGestureName))
-                assertEquals("home", prefs.gestureAction(storedGestureName))
+                assertNull(prefs.gestureAction(storedGestureName))
             } finally {
                 GestureShortcuts.remove(targetContext, storedGestureName, prefs)
             }
+        }
+    }
+
+    @Test
+    fun recordingGestureWithRealMotionEventsSavesImmediatelyAndEnforcesThreshold() {
+        val prefs = Prefs(targetContext)
+        val gestureName = "recorded-l-${SystemClock.uptimeMillis()}"
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                clickTag(scenario, "card_header_accessibility_assist")
+                clickTextRow(scenario, targetContext.getString(R.string.assist_record))
+                scenario.onActivity { activity ->
+                    val dialog = requireNotNull(activity.activeDialogForTest)
+                    requireNotNull(findEditText(dialog.window!!.decorView)).setText(gestureName)
+                    dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                }
+                waitForIdle()
+                // Choose index 2 ("back") in chooseAssistAction.
+                selectDialogItem(scenario, 2)
+
+                assertTrue(
+                    "Recorder GestureOverlayView should be laid out",
+                    waitForCondition(scenario) { activity ->
+                        val dialog = activity.activeDialogForTest ?: return@waitForCondition false
+                        val overlay = findGestureOverlay(dialog.window!!.decorView) ?: return@waitForCondition false
+                        dialog.isShowing && overlay.isShown && overlay.width > 0 && overlay.height > 0
+                    },
+                )
+
+                scenario.onActivity { activity ->
+                    val dialog = requireNotNull(activity.activeDialogForTest)
+                    val overlay = requireNotNull(findGestureOverlay(dialog.window!!.decorView))
+                    val saveBtn = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+                    val d = activity.resources.displayMetrics.density
+
+                    val validLStroke = listOf(
+                        24f * d to 24f * d,
+                        24f * d to 74f * d,
+                        24f * d to 124f * d,
+                        74f * d to 124f * d,
+                        124f * d to 124f * d,
+                    )
+                    // 24dp exceeds gestureStrokeLengthThreshold (20dp) but is below the 40dp recording minimum.
+                    val shortStroke = listOf(
+                        24f * d to 24f * d,
+                        36f * d to 24f * d,
+                        48f * d to 24f * d,
+                    )
+
+                    // 1. Short stroke (< 40dp) is rejected on Save without dismissing or writing storage/binding.
+                    dispatchOverlayStroke(overlay, shortStroke)
+                    saveBtn.performClick()
+                    assertTrue("Short stroke must keep recorder dialog open", dialog.isShowing)
+                    assertFalse(GestureShortcuts.names(targetContext).contains(gestureName))
+                    assertNull(prefs.gestureAction(gestureName))
+
+                    // 2. Valid stroke stays visible on lift; starting a canceled redraw clears the old stroke.
+                    dispatchOverlayStroke(overlay, validLStroke)
+                    assertFalse("Completed stroke must remain visible before Save", overlay.gesturePath.isEmpty)
+                    dispatchOverlayStroke(
+                        overlay,
+                        listOf(30f * d to 30f * d, 80f * d to 30f * d, 80f * d to 80f * d),
+                        cancel = true,
+                    )
+                    assertTrue("Canceled redraw should clear overlay path", overlay.gesturePath.isEmpty)
+                    saveBtn.performClick()
+                    assertTrue("Canceled redraw must clear old stroke and keep dialog open", dialog.isShowing)
+                    assertFalse(GestureShortcuts.names(targetContext).contains(gestureName))
+                    assertNull(prefs.gestureAction(gestureName))
+
+                    // 3. Valid stroke followed by a short redraw overwrites old value and fails 40dp check.
+                    dispatchOverlayStroke(overlay, validLStroke)
+                    assertFalse(overlay.gesturePath.isEmpty)
+                    dispatchOverlayStroke(overlay, listOf(30f * d to 30f * d, 38f * d to 30f * d, 44f * d to 30f * d))
+                    saveBtn.performClick()
+                    assertTrue("Short redraw must overwrite previous valid stroke", dialog.isShowing)
+                    assertFalse(GestureShortcuts.names(targetContext).contains(gestureName))
+                    assertNull(prefs.gestureAction(gestureName))
+
+                    // 4. Redrawing a valid >= 40dp L-shape and clicking Save immediately succeeds without waiting.
+                    dispatchOverlayStroke(overlay, validLStroke)
+                    assertFalse("Valid stroke must stay visible while clicking Save", overlay.gesturePath.isEmpty)
+                    saveBtn.performClick()
+                    assertFalse("Valid stroke should save and dismiss immediately", dialog.isShowing)
+                }
+                waitForIdle()
+
+                assertTrue(GestureShortcuts.names(targetContext).contains(gestureName))
+                assertTrue(GestureShortcuts.hasTemplates(targetContext))
+                assertEquals("back", prefs.gestureAction(gestureName))
+                val queryPoints = listOf(0f to 0f, 0f to 160f, 160f to 160f)
+                assertEquals(gestureName, GestureShortcuts.match(queryPoints))
+                assertEquals(gestureName, GestureShortcuts.match(targetContext, queryPoints))
+                assertEquals(gestureName, GestureShortcuts.matchBound(targetContext, queryPoints, prefs))
+            }
+        } finally {
+            GestureShortcuts.remove(targetContext, gestureName, prefs)
+        }
+    }
+
+    @Test
+    fun unboundGestureAfterResetAndImportShowsUnassignedAndCanRebindToHome() {
+        val prefs = Prefs(targetContext)
+        val gestureName = "rebind-gesture-${SystemClock.uptimeMillis()}"
+        val shape = android.gesture.Gesture().apply {
+            addStroke(android.gesture.GestureStroke(arrayListOf(
+                android.gesture.GesturePoint(0f, 0f, 0L),
+                android.gesture.GesturePoint(0f, 120f, 30L),
+                android.gesture.GesturePoint(120f, 120f, 60L),
+            )))
+        }
+        try {
+            assertTrue(GestureShortcuts.save(targetContext, gestureName, shape))
+            prefs.setGestureAction(gestureName, "click")
+            prefs.resetAll()
+            assertTrue(GestureShortcuts.names(targetContext).contains(gestureName))
+            assertNull(prefs.gestureAction(gestureName))
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                clickTag(scenario, "card_header_accessibility_assist")
+                val gestureIndex = GestureShortcuts.names(targetContext).indexOf(gestureName)
+                assertTrue(gestureIndex >= 0)
+
+                // Manage dialog displays Unassigned for unbound shape and allows rebinding explicitly to Home.
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                scenario.onActivity { activity ->
+                    val dialog = requireNotNull(activity.activeDialogForTest)
+                    val rowText = dialog.listView.adapter.getItem(gestureIndex).toString()
+                    assertTrue("Expected gesture name in '$rowText'", rowText.contains(gestureName))
+                    assertTrue(
+                        "Expected unassigned label in '$rowText'",
+                        rowText.contains(targetContext.getString(R.string.act_none)),
+                    )
+                }
+                selectDialogItem(scenario, gestureIndex)
+                selectDialogItem(scenario, 0)
+                // Choose index 3 ("home") in chooseAssistAction.
+                selectDialogItem(scenario, 3)
+                assertEquals("home", prefs.gestureAction(gestureName))
+
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                scenario.onActivity { activity ->
+                    val dialog = requireNotNull(activity.activeDialogForTest)
+                    val rowText = dialog.listView.adapter.getItem(gestureIndex).toString()
+                    assertTrue(
+                        "Expected Home label after explicit rebind in '$rowText'",
+                        rowText.contains(targetContext.getString(R.string.act_home)),
+                    )
+                    dialog.dismiss()
+                }
+                waitForIdle()
+
+                // Missing-binding JSON import clears binding while preserving shape for UI rebinding.
+                assertTrue(prefs.applyPortableSnapshot(mapOf("assist_gestures" to true)))
+                assertTrue(GestureShortcuts.names(targetContext).contains(gestureName))
+                assertNull(prefs.gestureAction(gestureName))
+
+                clickTextRow(scenario, targetContext.getString(R.string.assist_manage))
+                selectDialogItem(scenario, gestureIndex)
+                selectDialogItem(scenario, 0)
+                selectDialogItem(scenario, 0)
+                assertEquals("click", prefs.gestureAction(gestureName))
+            }
+        } finally {
+            GestureShortcuts.remove(targetContext, gestureName, prefs)
         }
     }
 

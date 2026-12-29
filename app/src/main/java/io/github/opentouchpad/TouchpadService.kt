@@ -124,6 +124,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private var assist: AccessibilityAssist? = null
     private var shortcutDrawing = false
+    private var shortcutConsumingCanceledStream = false
     private var shortcutFromTwoFinger = false
     private var shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
     private var shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
@@ -134,7 +135,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private var shortcutSecondStartY = 0f
     private val shortcutPoints = ArrayList<Pair<Float, Float>>()
     private val isShortcutStrokeActive: Boolean
-        get() = shortcutDrawing && (shortcutPointerId != TouchpadGestureEngine.INVALID_POINTER_ID || shortcutFromTwoFinger)
+        get() = shortcutConsumingCanceledStream ||
+            (shortcutDrawing && (shortcutPointerId != TouchpadGestureEngine.INVALID_POINTER_ID || shortcutFromTwoFinger))
 
     private fun syncAssistBlocked() {
         assist?.setBlocked(
@@ -3248,12 +3250,22 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private fun resetShortcutDrawing() {
         shortcutDrawing = false
+        shortcutConsumingCanceledStream = false
         shortcutFromTwoFinger = false
         shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
         shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
         shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
         shortcutPoints.clear()
         (padArea as? TouchpadSurfaceView)?.clearShortcutOverlay()
+    }
+
+    private fun abortShortcutTouchAndConsumeStream(event: MotionEvent) {
+        resetShortcutDrawing()
+        if (event.pointerCount > 1) {
+            shortcutConsumingCanceledStream = true
+        } else {
+            flushPendingBoundsRebuild()
+        }
     }
 
     private fun canDrawShortcut() = assist?.enabled("gestures") == true &&
@@ -3284,11 +3296,22 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun handleShortcutTouch(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (shortcutConsumingCanceledStream) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                shortcutConsumingCanceledStream = false
+            } else {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    shortcutConsumingCanceledStream = false
+                    flushPendingBoundsRebuild()
+                }
+                return true
+            }
+        }
         if (!canDrawShortcut()) {
             if (shortcutDrawing) resetShortcutDrawing()
             return false
         }
-        val action = event.actionMasked
         val surface = padArea as? TouchpadSurfaceView
         if (!shortcutDrawing) {
             if (!prefs.gestureTwoFingerEntryEnabled ||
@@ -3319,6 +3342,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (action == MotionEvent.ACTION_DOWN) {
             shortcutFromTwoFinger = false
             shortcutPointerId = event.getPointerId(0)
+            shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
+            shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
             shortcutPoints.clear()
             val x = event.getX(0)
             val y = event.getY(0)
@@ -3339,19 +3364,27 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             val pickSlop = dp(6).toFloat()
             if (action == MotionEvent.ACTION_POINTER_UP) {
                 val liftedId = event.getPointerId(event.actionIndex)
-                val remainingId = if (liftedId == shortcutCandidatePointerId) {
-                    shortcutSecondPointerId
-                } else {
-                    shortcutCandidatePointerId
-                }
-                val remIdx = event.findPointerIndex(remainingId)
-                if (remIdx >= 0) {
-                    val startX = if (remainingId == shortcutCandidatePointerId) shortcutFirstStartX else shortcutSecondStartX
-                    val startY = if (remainingId == shortcutCandidatePointerId) shortcutFirstStartY else shortcutSecondStartY
-                    shortcutPointerId = remainingId
-                    shortcutPoints.add(startX to startY)
-                    surface?.beginShortcutTrail(startX, startY)
-                    appendShortcutPoint(surface, event.getX(remIdx), event.getY(remIdx))
+                if (liftedId == shortcutCandidatePointerId || liftedId == shortcutSecondPointerId) {
+                    if (isPointerUpCanceled(event)) {
+                        abortShortcutTouchAndConsumeStream(event)
+                        return true
+                    }
+                    val liftedFirst = liftedId == shortcutCandidatePointerId
+                    val remainingId = if (liftedFirst) shortcutSecondPointerId else shortcutCandidatePointerId
+                    val startX = if (liftedFirst) shortcutSecondStartX else shortcutFirstStartX
+                    val startY = if (liftedFirst) shortcutSecondStartY else shortcutFirstStartY
+                    if (liftedFirst) {
+                        shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
+                    } else {
+                        shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
+                    }
+                    val remIdx = event.findPointerIndex(remainingId)
+                    if (remIdx >= 0) {
+                        shortcutPointerId = remainingId
+                        shortcutPoints.add(startX to startY)
+                        surface?.beginShortcutTrail(startX, startY)
+                        appendShortcutPoint(surface, event.getX(remIdx), event.getY(remIdx))
+                    }
                 }
             } else if (action == MotionEvent.ACTION_MOVE) {
                 val i1 = event.findPointerIndex(shortcutCandidatePointerId)
@@ -3373,6 +3406,20 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 }
             }
         } else {
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                val liftedId = event.getPointerId(event.actionIndex)
+                val isTwoFingerEntryPointer = shortcutFromTwoFinger &&
+                    (liftedId == shortcutCandidatePointerId || liftedId == shortcutSecondPointerId)
+                if (isPointerUpCanceled(event) && (liftedId == shortcutPointerId || isTwoFingerEntryPointer)) {
+                    abortShortcutTouchAndConsumeStream(event)
+                    return true
+                }
+                if (liftedId == shortcutCandidatePointerId) {
+                    shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
+                } else if (liftedId == shortcutSecondPointerId) {
+                    shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
+                }
+            }
             val index = event.findPointerIndex(shortcutPointerId)
             if (index >= 0) {
                 appendShortcutHistoricalAndCurrent(event, index, surface)
@@ -3380,6 +3427,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
 
         if (action == MotionEvent.ACTION_UP) {
+            if (isPointerUpCanceled(event)) {
+                resetShortcutDrawing()
+                flushPendingBoundsRebuild()
+                return true
+            }
             val minStrokePx = dp(16).toFloat()
             val lengthPx = GesturePaths.pathLength(shortcutPoints)
             if (shortcutFromTwoFinger && lengthPx < minStrokePx) {
@@ -3395,12 +3447,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 return true
             }
             val hasTemplates = GestureShortcuts.hasTemplates(this)
-            val name = if (lengthPx >= minStrokePx && hasTemplates) {
-                GestureShortcuts.match(this, shortcutPoints)
+            val boundAction = if (lengthPx >= minStrokePx && hasTemplates) {
+                GestureShortcuts.matchBound(this, shortcutPoints, prefs)?.let { prefs.gestureAction(it) }
             } else null
             resetShortcutDrawing()
             when {
-                name != null -> assist?.execute(prefs.gestureAction(name))
+                boundAction != null -> assist?.execute(boundAction)
                 lengthPx < minStrokePx -> Unit
                 !hasTemplates -> {
                     hapticReject()
@@ -3738,6 +3790,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal val isTorchCallbackRegisteredForTest get() = torchController.isCallbackRegistered
     internal val isTouchpadBgBitmapLoadedForTest get() = touchpadBg.bitmap != null
     internal val isLayoutFlushScheduledForTest get() = layoutBatcher.isFlushScheduled()
+    internal val isShortcutDrawingForTest get() = shortcutDrawing
+    internal val isShortcutConsumingCanceledStreamForTest get() = shortcutConsumingCanceledStream
     internal val pinholeApplyCountForTest get() = pinholeRegion.applyCount
     internal fun padAreaForTest(): View? = padArea
     internal fun cursorViewForTest(): CursorArrowView? = cursorView

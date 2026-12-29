@@ -102,14 +102,25 @@ class Prefs internal constructor(
         sp.edit().putString("assistKeyAction_${slot.coerceIn(0, 3)}", action).apply()
     }
 
-    fun gestureAction(name: String): String = sp.getString("assistGesture_$name", "home") ?: "home"
+    private fun isValidAssistGestureAction(action: String): Boolean = when (action) {
+        "focus_next", "dwell_toggle", "camera", "wechat" -> true
+        else -> PadAction.fromId(action)?.let { it != PadAction.NONE } == true
+    }
+
+    fun gestureAction(name: String): String? =
+        sp.safeGetString("assistGesture_$name", null)?.trim()?.takeIf(::isValidAssistGestureAction)
 
     fun setGestureAction(name: String, action: String) {
-        sp.edit().putString("assistGesture_$name", action).apply()
+        val normalized = action.trim()
+        if (isValidAssistGestureAction(normalized)) {
+            sp.edit().putString("assistGesture_$name", normalized).apply()
+        } else {
+            clearGestureAction(name)
+        }
     }
 
     var gestureTwoFingerEntryEnabled: Boolean
-        get() = sp.getBoolean("assist_gesture_two_finger", false)
+        get() = sp.safeGetBoolean("assist_gesture_two_finger", false)
         set(value) = sp.edit().putBoolean("assist_gesture_two_finger", value).apply()
 
     fun clearGestureAction(name: String) {

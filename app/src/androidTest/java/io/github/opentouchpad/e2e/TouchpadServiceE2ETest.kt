@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
@@ -17,6 +18,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.CustomBackgroundManager
@@ -43,6 +45,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -975,6 +978,481 @@ class TouchpadServiceE2ETest : ServiceE2ETestBase() {
                 drawWideSloppyL(pad, loc, t0 + 80L)
             }
             assertTrue("Two-finger tap then single-finger L should toggle dwell off", waitUntil { !prefs.featureEnabled("dwell") })
+        } finally {
+            GestureShortcuts.remove(targetContext, gestureName, prefs)
+            prefs.setFeatureEnabled("dwell", false)
+            prefs.gestureTwoFingerEntryEnabled = false
+            prefs.setFeatureEnabled("gestures", false)
+        }
+    }
+
+    private fun dispatchPointerList(
+        view: View,
+        loc: IntArray,
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        pointers: List<Triple<Int, Float, Float>>,
+        flags: Int = 0,
+    ) {
+        val props = Array(pointers.size) { i ->
+            MotionEvent.PointerProperties().apply {
+                id = pointers[i].first
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        val coords = Array(pointers.size) { i ->
+            MotionEvent.PointerCoords().apply {
+                x = pointers[i].second
+                y = pointers[i].third
+                pressure = 1f
+                size = 1f
+            }
+        }
+        val ev = MotionEvent.obtain(
+            downTime,
+            eventTime,
+            action,
+            pointers.size,
+            props,
+            coords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            flags,
+        )
+        try {
+            ev.offsetLocation(-loc[0].toFloat(), -loc[1].toFloat())
+            view.dispatchTouchEvent(ev)
+        } finally {
+            ev.recycle()
+        }
+    }
+
+    @Test
+    fun unboundGestureShapeDoesNotExecuteUntilExplicitlyRebound() {
+        val prefs = Prefs(targetContext)
+        val gestureName = "e2e-unbound-${SystemClock.uptimeMillis()}"
+        val template = Gesture().apply {
+            addStroke(
+                GestureStroke(
+                    arrayListOf(
+                        GesturePoint(0f, 0f, 0L),
+                        GesturePoint(0f, 200f, 40L),
+                        GesturePoint(160f, 200f, 80L),
+                    ),
+                ),
+            )
+        }
+        prefs.setFeatureEnabled("gestures", true)
+        prefs.setFeatureEnabled("dwell", false)
+        prefs.setGestureAction(gestureName, "dwell_toggle")
+        assertTrue(GestureShortcuts.save(targetContext, gestureName, template))
+        try {
+            val service = enableAccessibilityService()
+            assertTrue(waitForPadReady(service))
+
+            fun armAndDrawL() {
+                assertTrue(
+                    "Shortcut mode should arm once gestures feature is active",
+                    waitUntil {
+                        var armed = false
+                        instrumentation.runOnMainSync {
+                            service.performAction(PadAction.GESTURE_SHORTCUT, withHaptic = false)
+                            armed = service.isShortcutDrawingForTest
+                        }
+                        armed
+                    },
+                )
+                instrumentation.runOnMainSync {
+                    val pad = requireNotNull(service.padAreaForTest())
+                    val loc = IntArray(2)
+                    pad.getLocationOnScreen(loc)
+                    val t0 = SystemClock.uptimeMillis()
+                    val p0x = loc[0] + pad.width * 0.25f
+                    val p0y = loc[1] + pad.height * 0.25f
+                    val p1x = loc[0] + pad.width * 0.25f
+                    val p1y = loc[1] + pad.height * 0.75f
+                    val p2x = loc[0] + pad.width * 0.78f
+                    val p2y = loc[1] + pad.height * 0.75f
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, t0, t0, p0x, p0y)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, t0, t0 + 16L, p1x, p1y)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, t0, t0 + 32L, (p1x + p2x) * 0.5f, p2y)
+                    dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, t0, t0 + 48L, p2x, p2y)
+                }
+                instrumentation.waitForIdleSync()
+            }
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                assertEquals(Lifecycle.State.RESUMED, scenario.state)
+
+                // 1. After resetAll(), the saved shape remains on disk but has no binding and must not run Home.
+                prefs.resetAll()
+                prefs.autoHideLandscape = false
+                prefs.setFeatureEnabled("gestures", true)
+                prefs.setFeatureEnabled("dwell", false)
+                assertTrue(GestureShortcuts.names(targetContext).contains(gestureName))
+                assertNull(prefs.gestureAction(gestureName))
+                instrumentation.runOnMainSync { service.reload() }
+                assertTrue(waitForPadReady(service))
+
+                val dispatchBeforeResetDraw = service.lastGestureDispatchNsForTest
+                armAndDrawL()
+                SystemClock.sleep(250L)
+                assertEquals("Unbound shape after resetAll must not navigate Home", Lifecycle.State.RESUMED, scenario.state)
+                assertFalse(prefs.featureEnabled("dwell"))
+                assertEquals(dispatchBeforeResetDraw, service.lastGestureDispatchNsForTest)
+
+                // 2. Importing a JSON snapshot without assistGesture_* also keeps shape inactive.
+                assertTrue(prefs.applyPortableSnapshot(mapOf("assist_gestures" to true, "autoHideLandscape" to false)))
+                assertTrue(GestureShortcuts.names(targetContext).contains(gestureName))
+                assertNull(prefs.gestureAction(gestureName))
+                instrumentation.runOnMainSync { service.reload() }
+                assertTrue(waitForPadReady(service))
+
+                armAndDrawL()
+                SystemClock.sleep(250L)
+                assertEquals("Unbound shape after import must not navigate Home", Lifecycle.State.RESUMED, scenario.state)
+                assertFalse(prefs.featureEnabled("dwell"))
+
+                // 3. Rebinding the preserved shape makes it execute again.
+                prefs.setGestureAction(gestureName, "dwell_toggle")
+                armAndDrawL()
+                assertTrue("Rebound gesture should execute dwell_toggle", waitUntil { prefs.featureEnabled("dwell") })
+            }
+        } finally {
+            GestureShortcuts.remove(targetContext, gestureName, prefs)
+            prefs.setFeatureEnabled("dwell", false)
+            prefs.setFeatureEnabled("gestures", false)
+        }
+    }
+
+    @Test
+    fun twoFingerShortcutNormalHandoffMatchesDrawnStroke() {
+        val prefs = Prefs(targetContext)
+        val gestureName = "e2e-handoff-${SystemClock.uptimeMillis()}"
+        val template = Gesture().apply {
+            addStroke(
+                GestureStroke(
+                    arrayListOf(
+                        GesturePoint(0f, 0f, 0L),
+                        GesturePoint(0f, 200f, 40L),
+                        GesturePoint(160f, 200f, 80L),
+                    ),
+                ),
+            )
+        }
+        prefs.setFeatureEnabled("gestures", true)
+        prefs.setFeatureEnabled("dwell", false)
+        prefs.gestureTwoFingerEntryEnabled = true
+        prefs.setGestureAction(gestureName, "dwell_toggle")
+        assertTrue(GestureShortcuts.save(targetContext, gestureName, template))
+        try {
+            val service = enableAccessibilityService()
+            assertTrue(waitForPadReady(service))
+
+            // 1. Two-finger entry -> first finger lifts normally -> second finger (id=1) hands off and draws L.
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val f0x = loc[0] + pad.width * 0.68f
+                val f0y = loc[1] + pad.height * 0.30f
+                val p0x = loc[0] + pad.width * 0.28f
+                val p0y = loc[1] + pad.height * 0.26f
+                val p1x = loc[0] + pad.width * 0.28f
+                val p1y = loc[1] + pad.height * 0.74f
+                val p2x = loc[0] + pad.width * 0.78f
+                val p2y = loc[1] + pad.height * 0.74f
+
+                dispatchPointerList(pad, loc, t0, t0, MotionEvent.ACTION_DOWN, listOf(Triple(0, f0x, f0y)))
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 12L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, f0x, f0y), Triple(1, p0x, p0y)),
+                )
+                assertTrue(service.isShortcutDrawingForTest)
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 24L,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, f0x, f0y), Triple(1, p0x, p0y)),
+                )
+                dispatchPointerList(pad, loc, t0, t0 + 40L, MotionEvent.ACTION_MOVE, listOf(Triple(1, p1x, p1y)))
+                dispatchPointerList(pad, loc, t0, t0 + 56L, MotionEvent.ACTION_MOVE, listOf(Triple(1, (p1x + p2x) * 0.5f, p2y)))
+                dispatchPointerList(pad, loc, t0, t0 + 72L, MotionEvent.ACTION_UP, listOf(Triple(1, p2x, p2y)))
+            }
+            assertTrue("Normal handoff to second finger should match and toggle dwell on", waitUntil { prefs.featureEnabled("dwell") })
+
+            // 2. Two-finger entry -> finger 0 starts drawing L (> 6dp) -> resting finger 1 lifts normally -> finger 0 finishes L.
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val f1x = loc[0] + pad.width * 0.72f
+                val f1y = loc[1] + pad.height * 0.30f
+                val p0x = loc[0] + pad.width * 0.28f
+                val p0y = loc[1] + pad.height * 0.26f
+                val p1x = loc[0] + pad.width * 0.28f
+                val p1y = loc[1] + pad.height * 0.74f
+                val p2x = loc[0] + pad.width * 0.78f
+                val p2y = loc[1] + pad.height * 0.74f
+
+                dispatchPointerList(pad, loc, t0, t0, MotionEvent.ACTION_DOWN, listOf(Triple(0, p0x, p0y)))
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 12L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p0x, p0y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 28L,
+                    MotionEvent.ACTION_MOVE,
+                    listOf(Triple(0, p1x, p1y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 40L,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p1x, p1y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(pad, loc, t0, t0 + 56L, MotionEvent.ACTION_MOVE, listOf(Triple(0, (p1x + p2x) * 0.5f, p2y)))
+                dispatchPointerList(pad, loc, t0, t0 + 72L, MotionEvent.ACTION_UP, listOf(Triple(0, p2x, p2y)))
+            }
+            assertTrue("Normal non-drawing pointer lift should let drawing finger complete L", waitUntil { !prefs.featureEnabled("dwell") })
+        } finally {
+            GestureShortcuts.remove(targetContext, gestureName, prefs)
+            prefs.setFeatureEnabled("dwell", false)
+            prefs.gestureTwoFingerEntryEnabled = false
+            prefs.setFeatureEnabled("gestures", false)
+        }
+    }
+
+    @Test
+    fun shortcutPointerUpCanceledAbortsSafelyAndConsumesRemainingStream() {
+        Assume.assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        val cancelFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) MotionEvent.FLAG_CANCELED else 0
+        val prefs = Prefs(targetContext)
+        val gestureName = "e2e-cancel-${SystemClock.uptimeMillis()}"
+        val template = Gesture().apply {
+            addStroke(
+                GestureStroke(
+                    arrayListOf(
+                        GesturePoint(0f, 0f, 0L),
+                        GesturePoint(0f, 200f, 40L),
+                        GesturePoint(160f, 200f, 80L),
+                    ),
+                ),
+            )
+        }
+        prefs.setFeatureEnabled("gestures", true)
+        prefs.setFeatureEnabled("dwell", false)
+        prefs.gestureTwoFingerEntryEnabled = true
+        prefs.setGestureAction(gestureName, "dwell_toggle")
+        assertTrue(GestureShortcuts.save(targetContext, gestureName, template))
+        try {
+            val service = enableAccessibilityService()
+            assertTrue(waitForPadReady(service))
+
+            // 1. Button-armed active drawing finger draws L, then gets ACTION_POINTER_UP | FLAG_CANCELED.
+            val before1 = snapshotOnMain(service)
+            val dispatchBefore1 = service.lastGestureDispatchNsForTest
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val p0x = loc[0] + pad.width * 0.25f
+                val p0y = loc[1] + pad.height * 0.25f
+                val p1x = loc[0] + pad.width * 0.25f
+                val p1y = loc[1] + pad.height * 0.75f
+                val p2x = loc[0] + pad.width * 0.78f
+                val p2y = loc[1] + pad.height * 0.75f
+                val f1x = loc[0] + pad.width * 0.55f
+                val f1y = loc[1] + pad.height * 0.45f
+
+                service.performAction(PadAction.GESTURE_SHORTCUT, withHaptic = false)
+                assertTrue(service.isShortcutDrawingForTest)
+                dispatchPointerList(pad, loc, t0, t0, MotionEvent.ACTION_DOWN, listOf(Triple(0, p0x, p0y)))
+                dispatchPointerList(pad, loc, t0, t0 + 16L, MotionEvent.ACTION_MOVE, listOf(Triple(0, p1x, p1y)))
+                dispatchPointerList(pad, loc, t0, t0 + 32L, MotionEvent.ACTION_MOVE, listOf(Triple(0, p2x, p2y)))
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 44L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p2x, p2y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 56L,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p2x, p2y), Triple(1, f1x, f1y)),
+                    flags = cancelFlag,
+                )
+                assertFalse(service.isShortcutDrawingForTest)
+                assertTrue(service.isShortcutConsumingCanceledStreamForTest)
+                dispatchPointerList(pad, loc, t0, t0 + 72L, MotionEvent.ACTION_MOVE, listOf(Triple(1, f1x + 50f, f1y)))
+                dispatchPointerList(pad, loc, t0, t0 + 88L, MotionEvent.ACTION_UP, listOf(Triple(1, f1x + 50f, f1y)))
+                assertFalse(service.isShortcutDrawingForTest)
+                assertFalse(service.isShortcutConsumingCanceledStreamForTest)
+            }
+            instrumentation.waitForIdleSync()
+            val after1 = snapshotOnMain(service)
+            assertFalse("Canceled drawing finger must not match gesture", prefs.featureEnabled("dwell"))
+            assertEquals("Canceled stream must not dispatch a click", dispatchBefore1, service.lastGestureDispatchNsForTest)
+            assertEquals(before1.cursorX, after1.cursorX, 0.5f)
+            assertEquals(before1.cursorY, after1.cursorY, 0.5f)
+
+            // 2. Two-finger entry canceled before picking pointer: remaining finger drawing L must be consumed.
+            val before2 = snapshotOnMain(service)
+            val dispatchBefore2 = service.lastGestureDispatchNsForTest
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val p0x = loc[0] + pad.width * 0.28f
+                val p0y = loc[1] + pad.height * 0.26f
+                val p1x = loc[0] + pad.width * 0.28f
+                val p1y = loc[1] + pad.height * 0.74f
+                val p2x = loc[0] + pad.width * 0.78f
+                val p2y = loc[1] + pad.height * 0.74f
+                val f1x = loc[0] + pad.width * 0.68f
+                val f1y = loc[1] + pad.height * 0.30f
+
+                dispatchPointerList(pad, loc, t0, t0, MotionEvent.ACTION_DOWN, listOf(Triple(0, p0x, p0y)))
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 12L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p0x, p0y), Triple(1, f1x, f1y)),
+                )
+                assertTrue(service.isShortcutDrawingForTest)
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 24L,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p0x, p0y), Triple(1, f1x, f1y)),
+                    flags = cancelFlag,
+                )
+                assertFalse(service.isShortcutDrawingForTest)
+                assertTrue(service.isShortcutConsumingCanceledStreamForTest)
+                dispatchPointerList(pad, loc, t0, t0 + 40L, MotionEvent.ACTION_MOVE, listOf(Triple(0, p1x, p1y)))
+                dispatchPointerList(pad, loc, t0, t0 + 56L, MotionEvent.ACTION_MOVE, listOf(Triple(0, p2x, p2y)))
+                dispatchPointerList(pad, loc, t0, t0 + 72L, MotionEvent.ACTION_UP, listOf(Triple(0, p2x, p2y)))
+                assertFalse(service.isShortcutDrawingForTest)
+                assertFalse(service.isShortcutConsumingCanceledStreamForTest)
+            }
+            instrumentation.waitForIdleSync()
+            val after2 = snapshotOnMain(service)
+            assertFalse("Canceled two-finger entry must not hand off or match", prefs.featureEnabled("dwell"))
+            assertEquals(dispatchBefore2, service.lastGestureDispatchNsForTest)
+            assertEquals(before2.cursorX, after2.cursorX, 0.5f)
+            assertEquals(before2.cursorY, after2.cursorY, 0.5f)
+
+            // 3. Two-finger entry canceled before moving + remaining finger lifts stationary: must not re-arm or click.
+            val dispatchBefore3 = service.lastGestureDispatchNsForTest
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val x1 = loc[0] + pad.width * 0.35f
+                val y1 = loc[1] + pad.height * 0.45f
+                val x2 = loc[0] + pad.width * 0.65f
+                val y2 = loc[1] + pad.height * 0.45f
+
+                dispatchPointerList(pad, loc, t0, t0, MotionEvent.ACTION_DOWN, listOf(Triple(0, x1, y1)))
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 12L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, x1, y1), Triple(1, x2, y2)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 24L,
+                    MotionEvent.ACTION_POINTER_UP or (0 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, x1, y1), Triple(1, x2, y2)),
+                    flags = cancelFlag,
+                )
+                assertFalse(service.isShortcutDrawingForTest)
+                assertTrue(service.isShortcutConsumingCanceledStreamForTest)
+                dispatchPointerList(pad, loc, t0, t0 + 40L, MotionEvent.ACTION_UP, listOf(Triple(1, x2, y2)))
+                assertFalse("Canceled two-finger tap must not re-arm shortcut drawing", service.isShortcutDrawingForTest)
+                assertFalse(service.isShortcutConsumingCanceledStreamForTest)
+            }
+            instrumentation.waitForIdleSync()
+            assertEquals(dispatchBefore3, service.lastGestureDispatchNsForTest)
+            assertFalse(prefs.featureEnabled("dwell"))
+
+            // 4. Two-finger entry after finger 0 starts drawing L, then second entry finger gets FLAG_CANCELED.
+            val before4 = snapshotOnMain(service)
+            val dispatchBefore4 = service.lastGestureDispatchNsForTest
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val f1x = loc[0] + pad.width * 0.72f
+                val f1y = loc[1] + pad.height * 0.30f
+                val p0x = loc[0] + pad.width * 0.28f
+                val p0y = loc[1] + pad.height * 0.26f
+                val p1x = loc[0] + pad.width * 0.28f
+                val p1y = loc[1] + pad.height * 0.74f
+                val p2x = loc[0] + pad.width * 0.78f
+                val p2y = loc[1] + pad.height * 0.74f
+
+                dispatchPointerList(pad, loc, t0, t0, MotionEvent.ACTION_DOWN, listOf(Triple(0, p0x, p0y)))
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 12L,
+                    MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p0x, p0y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 28L,
+                    MotionEvent.ACTION_MOVE,
+                    listOf(Triple(0, p1x, p1y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 44L,
+                    MotionEvent.ACTION_MOVE,
+                    listOf(Triple(0, p2x, p2y), Triple(1, f1x, f1y)),
+                )
+                dispatchPointerList(
+                    pad, loc, t0, t0 + 56L,
+                    MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    listOf(Triple(0, p2x, p2y), Triple(1, f1x, f1y)),
+                    flags = cancelFlag,
+                )
+                assertFalse(service.isShortcutDrawingForTest)
+                assertTrue(service.isShortcutConsumingCanceledStreamForTest)
+                dispatchPointerList(pad, loc, t0, t0 + 72L, MotionEvent.ACTION_UP, listOf(Triple(0, p2x, p2y)))
+                assertFalse(service.isShortcutDrawingForTest)
+                assertFalse(service.isShortcutConsumingCanceledStreamForTest)
+            }
+            instrumentation.waitForIdleSync()
+            val after4 = snapshotOnMain(service)
+            assertFalse("Canceled second entry finger must abort active two-finger shortcut", prefs.featureEnabled("dwell"))
+            assertEquals(dispatchBefore4, service.lastGestureDispatchNsForTest)
+            assertEquals(before4.cursorX, after4.cursorX, 0.5f)
+            assertEquals(before4.cursorY, after4.cursorY, 0.5f)
+
+            // 5. Next fresh touch stream behaves normally as touchpad cursor movement.
+            val beforeFresh = snapshotOnMain(service)
+            instrumentation.runOnMainSync {
+                val pad = requireNotNull(service.padAreaForTest())
+                val loc = IntArray(2)
+                pad.getLocationOnScreen(loc)
+                val t0 = SystemClock.uptimeMillis()
+                val sx = loc[0] + pad.width * 0.30f
+                val sy = loc[1] + pad.height * 0.50f
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_DOWN, t0, t0, sx, sy)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_MOVE, t0, t0 + 16L, sx + 80f, sy)
+                dispatchScreenTouch(pad, loc, MotionEvent.ACTION_UP, t0, t0 + 32L, sx + 80f, sy)
+            }
+            assertTrue(
+                "Fresh touch after canceled shortcut should move cursor normally",
+                snapshotOnMain(service).cursorX > beforeFresh.cursorX + 5f,
+            )
         } finally {
             GestureShortcuts.remove(targetContext, gestureName, prefs)
             prefs.setFeatureEnabled("dwell", false)

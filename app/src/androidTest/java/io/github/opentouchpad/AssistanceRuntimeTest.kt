@@ -83,9 +83,58 @@ class AssistanceRuntimeTest {
             GestureShortcuts.remove(context, name, prefs)
 
             assertFalse(GestureShortcuts.names(context).contains(name))
-            assertEquals("home", prefs.gestureAction(name))
+            assertNull(prefs.gestureAction(name))
         } finally {
             GestureShortcuts.remove(context, name, prefs)
+        }
+    }
+
+    @Test
+    fun unboundShapesStayStoredAfterResetOrImportWithoutMatchingUntilRebound() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        val orphanName = "orphan-${SystemClock.uptimeMillis()}"
+        val boundName = "bound-${SystemClock.uptimeMillis()}"
+        val points = listOf(0f to 0f, 0f to 160f, 160f to 160f)
+        val lGesture = Gesture().apply {
+            addStroke(GestureStroke(arrayListOf(
+                GesturePoint(0f, 0f, 0L),
+                GesturePoint(0f, 160f, 30L),
+                GesturePoint(160f, 160f, 60L),
+            )))
+        }
+        try {
+            assertTrue(GestureShortcuts.save(context, orphanName, lGesture))
+            prefs.setGestureAction(orphanName, "click")
+            assertEquals(orphanName, GestureShortcuts.matchBound(context, points, prefs))
+
+            // resetAll clears preferences while preserving stored shapes; unbound shape must not match.
+            prefs.resetAll()
+            assertTrue(GestureShortcuts.names(context).contains(orphanName))
+            assertTrue(GestureShortcuts.hasTemplates(context))
+            assertNull(prefs.gestureAction(orphanName))
+            assertNull(GestureShortcuts.matchBound(context, points, prefs))
+
+            // Explicitly binding Home is valid and re-enables matching.
+            prefs.setGestureAction(orphanName, "home")
+            assertEquals("home", prefs.gestureAction(orphanName))
+            assertEquals(orphanName, GestureShortcuts.matchBound(context, points, prefs))
+
+            // Importing a JSON snapshot without assistGesture_* clears the binding without deleting the shape.
+            assertTrue(prefs.applyPortableSnapshot(mapOf("assist_gestures" to true)))
+            assertTrue(GestureShortcuts.names(context).contains(orphanName))
+            assertNull(prefs.gestureAction(orphanName))
+            assertNull(GestureShortcuts.matchBound(context, points, prefs))
+
+            // An unbound shape must not shadow a validly bound shape.
+            assertTrue(GestureShortcuts.save(context, boundName, lGesture))
+            prefs.setGestureAction(boundName, "back")
+            assertEquals(boundName, GestureShortcuts.matchBound(context, points, prefs))
+        } finally {
+            GestureShortcuts.remove(context, orphanName, prefs)
+            GestureShortcuts.remove(context, boundName, prefs)
+            prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
         }
     }
 

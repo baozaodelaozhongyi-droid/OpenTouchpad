@@ -5,6 +5,7 @@ import android.content.Context
 import android.gesture.Gesture
 import android.gesture.GestureLibraries
 import android.gesture.GestureOverlayView
+import android.view.MotionEvent
 import android.widget.Toast
 import java.io.File
 
@@ -17,6 +18,11 @@ internal object GestureShortcuts {
     @Volatile private var cachedTemplates: Map<String, List<List<Pair<Float, Float>>>> = emptyMap()
 
     private fun library(context: Context) = GestureLibraries.fromFile(File(context.filesDir, "assist-gestures"))
+
+    private fun extractNormalizedStroke(gesture: Gesture): List<Pair<Float, Float>> {
+        val raw = gesture.strokes.firstOrNull()?.points ?: return emptyList()
+        return GesturePaths.normalize((0 until raw.size - 1 step 2).map { raw[it] to raw[it + 1] })
+    }
 
     @Synchronized
     private fun templates(context: Context): Map<String, List<List<Pair<Float, Float>>>> {
@@ -31,9 +37,7 @@ internal object GestureShortcuts {
         }
         cachedTemplates = store.gestureEntries.associateWith { name ->
             store.getGestures(name).mapNotNull { gesture ->
-                val raw = gesture.strokes.firstOrNull()?.points ?: return@mapNotNull null
-                val normalized = GesturePaths.normalize((0 until raw.size - 1 step 2).map { raw[it] to raw[it + 1] })
-                normalized.takeIf { it.isNotEmpty() }
+                extractNormalizedStroke(gesture).takeIf { it.isNotEmpty() }
             }
         }
         return cachedTemplates
@@ -69,12 +73,30 @@ internal object GestureShortcuts {
             minimumHeight = (240 * resources.displayMetrics.density).toInt()
             gestureStrokeType = GestureOverlayView.GESTURE_STROKE_TYPE_SINGLE
             gestureStrokeLengthThreshold = minLenPx * 0.5f
+            setFadeEnabled(true)
             fadeOffset = RECORD_FADE_OFFSET_MS
             if (strokeColor != null) {
                 gestureColor = strokeColor
                 uncertainGestureColor = strokeColor
             }
-            addOnGesturePerformedListener { _, gesture -> recorded = gesture }
+            addOnGestureListener(object : GestureOverlayView.OnGestureListener {
+                override fun onGestureStarted(overlay: GestureOverlayView, event: MotionEvent) {
+                    recorded = null
+                }
+
+                override fun onGesture(overlay: GestureOverlayView, event: MotionEvent) = Unit
+
+                override fun onGestureEnded(overlay: GestureOverlayView, event: MotionEvent) {
+                    recorded = overlay.gesture?.clone() as? Gesture
+                }
+
+                override fun onGestureCancelled(overlay: GestureOverlayView, event: MotionEvent) {
+                    recorded = null
+                }
+            })
+            // Keep mHandleGestureActions enabled in AOSP GestureOverlayView so touchUp retains
+            // the drawn stroke for RECORD_FADE_OFFSET_MS instead of clearing it immediately.
+            addOnGesturePerformedListener { _, _ -> }
         }
         val dialog = AlertDialog.Builder(context)
             .setTitle(R.string.assist_draw_gesture)
@@ -85,7 +107,7 @@ internal object GestureShortcuts {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val gesture = recorded
-                if (gesture == null || gesture.length < minLenPx) {
+                if (gesture == null || gesture.length < minLenPx || extractNormalizedStroke(gesture).isEmpty()) {
                     Toast.makeText(context, R.string.assist_gesture_too_short, Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
@@ -113,6 +135,11 @@ internal object GestureShortcuts {
 
     fun match(context: Context, points: List<Pair<Float, Float>>): String? =
         GesturePaths.matchBest(points, templates(context))
+
+    fun matchBound(context: Context, points: List<Pair<Float, Float>>, prefs: Prefs): String? {
+        val boundTemplates = templates(context).filterKeys { prefs.gestureAction(it) != null }
+        return GesturePaths.matchBest(points, boundTemplates)
+    }
 
     fun remove(context: Context, name: String, prefs: Prefs) {
         val store = library(context)
