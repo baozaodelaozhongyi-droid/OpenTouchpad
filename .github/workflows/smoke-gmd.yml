@@ -420,27 +420,6 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          # Wait for already-queued boot/install broadcasts before probing input.
-          barrier_start=$SECONDS
-          barrier_status=0
-          timeout 45s adb shell am wait-for-broadcast-barrier || barrier_status=$?
-          if (( barrier_status != 0 )); then
-            if (( barrier_status == 124 )); then
-              echo "::error::Android broadcast barrier readiness check timed out after 45s (exit=124)."
-            else
-              echo "::error::Android broadcast barrier readiness check failed after $((SECONDS - barrier_start))s (exit=${barrier_status})."
-            fi
-            echo "adb state: $(timeout 5s adb get-state 2>&1 || true)"
-            echo "sys.boot_completed: $(timeout 5s adb shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)"
-            if kill -0 "$emulator_pid" 2>/dev/null; then
-              echo "emulator pid $emulator_pid is still running"
-            else
-              echo "emulator pid $emulator_pid has exited"
-            fi
-            tail -100 "$emulator_log" || true
-            exit "$barrier_status"
-          fi
-          echo "Android broadcast barrier ready in $((SECONDS - barrier_start))s."
           # Collect all traces even when one suite fails. Each suite is
           # a fresh instrumentation process with its own virtual touch source.
           # Run the raw two-finger injection probe last so early-boot jitter does
