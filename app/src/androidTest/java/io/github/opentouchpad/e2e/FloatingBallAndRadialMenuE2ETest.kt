@@ -138,24 +138,7 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
     }
 
     private fun waitForFloatingBallReady(service: TouchpadService, message: String) {
-        assertTrue(
-            message,
-            waitUntil(timeoutMs = 5_000L) {
-                var ready = false
-                instrumentation.runOnMainSync {
-                    val s = service.snapshotOverlayStateForTest()
-                    val ball = service.floatingBallForTest()
-                    ready = s.floatingBallAttached &&
-                        ball != null &&
-                        ball.isAttachedToWindow &&
-                        ball.visibility == View.VISIBLE &&
-                        ball.width > 20 &&
-                        ball.height > 20 &&
-                        ball.alpha > 0.5f
-                }
-                ready
-            },
-        )
+        assertTrue(message, waitForBallReady(service))
         instrumentation.waitForIdleSync()
     }
 
@@ -260,6 +243,132 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
         )
         instrumentation.runOnMainSync {
             service.dismissRadialMenuForTest(immediate = true)
+        }
+    }
+
+    @Test
+    fun floatingBallCustomBackTapDismissesFocusedDialogOnceAndKeepsPanelCollapsed() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = true
+            ballActionSingleTap = PadAction.BACK
+            ballActionDoubleTap = PadAction.NONE
+        }
+        val service = enableAccessibilityService()
+        waitForFloatingBallReady(service, "Phase 1 (ball init): floating ball must be attached, visible, and opaque")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            var activityHasFocus = false
+            var lastState: androidx.lifecycle.Lifecycle.State? = null
+            val activityFocused = waitUntil(timeoutMs = 5_000L) {
+                lastState = scenario.state
+                scenario.onActivity { activity ->
+                    activityHasFocus = activity.window?.decorView?.hasWindowFocus() == true
+                }
+                lastState == androidx.lifecycle.Lifecycle.State.RESUMED && activityHasFocus
+            }
+            assertTrue(
+                "Phase 2 (activity focus): MainActivity must reach RESUMED with window focus " +
+                    "(sdk=${android.os.Build.VERSION.SDK_INT}, state=$lastState, hasFocus=$activityHasFocus)",
+                activityFocused,
+            )
+            instrumentation.waitForIdleSync()
+
+            scenario.onActivity { activity ->
+                activity.window.decorView.findViewWithTag<View>("card_header_about")?.performClick()
+            }
+            assertTrue(
+                "Phase 3 (inflate about): btn_reset_all must be inflated after opening about card",
+                waitUntil(timeoutMs = 4_000L) {
+                    var found = false
+                    scenario.onActivity { activity ->
+                        found = activity.window.decorView.findViewWithTag<View>("btn_reset_all") != null
+                    }
+                    found
+                },
+            )
+            scenario.onActivity { activity ->
+                activity.window.decorView.findViewWithTag<View>("btn_reset_all")?.performClick()
+            }
+
+            var dialogShowing = false
+            var dialogHasFocus = false
+            val dialogFocused = waitUntil(timeoutMs = 5_000L) {
+                scenario.onActivity { activity ->
+                    val dialog = activity.activeDialogForTest
+                    dialogShowing = dialog?.isShowing == true
+                    dialogHasFocus = dialog?.window?.decorView?.hasWindowFocus() == true
+                }
+                dialogShowing && dialogHasFocus
+            }
+            assertTrue(
+                "Phase 4 (dialog focus): confirmation dialog must be showing and hold window focus " +
+                    "(sdk=${android.os.Build.VERSION.SDK_INT}, showing=$dialogShowing, dialogFocus=$dialogHasFocus)",
+                dialogFocused,
+            )
+            instrumentation.waitForIdleSync()
+            waitForFloatingBallReady(service, "Phase 4b (ball pre-tap): floating ball must stay ready over focused dialog")
+
+            var preTapState = ""
+            instrumentation.runOnMainSync {
+                val ball = requireNotNull(service.floatingBallForTest())
+                val snap = service.snapshotOverlayStateForTest()
+                val loc = IntArray(2)
+                ball.getLocationOnScreen(loc)
+                preTapState = "sdk=${android.os.Build.VERSION.SDK_INT}, ballPos=(${loc[0]},${loc[1]}), " +
+                    "size=${ball.width}x${ball.height}, alpha=${ball.alpha}, vis=${ball.visibility}, " +
+                    "attached=${snap.floatingBallAttached}, fullPanel=${snap.isFullPanelVisible}"
+                val cx = loc[0] + ball.width * 0.5f
+                val cy = loc[1] + ball.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
+            }
+
+            var postDialogShowing = true
+            var postDialogFocus = true
+            var postActivityFocus = false
+            val dialogDismissed = waitUntil(timeoutMs = 5_000L) {
+                scenario.onActivity { activity ->
+                    val dialog = activity.activeDialogForTest
+                    postDialogShowing = dialog?.isShowing == true
+                    postDialogFocus = dialog?.window?.decorView?.hasWindowFocus() == true
+                    postActivityFocus = activity.window?.decorView?.hasWindowFocus() == true
+                }
+                !postDialogShowing
+            }
+            assertTrue(
+                "Phase 5 (dialog dismiss): single BACK tap on floating ball must dismiss focused dialog " +
+                    "(preTap=[$preTapState], postDialogShowing=$postDialogShowing, postDialogFocus=$postDialogFocus, " +
+                    "activityState=${scenario.state}, postActivityFocus=$postActivityFocus)",
+                dialogDismissed,
+            )
+
+            val regainedFocus = waitUntil(timeoutMs = 5_000L) {
+                if (scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED) return@waitUntil false
+                scenario.onActivity { activity ->
+                    postActivityFocus = activity.window?.decorView?.hasWindowFocus() == true
+                }
+                postActivityFocus
+            }
+            assertTrue(
+                "Phase 6 (activity regain focus): MainActivity must stay RESUMED and regain window focus " +
+                    "after single BACK (preTap=[$preTapState], state=${scenario.state}, activityFocus=$postActivityFocus)",
+                regainedFocus,
+            )
+            instrumentation.waitForIdleSync()
+            assertEquals(
+                "Phase 6b (single execution): BACK must execute once without moving MainActivity to background " +
+                    "(preTap=[$preTapState])",
+                androidx.lifecycle.Lifecycle.State.RESUMED,
+                scenario.state,
+            )
+            val afterBack = snapshotOnMain(service)
+            assertTrue(
+                "Phase 7 (panel collapsed): floating ball BACK tap must keep ball attached and panel collapsed " +
+                    "(preTap=[$preTapState], ballAttached=${afterBack.floatingBallAttached}, fullPanel=${afterBack.isFullPanelVisible})",
+                afterBack.floatingBallAttached && !afterBack.isFullPanelVisible,
+            )
         }
     }
 
@@ -391,7 +500,13 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             instrumentation.runOnMainSync {
                 val s = service.snapshotOverlayStateForTest()
                 val ball = service.floatingBallForTest()
-                ready = s.floatingBallAttached && ball != null && ball.width > 20 && ball.alpha > 0.5f
+                ready = s.floatingBallAttached &&
+                    ball != null &&
+                    ball.isAttachedToWindow &&
+                    ball.visibility == View.VISIBLE &&
+                    ball.width > 20 &&
+                    ball.height > 20 &&
+                    ball.alpha > 0.5f
             }
             ready
         }
