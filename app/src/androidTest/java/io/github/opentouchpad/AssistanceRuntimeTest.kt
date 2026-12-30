@@ -1676,6 +1676,7 @@ class AssistanceRuntimeTest {
     fun tileLifecycleHandlesMissingQuickSettingsTileAndClickFallbacks() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tile = TestTileService(context)
+        tile.onTileAdded()
         tile.onStartListening()
         tile.onClick()
         tile.onStartListening()
@@ -1744,6 +1745,123 @@ class AssistanceRuntimeTest {
                 assist?.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
             }
+        }
+    }
+
+    @Test
+    fun switchKeysMatchBeforeWindowQueryPairByDeviceAndCountFailedChildFetches() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        var rootQueries = 0
+        var assist: AccessibilityAssist? = null
+        val countingService = object : AccessibilityService() {
+            init { attachBaseContext(context) }
+            override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+            override fun onInterrupt() = Unit
+            @Suppress("DEPRECATION")
+            override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
+                rootQueries++
+                return AccessibilityNodeInfo.obtain().apply {
+                    packageName = "test.target"
+                    isVisibleToUser = true
+                    isEnabled = true
+                    isClickable = true
+                    setBoundsInScreen(Rect(100, 100, 200, 200))
+                }
+            }
+        }
+        try {
+            main.runOnMainSync {
+                disableAllAssistFeatures(prefs)
+                prefs.setFeatureEnabled("switch", true)
+                prefs.setSwitchKey(0, KeyEvent.KEYCODE_F8)
+                prefs.setSwitchAction(0, "click")
+                assist = AccessibilityAssist(
+                    countingService,
+                    prefs,
+                    { true },
+                    { 150f to 150f },
+                    { _, _ -> },
+                    {},
+                    {},
+                    { true },
+                    { Surface.ROTATION_0 },
+                    isUnlocked = { true },
+                )
+                val controller = requireNotNull(assist)
+                controller.refresh()
+
+                // 1. Key pairing packs (deviceId, keyCode) distinctly.
+                assertNotEquals(
+                    packSwitchKeyId(deviceId = 1, keyCode = KeyEvent.KEYCODE_F8),
+                    packSwitchKeyId(deviceId = 2, keyCode = KeyEvent.KEYCODE_F8),
+                )
+                // Virtual device event is ignored with zero rootInActiveWindow IPC.
+                val queriesBefore = rootQueries
+                val virtualDown = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8, 0, 0, -1, 0)
+                assertFalse(controller.key(virtualDown))
+                assertEquals(queriesBefore, rootQueries)
+
+                // 2. Null/failing getChild attempts are counted toward MAX_RAW_CHILDREN_PER_WINDOW (3000).
+                var attempts = 0
+                var winRaw = 0
+                var totalRaw = 0
+                repeat(10) {
+                    val next = inspectChildrenWithinBudget(
+                        rawChildCount = 500,
+                        winVisited = 1,
+                        totalVisited = 1,
+                        queueSize = 0,
+                        winRawInspected = winRaw,
+                        totalRawInspected = totalRaw,
+                    ) { attempts++ }
+                    winRaw = next.first
+                    totalRaw = next.second
+                }
+                assertEquals(3000, attempts)
+                assertEquals(3000, winRaw)
+                assertEquals(3000, totalRaw)
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
+    @Test
+    fun corruptGestureLibraryRefusesOverwriteAndPreservesBindingOnRemove() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val file = java.io.File(context.filesDir, "assist-gestures")
+        val originalBytes = file.takeIf { it.exists() }?.readBytes()
+        val testName = "corrupt-keep-${SystemClock.uptimeMillis()}"
+        val shape = Gesture().apply {
+            addStroke(GestureStroke(arrayListOf(
+                GesturePoint(0f, 0f, 0L),
+                GesturePoint(120f, 0f, 30L),
+                GesturePoint(120f, 120f, 60L),
+            )))
+        }
+        try {
+            val corruptPayload = "not-a-valid-gesture-store".toByteArray()
+            file.writeBytes(corruptPayload)
+            GestureShortcuts.resetCacheForTest()
+            prefs.setGestureAction(testName, "home")
+
+            assertFalse("save() must refuse to overwrite unreadable existing library", GestureShortcuts.save(context, testName, shape))
+            assertArrayEquals(corruptPayload, file.readBytes())
+            assertFalse("remove() must fail on unreadable existing library", GestureShortcuts.remove(context, testName, prefs))
+            assertEquals("remove() failure must keep existing gesture action binding", "home", prefs.gestureAction(testName))
+            assertArrayEquals(corruptPayload, file.readBytes())
+        } finally {
+            prefs.clearGestureAction(testName)
+            if (originalBytes == null) file.delete() else file.writeBytes(originalBytes)
+            GestureShortcuts.resetCacheForTest()
+            GestureShortcuts.preload(context)
         }
     }
 

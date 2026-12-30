@@ -1457,6 +1457,104 @@ class MainActivitySmokeTest {
         }
     }
 
+    @Test
+    fun assistSnapDividersAndBackgroundDwellToggleStaySyncedAndCorruptLightWallpaperRecoversContrast() {
+        val prefs = Prefs(targetContext)
+        val saved = prefs.exportPortableSnapshot()
+        val bgFile = java.io.File(targetContext.filesDir, "settings_custom_bg.webp")
+        val oldBg = bgFile.takeIf { it.exists() }?.readBytes()
+        try {
+            prefs.themeMode = ThemeMode.LIGHT
+            prefs.setFeatureEnabled("snap", false)
+            prefs.setFeatureEnabled("dwell", false)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                waitForIdle()
+                // Expand accessibility_assist card so rows inflate.
+                scenario.onActivity { activity ->
+                    activity.requireTag<View>("card_header_accessibility_assist").performClick()
+                }
+                assertTrue(
+                    waitForCondition(scenario) {
+                        it.window.decorView.findViewWithTag<View>("assist_switch_snap") != null
+                    },
+                )
+                // Toggling snap updates both sub-rows AND their preceding hairline dividers.
+                scenario.onActivity { activity ->
+                    activity.requireTag<View>("assist_switch_snap").performClick()
+                }
+                assertTrue(waitForCondition(scenario) { Prefs(targetContext).featureEnabled("snap") })
+                scenario.onActivity { activity ->
+                    val snapRow = activity.requireTag<View>("assist_switch_snap")
+                    val parent = snapRow.parent as android.widget.LinearLayout
+                    val snapIdx = parent.indexOfChild(snapRow)
+                    // Immediately following snap are divider+highlight, divider+strength, divider+brake, divider+radius
+                    for (offset in 1..4) {
+                        val div = parent.getChildAt(snapIdx + offset * 2 - 1)
+                        val row = parent.getChildAt(snapIdx + offset * 2)
+                        assertEquals("Divider visibility must match row visibility (offset=$offset)", row.visibility, div.visibility)
+                        assertEquals(View.VISIBLE, row.visibility)
+                    }
+                    // Turn snap off again -> dividers hide in sync with rows.
+                    snapRow.performClick()
+                }
+                assertTrue(waitForCondition(scenario) { !Prefs(targetContext).featureEnabled("snap") })
+                scenario.onActivity { activity ->
+                    val snapRow = activity.requireTag<View>("assist_switch_snap")
+                    val parent = snapRow.parent as android.widget.LinearLayout
+                    val snapIdx = parent.indexOfChild(snapRow)
+                    for (offset in 1..4) {
+                        val div = parent.getChildAt(snapIdx + offset * 2 - 1)
+                        val row = parent.getChildAt(snapIdx + offset * 2)
+                        assertEquals("Divider visibility must match row visibility (offset=$offset)", View.GONE, div.visibility)
+                        assertEquals(View.GONE, row.visibility)
+                    }
+                    // Background dwell toggle syncs Switch UI without recreating Activity.
+                    Prefs(targetContext).setFeatureEnabled("dwell", true)
+                }
+                assertTrue(
+                    "Background dwell_toggle must sync assist_switch_dwell UI",
+                    waitForCondition(scenario) {
+                        val row = it.window.decorView.findViewWithTag<ViewGroup>("assist_switch_dwell") ?: return@waitForCondition false
+                        findFirstSwitch(row)?.isChecked == true
+                    },
+                )
+            }
+
+            // Corrupt settings wallpaper in light theme must fall back to readable light contrast without looping.
+            bgFile.writeBytes("corrupt-webp-bytes".toByteArray())
+            CustomBackgroundManager.clearSettingsBgDecodeFailedForTest()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                assertTrue(
+                    "Decode failure must mark current settings background revision failed",
+                    waitForCondition(scenario, timeoutMs = 5_000L) {
+                        CustomBackgroundManager.isSettingsBgDecodeFailed(CustomBackgroundManager.settingsRevision)
+                    },
+                )
+                assertTrue(
+                    "Light theme must recover dark readable status pill text after wallpaper decode failure",
+                    waitForCondition(scenario, timeoutMs = 5_000L) {
+                        val statusPill = it.window.decorView.findViewWithTag<android.widget.TextView>("hero_status_pill")
+                        statusPill?.currentTextColor == 0xFF4D4C48.toInt()
+                    },
+                )
+            }
+        } finally {
+            CustomBackgroundManager.clearSettingsBgDecodeFailedForTest()
+            if (oldBg == null) bgFile.delete() else bgFile.writeBytes(oldBg)
+            prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+        }
+    }
+
+    private fun findFirstSwitch(root: View): android.widget.Switch? {
+        if (root is android.widget.Switch) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findFirstSwitch(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
     private companion object {
         val DEFAULT_EXPANDED_CARD_IDS = listOf("appearance", "pad", "buttons")
         val DEFAULT_COLLAPSED_CARD_IDS = listOf("ball", "ball_gestures", "cursor", "keep_alive", "about")

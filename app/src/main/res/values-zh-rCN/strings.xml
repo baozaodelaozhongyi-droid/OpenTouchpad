@@ -434,7 +434,7 @@
     <string name="switch_touch_ring_hint">点击和长按时显示光环。精细拖动时，用一条线连接起点和光标。</string>
     <string name="set_touch_ring_color">点击特效颜色</string>
     <string name="set_button_customize_hold">长按按键触发菜单时长</string>
-    <string name="button_customize_hold_hint">长按面板按键达到设定时长后触发动作选择菜单，支持设置 200ms 至 3000ms 以避免误触。</string>
+    <string name="button_customize_hold_hint">长按面板按键达到设定时长后触发动作选择菜单，支持设置 300ms 至 3000ms 以避免误触。</string>
     <string name="set_touchpad_color">触控板表面颜色</string>
     <string name="custom_color_title">自定义十六进制颜色</string>
     <string name="custom_color_hint">请输入十六进制颜色代码（例如 #2A2A28）</string>
@@ -467,7 +467,7 @@
     <string name="switch_keep_alive_notification">开启常驻通知栏保活</string>
     <string name="switch_keep_alive_notification_hint">启动独立前台保活服务并在状态栏显示一条静音通知，显著降低被系统一键清理误杀的概率，同时提供一键收起/展开面板或重连无障碍快捷操作。</string>
     <string name="switch_force_keep_alive">强制保持无障碍运行</string>
-    <string name="switch_force_keep_alive_hint">纯事件驱动的无障碍自愈守护（零轮询、零唤醒锁）。当系统意外关闭或断连无障碍服务时自动拉起恢复，需通过 ADB 或 Root 一次性授予 WRITE_SECURE_SETTINGS 权限。</string>
+    <string name="switch_force_keep_alive_hint">纯事件驱动的无障碍自愈守护（零轮询、零唤醒锁）。开启后若在系统无障碍设置中手动关闭服务，守护也可能会将其重新开启。如需暂停，请先关闭此开关，或点击常驻通知中的「暂停守护」。需通过 ADB 或 Root 一次性授予 WRITE_SECURE_SETTINGS 权限。</string>
     <string name="btn_secure_settings_granted">WRITE_SECURE_SETTINGS 权限：已授权（查看诊断 / 测试重连）</string>
     <string name="btn_secure_settings_not_granted">WRITE_SECURE_SETTINGS 权限：未授权（点击查看 ADB / Root 授权）</string>
     <string name="secure_settings_dialog_title">WRITE_SECURE_SETTINGS 授权与诊断</string>
@@ -601,6 +601,7 @@
     <string name="assist_gesture_no_match">未匹配到已录制轨迹</string>
     <string name="assist_gesture_too_short">轨迹过短（需 ≥ 40 dp），请重新绘制</string>
     <string name="assist_gesture_save_failed">保存轨迹失败，请重试</string>
+    <string name="assist_gesture_delete_failed">删除轨迹失败，已保留原有动作绑定</string>
     <string name="assist_gestures_disabled_hint">请先在设置中开启「录制轨迹快捷动作」</string>
     <string name="assist_save">保存</string>
     <string name="assist_delete">删除</string>

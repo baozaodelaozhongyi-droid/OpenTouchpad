@@ -27,8 +27,13 @@ class PrefsTypeRepairTest {
         initial: Map<String, Any> = emptyMap(),
     ) : SharedPreferences {
         private val map = LinkedHashMap<String, Any>(initial)
+        var getAllCallCount: Int = 0
+            private set
 
-        override fun getAll(): MutableMap<String, *> = LinkedHashMap(map)
+        override fun getAll(): MutableMap<String, *> {
+            getAllCallCount++
+            return LinkedHashMap(map)
+        }
 
         override fun getString(key: String, defValue: String?): String? {
             if (!map.containsKey(key)) return defValue
@@ -234,5 +239,15 @@ class PrefsTypeRepairTest {
         assertEquals(44, prefs.extraHeightDp)
         assertEquals(10, prefs.buttonSpacingDp)
         assertEquals(0xFFFFFFFF.toInt(), prefs.cursorColor)
+    }
+
+    @Test
+    fun startupTypeRepairScansSharedPreferencesOncePerInstance() {
+        val fakeSp = StrictFakeSharedPreferences(mapOf("themeMode" to 1, "cursorSize" to 40))
+        Prefs(fakeSp)
+        assertEquals(1, fakeSp.getAllCallCount)
+        Prefs(fakeSp)
+        Prefs(fakeSp)
+        assertEquals("Subsequent Prefs(sp) wrappers must not rescan sp.all", 1, fakeSp.getAllCallCount)
     }
 }

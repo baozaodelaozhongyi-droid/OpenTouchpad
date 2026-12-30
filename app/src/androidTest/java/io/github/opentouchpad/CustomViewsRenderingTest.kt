@@ -1096,4 +1096,38 @@ class CustomViewsRenderingTest {
             }
         }
     }
+
+    @Test
+    fun cursorArrowViewPreservesSupersampledBitmapsAcrossZOrderReattachFlag() {
+        instrumentation.runOnMainSync {
+            val view = CursorArrowView(targetContext)
+            view.fitCursor(arrowSizePx = 64, handSizePx = 64)
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(128, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(128, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 128, 128)
+            val createdArrows = view.arrowBitmapCreateCountForTest
+            val createdHands = view.handBitmapCreateCountForTest
+            assertTrue("Expected supersampled arrow bitmap creation", createdArrows >= 1)
+            assertTrue("Expected supersampled hand bitmap creation", createdHands >= 1)
+
+            // Simulate raiseCursorAboveOverlays() reattach -> preserves cached bitmaps (0 extra allocations).
+            view.preserveCacheAcrossNextDetach = true
+            val onDetach = View::class.java.getDeclaredMethod("onDetachedFromWindow").apply { isAccessible = true }
+            val onAttach = View::class.java.getDeclaredMethod("onAttachedToWindow").apply { isAccessible = true }
+            onDetach.invoke(view)
+            view.preserveCacheAcrossNextDetach = false
+            onAttach.invoke(view)
+            assertEquals("Z-order reattach must reuse arrow bitmap", createdArrows, view.arrowBitmapCreateCountForTest)
+            assertEquals("Z-order reattach must reuse hand bitmap", createdHands, view.handBitmapCreateCountForTest)
+
+            // Normal detach recycles and clears bitmaps; subsequent reattach rebuilds them.
+            onDetach.invoke(view)
+            onAttach.invoke(view)
+            assertEquals(createdArrows + 1, view.arrowBitmapCreateCountForTest)
+            assertEquals(createdHands + 1, view.handBitmapCreateCountForTest)
+            view.releaseCachedBitmap(recycle = true)
+        }
+    }
 }

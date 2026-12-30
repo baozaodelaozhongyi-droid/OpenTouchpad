@@ -104,6 +104,8 @@ internal class UiBindings(
     var edgeHapticsRow: View? = null
     var widthSliderController: SliderController? = null
     var heightSliderController: SliderController? = null
+    val assistSwitches = HashMap<String, Switch>()
+    val snapSliderRows = mutableListOf<View>()
     val cardControllers = mutableListOf<CollapsibleCardController>()
 
     var expandAllButton: TextView? = null

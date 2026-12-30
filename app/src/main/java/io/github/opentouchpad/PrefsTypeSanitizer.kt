@@ -211,6 +211,10 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
         "ballActionLongSwipeUpRight",
         "ballActionLongSwipeDownLeft",
         "ballActionLongSwipeDownRight",
+        "assistKeyAction_0",
+        "assistKeyAction_1",
+        "assistKeyAction_2",
+        "assistKeyAction_3",
         "customLayout",
         "buttons",
     )
@@ -233,10 +237,7 @@ private val EXACT_PREF_KEY_KINDS: Map<String, PrefValueKind> = buildMap {
 }
 
 internal fun expectedPrefValueKind(key: String): PrefValueKind? = EXACT_PREF_KEY_KINDS[key]
-    ?: when {
-        key.matches(Regex("assistKeyAction_[0-3]")) || key.startsWith("assistGesture_") -> PrefValueKind.STRING
-        else -> null
-    }
+    ?: if (key.startsWith("assistGesture_")) PrefValueKind.STRING else null
 
 private fun matchesPrefValueKind(value: Any?, expected: PrefValueKind): Boolean = when (expected) {
     PrefValueKind.BOOLEAN -> value is Boolean

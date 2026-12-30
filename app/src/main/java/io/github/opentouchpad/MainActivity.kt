@@ -86,13 +86,22 @@ class MainActivity : Activity() {
     private var settingsRevision = CustomBackgroundManager.settingsRevision
     private var unsubscribeSettingsBg: (() -> Unit)? = null
     private var cachedHasCustomSettingsBg: Boolean? = null
+    private var builtWithCustomSettingsBg: Boolean = false
+    private val assistPrefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key.startsWith("assist_")) {
+            mainHandler.post { if (!isFinishing && !isDestroyed) syncAssistSwitchesUi() }
+        }
+    }
 
     /** 供 instrumented smoke tests 检查与关闭当前托管弹窗。 */
     val activeDialogForTest: AlertDialog?
         get() = activeDialog
 
     private val hasCustomSettingsBg: Boolean
-        get() = cachedHasCustomSettingsBg ?: CustomBackgroundManager.hasSettingsBg(this).also {
+        get() = cachedHasCustomSettingsBg ?: (
+            CustomBackgroundManager.hasSettingsBg(this) &&
+                !CustomBackgroundManager.isSettingsBgDecodeFailed(CustomBackgroundManager.settingsRevision)
+            ).also {
             cachedHasCustomSettingsBg = it
         }
 
@@ -261,6 +270,7 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         applyExcludeFromRecents(prefs.excludeFromRecents)
         baseThemeDark = prefs.themeMode.resolvesToDark(systemIsDark())
+        builtWithCustomSettingsBg = hasCustomSettingsBg
         setTheme(if (baseThemeDark) R.style.AppTheme_Dark else R.style.AppTheme)
         super.onCreate(savedInstanceState)
 
@@ -398,6 +408,7 @@ class MainActivity : Activity() {
         super.onStart()
         isActivityStarted = true
         isSettingsBgHidden = false
+        prefs.registerChangeListener(assistPrefListener)
         unsubscribeSettingsBg = CustomBackgroundManager.observeSettingsBackground(::refreshSettingsBackground)
         if (settingsRevision != CustomBackgroundManager.settingsRevision) {
             mainHandler.post { refreshSettingsBackground() }
@@ -415,6 +426,9 @@ class MainActivity : Activity() {
     override fun onStop() {
         flushPendingSliders()
         isActivityStarted = false
+        if (this::prefs.isInitialized) {
+            runCatching { prefs.unregisterChangeListener(assistPrefListener) }
+        }
         unsubscribeSettingsBg?.invoke()
         unsubscribeSettingsBg = null
         super.onStop()
@@ -461,6 +475,7 @@ class MainActivity : Activity() {
             }
         }
         keepAliveController.syncNotificationPermissionOnResume()
+        syncAssistSwitchesUi()
         AccessibilityKeepAlive.recoverPendingSelfRemovalIfNeeded(this)
         val maxPanelWidth = pixelsToDp(fullScreenWidthPx(), resources.displayMetrics.density)
             .coerceIn(PANEL_MIN_WIDTH_DP, CONTROL_MAX_SIZE_DP)
@@ -743,6 +758,23 @@ class MainActivity : Activity() {
         return scrollView to bindings
     }
 
+    private fun syncAssistSwitchesUi() {
+        if (!this::prefs.isInitialized) return
+        allActiveBindings().forEach { b ->
+            for ((key, sw) in b.assistSwitches) {
+                val enabled = prefs.featureEnabled(key)
+                if (sw.isChecked != enabled) {
+                    sw.tag = SYNCING
+                    sw.isChecked = enabled
+                    sw.tag = null
+                }
+                if (key == "snap") {
+                    b.snapSliderRows.forEach { setCardRowVisibility(it, enabled) }
+                }
+            }
+        }
+    }
+
     private fun buildAssistCard(scope: SettingsUiScope, onToggle: () -> Unit): View =
         collapsibleCard(
             scope = scope,
@@ -753,7 +785,8 @@ class MainActivity : Activity() {
             controllers = scope.bindings.cardControllers,
         ) {
                 val rows = mutableListOf<View>()
-                val snapSliderRows = mutableListOf<View>()
+                val snapSliderRows = scope.bindings.snapSliderRows
+                snapSliderRows.clear()
                 val features = listOf(
                     Triple("snap", R.string.assist_snap, R.string.assist_snap_hint),
                     Triple("dwell", R.string.assist_dwell, R.string.assist_dwell_hint),
@@ -769,7 +802,14 @@ class MainActivity : Activity() {
                 )
                 for ((key, title, hint) in features) {
                     val explanation = getString(hint) + if (key == "switch") "\n" + getString(R.string.assist_permissions_hint) else ""
-                    rows += switchRow(scope, getString(title), prefs.featureEnabled(key), hint = explanation) { enabled ->
+                    rows += switchRow(
+                        scope = scope,
+                        title = getString(title),
+                        checked = prefs.featureEnabled(key),
+                        hint = explanation,
+                        viewTag = "assist_switch_$key",
+                        bind = { sw -> scope.bindings.assistSwitches[key] = sw },
+                    ) { enabled ->
                         when {
                             key == "voice" && enabled -> {
                                 if (Build.VERSION.SDK_INT < 31 || !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
@@ -785,8 +825,7 @@ class MainActivity : Activity() {
                             else -> {
                                 prefs.setFeatureEnabled(key, enabled)
                                 if (key == "snap") {
-                                    val vis = if (enabled) View.VISIBLE else View.GONE
-                                    snapSliderRows.forEach { it.visibility = vis }
+                                    snapSliderRows.forEach { setCardRowVisibility(it, enabled) }
                                 }
                             }
                         }
@@ -949,7 +988,9 @@ class MainActivity : Activity() {
                     .setItems(arrayOf(getString(R.string.assist_choose_action), getString(R.string.assist_delete))) { _, option ->
                         if (option == 0) chooseAssistAction { prefs.setGestureAction(name, it) }
                         else {
-                            GestureShortcuts.remove(this, name, prefs)
+                            if (!GestureShortcuts.remove(this, name, prefs)) {
+                                toast(getString(R.string.assist_gesture_delete_failed))
+                            }
                         }
                     }.create())
             }.create())
@@ -1089,10 +1130,15 @@ class MainActivity : Activity() {
                     settingsBgScrimView?.setBackgroundColor(scrimColor)
                     settingsBgScrimView?.visibility = View.VISIBLE
                 } else {
+                    CustomBackgroundManager.markSettingsBgDecodeFailed(expectedRevision)
                     cachedHasCustomSettingsBg = false
                     settingsBgImageView?.setImageDrawable(null)
                     settingsBgImageView?.visibility = View.GONE
                     settingsBgScrimView?.visibility = View.GONE
+                    updateSystemBars(force = true)
+                    if (builtWithCustomSettingsBg && !baseThemeDark) {
+                        recreateKeepingScroll()
+                    }
                 }
             }
         }

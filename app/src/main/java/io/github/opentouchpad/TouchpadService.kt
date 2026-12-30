@@ -389,6 +389,14 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     private var lastOwnOverlayWindowMutationMs: Long = 0L
     private var lastOwnOverlayBoundsMutationMs: Long = 0L
+    private var pendingImeTriggerOwnBoundsRecent: Boolean = false
+    private var pendingImeTriggerOwnWindowRecent: Boolean = false
+    internal var imeQueryCountForTest: Int = 0
+        private set
+    internal var imeQueryAfterOwnBoundsMutationCountForTest: Int = 0
+        private set
+    internal var imeQueryAfterOwnWindowMutationCountForTest: Int = 0
+        private set
 
     private val snapTargetOverlay: SnapTargetOverlayController = SnapTargetOverlayController(
         context = this,
@@ -1669,6 +1677,9 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {
             return
         }
+        val nowMs = SystemClock.uptimeMillis()
+        pendingImeTriggerOwnBoundsRecent = (nowMs - lastOwnOverlayBoundsMutationMs) in 0L..350L
+        pendingImeTriggerOwnWindowRecent = (nowMs - lastOwnOverlayWindowMutationMs) in 0L..350L
         main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
     }
@@ -3249,22 +3260,29 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         val cp = cursorParams
         if (cv != null && cp != null && cv.visibility == View.VISIBLE) {
             layoutBatcher.clearCursorDirty()
-            if (cursorAddedToWm || cv.isAttachedToWindow) {
-                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
-                runCatching { wm.removeViewImmediate(cv) }.onFailure { runCatching { wm.removeView(cv) } }
-                cursorAddedToWm = false
-            }
-            if (runCatching { wm.addView(cv, cp) }.isFailure) {
-                cursorView = null
-                cursorParams = null
-                cursorAddedToWm = false
-                cursorCommitTracker.reset()
-                windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
-            } else {
-                lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
-                cursorAddedToWm = true
-                cursorCommitTracker.onCommitted(cp.x, cp.y)
-                windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
+            cv.preserveCacheAcrossNextDetach = true
+            try {
+                if (cursorAddedToWm || cv.isAttachedToWindow) {
+                    lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
+                    runCatching { wm.removeViewImmediate(cv) }.onFailure { runCatching { wm.removeView(cv) } }
+                    cursorAddedToWm = false
+                }
+                if (runCatching { wm.addView(cv, cp) }.isFailure) {
+                    cv.preserveCacheAcrossNextDetach = false
+                    cv.releaseCachedBitmap(recycle = true)
+                    cursorView = null
+                    cursorParams = null
+                    cursorAddedToWm = false
+                    cursorCommitTracker.reset()
+                    windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
+                } else {
+                    lastOwnOverlayWindowMutationMs = SystemClock.uptimeMillis()
+                    cursorAddedToWm = true
+                    cursorCommitTracker.onCommitted(cp.x, cp.y)
+                    windowRecovery.onSucceeded(OverlayRecoveryTarget.CURSOR)
+                }
+            } finally {
+                cv.preserveCacheAcrossNextDetach = false
             }
         } else if (cv == null && isFullPanelVisible() && shouldShowCursorOverlay(prefs.minimized, isAutoHiddenInLandscape())) {
             windowRecovery.onFailure(OverlayRecoveryTarget.CURSOR)
@@ -3645,6 +3663,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal var imeVisibleOverrideForTest: Boolean? = null
 
     private fun isImeVisible(): Boolean {
+        imeQueryCountForTest++
+        if (pendingImeTriggerOwnBoundsRecent) {
+            imeQueryAfterOwnBoundsMutationCountForTest++
+            pendingImeTriggerOwnBoundsRecent = false
+        }
+        if (pendingImeTriggerOwnWindowRecent) {
+            imeQueryAfterOwnWindowMutationCountForTest++
+            pendingImeTriggerOwnWindowRecent = false
+        }
         imeVisibleOverrideForTest?.let { return it }
         return runCatching {
             val list = windows ?: return false

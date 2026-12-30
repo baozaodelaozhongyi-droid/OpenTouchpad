@@ -199,7 +199,7 @@ internal class AccessibilityAssist(
     private val voiceBackend: VoiceRecognizerBackend by lazy { voiceBackendOverride ?: defaultVoiceBackend() }
     private var recognizer: VoiceRecognizerSession? = null
     private var scheduledRestartVoiceSessionId = OfflineVoicePolicy.NO_SESSION
-    private val consumedKeys = HashSet<Int>()
+    private val consumedKeys = HashSet<Long>()
     private var disposed = false
     private var featureKeys = emptySet<String>()
     private var receiverRegistered = false
@@ -286,6 +286,9 @@ internal class AccessibilityAssist(
         if (!enabled("relay")) {
             edgeX = 0f
             edgeY = 0f
+        }
+        if (!enabled("switch")) {
+            consumedKeys.clear()
         }
         handler.removeCallbacks(dwellTick)
         handler.removeCallbacks(debouncedScanRunnable)
@@ -1120,18 +1123,20 @@ internal class AccessibilityAssist(
                         win.isIme && interactive && !rect.isEmpty &&
                             isCompactImeKeyRect(SnapRect(rect.left, rect.top, rect.right, rect.bottom), density)
                         )
-                    val maxChildren = rawChildCount.coerceAtMost(MAX_CHILDREN_PER_NODE)
-                    for (i in 0 until maxChildren) {
-                        if (queue.size + winVisited >= MAX_SCAN_NODES_PER_WINDOW ||
-                            queue.size + totalVisited >= MAX_SCAN_NODES_TOTAL ||
-                            winRawInspected >= MAX_RAW_CHILDREN_PER_WINDOW ||
-                            totalRawInspected >= MAX_RAW_CHILDREN_TOTAL
-                        ) {
-                            break
-                        }
-                        val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-                        winRawInspected++
-                        totalRawInspected++
+                    val nextRawCounts = inspectChildrenWithinBudget(
+                        rawChildCount = rawChildCount,
+                        winVisited = winVisited,
+                        totalVisited = totalVisited,
+                        queueSize = queue.size,
+                        winRawInspected = winRawInspected,
+                        totalRawInspected = totalRawInspected,
+                        maxChildrenPerNode = MAX_CHILDREN_PER_NODE,
+                        maxScanNodesPerWindow = MAX_SCAN_NODES_PER_WINDOW,
+                        maxScanNodesTotal = MAX_SCAN_NODES_TOTAL,
+                        maxRawChildrenPerWindow = MAX_RAW_CHILDREN_PER_WINDOW,
+                        maxRawChildrenTotal = MAX_RAW_CHILDREN_TOTAL,
+                    ) { i ->
+                        val child = runCatching { node.getChild(i) }.getOrNull() ?: return@inspectChildrenWithinBudget
                         val childRect = Rect().also { runCatching { child.getBoundsInScreen(it) } }
                         val childOffScreen = isCompletelyOffScreen(childRect, screenW, screenH)
                         val skipChild = childOffScreen || runCatching {
@@ -1141,10 +1146,12 @@ internal class AccessibilityAssist(
                         }.getOrDefault(false)
                         if (skipChild) {
                             runCatching { child.recycle() }
-                            continue
+                            return@inspectChildrenWithinBudget
                         }
                         queue.add(ScanQueueItem(child, childRect, childInsideImeKey))
                     }
+                    winRawInspected = nextRawCounts.first
+                    totalRawInspected = nextRawCounts.second
                     if (!offScreen && !rect.isEmpty) {
                         val talkbackMatch = includeTalkback &&
                             runCatching {
@@ -1671,6 +1678,9 @@ internal class AccessibilityAssist(
         movedPxSinceTouchDown = 0f
         lastAdjustUptimeMs = 0L
         snapState.beginTouch()
+        if (!enabled("switch")) {
+            consumedKeys.clear()
+        }
         handler.removeCallbacks(dwellTick)
         fingerDown = true
         gyroStepper.reset()
@@ -1708,6 +1718,9 @@ internal class AccessibilityAssist(
         edgeY = 0f
         handler.removeCallbacks(edgeTick)
         edgeRunning = false
+        if (!enabled("switch")) {
+            consumedKeys.clear()
+        }
         handler.removeCallbacks(dwellTick)
         resetDwell()
         if (activeSnapFromHold && centerSnapAnim != null) {
@@ -1964,6 +1977,7 @@ internal class AccessibilityAssist(
         adaptivePolicy.clearTransientState()
         handler.removeCallbacksAndMessages(null)
         clearTargets()
+        consumedKeys.clear()
         targetsDirty = true
         hasFreshScanCache = false
     }
@@ -1996,8 +2010,14 @@ internal class AccessibilityAssist(
             ?: ((service.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked != true)
 
     fun key(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_UP && consumedKeys.remove(event.keyCode)) return true
+        val keyPair = packSwitchKeyId(event.deviceId, event.keyCode)
+        if (event.action == KeyEvent.ACTION_UP) {
+            return consumedKeys.remove(keyPair)
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
         if (!enabled("switch") || !active() || !unlocked() || !event.isExternalSwitchKey()) return false
+        val slot = (0..3).firstOrNull { prefs.switchKey(it) == event.keyCode } ?: return false
+        // Query active window only after matching a bound external switch key to avoid per-key Binder IPC.
         @Suppress("DEPRECATION")
         val ownSettings = service.rootInActiveWindow?.let { root ->
             val own = root.packageName?.toString() == service.packageName
@@ -2005,13 +2025,9 @@ internal class AccessibilityAssist(
             own
         } == true
         if (ownSettings) return false
-        val slot = (0..3).firstOrNull { prefs.switchKey(it) == event.keyCode } ?: return false
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            consumedKeys.add(event.keyCode)
-            if (event.repeatCount == 0) execute(prefs.switchAction(slot))
-            return true
-        }
-        return false
+        consumedKeys.add(keyPair)
+        if (event.repeatCount == 0) execute(prefs.switchAction(slot))
+        return true
     }
 
     private fun canConsumeFocusNextNow(): Boolean =
@@ -2531,6 +2547,42 @@ internal class HoldSnapJitterGuard {
         private const val SAME_DIR_COS_MIN = 0.5f
     }
 }
+
+internal fun inspectChildrenWithinBudget(
+    rawChildCount: Int,
+    winVisited: Int,
+    totalVisited: Int,
+    queueSize: Int,
+    winRawInspected: Int,
+    totalRawInspected: Int,
+    maxChildrenPerNode: Int = 500,
+    maxScanNodesPerWindow: Int = 1200,
+    maxScanNodesTotal: Int = 2000,
+    maxRawChildrenPerWindow: Int = 3000,
+    maxRawChildrenTotal: Int = 4500,
+    visitChild: (Int) -> Unit,
+): Pair<Int, Int> {
+    var winRaw = winRawInspected
+    var totalRaw = totalRawInspected
+    val maxChildren = rawChildCount.coerceAtMost(maxChildrenPerNode)
+    for (i in 0 until maxChildren) {
+        if (queueSize + winVisited >= maxScanNodesPerWindow ||
+            queueSize + totalVisited >= maxScanNodesTotal ||
+            winRaw >= maxRawChildrenPerWindow ||
+            totalRaw >= maxRawChildrenTotal
+        ) {
+            break
+        }
+        // Count every getChild attempt (including null or throwing calls) toward the raw budget.
+        winRaw++
+        totalRaw++
+        visitChild(i)
+    }
+    return winRaw to totalRaw
+}
+
+internal fun packSwitchKeyId(deviceId: Int, keyCode: Int): Long =
+    (deviceId.toLong() shl 32) or (keyCode.toLong() and 0xFFFFFFFFL)
 
 internal fun KeyEvent.isExternalSwitchKey(): Boolean {
     val input = device ?: return false

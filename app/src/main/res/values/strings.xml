@@ -431,7 +431,7 @@
     <string name="switch_touch_ring_hint">Show a ring for taps and holds. During fine drags, a line connects the starting point to the cursor.</string>
     <string name="set_touch_ring_color">Click Effect Color</string>
     <string name="set_button_customize_hold">Button Long-Press Trigger Duration</string>
-    <string name="button_customize_hold_hint">Hold duration required on a panel button to trigger the action assignment menu (200ms to 3000ms to prevent accidental triggers).</string>
+    <string name="button_customize_hold_hint">Hold duration required on a panel button to trigger the action assignment menu (300ms to 3000ms to prevent accidental triggers).</string>
     <string name="set_touchpad_color">Touchpad Surface Color</string>
     <string name="custom_color_title">Custom Hex Color</string>
     <string name="custom_color_hint">Enter hex color code (e.g. #2A2A28)</string>
@@ -464,7 +464,7 @@
     <string name="switch_keep_alive_notification">Ongoing Notification Keep-Alive</string>
     <string name="switch_keep_alive_notification_hint">Runs a real foreground keep-alive service with a silent status bar notification. Prevents OEM cleaners from terminating OpenTouchpad and provides quick panel toggle or reconnect controls.</string>
     <string name="switch_force_keep_alive">Force Keep Accessibility Running</string>
-    <string name="switch_force_keep_alive_hint">Event-driven self-healing watchdog (zero polling, zero wake locks). Automatically revives the accessibility service if the system disables or disconnects it. Requires a one-time WRITE_SECURE_SETTINGS grant via ADB or Root.</string>
+    <string name="switch_force_keep_alive_hint">Event-driven self-healing watchdog (zero polling, zero wake locks). While enabled, it may also re-enable the service if you turn it off manually in System Accessibility Settings. To pause, turn off this switch or tap "Pause Guard" in the ongoing notification. Requires a one-time WRITE_SECURE_SETTINGS grant via ADB or Root.</string>
     <string name="btn_secure_settings_granted">WRITE_SECURE_SETTINGS: Granted (Diagnostics &amp; Reconnect)</string>
     <string name="btn_secure_settings_not_granted">WRITE_SECURE_SETTINGS: Not Granted (Tap to grant via ADB / Root)</string>
     <string name="secure_settings_dialog_title">WRITE_SECURE_SETTINGS &amp; Diagnostics</string>
@@ -604,6 +604,7 @@
     <string name="assist_gesture_no_match">No matching gesture found</string>
     <string name="assist_gesture_too_short">Stroke is too short (minimum 40 dp), please draw again</string>
     <string name="assist_gesture_save_failed">Failed to save gesture, please try again</string>
+    <string name="assist_gesture_delete_failed">Failed to delete gesture; existing binding was kept</string>
     <string name="assist_gestures_disabled_hint">Enable Recorded gesture shortcuts in settings first</string>
     <string name="assist_save">Save</string>
     <string name="assist_delete">Delete</string>

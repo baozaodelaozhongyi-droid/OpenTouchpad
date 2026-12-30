@@ -64,6 +64,11 @@ open class TouchpadTileService : TileService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    override fun onTileAdded() {
+        super.onTileAdded()
+        refreshTile()
+    }
+
     override fun onStartListening() {
         super.onStartListening()
         refreshTile()

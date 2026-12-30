@@ -70,6 +70,7 @@ internal fun buildAppearanceCard(
         controllers = scope.bindings.cardControllers,
     ) {
         val hasSettingsBg = scope.hasCustomSettingsBg
+        val hasSettingsBgFile = CustomBackgroundManager.hasSettingsBg(scope.context)
         val appearanceRows = mutableListOf<View>(
             host.themeRevealController.themeModeRow(scope),
             switchRow(
@@ -100,7 +101,7 @@ internal fun buildAppearanceCard(
                 scope = scope,
                 title = scope.getString(R.string.set_settings_bg),
                 hint = scope.getString(R.string.set_settings_bg_hint),
-                hasCustomBg = hasSettingsBg,
+                hasCustomBg = hasSettingsBgFile,
                 onPick = { host.launchPickSettingsBg() },
                 onClear = { host.clearSettingsBg() },
             ),

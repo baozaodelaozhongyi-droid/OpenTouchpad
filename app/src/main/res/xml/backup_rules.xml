@@ -6,4 +6,5 @@
     <exclude domain="file" path="touchpad_custom_bg.png" />
     <exclude domain="file" path="settings_custom_bg.webp" />
     <exclude domain="file" path="settings_custom_bg.png" />
+    <exclude domain="file" path="tmp/" />
 </full-backup-content>

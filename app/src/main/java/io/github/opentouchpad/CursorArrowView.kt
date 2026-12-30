@@ -96,6 +96,11 @@ class CursorArrowView(context: Context) : View(context) {
 
     internal var drawCountForTest: Int = 0
         private set
+    internal var arrowBitmapCreateCountForTest: Int = 0
+        private set
+    internal var handBitmapCreateCountForTest: Int = 0
+        private set
+    internal var preserveCacheAcrossNextDetach: Boolean = false
     internal val isFrameLoopActiveForTest: Boolean get() = frameLoopActive
     internal val isChargeStartScheduledForTest: Boolean get() = chargeStartScheduled
 
@@ -508,13 +513,19 @@ class CursorArrowView(context: Context) : View(context) {
         // the previous display list until the view detaches.
         if (cachedColor != pointerColor) releaseCachedBitmap()
         if (cachedArrow == null || cachedWidth != w || cachedHeight != h) {
-            cachedArrow = createCursorBitmap(w, h)?.also { drawArrow(it, w, h) }
+            cachedArrow = createCursorBitmap(w, h)?.also {
+                arrowBitmapCreateCountForTest++
+                drawArrow(it, w, h)
+            }
             cachedWidth = w
             cachedHeight = h
         }
         if (cachedHand == null || cachedHandSize != handSize) {
             cachedHand = if (handSize > 0) {
-                createCursorBitmap(handSize, handSize)?.also { drawHand(it) }
+                createCursorBitmap(handSize, handSize)?.also {
+                    handBitmapCreateCountForTest++
+                    drawHand(it)
+                }
             } else null
             cachedHandSize = handSize
         }
@@ -719,7 +730,13 @@ class CursorArrowView(context: Context) : View(context) {
      * 不在 View 仍附着窗口时同步调用 recycle()，避免 RenderThread 仍在回放上一帧 DisplayList 产生竞态崩溃；
      * API 26+ Bitmap 像素由 NativeAllocationRegistry 自动回收，彻底脱离窗口后再在 onDetachedFromWindow 立即 recycle。
      */
-    fun releaseCachedBitmap() {
+    fun releaseCachedBitmap(recycle: Boolean = false) {
+        if (recycle) {
+            cachedArrow?.recycle()
+            cachedHand?.recycle()
+            pairedHand?.recycle()
+            indexHand?.recycle()
+        }
         cachedArrow = null
         cachedHand = null
         pairedHand = null
@@ -740,9 +757,9 @@ class CursorArrowView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         resetDynamics()
-        cachedArrow?.recycle()
-        cachedHand?.recycle()
-        releaseCachedBitmap()
+        if (!preserveCacheAcrossNextDetach) {
+            releaseCachedBitmap(recycle = true)
+        }
         super.onDetachedFromWindow()
     }
 

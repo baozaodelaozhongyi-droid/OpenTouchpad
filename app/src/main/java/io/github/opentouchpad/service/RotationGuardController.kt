@@ -179,19 +179,32 @@ internal class RotationGuardController internal constructor(
             ScreenRotationLockMode.SYSTEM -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         val previousMode = activeRotationLockMode
-        activeRotationLockMode = mode
-        val applied = if (!platform.hasGuardView()) {
+        val hadGuardView = platform.hasGuardView()
+        var removedExisting = false
+        val applied = if (!hadGuardView) {
             platform.addGuardView(targetOrientation)
         } else {
             platform.updateGuardView(targetOrientation) || run {
+                removedExisting = true
                 removeRotationGuardView()
                 platform.addGuardView(targetOrientation)
             }
         }
         if (!applied) {
-            activeRotationLockMode = previousMode
+            val nextMode = if (removedExisting && !platform.hasGuardView()) {
+                ScreenRotationLockMode.SYSTEM
+            } else {
+                previousMode
+            }
+            activeRotationLockMode = nextMode
+            if (nextMode != previousMode) {
+                val releasedForcedLandscape = previousMode != ScreenRotationLockMode.SYSTEM &&
+                    host.isLandscape() && host.isAutoHideLandscapeEnabled()
+                host.onRotationModeChanged(releasedForcedLandscape)
+            }
             return
         }
+        activeRotationLockMode = mode
         host.onRotationModeChanged(releasedForcedLandscape = false)
         val toastRes = when (mode) {
             ScreenRotationLockMode.PORTRAIT -> R.string.rotation_mode_portrait

@@ -195,8 +195,10 @@ class Prefs internal constructor(
         migrateDarkCursor()
     }
 
-    /** 启动迁移前对已知键执行轻量类型校验，仅修复/移除类型损坏的单个键，绝不清空整份偏好文件或重跑历史迁移。 */
+    /** Runs one-time startup type repair per SharedPreferences instance to avoid repeated full scans. */
     private fun repairCorruptPreferences() {
+        val shouldScan = synchronized(repairedStores) { repairedStores.add(sp) }
+        if (!shouldScan) return
         val snapshot = runCatching { sp.all }.getOrNull() ?: return
         val corruptKeys = findCorruptPreferenceKeys(snapshot)
         if (corruptKeys.isEmpty()) return
@@ -1469,6 +1471,8 @@ class Prefs internal constructor(
     }
 
     companion object {
+        private val repairedStores: MutableSet<SharedPreferences> =
+            java.util.Collections.newSetFromMap(java.util.WeakHashMap())
         private val liveIntOverrides = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
         @Volatile

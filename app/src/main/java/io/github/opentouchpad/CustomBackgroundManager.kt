@@ -118,6 +118,35 @@ internal fun <T> withBoundedTempStreamFile(
 }
 
 /**
+ * Replaces [targetFile] with [tmpFile] without truncating [targetFile] in place.
+ * Tries an atomic [File.renameTo] first; if that fails and [targetFile] exists, moves the
+ * previous file to a temporary backup inside [backupDir], retries the rename, and restores
+ * the previous file if replacement still fails.
+ */
+internal fun commitStagedFileSafely(
+    tmpFile: File,
+    targetFile: File,
+    backupDir: File? = tmpFile.parentFile ?: targetFile.parentFile,
+    rename: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+): Boolean {
+    if (!tmpFile.exists()) return false
+    if (rename(tmpFile, targetFile)) return true
+    if (!targetFile.exists()) return false
+    val dir = backupDir ?: return false
+    if (!dir.exists() && !dir.mkdirs()) return false
+    val backupFile = runCatching { File.createTempFile("prev_", ".bak", dir) }.getOrNull() ?: return false
+    backupFile.delete()
+    if (!rename(targetFile, backupFile)) return false
+    return if (rename(tmpFile, targetFile)) {
+        backupFile.delete()
+        true
+    } else {
+        rename(backupFile, targetFile)
+        false
+    }
+}
+
+/**
  * Pure-JVM per-slot epoch guard ensuring an in-flight background save cannot write stale pixels
  * back to disk after a clear or a newer image selection has occurred.
  */
@@ -161,6 +190,7 @@ internal class BackgroundSlotEpoch(private val postChange: () -> Unit = {}) {
  */
 object CustomBackgroundManager {
     private const val TAG = "CustomBgManager"
+    internal const val BACKUP_EXCLUDED_TMP_DIR = "tmp"
     private const val TOUCHPAD_BG_WEBP = "touchpad_custom_bg.webp"
     private const val SETTINGS_BG_WEBP = "settings_custom_bg.webp"
     private const val TOUCHPAD_BG_LEGACY_PNG = "touchpad_custom_bg.png"
@@ -169,12 +199,26 @@ object CustomBackgroundManager {
     private val touchpadBgEpoch = BackgroundSlotEpoch()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val settingsListeners = mutableSetOf<() -> Unit>()
+    @Volatile private var settingsDecodeFailedRevision: Long = -1L
     private val settingsBgEpoch = BackgroundSlotEpoch {
         // Resolve listeners at delivery time. Never capture the activity that started the save.
         mainHandler.post { settingsListeners.toList().forEach { it() } }
     }
 
     internal val settingsRevision: Long get() = settingsBgEpoch.committed
+
+    internal fun markSettingsBgDecodeFailed(revision: Long) {
+        if (revision == settingsBgEpoch.committed) {
+            settingsDecodeFailedRevision = revision
+        }
+    }
+
+    internal fun isSettingsBgDecodeFailed(revision: Long): Boolean =
+        settingsDecodeFailedRevision == revision
+
+    internal fun clearSettingsBgDecodeFailedForTest() {
+        settingsDecodeFailedRevision = -1L
+    }
 
     /** Main thread only. A returning screen also checks settingsRevision in onStart. */
     internal fun observeSettingsBackground(listener: () -> Unit): () -> Unit {
@@ -311,7 +355,8 @@ object CustomBackgroundManager {
 
             val bmp = decodedBitmap ?: return false
             val parentDir = targetFile.parentFile ?: context.filesDir
-            val tmpFile = File.createTempFile("bg_save_", ".tmp", parentDir)
+            val stagingDir = File(parentDir, BACKUP_EXCLUDED_TMP_DIR).apply { mkdirs() }
+            val tmpFile = File.createTempFile("bg_save_", ".tmp", stagingDir)
             try {
                 val compressed = try {
                     val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -321,14 +366,18 @@ object CustomBackgroundManager {
                         Bitmap.CompressFormat.WEBP
                     }
                     val webpOk = FileOutputStream(tmpFile, false).use { fos ->
-                        bmp.compress(format, 90, fos)
+                        val ok = bmp.compress(format, 90, fos)
+                        if (ok) runCatching { fos.fd.sync() }
+                        ok
                     }
                     if (webpOk) {
                         true
                     } else {
-                        // WebP 失败时必须截断重写，防止与先前半截字节拼接成损坏文件
+                        // Truncate on fallback so partial WebP bytes are never concatenated with PNG output.
                         FileOutputStream(tmpFile, false).use { fos ->
-                            bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                            val ok = bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                            if (ok) runCatching { fos.fd.sync() }
+                            ok
                         }
                     }
                 } finally {
@@ -340,17 +389,17 @@ object CustomBackgroundManager {
                 }
 
                 val commitAction: () -> Boolean = {
-                    if (!tmpFile.renameTo(targetFile)) {
-                        tmpFile.copyTo(targetFile, overwrite = true)
-                        tmpFile.delete()
+                    if (!commitStagedFileSafely(tmpFile, targetFile, backupDir = stagingDir)) {
+                        false
+                    } else {
+                        // Remove legacy PNG after committing the new WebP successfully.
+                        if (targetFile.name == TOUCHPAD_BG_WEBP) {
+                            clearBackground(File(parentDir, TOUCHPAD_BG_LEGACY_PNG))
+                        } else if (targetFile.name == SETTINGS_BG_WEBP) {
+                            clearBackground(File(parentDir, SETTINGS_BG_LEGACY_PNG))
+                        }
+                        true
                     }
-                    // 写入新版 WebP 成功后，顺带清理同名旧版 PNG，避免旧文件残留
-                    if (targetFile.name == TOUCHPAD_BG_WEBP) {
-                        clearBackground(File(parentDir, TOUCHPAD_BG_LEGACY_PNG))
-                    } else if (targetFile.name == SETTINGS_BG_WEBP) {
-                        clearBackground(File(parentDir, SETTINGS_BG_LEGACY_PNG))
-                    }
-                    true
                 }
                 return if (slotEpoch != null && effectiveEpoch != null) {
                     slotEpoch.commitIfCurrent(effectiveEpoch, commitAction) ?: false

@@ -4,49 +4,108 @@ import android.app.AlertDialog
 import android.content.Context
 import android.gesture.Gesture
 import android.gesture.GestureLibraries
+import android.gesture.GestureLibrary
 import android.gesture.GestureOverlayView
 import android.view.MotionEvent
 import android.widget.Toast
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal object GestureShortcuts {
+    private const val STORE_FILE_NAME = "assist-gestures"
     private const val MIN_RECORD_LENGTH_DP = 40f
     private const val RECORD_FADE_OFFSET_MS = 300_000L
 
     private var cachedFile: File? = null
     private var cacheLoaded = false
     @Volatile private var cachedTemplates: Map<String, List<List<Pair<Float, Float>>>> = emptyMap()
+    private val preloadInFlight = AtomicBoolean(false)
+    private val preloadExecutor by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "OpenTouchpad-GesturePreload").apply { isDaemon = true }
+        }
+    }
 
-    private fun library(context: Context) = GestureLibraries.fromFile(File(context.filesDir, "assist-gestures"))
+    private fun storeFile(context: Context): File = File(context.filesDir, STORE_FILE_NAME)
+
+    private fun library(file: File): GestureLibrary = GestureLibraries.fromFile(file)
 
     private fun extractNormalizedStroke(gesture: Gesture): List<Pair<Float, Float>> {
         val raw = gesture.strokes.firstOrNull()?.points ?: return emptyList()
         return GesturePaths.normalize((0 until raw.size - 1 step 2).map { raw[it] to raw[it + 1] })
     }
 
-    @Synchronized
-    private fun templates(context: Context): Map<String, List<List<Pair<Float, Float>>>> {
-        val file = File(context.filesDir, "assist-gestures")
-        if (cacheLoaded && cachedFile == file) return cachedTemplates
-        cachedFile = file
-        cacheLoaded = true
-        val store = library(context)
-        if (!store.load()) {
-            cachedTemplates = emptyMap()
-            return cachedTemplates
-        }
-        cachedTemplates = store.gestureEntries.associateWith { name ->
+    private fun snapshotTemplates(store: GestureLibrary): Map<String, List<List<Pair<Float, Float>>>> =
+        store.gestureEntries.associateWith { name ->
             store.getGestures(name).mapNotNull { gesture ->
                 extractNormalizedStroke(gesture).takeIf { it.isNotEmpty() }
             }
         }
+
+    @Synchronized
+    private fun templates(context: Context): Map<String, List<List<Pair<Float, Float>>>> {
+        val file = storeFile(context)
+        if (cachedFile != file) {
+            cachedFile = file
+            cacheLoaded = false
+            cachedTemplates = emptyMap()
+        }
+        if (cacheLoaded) return cachedTemplates
+        if (!file.exists()) {
+            cacheLoaded = true
+            cachedTemplates = emptyMap()
+            return cachedTemplates
+        }
+        val store = library(file)
+        if (!store.load()) {
+            // Do not cache a failed load as an empty library; preserve any last-known snapshot
+            // so transient IO failures neither hide stored gestures nor poison future loads.
+            return cachedTemplates
+        }
+        cachedTemplates = snapshotTemplates(store)
+        cacheLoaded = true
         return cachedTemplates
     }
 
     @Synchronized
-    private fun refresh(context: Context) {
-        cacheLoaded = false
-        templates(context)
+    private fun mutateStoreAtomically(
+        context: Context,
+        mutate: (GestureLibrary) -> Unit,
+    ): Boolean {
+        val target = storeFile(context)
+        val stagingDir = File(context.filesDir, CustomBackgroundManager.BACKUP_EXCLUDED_TMP_DIR)
+        if (!stagingDir.exists() && !stagingDir.mkdirs()) return false
+        val tmpFile = runCatching { File.createTempFile("gestures_", ".tmp", stagingDir) }.getOrNull()
+            ?: return false
+        return try {
+            val existed = target.exists()
+            if (existed) {
+                target.copyTo(tmpFile, overwrite = true)
+            }
+            val store = library(tmpFile)
+            if (existed && !store.load()) {
+                // Refuse to overwrite an existing library we could not read cleanly.
+                return false
+            }
+            mutate(store)
+            if (!store.save() || !tmpFile.exists() || tmpFile.length() == 0L) {
+                return false
+            }
+            if (!commitStagedFileSafely(tmpFile, target, backupDir = stagingDir)) {
+                return false
+            }
+            cachedFile = target
+            cachedTemplates = snapshotTemplates(store)
+            cacheLoaded = true
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (tmpFile.exists()) {
+                tmpFile.delete()
+            }
+        }
     }
 
     fun names(context: Context): List<String> = templates(context).keys.sorted()
@@ -54,10 +113,22 @@ internal object GestureShortcuts {
     fun hasTemplates(context: Context): Boolean = templates(context).values.any { it.isNotEmpty() }
 
     fun preload(context: Context) {
+        if (!preloadInFlight.compareAndSet(false, true)) return
         val appContext = context.applicationContext
-        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-        worker.execute { runCatching { templates(appContext) } }
-        worker.shutdown()
+        preloadExecutor.execute {
+            try {
+                runCatching { templates(appContext) }
+            } finally {
+                preloadInFlight.set(false)
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun resetCacheForTest() {
+        cachedFile = null
+        cacheLoaded = false
+        cachedTemplates = emptyMap()
     }
 
     fun record(
@@ -125,15 +196,11 @@ internal object GestureShortcuts {
         showTrackedDialog(dialog)
     }
 
-    internal fun save(context: Context, name: String, gesture: Gesture): Boolean {
-        val store = library(context)
-        store.load()
-        store.removeEntry(name)
-        store.addGesture(name, gesture)
-        if (!store.save()) return false
-        refresh(context)
-        return true
-    }
+    internal fun save(context: Context, name: String, gesture: Gesture): Boolean =
+        mutateStoreAtomically(context) { store ->
+            store.removeEntry(name)
+            store.addGesture(name, gesture)
+        }
 
     fun match(points: List<Pair<Float, Float>>): String? =
         GesturePaths.matchBest(points, cachedTemplates)
@@ -146,13 +213,22 @@ internal object GestureShortcuts {
         return GesturePaths.matchBest(points, boundTemplates)
     }
 
-    fun remove(context: Context, name: String, prefs: Prefs) {
-        val store = library(context)
-        if (store.load()) {
-            store.removeEntry(name)
-            if (!store.save()) return
-            refresh(context)
+    @Synchronized
+    fun remove(context: Context, name: String, prefs: Prefs): Boolean {
+        val target = storeFile(context)
+        if (!target.exists()) {
+            cachedFile = target
+            cachedTemplates = emptyMap()
+            cacheLoaded = true
+            prefs.clearGestureAction(name)
+            return true
         }
-        prefs.clearGestureAction(name)
+        val removed = mutateStoreAtomically(context) { store ->
+            store.removeEntry(name)
+        }
+        if (removed) {
+            prefs.clearGestureAction(name)
+        }
+        return removed
     }
 }

@@ -30,7 +30,7 @@ Open **OpenTouchpad → Background Keep-Alive (后台保活)**:
 
 ## 3. Event-Driven Self-Healing Watchdog (`WRITE_SECURE_SETTINGS`) / 无障碍自愈守护
 
-OpenTouchpad can automatically reconnect its accessibility service if the system silently kills or unbinds it (zero polling, zero wake locks, protected by a circuit breaker if repeated reconnects fail).
+OpenTouchpad can automatically reconnect its accessibility service if the system silently kills or unbinds it (zero polling, zero wake locks, protected by a circuit breaker if repeated reconnects fail). While **Force Keep Accessibility Running** is enabled, it cannot distinguish a manual toggle-off in System Accessibility Settings from a system kill and may re-enable the service. To pause it, turn off **Force Keep Accessibility Running** in OpenTouchpad settings or tap **Pause Guard** (暂停守护) in the ongoing notification.
 
 Grant `WRITE_SECURE_SETTINGS` **once** via ADB (persists across reboots; no computer or Shizuku needed afterward):
 

@@ -132,6 +132,11 @@ class RepoPolicyTest {
                     "android.permission.BIND_QUICK_SETTINGS_TILE",
                     androidAttr(el, "permission"),
                 )
+                val activeMeta = childElements(el, "meta-data").firstOrNull {
+                    androidAttr(it, "name") == "android.service.quicksettings.ACTIVE_TILE"
+                }
+                assertNotNull("TouchpadTileService must declare ACTIVE_TILE metadata for requestListeningState", activeMeta)
+                assertEquals("true", androidAttr(activeMeta!!, "value"))
             }
             if (fqcn == "io.github.opentouchpad.KeepAliveBootReceiver") {
                 val actions = childElements(el, "action").map { androidAttr(it, "name") }.toSet()
@@ -744,6 +749,7 @@ class RepoPolicyTest {
             "touchpad_custom_bg.png",
             "settings_custom_bg.webp",
             "settings_custom_bg.png",
+            "tmp/",
         )
 
         val backupRules = parseXml(File(root, "app/src/main/res/xml/backup_rules.xml"))

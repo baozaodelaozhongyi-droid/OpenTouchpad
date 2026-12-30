@@ -286,4 +286,67 @@ class CustomBackgroundFallbackTest {
         assertNull(planFallbackDecode(400, 400, maxDim = 400, maxSourcePixels = 10_000L))
         assertNull(planFallbackDecode(400, 400, maxDim = 400, maxDecodedPixels = 0L))
     }
+
+    @Test
+    fun commitStagedFileSafelyProtectsExistingTargetAcrossRenameFailures() {
+        val root = Files.createTempDirectory("bg_commit_test").toFile()
+        val stagingDir = File(root, CustomBackgroundManager.BACKUP_EXCLUDED_TMP_DIR).apply { mkdirs() }
+        val target = File(root, "settings_custom_bg.webp")
+        val oldBytes = "old-wallpaper".toByteArray()
+        val newBytes = "new-wallpaper".toByteArray()
+        try {
+            // 1. Direct rename replaces existing target cleanly.
+            target.writeBytes(oldBytes)
+            val tmp1 = File.createTempFile("bg_save_", ".tmp", stagingDir).apply { writeBytes(newBytes) }
+            assertTrue(commitStagedFileSafely(tmp1, target, backupDir = stagingDir))
+            assertArrayEquals(newBytes, target.readBytes())
+            assertFalse(tmp1.exists())
+
+            // 2. First rename fails, fallback backup + swap succeeds with zero leftover backups.
+            target.writeBytes(oldBytes)
+            val tmp2 = File.createTempFile("bg_save_", ".tmp", stagingDir).apply { writeBytes(newBytes) }
+            var firstAttempt = true
+            val ok2 = commitStagedFileSafely(tmp2, target, backupDir = stagingDir) { src, dst ->
+                if (firstAttempt && src == tmp2 && dst == target) {
+                    firstAttempt = false
+                    false
+                } else {
+                    src.renameTo(dst)
+                }
+            }
+            assertTrue(ok2)
+            assertArrayEquals(newBytes, target.readBytes())
+            assertTrue(stagingDir.listFiles().orEmpty().isEmpty())
+
+            // 3. First rename fails AND second rename after moving target to backup fails -> restores old target!
+            target.writeBytes(oldBytes)
+            val tmp3 = File.createTempFile("bg_save_", ".tmp", stagingDir).apply { writeBytes(newBytes) }
+            val ok3 = commitStagedFileSafely(tmp3, target, backupDir = stagingDir) { src, dst ->
+                if (src == tmp3 && dst == target) false else src.renameTo(dst)
+            }
+            assertFalse(ok3)
+            assertArrayEquals("Old target must be restored intact on failed swap", oldBytes, target.readBytes())
+            assertTrue(tmp3.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun settingsDecodeFailureFlagClearsAutomaticallyWhenRevisionAdvances() {
+        val currentRev = CustomBackgroundManager.settingsRevision
+        try {
+            assertFalse(CustomBackgroundManager.isSettingsBgDecodeFailed(currentRev))
+            CustomBackgroundManager.markSettingsBgDecodeFailed(currentRev)
+            assertTrue(CustomBackgroundManager.isSettingsBgDecodeFailed(currentRev))
+            assertFalse(CustomBackgroundManager.isSettingsBgDecodeFailed(currentRev + 1L))
+            // Marking a stale revision is ignored.
+            CustomBackgroundManager.markSettingsBgDecodeFailed(currentRev + 999L)
+            assertTrue(CustomBackgroundManager.isSettingsBgDecodeFailed(currentRev))
+            assertFalse(CustomBackgroundManager.isSettingsBgDecodeFailed(currentRev + 999L))
+        } finally {
+            CustomBackgroundManager.clearSettingsBgDecodeFailedForTest()
+        }
+        assertFalse(CustomBackgroundManager.isSettingsBgDecodeFailed(currentRev))
+    }
 }

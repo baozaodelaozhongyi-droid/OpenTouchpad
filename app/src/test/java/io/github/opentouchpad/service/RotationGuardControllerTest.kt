@@ -151,12 +151,24 @@ class RotationGuardControllerTest {
         assertEquals(1, platform.removeNormalCalls)
         assertTrue(controller.hasGuardWindowForTest)
 
-        // Both update & fallback add fail -> rolls back to previous mode
+        // Both update & fallback add fail after removing existing guard window -> mode resets to SYSTEM
+        // so state matches the absent window and host is notified.
+        host.landscape = true
+        host.autoHideLandscape = true
+        val modeCallsBeforeFail = host.modeChangedCalls.size
         platform.addSucceeds = false
         controller.applyRotationLockMode(ScreenRotationLockMode.FULL_SENSOR)
-        assertEquals(ScreenRotationLockMode.REVERSE_PORTRAIT, controller.activeRotationLockMode)
+        assertEquals(ScreenRotationLockMode.SYSTEM, controller.activeRotationLockMode)
+        assertFalse(controller.isForced)
+        assertFalse(controller.hasGuardWindowForTest)
+        assertEquals(modeCallsBeforeFail + 1, host.modeChangedCalls.size)
+        assertTrue(host.modeChangedCalls.last())
 
-        // destroy removes immediately and resets to SYSTEM
+        // Re-lock and destroy removes immediately and resets to SYSTEM
+        platform.addSucceeds = true
+        platform.updateSucceeds = true
+        controller.applyRotationLockMode(ScreenRotationLockMode.PORTRAIT)
+        assertTrue(controller.hasGuardWindowForTest)
         controller.destroy()
         assertEquals(1, platform.removeImmediateCalls)
         assertEquals(ScreenRotationLockMode.SYSTEM, controller.activeRotationLockMode)
