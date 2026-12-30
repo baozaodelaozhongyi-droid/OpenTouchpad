@@ -233,17 +233,18 @@ internal fun computeEdgeCountMutation(
     allPages: List<List<PadAction>>,
     positionLocked: Boolean,
 ): EdgeCountMutationResult {
-    val cur = oldConfig.countOf(edge)
+    val normalizedOld = oldConfig.normalized()
+    val cur = normalizedOld.countOf(edge)
     if (targetCount == cur) return EdgeCountMutationResult.Unchanged
-    if (targetCount < cur && oldConfig.totalSlots <= 1) {
+    if (targetCount < cur && normalizedOld.totalSlots <= 1) {
         return EdgeCountMutationResult.NeedAtLeastOneSlot
     }
-    val newCfg = oldConfig.withCount(edge, targetCount)
-    if (newCfg == oldConfig) return EdgeCountMutationResult.Unchanged
+    val newCfg = normalizedOld.withCount(edge, targetCount)
+    if (newCfg == normalizedOld) return EdgeCountMutationResult.Unchanged
     val safeCount = pageCount.coerceAtLeast(1)
     val safePage = page.coerceIn(0, safeCount - 1)
     val pageButtons = allPages.getOrElse(safePage) { emptyList() }
-    val remappedPage = remapPagesForConfigChange(oldConfig, newCfg, listOf(pageButtons))[0]
+    val remappedPage = remapPagesForConfigChange(normalizedOld, newCfg, listOf(pageButtons))[0]
     val trialEnabled = List(safeCount) { i ->
         if (i == safePage) remappedPage else allPages.getOrElse(i) { emptyList() }
     }
