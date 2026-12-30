@@ -625,7 +625,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/jacoco-artifacts
 
-      - name: Collect all .exec and .ec files
+      - name: Collect all .exec and .ec files and verify expected matrices
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          INCLUDE_API31: ${{ inputs.include_compat_api31 }}
+          INCLUDE_TABLET: ${{ inputs.include_tablet_api35 }}
+          INCLUDE_API28: ${{ inputs.include_compat_api28 }}
         run: |
           mkdir -p "$RUNNER_TEMP/jacoco-exec"
           idx=0
@@ -638,6 +644,42 @@ jobs:
           ls -lh "$RUNNER_TEMP/jacoco-exec"
           test "$idx" -gt 0
 
+          python3 - << 'PY'
+          import json, os, pathlib, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          is_dispatch = os.environ["EVENT_NAME"] == "workflow_dispatch"
+          def enabled(flag):
+              return (not is_dispatch) or (os.environ.get(flag, "").lower() == "true")
+
+          expected = [
+              ("unit-coverage", ["unit-jacoco-exec"], "*.exec"),
+              ("smoke-gmd-api35", ["gmd-report-api35-ui-render", "gmd-report-api35-service-e2e"], "*.ec"),
+          ]
+          if enabled("INCLUDE_API31"):
+              expected.append(("smoke-gmd-api31", ["gmd-report-api31-ui-render", "gmd-report-api31-service-e2e"], "*.ec"))
+          if enabled("INCLUDE_TABLET"):
+              expected.append(("smoke-gmd-tablet", ["gmd-report-tablet-api35-e2e"], "*.ec"))
+          if enabled("INCLUDE_API28"):
+              expected.append(("smoke-gmd-api28", ["gmd-report-api28-ui-render", "gmd-report-api28-service-e2e"], "*.ec"))
+
+          base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "jacoco-artifacts"
+          missing = []
+          for job_id, artifact_names, pattern in expected:
+              result = needs.get(job_id, {}).get("result")
+              if result != "success":
+                  missing.append(f"{job_id} (job result={result})")
+              for art in artifact_names:
+                  art_dir = base / art
+                  matches = [p for p in art_dir.rglob(pattern) if p.is_file() and p.stat().st_size > 0] if art_dir.is_dir() else []
+                  if not matches:
+                      missing.append(f"{art} (missing non-empty {pattern})")
+          if missing:
+              msg = "ERROR: Incomplete merged coverage inputs from enabled matrices:\n  - " + "\n  - ".join(missing)
+              print(msg, file=sys.stderr)
+              with open(os.path.join(os.environ["RUNNER_TEMP"], "coverage_missing.txt"), "w", encoding="utf-8") as fh:
+                  fh.write(msg + "\n")
+          PY
+
       - name: Generate unified merged JaCoCo report
         run: |
           ./gradlew --no-daemon compileDebugKotlin compileDebugJavaWithJavac mergedJacocoReport \
@@ -646,7 +688,7 @@ jobs:
       - name: Publish merged coverage summary & verify >= 95% line gate
         run: |
           python3 - << 'PY'
-          import os, sys, xml.etree.ElementTree as ET
+          import os, pathlib, sys, xml.etree.ElementTree as ET
           xml_path = "app/build/reports/jacoco/mergedJacocoReport/mergedJacocoReport.xml"
           root = ET.parse(xml_path).getroot()
           counters = {c.attrib["type"]: (int(c.attrib["covered"]), int(c.attrib["missed"])) for c in root.findall("counter")}
@@ -662,11 +704,17 @@ jobs:
           line_pct = (100.0 * line_cov / line_tot) if line_tot else 0.0
           min_line_pct = 95.0
           gate_ok = line_pct >= min_line_pct
+          missing_file = pathlib.Path(os.environ["RUNNER_TEMP"]) / "coverage_missing.txt"
+          missing_msg = missing_file.read_text(encoding="utf-8").strip() if missing_file.is_file() else ""
           lines += [
               "",
               f"**Merged Line Coverage Gate (`>= {min_line_pct:.1f}%`)**: "
               + (f"PASSED (`{line_pct:.2f}%`)" if gate_ok else f"FAILED (`{line_pct:.2f}%` < `{min_line_pct:.1f}%`)"),
+              "**Enabled Matrix Completeness Gate**: "
+              + ("PASSED" if not missing_msg else "FAILED (missing enabled matrix data)"),
           ]
+          if missing_msg:
+              lines += ["", "```text", missing_msg, "```"]
           file_rows = []
           for pkg in root.findall("package"):
               pn = pkg.attrib["name"].replace("io/github/opentouchpad", "").lstrip("/")
@@ -687,6 +735,9 @@ jobs:
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(md)
+          if missing_msg:
+              print(missing_msg, file=sys.stderr)
+              sys.exit(1)
           if not gate_ok:
               print(f"ERROR: Merged line coverage {line_pct:.2f}% is below required {min_line_pct:.1f}% gate.", file=sys.stderr)
               sys.exit(1)

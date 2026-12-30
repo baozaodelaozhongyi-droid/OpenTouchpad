@@ -201,7 +201,7 @@ dispatch_if_missing() {
     if [ -n "$id" ]; then
       verify_run_metadata "$workflow" "$id" "$SHA" "push" || return 1
       echo "==> Reusing push run ${id} for ${workflow} (${BRANCH}@${SHA:0:7})" >&2
-      printf '%s\n' "$id"
+      printf '%s push\n' "$id"
       return 0
     fi
     if [ "$attempt" -lt "$PUSH_POLL_ATTEMPTS" ] && [ "$POLL_SLEEP" != "0" ]; then
@@ -209,7 +209,9 @@ dispatch_if_missing() {
     fi
   done
   echo "==> No push run found for ${workflow} (${BRANCH}@${SHA:0:7}); dispatching manually" >&2
-  dispatch_workflow "$workflow"
+  local dispatched_id
+  dispatched_id="$(dispatch_workflow "$workflow")" || return 1
+  printf '%s workflow_dispatch\n' "$dispatched_id"
 }
 
 watch_run() {
@@ -303,10 +305,15 @@ verify_artifact_exists() {
 
 verify_full_build_run() {
   local run_id="$1"
+  local expected_event="${2:-push}"
+  local apk_job="Dev Release APK (Ephemeral CI Key)"
+  if [ "$expected_event" = "push" ] && { [ "$BRANCH" = "main" ] || [ "$BRANCH" = "master" ]; }; then
+    apk_job="Release APK"
+  fi
   verify_required_jobs "Build" "$run_id" \
     "Unit Tests" \
     "Kover & Lint" \
-    "Release APK" \
+    "$apk_job" \
     "Release APK Smoke (R8)" || return 1
   verify_artifact_exists "$run_id" "OpenTouchpad-apk" || return 1
 }
@@ -339,19 +346,26 @@ if [ "$MODE" = "fast" ]; then
 fi
 
 BUILD_ID=""
+BUILD_EVENT="push"
 GMD_ID=""
 
 if [ "$MODE" = "all" ] || [ "$MODE" = "build" ]; then
-  BUILD_ID="$(dispatch_if_missing build.yml)"
+  BUILD_OUT="$(dispatch_if_missing build.yml)"
+  BUILD_ID="${BUILD_OUT%% *}"
+  BUILD_EVENT="${BUILD_OUT#* }"
+  if [ "$BUILD_EVENT" = "$BUILD_ID" ]; then
+    BUILD_EVENT="push"
+  fi
 fi
 if [ "$MODE" = "all" ] || [ "$MODE" = "gmd" ]; then
-  GMD_ID="$(dispatch_if_missing smoke-gmd.yml)"
+  GMD_OUT="$(dispatch_if_missing smoke-gmd.yml)"
+  GMD_ID="${GMD_OUT%% *}"
 fi
 
 FAIL=0
 if [ -n "$BUILD_ID" ]; then
   if watch_run "Build" "$BUILD_ID"; then
-    verify_full_build_run "$BUILD_ID" || FAIL=1
+    verify_full_build_run "$BUILD_ID" "$BUILD_EVENT" || FAIL=1
   else
     FAIL=1
   fi

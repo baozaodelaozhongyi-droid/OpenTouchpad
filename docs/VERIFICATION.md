@@ -8,7 +8,7 @@ This document explains how to verify official OpenTouchpad APKs, track updates a
 
 ## 1. Official Release Signing Certificate / 官方正式发布签名证书
 
-Every official GitHub Release APK is signed in CI ([`release.yml`](../.github/workflows/release.yml)) using the same fixed release keystore so upgrades always install cleanly over previous versions:
+Every official GitHub Release APK ([`release.yml`](../.github/workflows/release.yml)) and trusted `main`/`master` push CI APK (`Release APK` job in [`build.yml`](../.github/workflows/build.yml)) is signed using the same fixed release keystore so upgrades always install cleanly over previous official versions:
 
 - **Package ID (`applicationId`)**: `io.github.opentouchpad`
 - **Subject**: `CN=OpenTouchpad, OU=Accessibility, O=OpenTouchpad, C=CN`
@@ -24,6 +24,9 @@ Every official GitHub Release APK is signed in CI ([`release.yml`](../.github/wo
 46dd28dc2c82732ae31a97e239fcef5c00dbb0393eb2c9a837287eec8db9bd6e
 ```
 
+> **Development / PR / Manual-Dispatch CI APKs / 开发分支与测试 APK 签名差异**:
+> Non-`main` branch pushes (`dev/**`, `wip/**`, `ci/**`), pull requests, and `workflow_dispatch` runs of [`build.yml`](../.github/workflows/build.yml) do **not** receive production signing secrets. Instead, the `Dev Release APK (Ephemeral CI Key)` job builds an R8-minified APK and signs it as `app-release-ci-signed.apk` with a throwaway ephemeral CI key (accompanied by `SIGNING_INFO.txt` recording `flavor=ephemeral-dev-ci` and its temporary fingerprint). It is installable for testing, but **cannot upgrade over official releases** and must not be treated as an official signed release.
+
 ---
 
 ## 2. Verifying Downloaded APKs / 校验下载的 APK
@@ -35,14 +38,19 @@ Starting with releases built by the updated [`release.yml`](../.github/workflows
 sha256sum -c OpenTouchpad-vX.Y.Z.apk.sha256
 ```
 
+*(This proves byte integrity against the checksum published alongside the release; verify attestation and signing certificate below for origin authenticity.)*
+
 ### B. Verify SLSA Build Provenance Attestation / 校验 SLSA 构建溯源证明
-Starting with releases built by the updated [`release.yml`](../.github/workflows/release.yml), GitHub Actions generates a cryptographically signed **SLSA build provenance attestation** (`actions/attest-build-provenance`) binding the exact APK digest to this repository and release workflow:
+Starting with releases built by the updated [`release.yml`](../.github/workflows/release.yml), GitHub Actions generates a cryptographically signed **SLSA build provenance attestation** (`actions/attest-build-provenance`) binding the exact APK digest to this repository, release workflow, and release tag ref. Manual `workflow_dispatch` releases also enforce that the trigger ref equals `refs/tags/vX.Y.Z`:
 
 ```bash
-gh attestation verify OpenTouchpad-vX.Y.Z.apk -R baozaodelaozhongyi-droid/OpenTouchpad
+gh attestation verify OpenTouchpad-vX.Y.Z.apk \
+  -R baozaodelaozhongyi-droid/OpenTouchpad \
+  --signer-workflow baozaodelaozhongyi-droid/OpenTouchpad/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
 ```
 
-A successful verification confirms the APK was built unmodified on GitHub-hosted CI directly from the tagged commit in this repository.
+A successful verification confirms the APK digest was produced unmodified by `release.yml` on GitHub-hosted CI from the specified tag ref in this repository (excluding builds from other workflows or arbitrary branches).
 
 ### C. Verify APK Signing Certificate / 核对 APK 签名证书指纹
 
@@ -108,4 +116,4 @@ Because the official release APK is signed with the maintainer's private release
   # Inspect ZIP entries, DEX bytecode, AndroidManifest.xml, and resources
   diffoscope OpenTouchpad-vX.Y.Z.apk app/build/outputs/apk/release/app-release-unsigned.apk
   ```
-- Expected differences are limited to the APK Signing Block (v2/v3 signature) and, if built with a different JDK/SDK patch level or non-matching `version-control-info`, minor metadata entries under `META-INF/`. All `classes*.dex`, `resources.arsc`, `AndroidManifest.xml`, and `res/` entries should match byte-for-byte when built with the matching Temurin 17 + Android SDK 35 toolchain on a clean tag checkout.
+- Expected differences are limited to the APK Signing Block (v2/v3 signature), `META-INF/` signature/metadata entries (and `version-control-info` if built outside a clean tag checkout), and any timestamp/toolchain metadata introduced by a mismatched JDK, build-tools, or SDK patch level. `classes*.dex`, `resources.arsc`, `AndroidManifest.xml`, and `res/` are the primary bytecode/resource payload to compare when building with the matching Temurin 17 + Android SDK 35 toolchain on a clean tag checkout. Note that byte-for-byte reproducibility is a manual comparison target rather than an automated CI gate.

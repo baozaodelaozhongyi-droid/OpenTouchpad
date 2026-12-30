@@ -892,8 +892,43 @@ class RepoPolicyTest {
             releaseYml.contains("git rev-parse --verify HEAD") && releaseYml.contains("\"\$HEAD_COMMIT\" != \"\$TAG_COMMIT\""),
         )
         assertTrue(
+            "release.yml must reject manual workflow_dispatch when trigger ref does not match inputs.tag",
+            releaseYml.contains("\"\$GITHUB_REF\" != \"refs/tags/\${INPUT_TAG}\""),
+        )
+        assertTrue(
             "release.yml must preserve versionName and CHANGELOG checks",
             releaseYml.contains("versionName") && releaseYml.contains("CHANGELOG/CHANGELOG-\${TAG}.md"),
+        )
+    }
+
+    @Test
+    fun buildWorkflowIsolatesReleaseSigningSecretsAndSmokeGmdVerifiesMatrixCompleteness() {
+        val root = repoRoot()
+        val buildYml = File(root, ".github/workflows/build.yml").readText()
+        val apkIdx = buildYml.indexOf("\n  apk:\n")
+        val apkDevIdx = buildYml.indexOf("\n  apk-dev:\n")
+        val smokeIdx = buildYml.indexOf("\n  release-apk-smoke:\n")
+        assertTrue("Expected apk, apk-dev, and release-apk-smoke jobs in build.yml", apkIdx > 0 && apkDevIdx > apkIdx && smokeIdx > apkDevIdx)
+        val apkBlock = buildYml.substring(apkIdx, apkDevIdx)
+        val apkDevBlock = buildYml.substring(apkDevIdx, smokeIdx)
+        assertTrue(
+            "Production Release APK job must be strictly gated on trusted main/master pushes",
+            apkBlock.contains("github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')"),
+        )
+        assertFalse(
+            "Dev Release APK job must never access repository secrets",
+            apkDevBlock.contains("secrets."),
+        )
+        assertTrue(
+            "Dev Release APK job must clearly label ephemeral CI signing",
+            apkDevBlock.contains("app-release-ci-signed.apk") && apkDevBlock.contains("ephemeral-dev-ci"),
+        )
+
+        val gmdYml = File(root, ".github/workflows/smoke-gmd.yml").readText()
+        assertTrue(
+            "merged-coverage must inspect needs results JSON and verify enabled matrix artifacts",
+            gmdYml.contains("NEEDS_JSON: \${{ toJSON(needs) }}") &&
+                gmdYml.contains("Enabled Matrix Completeness Gate"),
         )
     }
 

@@ -227,10 +227,15 @@ write_full_build_view() {
   local sha="$3"
   local branch="$4"
   local event="$5"
+  local apk_job="Dev Release APK (Ephemeral CI Key)"
+  if [ "$event" = "push" ] && { [ "$branch" = "main" ] || [ "$branch" = "master" ]; }; then
+    apk_job="Release APK"
+  fi
   jq -n \
     --arg sha "$sha" \
     --arg branch "$branch" \
     --arg event "$event" \
+    --arg apk_job "$apk_job" \
     --arg url "https://github.com/example/OpenTouchpad/actions/runs/${run_id}" \
     '{
       headSha: $sha,
@@ -240,7 +245,7 @@ write_full_build_view() {
       jobs: [
         {name: "Unit Tests", status: "completed", conclusion: "success"},
         {name: "Kover & Lint", status: "completed", conclusion: "success"},
-        {name: "Release APK", status: "completed", conclusion: "success"},
+        {name: $apk_job, status: "completed", conclusion: "success"},
         {name: "Release APK Smoke (R8)", status: "completed", conclusion: "success"}
       ]
     }' > "$state/run_view_${run_id}.json"
@@ -605,5 +610,36 @@ run_ci "$state" --no-push --fast --download-apk
 assert_rc 2 "test13"
 assert_contains "--download-apk requires a full build" "test13"
 pass_case "13. --fast --download-apk rejected clearly"
+
+# 14. Trusted main push requires official "Release APK", whereas main workflow_dispatch requires ephemeral dev APK.
+git -C "$REPO_DIR" checkout -B main >/dev/null 2>&1
+state="$(new_state main_push_requires_official_apk)"
+jq -n --arg sha "$HEAD_SHA" '[
+  {databaseId: 8001, headSha: $sha, headBranch: "main", event: "push", status: "completed", createdAt: "2026-12-29T00:00:00Z"}
+]' > "$state/run_list_build.yml.json"
+write_full_build_view "$state" 8001 "$HEAD_SHA" "main" "push"
+write_apk_artifact "$state" 8001 false
+run_ci "$state" --no-push --build
+assert_rc 0 "test14a"
+
+state="$(new_state main_dispatch_requires_dev_apk)"
+printf '{"workflow_run_id": 8002}\n' > "$state/dispatch_build.yml.json"
+jq -n --arg sha "$HEAD_SHA" '{
+  headSha: $sha,
+  headBranch: "main",
+  event: "workflow_dispatch",
+  url: "https://github.com/example/OpenTouchpad/actions/runs/8002",
+  jobs: [
+    {name: "Unit Tests", status: "completed", conclusion: "success"},
+    {name: "Kover & Lint", status: "completed", conclusion: "success"},
+    {name: "Release APK", status: "completed", conclusion: "skipped"},
+    {name: "Dev Release APK (Ephemeral CI Key)", status: "completed", conclusion: "success"},
+    {name: "Release APK Smoke (R8)", status: "completed", conclusion: "success"}
+  ]
+}' > "$state/run_view_8002.json"
+write_apk_artifact "$state" 8002 false
+run_ci "$state" --no-push --build
+assert_rc 0 "test14b"
+pass_case "14. main push requires Release APK while workflow_dispatch requires Dev Release APK"
 
 echo "All ${PASS_COUNT} ci_run.sh mock-gh regression tests passed."
