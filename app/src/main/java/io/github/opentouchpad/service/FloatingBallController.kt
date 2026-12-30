@@ -669,7 +669,7 @@ internal class FloatingBallController(
             alpha = restingAlpha()
             isClickable = true
             setOnClickListener { v ->
-                if (suppressingTouchClick) return@setOnClickListener
+                if (suppressingTouchClick || v.alpha <= 0f) return@setOnClickListener
                 if (ballView !== v || !host.isPanelThisBall || host.isPassThroughActive) return@setOnClickListener
                 if (gestureEngine.isTouchDown || gestureEngine.isDragging) return@setOnClickListener
                 gestureEngine.onAccessibilityClick()

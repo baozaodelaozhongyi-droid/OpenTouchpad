@@ -137,6 +137,28 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
         assertNotNull("Relocated floating ball position should be persisted in Prefs", saved)
     }
 
+    private fun waitForFloatingBallReady(service: TouchpadService, message: String) {
+        assertTrue(
+            message,
+            waitUntil(timeoutMs = 5_000L) {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val s = service.snapshotOverlayStateForTest()
+                    val ball = service.floatingBallForTest()
+                    ready = s.floatingBallAttached &&
+                        ball != null &&
+                        ball.isAttachedToWindow &&
+                        ball.visibility == View.VISIBLE &&
+                        ball.width > 20 &&
+                        ball.height > 20 &&
+                        ball.alpha > 0.5f
+                }
+                ready
+            },
+        )
+        instrumentation.waitForIdleSync()
+    }
+
     @Test
     fun floatingBallAccessibilityClickExpandsPanelAndNormalTouchDoesNotDoubleExecute() {
         Prefs(targetContext).apply {
@@ -144,17 +166,7 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             ballGesturesEnabled = false
         }
         val service = enableAccessibilityService()
-        assertTrue(
-            "Floating ball should attach in simple mode",
-            waitUntil(timeoutMs = 5_000L) {
-                var ready = false
-                instrumentation.runOnMainSync {
-                    val s = service.snapshotOverlayStateForTest()
-                    ready = s.floatingBallAttached && service.floatingBallForTest() != null
-                }
-                ready
-            },
-        )
+        waitForFloatingBallReady(service, "Floating ball should attach and finish entrance in simple mode")
 
         // 1. Standard accessibility ACTION_CLICK expands the panel reliably.
         var a11yClicked = false
@@ -176,11 +188,7 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
 
         // 2. Normal touch tap in simple mode must expand ONCE (not toggle minimize twice back to ball).
         instrumentation.runOnMainSync { service.toggleMinimize() }
-        assertTrue(
-            waitUntil(timeoutMs = 5_000L) {
-                snapshotOnMain(service).floatingBallAttached && service.floatingBallForTest() != null
-            },
-        )
+        waitForFloatingBallReady(service, "Floating ball should re-attach and finish entrance before simple tap")
         instrumentation.runOnMainSync {
             val ball = requireNotNull(service.floatingBallForTest())
             val loc = IntArray(2)
@@ -201,7 +209,9 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
         SystemClock.sleep(300L)
         assertTrue("Panel must remain expanded after single touch tap", snapshotOnMain(service).isFullPanelVisible)
 
-        // 3. Gesture mode single-tap custom action (BACK, not MINIMIZE) must NOT trigger OnClickListener expand.
+        // 3. Gesture mode single-tap custom action (BACK) must ACTUALLY execute once
+        //    (dismissing an open dialog without moving MainActivity to background) and
+        //    must NOT trigger OnClickListener expand.
         Prefs(targetContext).apply {
             ballGesturesEnabled = true
             ballActionSingleTap = PadAction.BACK
@@ -211,27 +221,64 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             service.reload()
             service.toggleMinimize()
         }
-        assertTrue(
-            waitUntil(timeoutMs = 5_000L) {
-                snapshotOnMain(service).floatingBallAttached && service.floatingBallForTest() != null
-            },
-        )
-        instrumentation.runOnMainSync {
-            val ball = requireNotNull(service.floatingBallForTest())
-            val loc = IntArray(2)
-            ball.getLocationOnScreen(loc)
-            val cx = loc[0] + ball.width * 0.5f
-            val cy = loc[1] + ball.height * 0.5f
-            val down = SystemClock.uptimeMillis()
-            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
-            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
+        waitForFloatingBallReady(service, "Floating ball should re-attach and finish entrance before custom tap")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                activity.window.decorView.findViewWithTag<View>("card_header_about")?.performClick()
+            }
+            assertTrue(
+                "About card should inflate btn_reset_all",
+                waitUntil(timeoutMs = 4_000L) {
+                    var found = false
+                    scenario.onActivity { activity ->
+                        found = activity.window.decorView.findViewWithTag<View>("btn_reset_all") != null
+                    }
+                    found
+                },
+            )
+            scenario.onActivity { activity ->
+                activity.window.decorView.findViewWithTag<View>("btn_reset_all")?.performClick()
+            }
+            assertTrue(
+                "Confirmation dialog should be open before tapping floating ball BACK",
+                waitUntil(timeoutMs = 4_000L) {
+                    var showing = false
+                    scenario.onActivity { activity -> showing = activity.activeDialogForTest?.isShowing == true }
+                    showing
+                },
+            )
+            waitForFloatingBallReady(service, "Floating ball should remain visible and opaque before custom tap")
+            instrumentation.runOnMainSync {
+                val ball = requireNotNull(service.floatingBallForTest())
+                val loc = IntArray(2)
+                ball.getLocationOnScreen(loc)
+                val cx = loc[0] + ball.width * 0.5f
+                val cy = loc[1] + ball.height * 0.5f
+                val down = SystemClock.uptimeMillis()
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
+            }
+            assertTrue(
+                "Custom single-tap BACK action must actually dismiss the open dialog",
+                waitUntil(timeoutMs = 4_000L) {
+                    var dismissed = false
+                    scenario.onActivity { activity -> dismissed = activity.activeDialogForTest == null }
+                    dismissed
+                },
+            )
+            SystemClock.sleep(350L)
+            assertEquals(
+                "BACK must execute exactly once (MainActivity should stay RESUMED after dismissing dialog)",
+                androidx.lifecycle.Lifecycle.State.RESUMED,
+                scenario.state,
+            )
+            val afterCustomTap = snapshotOnMain(service)
+            assertTrue(
+                "Custom single-tap action on floating ball must NOT expand panel via OnClickListener",
+                afterCustomTap.floatingBallAttached && !afterCustomTap.isFullPanelVisible,
+            )
         }
-        SystemClock.sleep(400L)
-        val afterCustomTap = snapshotOnMain(service)
-        assertTrue(
-            "Custom single-tap action on floating ball must NOT expand panel via OnClickListener",
-            afterCustomTap.floatingBallAttached && !afterCustomTap.isFullPanelVisible,
-        )
     }
 
     @Test
