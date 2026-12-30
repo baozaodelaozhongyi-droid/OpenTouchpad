@@ -1416,6 +1416,45 @@ class MainActivitySmokeTest {
             listOf(PadAction.MOVE_PANEL, PadAction.CLICK, PadAction.HOME, PadAction.BACK),
             reloadedPrefs.buttonsFor(4),
         )
+
+        // 5. Clean sparse import omitting existing layouts & gesture bindings must warn concisely and stay cancellable.
+        val sparseGesture = "sparse-warn-${SystemClock.uptimeMillis()}"
+        val sparseShape = android.gesture.Gesture().apply {
+            addStroke(android.gesture.GestureStroke(arrayListOf(
+                android.gesture.GesturePoint(0f, 0f, 0L),
+                android.gesture.GesturePoint(120f, 0f, 30L),
+                android.gesture.GesturePoint(120f, 120f, 60L),
+            )))
+        }
+        try {
+            assertTrue(GestureShortcuts.save(targetContext, sparseGesture, sparseShape))
+            Prefs(targetContext).setGestureAction(sparseGesture, "home")
+            val sparse = ConfigBackupCodec.decode(
+                """{"format":"opentouchpad-config","schemaVersion":1,"settings":{"sensitivity":1.8}}""",
+            ) as ConfigImportResult.Success
+            assertEquals(ConfigImportConfirmation.NONE, sparse.confirmationKind)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                waitForIdle()
+                scenario.onActivity { activity -> activity.handleConfigImportResult(sparse) }
+                assertTrue(
+                    "Sparse snapshot deleting layouts & gesture bindings must show confirmation dialog",
+                    waitForCondition(scenario) { it.activeDialogForTest?.isShowing == true },
+                )
+                scenario.onActivity { activity ->
+                    val dialog = requireNotNull(activity.activeDialogForTest)
+                    val msg = dialog.findViewById<android.widget.TextView>(android.R.id.message)?.text?.toString().orEmpty()
+                    assertTrue("Expected gesture binding warning mentioning '$sparseGesture': $msg", msg.contains(sparseGesture))
+                    assertFalse("Warning must avoid dumping internal field names: $msg", msg.contains("buttons_4"))
+                    dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)?.performClick()
+                }
+                assertTrue(waitForCondition(scenario) { it.activeDialogForTest == null })
+                val afterCancel = Prefs(targetContext)
+                assertEquals(4, afterCancel.buttonCount)
+                assertEquals("home", afterCancel.gestureAction(sparseGesture))
+            }
+        } finally {
+            GestureShortcuts.remove(targetContext, sparseGesture, Prefs(targetContext))
+        }
     }
 
     private companion object {

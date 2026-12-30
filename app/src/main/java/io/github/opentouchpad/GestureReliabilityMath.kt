@@ -231,6 +231,16 @@ internal fun isOverlayBallOutOfBounds(
     return clamped.x != x || clamped.y != y
 }
 
+internal fun shouldCancelDragForDisplayChange(
+    prevWidth: Int,
+    prevHeight: Int,
+    prevRotation: Int,
+    newWidth: Int,
+    newHeight: Int,
+    newRotation: Int,
+): Boolean = prevWidth > 0 && prevHeight > 0 &&
+    (prevRotation != newRotation || prevWidth != newWidth || prevHeight != newHeight)
+
 internal fun shouldRebuildPanelForDisplayState(
     screenW: Int,
     screenH: Int,

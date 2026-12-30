@@ -138,6 +138,103 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
     }
 
     @Test
+    fun floatingBallAccessibilityClickExpandsPanelAndNormalTouchDoesNotDoubleExecute() {
+        Prefs(targetContext).apply {
+            minimized = true
+            ballGesturesEnabled = false
+        }
+        val service = enableAccessibilityService()
+        assertTrue(
+            "Floating ball should attach in simple mode",
+            waitUntil(timeoutMs = 5_000L) {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val s = service.snapshotOverlayStateForTest()
+                    ready = s.floatingBallAttached && service.floatingBallForTest() != null
+                }
+                ready
+            },
+        )
+
+        // 1. Standard accessibility ACTION_CLICK expands the panel reliably.
+        var a11yClicked = false
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            a11yClicked = ball.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,
+                null,
+            )
+        }
+        assertTrue("Floating ball ACTION_CLICK should succeed", a11yClicked)
+        assertTrue(
+            "ACTION_CLICK on floating ball should expand the full panel",
+            waitUntil(timeoutMs = 5_000L) {
+                val s = snapshotOnMain(service)
+                s.isFullPanelVisible && !s.floatingBallAttached
+            },
+        )
+
+        // 2. Normal touch tap in simple mode must expand ONCE (not toggle minimize twice back to ball).
+        instrumentation.runOnMainSync { service.toggleMinimize() }
+        assertTrue(
+            waitUntil(timeoutMs = 5_000L) {
+                snapshotOnMain(service).floatingBallAttached && service.floatingBallForTest() != null
+            },
+        )
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
+        }
+        assertTrue(
+            "Single touch tap in simple mode must expand panel once",
+            waitUntil(timeoutMs = 5_000L) {
+                val s = snapshotOnMain(service)
+                s.isFullPanelVisible && !s.floatingBallAttached
+            },
+        )
+        SystemClock.sleep(300L)
+        assertTrue("Panel must remain expanded after single touch tap", snapshotOnMain(service).isFullPanelVisible)
+
+        // 3. Gesture mode single-tap custom action (BACK, not MINIMIZE) must NOT trigger OnClickListener expand.
+        Prefs(targetContext).apply {
+            ballGesturesEnabled = true
+            ballActionSingleTap = PadAction.BACK
+            ballActionDoubleTap = PadAction.NONE
+        }
+        instrumentation.runOnMainSync {
+            service.reload()
+            service.toggleMinimize()
+        }
+        assertTrue(
+            waitUntil(timeoutMs = 5_000L) {
+                snapshotOnMain(service).floatingBallAttached && service.floatingBallForTest() != null
+            },
+        )
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
+        }
+        SystemClock.sleep(400L)
+        val afterCustomTap = snapshotOnMain(service)
+        assertTrue(
+            "Custom single-tap action on floating ball must NOT expand panel via OnClickListener",
+            afterCustomTap.floatingBallAttached && !afterCustomTap.isFullPanelVisible,
+        )
+    }
+
+    @Test
     fun radialMenuLifecycleRepeatableKeepOpenRotationSwitchAndCleanDismiss() {
         Prefs(targetContext).apply {
             minimized = true

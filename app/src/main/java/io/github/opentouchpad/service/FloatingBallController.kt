@@ -178,6 +178,7 @@ internal class FloatingBallController(
     private var ballAnchorX = 0
     private var ballAnchorY = 0
     private var ballSnapAnimator: ValueAnimator? = null
+    private var suppressingTouchClick = false
 
     private val gestureHost: FloatingBallGestureHost = object : FloatingBallGestureHost {
         override val screenW: Int get() = host.screenW
@@ -474,7 +475,12 @@ internal class FloatingBallController(
         }
 
         override fun onClickPerformed() {
-            ballView?.performClick()
+            suppressingTouchClick = true
+            try {
+                ballView?.performClick()
+            } finally {
+                suppressingTouchClick = false
+            }
         }
     }
 
@@ -662,6 +668,14 @@ internal class FloatingBallController(
             addView(hubContainer, hubLp)
             alpha = restingAlpha()
             isClickable = true
+            setOnClickListener { v ->
+                if (suppressingTouchClick) return@setOnClickListener
+                if (ballView !== v || !host.isPanelThisBall || host.isPassThroughActive) return@setOnClickListener
+                if (gestureEngine.isTouchDown || gestureEngine.isDragging) return@setOnClickListener
+                gestureEngine.onAccessibilityClick()
+                host.haptic(v)
+                host.performAction(PadAction.MINIMIZE, withHaptic = false)
+            }
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) = Unit
 
@@ -1329,6 +1343,7 @@ internal class FloatingBallController(
     }
 
     fun onPanelRemoved() {
+        ballView?.setOnClickListener(null)
         (ballView as? PanelWindowLayout)?.onWindowConfigChanged = null
         ballHubContainer?.animate()?.cancel()
         ballBgView?.animate()?.cancel()

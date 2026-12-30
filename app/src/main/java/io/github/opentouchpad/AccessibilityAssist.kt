@@ -236,6 +236,8 @@ internal class AccessibilityAssist(
         private set
     internal fun hasTargetBoundsForTest(): Boolean = targetBounds != null
     internal fun hasDwellBoundsForTest(): Boolean = dwellBounds != null
+    internal fun dwellFiredForTest(): Boolean = dwellFired
+    internal fun dwellStartForTest(): Long = dwellStart
     internal fun currentSensorRateForTest(): AssistSensorRate? = sensorSubState.registeredRate
     internal fun appliedAdaptivePostureForTest(): Int = adaptivePolicy.appliedPosture
 
@@ -335,6 +337,7 @@ internal class AccessibilityAssist(
             cancelPendingSnap()
             scanResult = TargetScanResult.EMPTY
             clearSnapHighlight()
+            resetDwellForContentChange()
         }
         if (disposed || !active() || !needsTargetScan()) return
         if (asyncScanning && !enabled("talkback")) {
@@ -1800,6 +1803,23 @@ internal class AccessibilityAssist(
         dwellBounds = targetBounds?.let(::Rect)
         dwellFired = false
         dwellPulse = 0L
+    }
+
+    /**
+     * Resets an in-progress dwell countdown after a substantive window change or scroll
+     * so the stale timer cannot click a newly appearing target. If a click already fired
+     * while the finger stayed still, keeps [dwellFired] latched until the user moves away
+     * or lifts and presses again (preventing repeated auto-clicks on popups/dialogs).
+     */
+    private fun resetDwellForContentChange() {
+        if (!enabled("dwell") || !fingerDown) return
+        if (dwellFired) {
+            dwellBounds = null
+            dwellAnchor = position()
+            dwellPulse = 0L
+        } else {
+            resetDwell()
+        }
     }
 
     private val dwellTick = object : Runnable {

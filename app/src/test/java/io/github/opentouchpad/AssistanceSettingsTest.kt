@@ -367,4 +367,46 @@ class AssistanceSettingsTest {
         assertEquals(listOf("alpha", "beta"), review.reboundExistingGestures)
         assertTrue(review.requiresConfirmation)
     }
+
+    @Test
+    fun configImportReviewWarnsOnSparseSnapshotClearingLayoutsAndGestureBindings() {
+        val sparse = ConfigBackupCodec.decode(
+            ConfigBackupCodec.encode(mapOf("sensitivity" to 1.8f), "test"),
+        ) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, sparse.confirmationKind)
+
+        val currentPortable = mapOf<String, Any>(
+            "sensitivity" to 1.4f,
+            "buttonCount" to 12,
+            "buttons_12" to "movepanel,click,home,back,recents,scrollup,scrolldown,volup,voldown,screenshot,flashlight,minimize",
+            "customLayoutEnabled" to true,
+            "assistGesture_home" to "home",
+            "assistGesture_orphan" to "wechat",
+        )
+        val review = reviewConfigImport(
+            result = sparse,
+            currentVoiceEnabled = false,
+            existingGestureNames = listOf("home", "unboundShape"),
+            currentGestureAction = { name -> if (name == "home") "home" else null },
+            currentPortableSettings = currentPortable,
+        )
+        assertTrue(review.requiresConfirmation)
+        assertEquals(listOf("home", "orphan"), review.clearedGestureBindings)
+        assertEquals(listOf("buttonCount", "buttons_12", "customLayoutEnabled"), review.clearedLayoutKeys)
+
+        // Full snapshot containing all current layout & gesture keys needs no confirmation.
+        val full = ConfigBackupCodec.decode(
+            ConfigBackupCodec.encode(currentPortable, "test"),
+        ) as ConfigImportResult.Success
+        val fullReview = reviewConfigImport(
+            result = full,
+            currentVoiceEnabled = false,
+            existingGestureNames = listOf("home"),
+            currentGestureAction = { name -> if (name == "home") "home" else null },
+            currentPortableSettings = currentPortable,
+        )
+        assertFalse(fullReview.requiresConfirmation)
+        assertTrue(fullReview.clearedGestureBindings.isEmpty())
+        assertTrue(fullReview.clearedLayoutKeys.isEmpty())
+    }
 }

@@ -1482,6 +1482,12 @@ internal class FloatingBallGestureEngine(
         ballMoved = false
     }
 
+    fun onAccessibilityClick() {
+        cancelAllTimers()
+        isWaitingForBallDoubleTap = false
+        ballDoubleTapArmed = false
+    }
+
     fun onRadialBoundOpen(dragSession: Boolean) {
         visuals.onRadialBoundOpenVisual(dragSession)
     }

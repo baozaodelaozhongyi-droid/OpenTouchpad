@@ -27,14 +27,30 @@ internal object AssistActions {
 
 internal enum class SwitchBindingSaveResult { SAVED, INVALID_KEY, INVALID_ACTION, DUPLICATE_KEY }
 
+internal fun isLayoutOrButtonSettingKey(key: String): Boolean =
+    key == "buttonCount" ||
+        key == "buttonPageCount" ||
+        key == "buttonPageAutoReturn" ||
+        key == "customLayoutEnabled" ||
+        key == "panelPositionLocked" ||
+        key == "customLayout" ||
+        key.startsWith("customLayout_p") ||
+        key.startsWith("buttons_") ||
+        key.startsWith("buttonsCustom_p")
+
 internal data class ConfigImportReview(
     val baseConfirmation: ConfigImportConfirmation,
     val enablesOfflineVoice: Boolean,
     val reboundExistingGestures: List<String>,
+    val clearedGestureBindings: List<String> = emptyList(),
+    val clearedLayoutKeys: List<String> = emptyList(),
 ) {
     val requiresConfirmation: Boolean
         get() = baseConfirmation != ConfigImportConfirmation.NONE ||
-            enablesOfflineVoice || reboundExistingGestures.isNotEmpty()
+            enablesOfflineVoice ||
+            reboundExistingGestures.isNotEmpty() ||
+            clearedGestureBindings.isNotEmpty() ||
+            clearedLayoutKeys.isNotEmpty()
 }
 
 internal fun reviewConfigImport(
@@ -42,11 +58,34 @@ internal fun reviewConfigImport(
     currentVoiceEnabled: Boolean,
     existingGestureNames: Collection<String>,
     currentGestureAction: (String) -> String?,
-): ConfigImportReview = ConfigImportReview(
-    baseConfirmation = result.confirmationKind,
-    enablesOfflineVoice = !currentVoiceEnabled && result.settings["assist_voice"] == true,
-    reboundExistingGestures = existingGestureNames.asSequence().distinct().sorted().filter { name ->
+    currentPortableSettings: Map<String, Any> = emptyMap(),
+): ConfigImportReview {
+    val gestureNames = LinkedHashSet<String>()
+    for (name in existingGestureNames) gestureNames += name
+    for ((key, value) in currentPortableSettings) {
+        if (key.startsWith("assistGesture_") && value is String && AssistActions.isValidAction(value.trim())) {
+            gestureNames += key.removePrefix("assistGesture_")
+        }
+    }
+    val sortedNames = gestureNames.sorted()
+    val rebound = sortedNames.filter { name ->
         val imported = (result.settings["assistGesture_$name"] as? String)?.trim()?.takeIf(AssistActions::isValidAction)
         imported != null && imported != currentGestureAction(name)
-    }.toList(),
-)
+    }
+    val clearedGestures = sortedNames.filter { name ->
+        val key = "assistGesture_$name"
+        val hadValidBinding = currentGestureAction(name) != null ||
+            (currentPortableSettings[key] as? String)?.trim()?.let(AssistActions::isValidAction) == true
+        hadValidBinding && key !in result.settings
+    }
+    val clearedLayouts = currentPortableSettings.keys
+        .filter { key -> isLayoutOrButtonSettingKey(key) && key !in result.settings }
+        .sorted()
+    return ConfigImportReview(
+        baseConfirmation = result.confirmationKind,
+        enablesOfflineVoice = !currentVoiceEnabled && result.settings["assist_voice"] == true,
+        reboundExistingGestures = rebound,
+        clearedGestureBindings = clearedGestures,
+        clearedLayoutKeys = clearedLayouts,
+    )
+}

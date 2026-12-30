@@ -1681,6 +1681,72 @@ class AssistanceRuntimeTest {
         tile.onStartListening()
     }
 
+    @Test
+    fun dwellResetsCountdownOnWindowChangeAndLatchesAfterFiringUntilMoved() {
+        val main = InstrumentationRegistry.getInstrumentation()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = Prefs(context)
+        val saved = prefs.exportPortableSnapshot()
+        var assist: AccessibilityAssist? = null
+        var nowMs = 1_000L
+        var pos = 150f to 150f
+        var clicks = 0
+        try {
+            main.runOnMainSync {
+                disableAllAssistFeatures(prefs)
+                prefs.setFeatureEnabled("dwell", true)
+                prefs.dwellDelayMs = 500
+                assist = AccessibilityAssist(
+                    AssistService(context, true), prefs, { true }, { pos },
+                    { dx, dy -> pos = pos.first + dx to pos.second + dy },
+                    { clicks++ }, {}, { true }, { Surface.ROTATION_0 },
+                    uptimeMs = { nowMs },
+                )
+                val controller = requireNotNull(assist)
+                controller.refresh()
+                controller.touchDown()
+                val start0 = controller.dwellStartForTest()
+                assertFalse(controller.dwellFiredForTest())
+
+                // Window switch or scroll while countdown is running restarts the countdown from nowMs.
+                nowMs += 300L
+                controller.invalidateTargets(clearHighlight = true)
+                assertEquals(start0 + 300L, controller.dwellStartForTest())
+                assertFalse(controller.dwellFiredForTest())
+                assertFalse(controller.hasDwellBoundsForTest())
+                // Advance fake clock past dwellDelayMs and wait for dwellTick (80ms interval) to fire once.
+                nowMs += 600L
+            }
+            SystemClock.sleep(150L)
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals(1, clicks)
+                assertTrue(controller.dwellFiredForTest())
+
+                // Popup/window switch right after dwell fired while finger stays still MUST NOT reset dwellFired.
+                controller.invalidateTargets(clearHighlight = true)
+                assertTrue(controller.dwellFiredForTest())
+                assertFalse(controller.hasDwellBoundsForTest())
+                nowMs += 600L
+            }
+            SystemClock.sleep(150L)
+            main.runOnMainSync {
+                val controller = requireNotNull(assist)
+                assertEquals("Stationary finger must not auto-click popup repeatedly", 1, clicks)
+
+                // Moving > 12dp away rearms dwell cleanly.
+                pos = 400f to 400f
+                controller.onMotion()
+                assertFalse(controller.dwellFiredForTest())
+            }
+        } finally {
+            main.runOnMainSync {
+                assist?.dispose()
+                prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
+            }
+        }
+    }
+
     private class TestTileService(context: Context) : TouchpadTileService() {
         init { attachBaseContext(context) }
     }

@@ -544,10 +544,11 @@ class MainActivity : Activity() {
                 }
             }
             REQUEST_CODE_IMPORT_CONFIG -> {
+                val maxSwitchKeyCode = android.view.KeyEvent.getMaxKeyCode().coerceAtMost(AssistActions.MAX_SWITCH_KEY_CODE)
                 getBgIoExecutor().execute {
                     val rawJson = readBoundedUtf8FromUri(appContext, uri, ConfigBackupCodec.MAX_IMPORT_BYTES)
                     val result = if (rawJson != null) {
-                        ConfigBackupCodec.decode(rawJson)
+                        ConfigBackupCodec.decode(rawJson, maxSwitchKeyCode = maxSwitchKeyCode)
                     } else {
                         ConfigImportResult.Error("Unable to read config file or file exceeds size limit")
                     }
@@ -575,6 +576,7 @@ class MainActivity : Activity() {
                     currentVoiceEnabled = prefs.featureEnabled("voice"),
                     existingGestureNames = GestureShortcuts.names(this),
                     currentGestureAction = prefs::gestureAction,
+                    currentPortableSettings = prefs.exportPortableSnapshot(),
                 )
                 if (!review.requiresConfirmation) {
                     applyImportedConfig(result.settings, allowEmptySnapshot = false)
@@ -593,7 +595,7 @@ class MainActivity : Activity() {
         result: ConfigImportResult.Success,
         review: ConfigImportReview,
     ): String {
-        val parts = ArrayList<String>(3)
+        val parts = ArrayList<String>(5)
         when (review.baseConfirmation) {
             ConfigImportConfirmation.NONE -> Unit
             ConfigImportConfirmation.EMPTY_SNAPSHOT ->
@@ -624,10 +626,25 @@ class MainActivity : Activity() {
         if (review.enablesOfflineVoice) {
             parts += getString(R.string.config_import_voice_enable_warning)
         }
+        fun summarizeNames(names: List<String>, limit: Int = 3): String =
+            if (names.size <= limit) names.joinToString(", ")
+            else names.take(limit).joinToString(", ") + " +${names.size - limit}"
         if (review.reboundExistingGestures.isNotEmpty()) {
             parts += getString(
                 R.string.config_import_gesture_rebind_warning,
-                review.reboundExistingGestures.joinToString(", "),
+                summarizeNames(review.reboundExistingGestures),
+            )
+        }
+        if (review.clearedLayoutKeys.isNotEmpty()) {
+            parts += getString(
+                R.string.config_import_layout_clear_warning,
+                review.clearedLayoutKeys.size,
+            )
+        }
+        if (review.clearedGestureBindings.isNotEmpty()) {
+            parts += getString(
+                R.string.config_import_gesture_clear_warning,
+                summarizeNames(review.clearedGestureBindings),
             )
         }
         return parts.joinToString("\n\n")

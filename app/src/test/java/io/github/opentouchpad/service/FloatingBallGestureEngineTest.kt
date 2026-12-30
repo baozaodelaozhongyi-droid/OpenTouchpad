@@ -1524,4 +1524,20 @@ class FloatingBallGestureEngineTest {
         h4.engine.onTouchUp(500f, 1000f, h4.clock.nowMs + 30L)
         assertFalse(h4.engine.isTouchDown)
     }
+
+    @Test
+    fun accessibilityClickCancelsPendingSingleTapTimerWithoutDuplicatingAction() {
+        val h = Harness()
+        h.host.ballActionSingleTap = PadAction.BACK
+        h.host.ballActionDoubleTap = PadAction.HOME
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs + 40L)
+        assertTrue(h.engine.isWaitingForDoubleTap)
+
+        // Accessibility ACTION_CLICK runs before single-tap timeout expires.
+        h.engine.onAccessibilityClick()
+        assertFalse(h.engine.isWaitingForDoubleTap)
+        h.scheduler.advanceBy(1_000L)
+        assertTrue("Pending single-tap action must be cancelled by accessibility click", h.host.performedActions.isEmpty())
+    }
 }

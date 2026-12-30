@@ -2056,11 +2056,19 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         )
         if (resolved.width > 0 && resolved.height > 0) {
             // A half turn changes the physical coordinate system without swapping dimensions.
-            val coordinatesChanged = previousRotation != screenDisplayRotation ||
-                screenW != resolved.width || screenH != resolved.height
-            if (coordinatesChanged && (gestureDispatch.twoFinger != null || touchpadGesture.hasLiveSwipe ||
-                    gestureDispatch.singleSwipeBusy)) {
+            val coordinatesChanged = shouldCancelDragForDisplayChange(
+                prevWidth = screenW,
+                prevHeight = screenH,
+                prevRotation = previousRotation,
+                newWidth = resolved.width,
+                newHeight = resolved.height,
+                newRotation = screenDisplayRotation,
+            )
+            if (coordinatesChanged && (gestureDispatch.dragging || gestureDispatch.twoFinger != null ||
+                    touchpadGesture.hasLiveSwipe || gestureDispatch.singleSwipeBusy)
+            ) {
                 if (touchpadGesture.isFingerDown) cancelPadTouchState()
+                if (gestureDispatch.dragging) gestureDispatch.cancelDrag()
                 gestureDispatch.resetState(clearQueue = true)
             }
             screenW = resolved.width

@@ -178,6 +178,8 @@
     <string name="config_import_empty_message">该配置快照不包含任何自定义设置。继续导入会将当前可迁移设置恢复为默认值。</string>
     <string name="config_import_voice_enable_warning">该备份将开启「离线语音指令」，在面板展开且屏幕解锁时使用麦克风监听（需已授予麦克风权限且具备设备端语音模型）。</string>
     <string name="config_import_gesture_rebind_warning">该备份将为本机已录制的轨迹新增或更改动作绑定（%1$s）。导入后这些轨迹将执行导入配置中的动作。</string>
+    <string name="config_import_layout_clear_warning">该备份未包含当前的按键布局或分页设置（共 %1$d 项）。继续导入将按完整快照替换，并将其恢复为默认值。</string>
+    <string name="config_import_gesture_clear_warning">该备份未包含当前已有的轨迹动作绑定（%1$s）。继续导入将移除这些动作绑定（已录制轨迹图形会保留在本机）。</string>
     <string name="btn_reset_all">恢复应用全部默认设置</string>
     <string name="btn_setup">无障碍配置与排查指引</string>
     <string name="btn_github">开源代码仓库 (GitHub)</string>

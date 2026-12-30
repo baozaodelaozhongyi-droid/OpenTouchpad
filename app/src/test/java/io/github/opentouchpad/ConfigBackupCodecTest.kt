@@ -853,4 +853,152 @@ class ConfigBackupCodecTest {
         """.trimIndent()
         assertTrue(ConfigBackupCodec.decode(allBadJson) is ConfigImportResult.Error)
     }
+
+    @Test
+    fun switchImportDropsPairedActionOnConflictOrDeviceCapWhileKeepingActionOnlyAndSwaps() {
+        // 1. Explicit slot 0 = 139 conflicts with defaulted slot 1 (139); drop BOTH assistKey_0 and assistKeyAction_0
+        //    so "home" is never silently reassigned to default key 138.
+        val conflictWithDefaultJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "sensitivity": 1.6,
+                "assistKey_0": 139,
+                "assistKeyAction_0": "home"
+              }
+            }
+        """.trimIndent()
+        val conflictRes = ConfigBackupCodec.decode(conflictWithDefaultJson) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, conflictRes.confirmationKind)
+        assertEquals(mapOf("sensitivity" to 1.6f), conflictRes.settings)
+        assertEquals(2, conflictRes.ignoredKeyCount)
+        assertNull(conflictRes.settings["assistKey_0"])
+        assertNull(conflictRes.settings["assistKeyAction_0"])
+
+        // Only conflicting key + action in snapshot -> rejected cleanly without clearing prefs.
+        val onlyConflictJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "assistKey_0": 139,
+                "assistKeyAction_0": "home"
+              }
+            }
+        """.trimIndent()
+        assertTrue(ConfigBackupCodec.decode(onlyConflictJson) is ConfigImportResult.Error)
+
+        // 2. Exceeding device maxSwitchKeyCode drops BOTH key and paired action.
+        val overDeviceCapJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "sensitivity": 1.5,
+                "assistKey_0": 350,
+                "assistKeyAction_0": "home"
+              }
+            }
+        """.trimIndent()
+        val overCapRes = ConfigBackupCodec.decode(overDeviceCapJson, maxSwitchKeyCode = 318) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, overCapRes.confirmationKind)
+        assertEquals(mapOf("sensitivity" to 1.5f), overCapRes.settings)
+        assertEquals(2, overCapRes.ignoredKeyCount)
+
+        // 3. Invalid key type/value also drops its paired valid action.
+        val badKeyWithValidActionJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "sensitivity": 1.5,
+                "assistKey_0": 0,
+                "assistKeyAction_0": "home"
+              }
+            }
+        """.trimIndent()
+        val badKeyRes = ConfigBackupCodec.decode(badKeyWithValidActionJson) as ConfigImportResult.Success
+        assertEquals(mapOf("sensitivity" to 1.5f), badKeyRes.settings)
+        assertEquals(2, badKeyRes.ignoredKeyCount)
+
+        // 4. Explicit duplicate between two slots keeps earlier slot + action and drops later slot + action.
+        val explicitDupJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "assistKey_0": 200,
+                "assistKeyAction_0": "back",
+                "assistKey_2": 200,
+                "assistKeyAction_2": "home"
+              }
+            }
+        """.trimIndent()
+        val dupRes = ConfigBackupCodec.decode(explicitDupJson) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.PARTIAL_IGNORED, dupRes.confirmationKind)
+        assertEquals(mapOf("assistKey_0" to 200, "assistKeyAction_0" to "back"), dupRes.settings)
+        assertEquals(2, dupRes.ignoredKeyCount)
+
+        // 5. Three-way cascade on default key 139 drops all conflicting slots and paired actions.
+        val cascadeJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "sensitivity": 1.8,
+                "assistKey_0": 139,
+                "assistKeyAction_0": "back",
+                "assistKey_1": 139,
+                "assistKeyAction_1": "home",
+                "assistKey_2": 139,
+                "assistKeyAction_2": "wechat"
+              }
+            }
+        """.trimIndent()
+        val cascadeRes = ConfigBackupCodec.decode(cascadeJson) as ConfigImportResult.Success
+        assertEquals(mapOf("sensitivity" to 1.8f), cascadeRes.settings)
+        assertEquals(6, cascadeRes.ignoredKeyCount)
+
+        // 6. Valid action-only backup (no assistKey_0 present) is preserved cleanly.
+        val actionOnlyJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "assistKeyAction_0": "home"
+              }
+            }
+        """.trimIndent()
+        val actionOnlyRes = ConfigBackupCodec.decode(actionOnlyJson) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, actionOnlyRes.confirmationKind)
+        assertEquals(mapOf("assistKeyAction_0" to "home"), actionOnlyRes.settings)
+
+        // 7. Valid swapped keys (slot 0 <-> slot 1) are preserved cleanly with zero warnings.
+        val swapJson = """
+            {
+              "format": "opentouchpad-config",
+              "schemaVersion": 1,
+              "settings": {
+                "assistKey_0": 139,
+                "assistKey_1": 138,
+                "assistKeyAction_0": "home",
+                "assistKeyAction_1": "click"
+              }
+            }
+        """.trimIndent()
+        val swapRes = ConfigBackupCodec.decode(swapJson) as ConfigImportResult.Success
+        assertEquals(ConfigImportConfirmation.NONE, swapRes.confirmationKind)
+        assertEquals(0, swapRes.ignoredKeyCount)
+        assertEquals(139, swapRes.settings["assistKey_0"])
+        assertEquals(138, swapRes.settings["assistKey_1"])
+        assertEquals("home", swapRes.settings["assistKeyAction_0"])
+        assertEquals("click", swapRes.settings["assistKeyAction_1"])
+
+        // 8. sanitizeEntries enforces the same pairing rule directly (for applyPortableSnapshot callers).
+        val directSanitized = ConfigBackupCodec.sanitizeEntries(
+            mapOf("sensitivity" to 1.5f, "assistKey_0" to 139, "assistKeyAction_0" to "home"),
+        )
+        assertEquals(mapOf("sensitivity" to 1.5f), directSanitized)
+    }
 }

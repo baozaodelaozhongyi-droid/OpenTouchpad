@@ -294,7 +294,10 @@ object ConfigBackupCodec {
         return sb.toString()
     }
 
-    fun decode(json: String): ConfigImportResult {
+    fun decode(
+        json: String,
+        maxSwitchKeyCode: Int = AssistActions.MAX_SWITCH_KEY_CODE,
+    ): ConfigImportResult {
         val parsed = try {
             JsonParser(json).parseRoot()
         } catch (e: JsonParseException) {
@@ -319,8 +322,13 @@ object ConfigBackupCodec {
         val rawSettings = root["settings"] as? Map<*, *>
             ?: return ConfigImportResult.Error("Missing or invalid settings object")
 
+        val effectiveMaxSwitchKey = maxSwitchKeyCode.coerceIn(
+            AssistActions.MIN_SWITCH_KEY_CODE,
+            AssistActions.MAX_SWITCH_KEY_CODE,
+        )
         val sanitized = LinkedHashMap<String, Any>()
         val repairedKeys = ArrayList<String>()
+        val rejectedSwitchSlots = HashSet<Int>(4)
         var rawEntryCount = 0
         var ignoredCount = 0
         var hasLegacyButtons = false
@@ -339,7 +347,7 @@ object ConfigBackupCodec {
                 ignoredCount++
                 continue
             }
-            val clean = sanitizeValueWithMetadata(key, v)
+            val clean = sanitizeValueWithMetadata(key, v, effectiveMaxSwitchKey)
             if (clean != null) {
                 sanitized[key] = clean.value
                 if (clean.wasLossyRepair) {
@@ -347,8 +355,11 @@ object ConfigBackupCodec {
                 }
             } else {
                 ignoredCount++
+                switchSlotIndex(key)?.let(rejectedSwitchSlots::add)
             }
         }
+        ignoredCount += dropSwitchActionsForSlots(sanitized, rejectedSwitchSlots)
+        ignoredCount += resolveSwitchKeyConflicts(sanitized, rawSettings.keys)
         var legacyAppliedTargetKey: String? = null
         if (hasLegacyButtons) {
             val targetCount = resolveLegacyButtonsTargetCount(sanitized, rawSettings)
@@ -457,15 +468,27 @@ object ConfigBackupCodec {
         }
     }
 
-    internal fun sanitizeEntries(raw: Map<String, Any?>): Map<String, Any> {
+    internal fun sanitizeEntries(
+        raw: Map<String, Any?>,
+        maxSwitchKeyCode: Int = AssistActions.MAX_SWITCH_KEY_CODE,
+    ): Map<String, Any> {
+        val effectiveMaxSwitchKey = maxSwitchKeyCode.coerceIn(
+            AssistActions.MIN_SWITCH_KEY_CODE,
+            AssistActions.MAX_SWITCH_KEY_CODE,
+        )
         val out = LinkedHashMap<String, Any>()
+        val rejectedSwitchSlots = HashSet<Int>(4)
         for ((key, value) in raw) {
             if (!isPortableKey(key)) continue
-            val clean = sanitizeValue(key, value)
+            val clean = sanitizeValue(key, value, effectiveMaxSwitchKey)
             if (clean != null) {
                 out[key] = clean
+            } else {
+                switchSlotIndex(key)?.let(rejectedSwitchSlots::add)
             }
         }
+        dropSwitchActionsForSlots(out, rejectedSwitchSlots)
+        resolveSwitchKeyConflicts(out, raw.keys)
         if (LEGACY_BUTTONS_KEY in raw) {
             val targetCount = resolveLegacyButtonsTargetCount(out, raw)
             val targetKey = "buttons_$targetCount"
@@ -479,6 +502,79 @@ object ConfigBackupCodec {
             }
         }
         return out
+    }
+
+    private fun switchSlotIndex(key: String): Int? =
+        if (key in ASSIST_SWITCH_KEY_KEYS) key.removePrefix("assistKey_").toIntOrNull() else null
+
+    /**
+     * Drops `assistKeyAction_$slot` when the accompanying `assistKey_$slot` was explicitly
+     * provided but rejected/dropped, so the action is never silently reassigned to the slot's
+     * default key. Valid action-only entries (where `assistKey_$slot` was absent) are kept.
+     */
+    private fun dropSwitchActionsForSlots(
+        settings: MutableMap<String, Any>,
+        slots: Set<Int>,
+    ): Int {
+        var dropped = 0
+        for (slot in slots) {
+            if (settings.remove("assistKeyAction_$slot") != null) {
+                dropped++
+            }
+        }
+        return dropped
+    }
+
+    /**
+     * Resolves duplicate external switch key assignments after filling missing slots with
+     * [AssistActions.defaultSwitchKey] (e.g. slot 0 set to 139 conflicts with defaulted slot 1).
+     * Explicit assignments conflicting with a defaulted slot or an earlier explicit slot are
+     * dropped — along with their paired `assistKeyAction_$slot` so actions are never silently
+     * moved to another key — until a conflict-free fixed point is reached.
+     * Returns the number of dropped entries (keys plus paired actions).
+     */
+    private fun resolveSwitchKeyConflicts(
+        settings: MutableMap<String, Any>,
+        rawKeys: Collection<*>,
+    ): Int {
+        var dropped = 0
+        val rawHasKey = BooleanArray(4) { slot -> "assistKey_$slot" in rawKeys }
+        while (true) {
+            var removedAny = false
+            // 1. Any explicit key colliding with a missing slot's default must be dropped.
+            // Only treat a slot as holding its default if it was NOT explicitly provided in rawKeys
+            // (or was already dropped back to default in an earlier pass).
+            for (slot in 0..3) {
+                val key = "assistKey_$slot"
+                val code = settings[key] as? Int ?: continue
+                val collidesWithDefault = (0..3).any { other ->
+                    other != slot && "assistKey_$other" !in settings &&
+                        AssistActions.defaultSwitchKey(other) == code &&
+                        (!rawHasKey[other] || "assistKey_$other" !in settings)
+                }
+                if (collidesWithDefault) {
+                    settings.remove(key)
+                    dropped++
+                    if (settings.remove("assistKeyAction_$slot") != null) dropped++
+                    removedAny = true
+                }
+            }
+            if (removedAny) continue
+            // 2. Among remaining explicit slots, earlier slot wins over duplicate later slot.
+            val seen = HashSet<Int>(4)
+            for (slot in 0..3) {
+                val key = "assistKey_$slot"
+                val code = settings[key] as? Int ?: continue
+                if (!seen.add(code)) {
+                    settings.remove(key)
+                    dropped++
+                    if (settings.remove("assistKeyAction_$slot") != null) dropped++
+                    removedAny = true
+                }
+            }
+            if (!removedAny) break
+        }
+        return dropped
     }
 
     internal fun isPortableKey(key: String): Boolean = key in PORTABLE_KEYS ||
@@ -509,14 +605,21 @@ object ConfigBackupCodec {
         val wasLossyRepair: Boolean,
     )
 
-    private fun sanitizeValue(key: String, raw: Any?): Any? =
-        sanitizeValueWithMetadata(key, raw)?.value
+    private fun sanitizeValue(
+        key: String,
+        raw: Any?,
+        maxSwitchKeyCode: Int = AssistActions.MAX_SWITCH_KEY_CODE,
+    ): Any? = sanitizeValueWithMetadata(key, raw, maxSwitchKeyCode)?.value
 
-    private fun sanitizeValueWithMetadata(key: String, raw: Any?): SanitizedValue? {
+    private fun sanitizeValueWithMetadata(
+        key: String,
+        raw: Any?,
+        maxSwitchKeyCode: Int = AssistActions.MAX_SWITCH_KEY_CODE,
+    ): SanitizedValue? {
         if (raw == null) return null
         if (key in ASSIST_SWITCH_KEY_KEYS) {
             val code = asExactInt(raw) ?: return null
-            return if (AssistActions.isValidSwitchKeyCode(code)) SanitizedValue(code) else null
+            return if (code in AssistActions.MIN_SWITCH_KEY_CODE..maxSwitchKeyCode) SanitizedValue(code) else null
         }
         if (key in ASSIST_STRING_KEYS || key.startsWith("assistGesture_")) {
             val action = (raw as? String)?.trim() ?: return null

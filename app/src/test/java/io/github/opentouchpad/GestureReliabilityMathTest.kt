@@ -1862,4 +1862,17 @@ class GestureReliabilityMathTest {
         assertEquals(null, resolveClampedSwipeSegment(500f, 500f, Float.NaN, -400f, 1080, 2400, 72f))
         assertEquals(null, resolveClampedSwipeSegment(500f, 500f, 0f, -400f, 1080, 2400, Float.NaN))
     }
+
+    @Test
+    fun shouldCancelDragForDisplayChangeDetectsRotationAndResizeOnlyAfterInit() {
+        // Initial uninitialized metrics must never trigger cancellation
+        assertFalse(shouldCancelDragForDisplayChange(0, 0, 0, 1080, 2400, 0))
+        assertFalse(shouldCancelDragForDisplayChange(0, 0, 0, 2400, 1080, 1))
+        // Pure appearance / identical coordinate system preserves DRAG_LOCK
+        assertFalse(shouldCancelDragForDisplayChange(1080, 2400, 0, 1080, 2400, 0))
+        // 90-degree rotation, 180-degree half-turn, or foldable resize cancels stale pixel drag trail
+        assertTrue(shouldCancelDragForDisplayChange(1080, 2400, 0, 2400, 1080, 1))
+        assertTrue(shouldCancelDragForDisplayChange(1080, 2400, 0, 1080, 2400, 2))
+        assertTrue(shouldCancelDragForDisplayChange(1080, 2400, 0, 1800, 2200, 0))
+    }
 }
