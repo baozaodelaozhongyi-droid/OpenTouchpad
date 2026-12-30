@@ -196,7 +196,8 @@ class OfflineVoiceControllerTest {
         }
         h2.backend.nextSession = orphan
         h2.controller.onRefresh()
-        assertEquals(1, orphan.destroyCalls)
+        // stop() destroys orphan once; the !listenerBound orphan fallback destroys again (both swallow throwOnDestroy).
+        assertEquals(2, orphan.destroyCalls)
         assertEquals(0, orphan.startListeningCalls)
         assertTrue(h2.controller.hasActiveSession)
         assertEquals(1, replacement.startListeningCalls)

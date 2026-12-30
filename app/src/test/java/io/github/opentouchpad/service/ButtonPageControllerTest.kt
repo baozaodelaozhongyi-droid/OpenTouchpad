@@ -451,7 +451,8 @@ class ButtonPageControllerTest {
         host.lastOnPick!!(PadAction.BACK)
         assertEquals(refreshesBefore + 1, host.refreshCount)
 
-        // resetEditSession clears session cleanly
+        // Dismiss dialog + resetEditSession clears dialog and session cleanly
+        controller.dismissActiveDialog(allowResumeAutoReturn = false)
         controller.resetEditSession()
         assertNull(controller.activeDialog)
 

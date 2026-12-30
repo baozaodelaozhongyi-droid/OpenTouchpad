@@ -270,10 +270,11 @@ class TargetScanCoordinatorTest {
         assertTrue(h.host.appliedResults.isEmpty())
         assertFalse(h.coordinator.rescanPending)
 
-        // Restore active + snap; run normal scan and verify TTL and 150ms throttle.
+        // Restore active + snap; mark dirty and advance past 150ms throttle to verify TTL and throttle.
         h.host.isActive = true
         h.host.needsTargetScan = true
         h.host.canUseTargetCache = true
+        h.coordinator.markDirtyForRefresh()
         h.advance(200L)
         assertTrue(h.coordinator.trigger(force = false))
         assertTrue(h.executor.runNext())
@@ -379,6 +380,9 @@ class TargetScanCoordinatorTest {
         assertTrue(h.coordinator.rescanPending)
         h.advance(200L)
 
+        assertTrue(h.executor.runNext())
+        h.scheduler.drainImmediate()
+        assertTrue(h.coordinator.scanInFlight)
         assertTrue(h.executor.runNext())
         h.scheduler.drainImmediate()
         assertEquals(2, calls)
