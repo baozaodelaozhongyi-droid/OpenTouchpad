@@ -35,11 +35,16 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Toast
+import io.github.opentouchpad.service.AccessibilityEventRoutingInput
 import io.github.opentouchpad.service.ActionButtonInteractionEngine
 import io.github.opentouchpad.service.ActionButtonInteractionHost
+import io.github.opentouchpad.service.ActionPickerDialogHandle
+import io.github.opentouchpad.service.ActionPickerFeedback
 import io.github.opentouchpad.service.ActiveButtonPresses
 import io.github.opentouchpad.service.BallHintPillController
 import io.github.opentouchpad.service.BallHintPillHost
+import io.github.opentouchpad.service.ButtonPageController
+import io.github.opentouchpad.service.ButtonPageHost
 import io.github.opentouchpad.service.CursorLayoutCommitTracker
 import io.github.opentouchpad.service.DisplayStateSyncEngine
 import io.github.opentouchpad.service.DisplayStateSyncHost
@@ -53,6 +58,8 @@ import io.github.opentouchpad.service.GestureDispatchHost
 import io.github.opentouchpad.service.LiveGestureFailure
 import io.github.opentouchpad.service.HandlerGestureDispatchScheduler
 import io.github.opentouchpad.service.HotPrefsCache
+import io.github.opentouchpad.service.KeyboardMinimizeController
+import io.github.opentouchpad.service.KeyboardMinimizeHost
 import io.github.opentouchpad.service.OverlayLayoutBatcher
 import io.github.opentouchpad.service.OverlayRecoveryEnvironment
 import io.github.opentouchpad.service.OverlayRecoveryTarget
@@ -74,6 +81,11 @@ import io.github.opentouchpad.service.RotationGuardController
 import io.github.opentouchpad.service.RotationGuardHost
 import io.github.opentouchpad.service.ServiceActionDispatcher
 import io.github.opentouchpad.service.ServiceActionHost
+import io.github.opentouchpad.service.ShortcutDrawingEngine
+import io.github.opentouchpad.service.ShortcutDrawingHost
+import io.github.opentouchpad.service.ShortcutFeedback
+import io.github.opentouchpad.service.ShortcutMotionEvent
+import io.github.opentouchpad.service.ShortcutTouchAction
 import io.github.opentouchpad.service.SnapTargetOverlayController
 import io.github.opentouchpad.service.cursorOverlayParams
 import io.github.opentouchpad.service.TorchStateController
@@ -89,7 +101,6 @@ import io.github.opentouchpad.service.TouchpadInputController
 import io.github.opentouchpad.service.TouchpadInputHost
 import io.github.opentouchpad.service.shouldAnimatePanelEntrance
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -103,10 +114,6 @@ import kotlin.math.roundToInt
 class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
     companion object {
-        /** 输入法窗口变更突发事件合并防抖时长，消除动画逐帧 CHANGE_BOUNDS 引发的重复 getWindows() IPC。 */
-        private const val IME_WINDOW_EVENT_DEBOUNCE_MS = 50L
-        /** 亮屏恢复无障碍交互窗口订阅后的同步校验延迟，等待 AccessibilityManagerService 刷新窗口列表。 */
-        private const val SCREEN_ON_IME_SYNC_DELAY_MS = 80L
         /** 切页微动效中按键图标缩放起点（110ms 内恢复到 1）。 */
         private const val PAGE_SWITCH_ICON_SCALE = 0.82f
         private const val INVALID_POINTER_ID = MotionEvent.INVALID_POINTER_ID
@@ -122,21 +129,122 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private val main = Handler(Looper.getMainLooper())
     private var cleanedUp = false
 
+    private class AndroidShortcutMotionEventAdapter : ShortcutMotionEvent {
+        var event: MotionEvent? = null
+
+        override val action: ShortcutTouchAction
+            get() = when (event?.actionMasked) {
+                MotionEvent.ACTION_DOWN -> ShortcutTouchAction.DOWN
+                MotionEvent.ACTION_POINTER_DOWN -> ShortcutTouchAction.POINTER_DOWN
+                MotionEvent.ACTION_MOVE -> ShortcutTouchAction.MOVE
+                MotionEvent.ACTION_POINTER_UP -> ShortcutTouchAction.POINTER_UP
+                MotionEvent.ACTION_UP -> ShortcutTouchAction.UP
+                MotionEvent.ACTION_CANCEL -> ShortcutTouchAction.CANCEL
+                else -> ShortcutTouchAction.OTHER
+            }
+
+        override val actionIndex: Int
+            get() = event?.actionIndex ?: 0
+
+        override val pointerCount: Int
+            get() = event?.pointerCount ?: 0
+
+        override val isPointerUpCanceled: Boolean
+            get() = event?.let { isPointerUpCanceled(it) } ?: false
+
+        override val historySize: Int
+            get() = event?.historySize ?: 0
+
+        override fun pointerIdAt(pointerIndex: Int): Int = event!!.getPointerId(pointerIndex)
+        override fun findPointerIndex(pointerId: Int): Int = event!!.findPointerIndex(pointerId)
+        override fun xAt(pointerIndex: Int): Float = event!!.getX(pointerIndex)
+        override fun yAt(pointerIndex: Int): Float = event!!.getY(pointerIndex)
+        override fun historicalXAt(pointerIndex: Int, historyPos: Int): Float = event!!.getHistoricalX(pointerIndex, historyPos)
+        override fun historicalYAt(pointerIndex: Int, historyPos: Int): Float = event!!.getHistoricalY(pointerIndex, historyPos)
+    }
+
+    private class AlertDialogHandle(val dialog: AlertDialog) : ActionPickerDialogHandle {
+        override val isShowing: Boolean
+            get() = dialog.isShowing
+
+        override fun show() {
+            dialog.show()
+        }
+
+        override fun dismiss() {
+            dialog.dismiss()
+        }
+
+        override fun clearWatchOutsideTouchFlag() {
+            dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
+        }
+    }
+
     private var assist: AccessibilityAssist? = null
-    private var shortcutDrawing = false
-    private var shortcutConsumingCanceledStream = false
-    private var shortcutFromTwoFinger = false
-    private var shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-    private var shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-    private var shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-    private var shortcutFirstStartX = 0f
-    private var shortcutFirstStartY = 0f
-    private var shortcutSecondStartX = 0f
-    private var shortcutSecondStartY = 0f
-    private val shortcutPoints = ArrayList<Pair<Float, Float>>()
+    private val shortcutMotionEventAdapter = AndroidShortcutMotionEventAdapter()
+    private val shortcutDrawingEngine: ShortcutDrawingEngine = ShortcutDrawingEngine(
+        host = object : ShortcutDrawingHost {
+            override val isGesturesEnabled: Boolean
+                get() = assist?.enabled("gestures") == true
+            override val canDrawNow: Boolean
+                get() = canDrawShortcut()
+            override val isTwoFingerEntryEnabled: Boolean
+                get() = prefs.gestureTwoFingerEntryEnabled
+            override val isPadFingerDown: Boolean
+                get() = touchpadGesture.isFingerDown
+            override val padActivePointerId: Int
+                get() = touchpadGesture.activePointerId
+            override val pickSlopPx: Float
+                get() = dp(6).toFloat()
+            override val minStrokePx: Float
+                get() = dp(16).toFloat()
+
+            override fun hasTemplates(): Boolean = GestureShortcuts.hasTemplates(this@TouchpadService)
+
+            override fun matchShortcut(points: List<Pair<Float, Float>>): Any? =
+                GestureShortcuts.matchBound(this@TouchpadService, points, prefs)?.let { prefs.gestureAction(it) }
+
+            override fun executeShortcut(matched: Any) {
+                (matched as? String)?.let { assist?.execute(it) }
+            }
+
+            override fun cancelPadTouchState() = this@TouchpadService.cancelPadTouchState()
+
+            override fun setShortcutArmed(armed: Boolean) {
+                (padArea as? TouchpadSurfaceView)?.setShortcutArmed(armed)
+            }
+
+            override fun beginShortcutTrail(x: Float, y: Float) {
+                (padArea as? TouchpadSurfaceView)?.beginShortcutTrail(x, y)
+            }
+
+            override fun appendShortcutTrail(x: Float, y: Float) {
+                (padArea as? TouchpadSurfaceView)?.appendShortcutTrail(x, y)
+            }
+
+            override fun clearShortcutOverlay() {
+                (padArea as? TouchpadSurfaceView)?.clearShortcutOverlay()
+            }
+
+            override fun hapticLatch() = this@TouchpadService.hapticLatch()
+
+            override fun hapticReject() = this@TouchpadService.hapticReject()
+
+            override fun showFeedback(feedback: ShortcutFeedback) {
+                val resId = when (feedback) {
+                    ShortcutFeedback.DRAW_PROMPT -> R.string.assist_draw_prompt
+                    ShortcutFeedback.NO_TEMPLATES -> R.string.assist_no_gestures
+                    ShortcutFeedback.NO_MATCH -> R.string.assist_gesture_no_match
+                    ShortcutFeedback.GESTURES_DISABLED -> R.string.assist_gestures_disabled_hint
+                }
+                toast(getString(resId))
+            }
+
+            override fun flushPendingBoundsRebuild() = this@TouchpadService.flushPendingBoundsRebuild()
+        },
+    )
     private val isShortcutStrokeActive: Boolean
-        get() = shortcutConsumingCanceledStream ||
-            (shortcutDrawing && (shortcutPointerId != TouchpadGestureEngine.INVALID_POINTER_ID || shortcutFromTwoFinger))
+        get() = shortcutDrawingEngine.isStrokeActive
 
     private fun syncAssistBlocked() {
         assist?.setBlocked(
@@ -498,7 +606,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 if (changed && !cleanedUp) updateCursorAppearance()
                 refreshDragButtons()
                 if (gestureDispatch.activeMode != null) cancelPageAutoReturn()
-                else resumeAutoReturnAfterPicker()
+                else pageController.resumeAutoReturnAfterPicker()
             }
             override fun onCursorClickPeck() {
                 cursorView?.triggerClickPeck()
@@ -939,16 +1047,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
                 rotationGuard.applyRotationLockMode(mode)
             override fun toggleMinimize() = this@TouchpadService.toggleMinimize()
             override fun armGestureShortcut() {
-                if (assist?.enabled("gestures") != true) {
-                    toast(getString(R.string.assist_gestures_disabled_hint))
-                    return
-                }
-                if (!canDrawShortcut()) return
-                cancelPadTouchState()
-                resetShortcutDrawing()
-                shortcutDrawing = true
-                (padArea as? TouchpadSurfaceView)?.setShortcutArmed(true)
-                toast(getString(R.string.assist_draw_prompt))
+                shortcutDrawingEngine.arm()
             }
             override fun haptic() = this@TouchpadService.haptic()
             override fun showToast(message: String) = toast(message)
@@ -998,9 +1097,44 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         prefRefreshCoalescer.onKeyChanged(key)
     }
 
-    private val debouncedKeyboardMinimizeRunnable = Runnable {
-        syncKeyboardMinimize()
-    }
+    private val keyboardMinimizeController: KeyboardMinimizeController = KeyboardMinimizeController(
+        host = object : KeyboardMinimizeHost {
+            override val isReady: Boolean
+                get() = this@TouchpadService::prefs.isInitialized
+            override val isScreenOff: Boolean
+                get() = powerThermal.isScreenOff
+            override val isMinimizeOnKeyboardEnabled: Boolean
+                get() = prefs.minimizeOnKeyboard
+            override val isMinimized: Boolean
+                get() = prefs.minimized
+            override val isMinimizedByKeyboard: Boolean
+                get() = prefs.minimizedByKeyboard
+            override val isAutoHiddenInLandscape: Boolean
+                get() = isAutoHiddenInLandscape()
+            override val shouldDeferRebuildNow: Boolean
+                get() = this@TouchpadService.shouldDeferRebuildNow()
+
+            override fun isImeVisible(): Boolean = this@TouchpadService.isImeVisible()
+
+            override fun setMinimizedState(minimized: Boolean, minimizedByKeyboard: Boolean) {
+                prefs.setMinimizedState(minimized = minimized, minimizedByKeyboard = minimizedByKeyboard)
+            }
+
+            override fun syncAccessibilityEventSubscription() =
+                this@TouchpadService.syncAccessibilityEventSubscription()
+
+            override fun rebuildPanel(animate: Boolean) {
+                buildPanel(animate = animate)
+            }
+
+            override fun requestTileUpdate() = TouchpadTileService.requestTileUpdate(this@TouchpadService)
+
+            override fun invalidateAssistTargets(clearHighlight: Boolean) {
+                assist?.invalidateTargets(clearHighlight = clearHighlight)
+            }
+        },
+        scheduler = HandlerGestureDispatchScheduler(main),
+    )
 
     private var lastPanelScreenW = 0
     private var lastPanelScreenH = 0
@@ -1011,9 +1145,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private var lastPanelDark = false
     private var lastPanelDensity = 0f
     private val activePresses = ActiveButtonPresses()
-    private var pendingKeyboardMinimizeSync = false
-    private var lastObservedImeVisible = false
-    private var awaitImeBaselineOnNextSync = false
 
     private val displayStateSync: DisplayStateSyncEngine = DisplayStateSyncEngine(
         host = object : DisplayStateSyncHost {
@@ -1026,7 +1157,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override val isInteracting: Boolean
                 get() = shouldDeferRebuildNow()
             override val hasPendingKeyboardMinimizeSync: Boolean
-                get() = pendingKeyboardMinimizeSync
+                get() = keyboardMinimizeController.pendingSync
 
             override fun refreshDisplayMetrics(): DisplaySyncSnapshot = captureDisplaySyncSnapshot(config = null)
 
@@ -1039,7 +1170,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
 
             override fun onRebuildPanelForSync(landscape: Boolean, syncKeyboardAfter: Boolean) {
                 if (syncKeyboardAfter) {
-                    pendingKeyboardMinimizeSync = false
+                    keyboardMinimizeController.clearPendingSyncFlag()
                 }
                 buildPanel(landscape = landscape)
                 syncCursorSizeForCurrentDensity()
@@ -1060,8 +1191,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
             override fun onRelayoutAttachedBallOnWake() = relayoutAttachedBallWindowOnWake()
 
             override fun onFlushKeyboardMinimizeSync() {
-                pendingKeyboardMinimizeSync = false
-                syncKeyboardMinimize(animate = true)
+                keyboardMinimizeController.flushPendingSyncFromDisplaySync()
             }
 
             override fun onInteractionIdle() {
@@ -1147,8 +1277,104 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         maybeRetryAdaptivePlacement()
     }
 
-    private var activeDialog: AlertDialog? = null
-    private val actionPickerSession = ButtonSlotEditSession()
+    private val pageController: ButtonPageController = ButtonPageController(
+        host = object : ButtonPageHost {
+            override val isReady: Boolean
+                get() = this@TouchpadService::prefs.isInitialized
+            override val isDestroyed: Boolean
+                get() = cleanedUp
+            override val isScreenOff: Boolean
+                get() = powerThermal.isScreenOff
+            override val isFullPanelVisible: Boolean
+                get() = this@TouchpadService.isFullPanelVisible()
+            override val isPanelMovingOrResizing: Boolean
+                get() = panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel
+            override val isUserBusyForPageReturn: Boolean
+                get() = panelDragDeform.isMovingPanel ||
+                    panelDragDeform.isResizingPanel ||
+                    activePresses.size > 0 ||
+                    touchpadGesture.isFingerDown
+            override val buttonPageCount: Int
+                get() = prefs.buttonPageCount
+            override val buttonPageAutoReturn: Boolean
+                get() = prefs.buttonPageAutoReturn
+            override val customLayoutEnabled: Boolean
+                get() = prefs.customLayoutEnabled
+            override val presetButtonCount: Int
+                get() = prefs.buttonCount
+            override val panelPositionLocked: Boolean
+                get() = prefs.panelPositionLocked
+            override val padDragLockGestureEnabled: Boolean
+                get() = hotPrefs.padDragLockGestureEnabled
+            override val isDragging: Boolean
+                get() = gestureDispatch.dragging
+            override val isPadFingerDown: Boolean
+                get() = touchpadGesture.isFingerDown
+            override val activeMode: PadAction?
+                get() = gestureDispatch.activeMode
+
+            override fun buttonPages(): List<List<PadAction>> = prefs.buttonPages()
+
+            override fun activeCustomLayoutForPage(page: Int): CustomLayoutConfig? =
+                prefs.activeCustomLayoutForPage(page)
+
+            override fun saveButtonPage(page: Int, buttons: List<PadAction>) {
+                prefs.setButtonPage(page, buttons)
+            }
+
+            override fun refreshPageButtons(animate: Boolean) {
+                (panel as? FrameLayout)?.let { this@TouchpadService.refreshPageButtons(it, animate = animate) }
+            }
+
+            override fun syncTorchCallbackSubscription() =
+                this@TouchpadService.syncTorchCallbackSubscription()
+
+            override fun cancelPadTouchState() = this@TouchpadService.cancelPadTouchState()
+
+            override fun exitTwoFinger() = gestureDispatch.exitTwoFinger()
+
+            override fun cancelDrag() = gestureDispatch.cancelDrag()
+
+            override fun hapticReject() = this@TouchpadService.hapticReject()
+
+            override fun showDragExitUnreachable() = toast(getString(R.string.drag_exit_unreachable))
+
+            override fun showPickerFeedback(feedback: ActionPickerFeedback) {
+                val resId = when (feedback) {
+                    ActionPickerFeedback.TARGET_STALE -> R.string.action_picker_target_stale
+                    ActionPickerFeedback.NEED_MOVE_KEY -> R.string.need_move_key
+                    ActionPickerFeedback.NEED_MOVE_KEY_PAGES -> R.string.need_move_key_pages
+                }
+                toast(getString(resId))
+            }
+
+            override fun createActionPickerDialog(
+                current: PadAction,
+                onPick: (PadAction) -> Unit,
+                onDismiss: () -> Unit,
+            ): ActionPickerDialogHandle {
+                val dark = isDarkTheme()
+                val accent = getAccentColor(dark)
+                val dialog = ActionPicker.build(
+                    this@TouchpadService,
+                    dark,
+                    current,
+                    actions = PadAction.TOUCHPAD_ACTIONS,
+                    accentColor = accent,
+                    allowOverlayAbove = true,
+                    onPick = onPick,
+                )
+                dialog.setOnDismissListener { onDismiss() }
+                dialog.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+                return AlertDialogHandle(dialog)
+            }
+
+            override fun onActionPickerShown() = raiseOverlaysAboveDialog()
+        },
+        scheduler = HandlerGestureDispatchScheduler(main),
+    )
+    private val activeDialog: AlertDialog?
+        get() = (pageController.activeDialog as? AlertDialogHandle)?.dialog
     private val imeBoundsRect = Rect()
     private val panelLocationOnScreen = IntArray(2)
 
@@ -1188,13 +1414,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private val actionSlots = mutableListOf<Int>()
 
     /** 当前显示的键位页（0 起）。面板收起再展开 / 配置变更重建时归零。 */
-    private var activePage = 0
-    private var lastAppliedPageConfig: CustomLayoutConfig? = null
-    private var pageReturnScheduled = false
-    private val pageReturnRunnable: Runnable = Runnable {
-        pageReturnScheduled = false
-        if (gestureDispatch.activeMode == null) returnToFirstButtonPage(deferIfTouching = true)
-    }
+    private val activePage: Int
+        get() = pageController.activePage
 
     private fun refreshHotPrefs() {
         if (!this::prefs.isInitialized) return
@@ -1386,18 +1607,15 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         prefRefreshCoalescer.clearPending()
         prefRefreshHandler.removeCallbacksAndMessages(null)
         dismissActiveDialog(allowResumeAutoReturn = false)
-        actionPickerSession.reset()
+        pageController.resetEditSession()
         radialMenu.destroy()
         rotationGuard.destroy()
         cancelPendingLayouts()
         displayStateSync.destroy()
-        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
+        keyboardMinimizeController.destroy()
         actionDispatcher.cancelPendingActions()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
-        pendingKeyboardMinimizeSync = false
-        lastObservedImeVisible = false
-        awaitImeBaselineOnNextSync = false
         gestureDispatch.resetState(clearQueue = true)
         main.removeCallbacksAndMessages(null)
         if (instance === this) {
@@ -1444,17 +1662,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         windowRecovery.recoverMissingOnResume()
-        if (this::prefs.isInitialized && shouldSubscribeAccessibilityWindowEvents(
-                screenOff = false,
-                minimizeOnKeyboard = prefs.minimizeOnKeyboard,
-                minimized = prefs.minimized,
-                minimizedByKeyboard = prefs.minimizedByKeyboard,
-                autoHiddenInLandscape = isAutoHiddenInLandscape(),
-            )
-        ) {
-            main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
-            main.postDelayed(debouncedKeyboardMinimizeRunnable, SCREEN_ON_IME_SYNC_DELAY_MS)
-        }
+        keyboardMinimizeController.scheduleScreenOnSync()
     }
 
     private fun onUserPresent() {
@@ -1467,12 +1675,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         assist?.suspend()
         resetShortcutDrawing()
         windowRecovery.cancelAll()
-        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
+        keyboardMinimizeController.onScreenOff()
         syncAccessibilityEventSubscription()
         syncTorchCallbackSubscription()
         actionDispatcher.cancelPendingActions()
-        val wasSubPage = activePage != 0
-        resetButtonPageState()
+        val wasSubPage = pageController.onScreenOff()
         if (wasSubPage && isFullPanelVisible()) {
             (panel as? FrameLayout)?.let { refreshPageButtons(it, animate = false) }
         }
@@ -1480,8 +1687,6 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         touchpadBg.cancelPendingUpsample()
         touchRingOverlay.cancelIdleRemoval()
         pinholeRegion.cancelTrailingCommit()
-        pendingKeyboardMinimizeSync = false
-        awaitImeBaselineOnNextSync = false
         val hadPendingPanelLayout = layoutBatcher.hasPendingPanel()
         cancelPendingLayouts()
         activePresses.cancelAll()
@@ -1535,13 +1740,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     }
 
     private fun dismissActiveDialog(allowResumeAutoReturn: Boolean = false) {
-        val dialog = activeDialog
-        activeDialog = null
-        val shouldResume = actionPickerSession.end(allowResumeAutoReturn = allowResumeAutoReturn)
-        dialog?.let { runCatching { if (it.isShowing) it.dismiss() } }
-        if (shouldResume) {
-            resumeAutoReturnAfterPicker()
-        }
+        pageController.dismissActiveDialog(allowResumeAutoReturn = allowResumeAutoReturn)
     }
 
     private fun isAutoHiddenInLandscape(landscape: Boolean = isLandscape()): Boolean =
@@ -1634,43 +1833,37 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     override fun onKeyEvent(event: KeyEvent): Boolean = assist?.key(event) == true || super.onKeyEvent(event)
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (powerThermal.isScreenOff) return
-        if (event != null && (allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName)) {
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-                val now = SystemClock.uptimeMillis()
-                val hasWindowChangesApi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                val hasLifecycleChange = hasWindowChangesApi &&
-                    (event.windowChanges and (
+        if (powerThermal.isScreenOff || event == null) return
+        val isWindowsChanged = event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        val hasWindowChangesApi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        val windowChanges = if (isWindowsChanged && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            event.windowChanges
+        } else {
+            0
+        }
+        val now = SystemClock.uptimeMillis()
+        keyboardMinimizeController.onAccessibilityEvent(
+            AccessibilityEventRoutingInput(
+                isScreenOff = false,
+                isNullEvent = false,
+                isWindowsChanged = isWindowsChanged,
+                isWindowStateChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                isViewScrolled = event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                shouldScanAssistTargets = allowOwnPackageAssistScanForTest || event.packageName?.toString() != packageName,
+                hasWindowChangesApi = hasWindowChangesApi,
+                hasLifecycleWindowChange = hasWindowChangesApi &&
+                    (windowChanges and (
                         AccessibilityEvent.WINDOWS_CHANGE_ADDED or
                             AccessibilityEvent.WINDOWS_CHANGE_REMOVED or
                             AccessibilityEvent.WINDOWS_CHANGE_LAYER or
                             AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or
                             AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
-                        )) != 0
-                when (
-                    classifySnapWindowsChangedEvent(
-                        hasWindowChangesApi = hasWindowChangesApi,
-                        hasLifecycleChange = hasLifecycleChange,
-                        msSinceOwnWindowMutation = now - lastOwnOverlayWindowMutationMs,
-                        msSinceOwnBoundsMutation = now - lastOwnOverlayBoundsMutationMs,
-                    )
-                ) {
-                    SnapWindowEventReaction.IGNORE -> Unit
-                    SnapWindowEventReaction.INVALIDATE_KEEP_CACHE -> assist?.invalidateTargets(clearHighlight = false)
-                    SnapWindowEventReaction.INVALIDATE_AND_CLEAR -> assist?.invalidateTargets(clearHighlight = true)
-                }
-            } else {
-                val clearHighlight = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                    event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                assist?.invalidateTargets(clearHighlight = clearHighlight)
-            }
-        }
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !shouldReactToWindowsChanged(event.windowChanges)) {
-            return
-        }
-        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
-        main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
+                        )) != 0,
+                shouldReactToWindowChanges = !hasWindowChangesApi || shouldReactToWindowsChanged(windowChanges),
+                msSinceOwnWindowMutation = now - lastOwnOverlayWindowMutationMs,
+                msSinceOwnBoundsMutation = now - lastOwnOverlayBoundsMutationMs,
+            ),
+        )
     }
 
     /**
@@ -1679,75 +1872,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
      * 自动收起期间关掉这个开关，也立即还原，不会一直卡在收起状态。
      */
     override fun syncKeyboardMinimize(animate: Boolean) {
-        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
-        if (!this::prefs.isInitialized || powerThermal.isScreenOff) return
-        if (!prefs.minimizeOnKeyboard) {
-            if (prefs.minimizedByKeyboard) {
-                if (shouldDeferRebuildNow()) {
-                    pendingKeyboardMinimizeSync = true
-                    return
-                }
-                pendingKeyboardMinimizeSync = false
-                lastObservedImeVisible = false
-                awaitImeBaselineOnNextSync = false
-                prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
-                syncAccessibilityEventSubscription()
-                buildPanel(animate = animate)
-                TouchpadTileService.requestTileUpdate(this)
-            } else {
-                pendingKeyboardMinimizeSync = false
-                lastObservedImeVisible = false
-                awaitImeBaselineOnNextSync = false
-                syncAccessibilityEventSubscription()
-            }
-            return
-        }
-        // 已由用户手动收起且非键盘触发时，无需再跨进程查询 getWindows()
-        if (prefs.minimized && !prefs.minimizedByKeyboard) {
-            pendingKeyboardMinimizeSync = false
-            awaitImeBaselineOnNextSync = false
-            return
-        }
-        val ime = isImeVisible()
-        val decision = resolveKeyboardMinimizeDecision(
-            minimizeOnKeyboard = true,
-            minimized = prefs.minimized,
-            minimizedByKeyboard = prefs.minimizedByKeyboard,
-            imeVisible = ime,
-            wasImeVisible = lastObservedImeVisible,
-            awaitImeBaseline = awaitImeBaselineOnNextSync,
-        )
-        when (decision.action) {
-            KeyboardMinimizeAction.MINIMIZE_FOR_KEYBOARD -> {
-                if (shouldDeferRebuildNow()) {
-                    pendingKeyboardMinimizeSync = true
-                    return
-                }
-                pendingKeyboardMinimizeSync = false
-                lastObservedImeVisible = decision.nextImeVisible
-                awaitImeBaselineOnNextSync = decision.nextAwaitImeBaseline
-                prefs.setMinimizedState(minimized = true, minimizedByKeyboard = true)
-                buildPanel(animate = animate)
-                TouchpadTileService.requestTileUpdate(this)
-            }
-            KeyboardMinimizeAction.RESTORE_FROM_KEYBOARD -> {
-                if (shouldDeferRebuildNow()) {
-                    pendingKeyboardMinimizeSync = true
-                    return
-                }
-                pendingKeyboardMinimizeSync = false
-                lastObservedImeVisible = decision.nextImeVisible
-                awaitImeBaselineOnNextSync = decision.nextAwaitImeBaseline
-                prefs.setMinimizedState(minimized = false, minimizedByKeyboard = false)
-                buildPanel(animate = animate)
-                TouchpadTileService.requestTileUpdate(this)
-            }
-            KeyboardMinimizeAction.NONE -> {
-                pendingKeyboardMinimizeSync = false
-                lastObservedImeVisible = decision.nextImeVisible
-                awaitImeBaselineOnNextSync = decision.nextAwaitImeBaseline
-            }
-        }
+        keyboardMinimizeController.sync(animate = animate)
     }
 
     private fun syncLandscapeVisibility(landscape: Boolean) {
@@ -1863,7 +1988,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         window.width = widthPx
         window.height = heightPx
         root.layoutParams = window
-        lastAppliedPageConfig = prefs.activeCustomLayoutForPage(activePage.coerceIn(0, prefs.buttonPageCount - 1))
+        pageController.lastAppliedPageConfig = prefs.activeCustomLayoutForPage(activePage.coerceIn(0, prefs.buttonPageCount - 1))
         layoutControlChildren(root, widthPx, heightPx, updateAppearance = false)
         if (layoutChanged) {
             layoutBatcher.markPanelDirty()
@@ -1966,33 +2091,11 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         val expanding = currentlyMinimized
         val wasMinimizedByKeyboard = prefs.minimizedByKeyboard
-        pendingKeyboardMinimizeSync = false
-        main.removeCallbacks(debouncedKeyboardMinimizeRunnable)
         prefs.setMinimizedState(minimized = !currentlyMinimized, minimizedByKeyboard = false)
-        if (expanding && prefs.minimizeOnKeyboard) {
-            if (wasMinimizedByKeyboard) {
-                lastObservedImeVisible = true
-                awaitImeBaselineOnNextSync = false
-                if (!isAutoHiddenInLandscape()) {
-                    main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
-                }
-            } else if (!isAutoHiddenInLandscape()) {
-                if (isImeVisible()) {
-                    lastObservedImeVisible = true
-                    awaitImeBaselineOnNextSync = false
-                } else {
-                    lastObservedImeVisible = false
-                    awaitImeBaselineOnNextSync = true
-                    main.postDelayed(debouncedKeyboardMinimizeRunnable, IME_WINDOW_EVENT_DEBOUNCE_MS)
-                }
-            } else {
-                lastObservedImeVisible = false
-                awaitImeBaselineOnNextSync = false
-            }
-        } else {
-            lastObservedImeVisible = false
-            awaitImeBaselineOnNextSync = false
-        }
+        keyboardMinimizeController.onToggleMinimize(
+            expanding = expanding,
+            wasMinimizedByKeyboard = wasMinimizedByKeyboard,
+        )
         buildPanel(animate = true, dismissDialog = false)
         TouchpadTileService.requestTileUpdate(this)
     }
@@ -2288,7 +2391,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         }
         syncAccessibilityEventSubscription()
         panelTransition.enteringWithTransition = false
-        if (isFullPanelVisible() && (reusedExistingCursor || (!dismissDialog && activeDialog?.isShowing == true))) {
+        if (isFullPanelVisible() && (reusedExistingCursor || (!dismissDialog && pageController.isActiveDialogShowing))) {
             raiseCursorAboveOverlays()
         }
         touchRingOverlay.clear()
@@ -2344,7 +2447,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         padControlRect = ControlRect(0, 0, 0, 0)
         actionViews.clear()
         actionSlots.clear()
-        lastAppliedPageConfig = null
+        pageController.lastAppliedPageConfig = null
         gestureDispatch.onPanelRemoved()
         resetPinholeRegionState()
     }
@@ -2423,9 +2526,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         // 槽位与布局一一对应；设为「无」的槽位留空，不会让后面的按钮挪位。
         // 背景由 layoutControlChildren 统一一次生成并后续原地更新，避免创建期重复分配。
         val pages = prefs.buttonPages()
-        val page = activePage.coerceIn(0, pages.lastIndex)
-        activePage = page
-        lastAppliedPageConfig = prefs.activeCustomLayoutForPage(page)
+        val page = pageController.clampActivePage(pages)
+        pageController.lastAppliedPageConfig = prefs.activeCustomLayoutForPage(page)
         val buttons = pages[page]
         buttons.forEachIndexed { slot, action ->
             val button = createSlotButton(slot, action) ?: return@forEachIndexed
@@ -2859,149 +2961,26 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     // ───────────────────────── 多页翻页 ─────────────────────────
 
     /** 当前页的按键列表（页码越界时钳到有效范围）。 */
-    private fun currentPageButtons(): List<PadAction> {
-        val pages = prefs.buttonPages()
-        return pages[activePage.coerceIn(0, pages.lastIndex)]
-    }
+    private fun currentPageButtons(): List<PadAction> = pageController.currentPageButtons()
 
-    private fun cancelPageAutoReturn() {
-        pageReturnScheduled = false
-        main.removeCallbacks(pageReturnRunnable)
-    }
+    private fun cancelPageAutoReturn() = pageController.cancelPageAutoReturn()
 
-    private fun schedulePageAutoReturn() {
-        if (cleanedUp || powerThermal.isScreenOff || !this::prefs.isInitialized) {
-            cancelPageAutoReturn()
-            return
-        }
-        if (!isFullPanelVisible() || activePage <= 0 || prefs.buttonPageCount <= 1) {
-            cancelPageAutoReturn()
-            return
-        }
-        pageReturnScheduled = true
-        main.removeCallbacks(pageReturnRunnable)
-        main.postDelayed(pageReturnRunnable, PAGE_AUTO_RETURN_DEBOUNCE_MS)
-    }
+    private fun schedulePageAutoReturn() = pageController.schedulePageAutoReturn()
 
-    private fun resumeAutoReturnAfterPicker() {
-        if (cleanedUp || powerThermal.isScreenOff || !this::prefs.isInitialized) return
-        if (!isFullPanelVisible() || activePage <= 0) return
-        if (prefs.buttonPageCount <= 1 || gestureDispatch.activeMode != null) return
-        if (prefs.buttonPageAutoReturn || PadAction.NEXT_PAGE !in currentPageButtons()) {
-            schedulePageAutoReturn()
-        }
-    }
+    private fun resetButtonPageState() = pageController.resetButtonPageState()
 
-    private fun capturePageLayoutSnapshot(page: Int): ButtonPageLayoutSnapshot? {
-        if (!this::prefs.isInitialized) return null
-        val pageCount = prefs.buttonPageCount
-        if (page !in 0 until pageCount) return null
-        val customEnabled = prefs.customLayoutEnabled
-        return ButtonPageLayoutSnapshot(
-            customLayoutEnabled = customEnabled,
-            presetButtonCount = prefs.buttonCount,
-            customLayout = if (customEnabled) prefs.activeCustomLayoutForPage(page) else null,
-        )
-    }
-
-    private fun resetButtonPageState() {
-        activePage = 0
-        cancelPageAutoReturn()
-    }
-
-    private fun returnToFirstButtonPage(deferIfTouching: Boolean = false) {
-        cancelPageAutoReturn()
-        if (activePage == 0 || !isFullPanelVisible()) {
-            activePage = 0
-            return
-        }
-        if (deferIfTouching && actionPickerSession.shouldDeferScheduledPageReturn()) {
-            return
-        }
-        if (deferIfTouching && (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel || activePresses.size > 0 || touchpadGesture.isFingerDown)) {
-            schedulePageAutoReturn()
-            return
-        }
-        if (!canSwitchToPage(0)) return
-        activePage = 0
-        (panel as? FrameLayout)?.let { refreshPageButtons(it, animate = true) }
-    }
-
-    private fun checkTwoFingerExit(pages: List<List<PadAction>>) {
-        val mode = gestureDispatch.activeMode?.takeIf { it.isTwoFinger } ?: return
-        if (!canExitPadMode(pages, activePage, mode)) {
-            if (touchpadGesture.isFingerDown) cancelPadTouchState()
-            gestureDispatch.exitTwoFinger()
-        }
-    }
-
-    private fun canSwitchToPage(target: Int): Boolean {
-        if (!gestureDispatch.dragging || canFinishDragLock(prefs.buttonPages(), hotPrefs.padDragLockGestureEnabled, target)) {
-            return true
-        }
-        hapticReject()
-        toast(getString(R.string.drag_exit_unreachable))
-        return false
-    }
-
-    private fun switchToNextButtonPage() {
-        val root = panel as? FrameLayout ?: return
-        if (!isFullPanelVisible()) return
-        if (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel) return
-        cancelPageAutoReturn()
-        val pageCount = prefs.buttonPageCount
-        if (pageCount <= 1) return
-        val target = nextButtonPage(activePage, pageCount)
-        if (!canSwitchToPage(target)) return
-        activePage = target
-        refreshPageButtons(root, animate = true)
-    }
+    private fun checkTwoFingerExit(pages: List<List<PadAction>>) = pageController.checkTwoFingerExit(pages)
 
     /** 设置页切换编辑页签时联动预览对应页（仅当完整面板展开且在多页模式下原地切换）。 */
     fun previewButtonPage(page: Int, animate: Boolean = true) {
-        if (!this::prefs.isInitialized) return
-        val root = panel as? FrameLayout ?: return
-        if (!isFullPanelVisible()) return
-        if (panelDragDeform.isMovingPanel || panelDragDeform.isResizingPanel) return
-        val pageCount = prefs.buttonPageCount
-        if (pageCount <= 1) return
-        val target = page.coerceIn(0, pageCount - 1)
-        cancelPageAutoReturn()
-        if (activePage == target || !canSwitchToPage(target)) return
-        activePage = target
-        refreshPageButtons(root, animate = animate)
+        pageController.previewPage(page = page, animate = animate)
     }
 
     /**
      * 面板按键动作执行完之后：翻页键原地切页；其余动作按「执行后自动返回第 1 页」决策
      * 立即回首页 / 1500ms 无操作延迟回首页（连按顺延计时）/ 保持当前页。
      */
-    private fun onPanelButtonActionPerformed(action: PadAction) {
-        if (action == PadAction.NEXT_PAGE) {
-            switchToNextButtonPage()
-            return
-        }
-        val pageCount = prefs.buttonPageCount
-        if (pageCount <= 1 || activePage <= 0) return
-        val policy = resolvePageAutoReturn(
-            action = action,
-            pageCount = pageCount,
-            activePage = activePage,
-            autoReturnEnabled = prefs.buttonPageAutoReturn,
-            pageHasNextKey = PadAction.NEXT_PAGE in currentPageButtons(),
-            dragLockActive = gestureDispatch.dragging,
-            twoFingerActive = gestureDispatch.twoFinger != null,
-        )
-        if (actionPickerSession.interceptAutoReturn(policy)) {
-            cancelPageAutoReturn()
-            return
-        }
-        when (policy) {
-            PageReturnPolicy.NONE -> Unit
-            PageReturnPolicy.IMMEDIATE -> returnToFirstButtonPage(deferIfTouching = true)
-            PageReturnPolicy.DEBOUNCED -> schedulePageAutoReturn()
-        }
-    }
+    private fun onPanelButtonActionPerformed(action: PadAction) = pageController.onButtonActionPerformed(action)
 
     /**
      * 原地刷新当前页按键：增 / 删 / 换槽位子视图，更新图标、回调、外观与可见性，
@@ -3012,13 +2991,12 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     private fun refreshPageButtons(root: FrameLayout, animate: Boolean) {
         val window = panelParams ?: return
         val pages = prefs.buttonPages()
-        val page = activePage.coerceIn(0, pages.lastIndex)
-        activePage = page
+        val page = pageController.clampActivePage(pages)
         checkTwoFingerExit(pages)
         val target = pages[page]
         val targetConfig = prefs.activeCustomLayoutForPage(page)
-        val layoutStructureChanged = targetConfig != lastAppliedPageConfig
-        lastAppliedPageConfig = targetConfig
+        val layoutStructureChanged = targetConfig != pageController.lastAppliedPageConfig
+        pageController.lastAppliedPageConfig = targetConfig
         val animateNow = animate && ValueAnimator.areAnimatorsEnabled()
 
         if (layoutStructureChanged) {
@@ -3116,99 +3094,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     // ───────────────────────── 按钮长按换动作 ─────────────────────────
 
     private fun showActionPicker(slot: Int, current: PadAction) {
-        if (cleanedUp || !this::prefs.isInitialized) return
-        val hadPendingReturn = pageReturnScheduled || actionPickerSession.hasDeferredAutoReturn
-        dismissActiveDialog(allowResumeAutoReturn = false)
-        cancelPageAutoReturn()
-
-        val pages = prefs.buttonPages()
-        val targetPage = activePage.coerceIn(0, pages.lastIndex)
-        val layoutSnapshot = capturePageLayoutSnapshot(targetPage)
-        if (layoutSnapshot == null ||
-            slot !in pages[targetPage].indices ||
-            pages[targetPage][slot] != current
-        ) {
-            toast(getString(R.string.action_picker_target_stale))
-            if (hadPendingReturn) {
-                resumeAutoReturnAfterPicker()
-            }
-            return
-        }
-
-        val target = ButtonSlotEditTarget(
-            page = targetPage,
-            layout = layoutSnapshot,
-            slot = slot,
-            originalAction = current,
-        )
-        val sessionId = actionPickerSession.begin(target = target, hadPendingAutoReturn = hadPendingReturn)
-        val dark = isDarkTheme()
-        val accent = getAccentColor(dark)
-        val dialog = ActionPicker.build(
-            this,
-            dark,
-            current,
-            actions = PadAction.TOUCHPAD_ACTIONS,
-            accentColor = accent,
-            allowOverlayAbove = true,
-        ) { picked ->
-            val currentPages = prefs.buttonPages()
-            val result = actionPickerSession.validateAndCommit(
-                sessionId = sessionId,
-                picked = picked,
-                currentPages = currentPages,
-                currentLayoutForTargetPage = capturePageLayoutSnapshot(target.page),
-                positionLocked = prefs.panelPositionLocked,
-            )
-            when (result.status) {
-                ButtonSlotCommitStatus.INACTIVE_SESSION -> return@build
-                ButtonSlotCommitStatus.STALE_TARGET -> {
-                    toast(getString(R.string.action_picker_target_stale))
-                    return@build
-                }
-                ButtonSlotCommitStatus.MOVE_KEY_GUARD_VIOLATED -> {
-                    toast(getString(if (currentPages.size > 1) R.string.need_move_key_pages else R.string.need_move_key))
-                    return@build
-                }
-                ButtonSlotCommitStatus.APPLIED -> {
-                    val updatedPages = result.updatedPages ?: return@build
-                    val commitPage = result.targetPage
-                    prefs.setButtonPage(commitPage, updatedPages[commitPage])
-                    checkTwoFingerExit(updatedPages)
-                    if (gestureDispatch.dragging && !canFinishDragLock(updatedPages, hotPrefs.padDragLockGestureEnabled, activePage)) {
-                        gestureDispatch.cancelDrag()
-                    }
-                    // 各页共享同一外框几何：仅当当前显示页仍为捕获的目标页时原地刷新，绝不以当前页覆盖别页
-                    if (activePage == commitPage) {
-                        (panel as? FrameLayout)?.takeIf { isFullPanelVisible() }?.let { refreshPageButtons(it, animate = true) }
-                    } else {
-                        syncTorchCallbackSubscription()
-                    }
-                }
-            }
-        }
-        dialog.setOnDismissListener {
-            if (activeDialog === dialog) {
-                activeDialog = null
-            }
-            if (actionPickerSession.end(sessionId = sessionId, allowResumeAutoReturn = true)) {
-                resumeAutoReturnAfterPicker()
-            }
-        }
-        dialog.window?.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
-        activeDialog = dialog
-        val shown = runCatching { dialog.show() }.isSuccess
-        if (shown) {
-            dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
-            raiseOverlaysAboveDialog()
-        } else {
-            if (activeDialog === dialog) {
-                activeDialog = null
-            }
-            if (actionPickerSession.end(sessionId = sessionId, allowResumeAutoReturn = true)) {
-                resumeAutoReturnAfterPicker()
-            }
-        }
+        pageController.showActionPicker(slot = slot, current = current)
     }
 
     /**
@@ -3287,25 +3173,7 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         touchpadGesture.cancelTouchState()
     }
 
-    private fun resetShortcutDrawing() {
-        shortcutDrawing = false
-        shortcutConsumingCanceledStream = false
-        shortcutFromTwoFinger = false
-        shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-        shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-        shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-        shortcutPoints.clear()
-        (padArea as? TouchpadSurfaceView)?.clearShortcutOverlay()
-    }
-
-    private fun abortShortcutTouchAndConsumeStream(event: MotionEvent) {
-        resetShortcutDrawing()
-        if (event.pointerCount > 1) {
-            shortcutConsumingCanceledStream = true
-        } else {
-            flushPendingBoundsRebuild()
-        }
-    }
+    private fun resetShortcutDrawing() = shortcutDrawingEngine.reset()
 
     private fun canDrawShortcut() = assist?.enabled("gestures") == true &&
         !landscapeAutoHidden &&
@@ -3314,197 +3182,13 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
         !touchpadGesture.isCustomSwipeArmed &&
         !gestureDispatch.isPassThroughActive
 
-    private fun appendShortcutPoint(surface: TouchpadSurfaceView?, x: Float, y: Float) {
-        if (shortcutPoints.size >= 2048 || !x.isFinite() || !y.isFinite()) return
-        shortcutPoints.add(x to y)
-        surface?.appendShortcutTrail(x, y)
-    }
-
-    private fun appendShortcutHistoricalAndCurrent(
-        event: MotionEvent,
-        pointerIndex: Int,
-        surface: TouchpadSurfaceView?,
-    ) {
-        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
-            val historySize = event.historySize
-            for (h in 0 until historySize) {
-                appendShortcutPoint(surface, event.getHistoricalX(pointerIndex, h), event.getHistoricalY(pointerIndex, h))
-            }
-        }
-        appendShortcutPoint(surface, event.getX(pointerIndex), event.getY(pointerIndex))
-    }
-
     private fun handleShortcutTouch(event: MotionEvent): Boolean {
-        val action = event.actionMasked
-        if (shortcutConsumingCanceledStream) {
-            if (action == MotionEvent.ACTION_DOWN) {
-                shortcutConsumingCanceledStream = false
-            } else {
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    shortcutConsumingCanceledStream = false
-                    flushPendingBoundsRebuild()
-                }
-                return true
-            }
+        shortcutMotionEventAdapter.event = event
+        return try {
+            shortcutDrawingEngine.onTouch(shortcutMotionEventAdapter)
+        } finally {
+            shortcutMotionEventAdapter.event = null
         }
-        if (!canDrawShortcut()) {
-            if (shortcutDrawing) resetShortcutDrawing()
-            return false
-        }
-        val surface = padArea as? TouchpadSurfaceView
-        if (!shortcutDrawing) {
-            if (!prefs.gestureTwoFingerEntryEnabled ||
-                action != MotionEvent.ACTION_POINTER_DOWN ||
-                event.pointerCount != 2 || !touchpadGesture.isFingerDown
-            ) return false
-            val firstId = touchpadGesture.activePointerId
-            val secondId = event.getPointerId(event.actionIndex)
-            val firstIdx = event.findPointerIndex(firstId)
-            val secondIdx = event.findPointerIndex(secondId)
-            if (firstIdx < 0 || secondIdx < 0) return false
-            cancelPadTouchState()
-            shortcutDrawing = true
-            shortcutFromTwoFinger = true
-            shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-            shortcutCandidatePointerId = firstId
-            shortcutSecondPointerId = secondId
-            shortcutFirstStartX = event.getX(firstIdx)
-            shortcutFirstStartY = event.getY(firstIdx)
-            shortcutSecondStartX = event.getX(secondIdx)
-            shortcutSecondStartY = event.getY(secondIdx)
-            shortcutPoints.clear()
-            surface?.setShortcutArmed(true)
-            hapticLatch()
-            return true
-        }
-
-        if (action == MotionEvent.ACTION_DOWN) {
-            shortcutFromTwoFinger = false
-            shortcutPointerId = event.getPointerId(0)
-            shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-            shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-            shortcutPoints.clear()
-            val x = event.getX(0)
-            val y = event.getY(0)
-            if (x.isFinite() && y.isFinite()) {
-                shortcutPoints.add(x to y)
-                surface?.beginShortcutTrail(x, y)
-            }
-            return true
-        }
-
-        if (action == MotionEvent.ACTION_CANCEL) {
-            resetShortcutDrawing()
-            flushPendingBoundsRebuild()
-            return true
-        }
-
-        if (shortcutFromTwoFinger && shortcutPointerId == TouchpadGestureEngine.INVALID_POINTER_ID) {
-            val pickSlop = dp(6).toFloat()
-            if (action == MotionEvent.ACTION_POINTER_UP) {
-                val liftedId = event.getPointerId(event.actionIndex)
-                if (liftedId == shortcutCandidatePointerId || liftedId == shortcutSecondPointerId) {
-                    if (isPointerUpCanceled(event)) {
-                        abortShortcutTouchAndConsumeStream(event)
-                        return true
-                    }
-                    val liftedFirst = liftedId == shortcutCandidatePointerId
-                    val remainingId = if (liftedFirst) shortcutSecondPointerId else shortcutCandidatePointerId
-                    val startX = if (liftedFirst) shortcutSecondStartX else shortcutFirstStartX
-                    val startY = if (liftedFirst) shortcutSecondStartY else shortcutFirstStartY
-                    if (liftedFirst) {
-                        shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                    } else {
-                        shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                    }
-                    val remIdx = event.findPointerIndex(remainingId)
-                    if (remIdx >= 0) {
-                        shortcutPointerId = remainingId
-                        shortcutPoints.add(startX to startY)
-                        surface?.beginShortcutTrail(startX, startY)
-                        appendShortcutPoint(surface, event.getX(remIdx), event.getY(remIdx))
-                    }
-                }
-            } else if (action == MotionEvent.ACTION_MOVE) {
-                val i1 = event.findPointerIndex(shortcutCandidatePointerId)
-                val i2 = event.findPointerIndex(shortcutSecondPointerId)
-                val d1 = if (i1 >= 0) hypot(event.getX(i1) - shortcutFirstStartX, event.getY(i1) - shortcutFirstStartY) else 0f
-                val d2 = if (i2 >= 0) hypot(event.getX(i2) - shortcutSecondStartX, event.getY(i2) - shortcutSecondStartY) else 0f
-                if (maxOf(d1, d2) >= pickSlop) {
-                    val chooseSecond = d2 > d1 && i2 >= 0
-                    val chosenId = if (chooseSecond) shortcutSecondPointerId else shortcutCandidatePointerId
-                    val chosenIdx = if (chooseSecond) i2 else i1
-                    val startX = if (chooseSecond) shortcutSecondStartX else shortcutFirstStartX
-                    val startY = if (chooseSecond) shortcutSecondStartY else shortcutFirstStartY
-                    if (chosenIdx >= 0) {
-                        shortcutPointerId = chosenId
-                        shortcutPoints.add(startX to startY)
-                        surface?.beginShortcutTrail(startX, startY)
-                        appendShortcutHistoricalAndCurrent(event, chosenIdx, surface)
-                    }
-                }
-            }
-        } else {
-            if (action == MotionEvent.ACTION_POINTER_UP) {
-                val liftedId = event.getPointerId(event.actionIndex)
-                val isTwoFingerEntryPointer = shortcutFromTwoFinger &&
-                    (liftedId == shortcutCandidatePointerId || liftedId == shortcutSecondPointerId)
-                if (isPointerUpCanceled(event) && (liftedId == shortcutPointerId || isTwoFingerEntryPointer)) {
-                    abortShortcutTouchAndConsumeStream(event)
-                    return true
-                }
-                if (liftedId == shortcutCandidatePointerId) {
-                    shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                } else if (liftedId == shortcutSecondPointerId) {
-                    shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                }
-            }
-            val index = event.findPointerIndex(shortcutPointerId)
-            if (index >= 0) {
-                appendShortcutHistoricalAndCurrent(event, index, surface)
-            }
-        }
-
-        if (action == MotionEvent.ACTION_UP) {
-            if (isPointerUpCanceled(event)) {
-                resetShortcutDrawing()
-                flushPendingBoundsRebuild()
-                return true
-            }
-            val minStrokePx = dp(16).toFloat()
-            val lengthPx = GesturePaths.pathLength(shortcutPoints)
-            if (shortcutFromTwoFinger && lengthPx < minStrokePx) {
-                shortcutFromTwoFinger = false
-                shortcutPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                shortcutCandidatePointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                shortcutSecondPointerId = TouchpadGestureEngine.INVALID_POINTER_ID
-                shortcutPoints.clear()
-                surface?.clearShortcutOverlay()
-                surface?.setShortcutArmed(true)
-                toast(getString(R.string.assist_draw_prompt))
-                flushPendingBoundsRebuild()
-                return true
-            }
-            val hasTemplates = GestureShortcuts.hasTemplates(this)
-            val boundAction = if (lengthPx >= minStrokePx && hasTemplates) {
-                GestureShortcuts.matchBound(this, shortcutPoints, prefs)?.let { prefs.gestureAction(it) }
-            } else null
-            resetShortcutDrawing()
-            when {
-                boundAction != null -> assist?.execute(boundAction)
-                lengthPx < minStrokePx -> Unit
-                !hasTemplates -> {
-                    hapticReject()
-                    toast(getString(R.string.assist_no_gestures))
-                }
-                else -> {
-                    hapticReject()
-                    toast(getString(R.string.assist_gesture_no_match))
-                }
-            }
-            flushPendingBoundsRebuild()
-        }
-        return true
     }
 
     private fun refreshPanelScreenLocation() {
@@ -3829,8 +3513,8 @@ class TouchpadService : AccessibilityService(), TouchpadSettingsTarget {
     internal val isTorchCallbackRegisteredForTest get() = torchController.isCallbackRegistered
     internal val isTouchpadBgBitmapLoadedForTest get() = touchpadBg.bitmap != null
     internal val isLayoutFlushScheduledForTest get() = layoutBatcher.isFlushScheduled()
-    internal val isShortcutDrawingForTest get() = shortcutDrawing
-    internal val isShortcutConsumingCanceledStreamForTest get() = shortcutConsumingCanceledStream
+    internal val isShortcutDrawingForTest get() = shortcutDrawingEngine.isDrawing
+    internal val isShortcutConsumingCanceledStreamForTest get() = shortcutDrawingEngine.isConsumingCanceledStream
     internal val pinholeApplyCountForTest get() = pinholeRegion.applyCount
     internal fun padAreaForTest(): View? = padArea
     internal fun cursorViewForTest(): CursorArrowView? = cursorView
