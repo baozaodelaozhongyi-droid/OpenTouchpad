@@ -109,7 +109,7 @@ class ButtonPageControllerTest {
 
         var pages: MutableList<MutableList<PadAction>> = mutableListOf(
             mutableListOf(PadAction.MOVE_PANEL, PadAction.NEXT_PAGE, PadAction.CLICK, PadAction.BACK),
-            mutableListOf(PadAction.NEXT_PAGE, PadAction.VOLUME_UP, PadAction.HOME, PadAction.TWO_FINGER_SCROLL),
+            mutableListOf(PadAction.NEXT_PAGE, PadAction.VOLUME_UP, PadAction.HOME, PadAction.TWO_FINGER_PAN),
         )
 
         override val buttonPageCount: Int get() = pages.size
@@ -329,7 +329,7 @@ class ButtonPageControllerTest {
         assertTrue(controller.showActionPicker(slot = 2, current = PadAction.HOME))
         val pickStale = host.lastOnPick!!
         host.pages[1][2] = PadAction.BACK
-        pickStale(PadAction.COPY)
+        pickStale(PadAction.SCREENSHOT)
         assertEquals(ActionPickerFeedback.TARGET_STALE, host.pickerFeedbacks.last())
         assertTrue(host.savedPages.isEmpty())
         controller.dismissActiveDialog(allowResumeAutoReturn = false)
@@ -337,7 +337,7 @@ class ButtonPageControllerTest {
         // Move key guard violation on multi-page
         assertTrue(controller.previewPage(0))
         assertTrue(controller.showActionPicker(slot = 0, current = PadAction.MOVE_PANEL))
-        host.lastOnPick!!(PadAction.COPY)
+        host.lastOnPick!!(PadAction.SCREENSHOT)
         assertEquals(ActionPickerFeedback.NEED_MOVE_KEY_PAGES, host.pickerFeedbacks.last())
         assertTrue(host.savedPages.isEmpty())
         controller.dismissActiveDialog(allowResumeAutoReturn = false)
@@ -345,7 +345,7 @@ class ButtonPageControllerTest {
         // Move key guard violation on single page
         host.pages = mutableListOf(mutableListOf(PadAction.MOVE_PANEL, PadAction.CLICK))
         assertTrue(controller.showActionPicker(slot = 0, current = PadAction.MOVE_PANEL))
-        host.lastOnPick!!(PadAction.COPY)
+        host.lastOnPick!!(PadAction.SCREENSHOT)
         assertEquals(ActionPickerFeedback.NEED_MOVE_KEY, host.pickerFeedbacks.last())
         controller.dismissActiveDialog(allowResumeAutoReturn = false)
     }
@@ -357,21 +357,21 @@ class ButtonPageControllerTest {
         val controller = ButtonPageController(host, scheduler)
         assertTrue(controller.switchToNextPage())
 
-        // Open picker on page 1 where TWO_FINGER_SCROLL lives
-        assertTrue(controller.showActionPicker(slot = 3, current = PadAction.TWO_FINGER_SCROLL))
+        // Open picker on page 1 where TWO_FINGER_PAN lives
+        assertTrue(controller.showActionPicker(slot = 3, current = PadAction.TWO_FINGER_PAN))
         val onPick = host.lastOnPick!!
 
         // Switch active page to 0 while picker stays open on page 1
         assertTrue(controller.previewPage(0))
         val refreshesBeforeCommit = host.refreshCount
-        host.activeMode = PadAction.TWO_FINGER_SCROLL
+        host.activeMode = PadAction.TWO_FINGER_PAN
         host.isPadFingerDown = true
         host.isDragging = true
         host.padDragLockGestureEnabled = false
 
-        // Commit replaces TWO_FINGER_SCROLL on page 1 with COPY
-        onPick(PadAction.COPY)
-        assertEquals(listOf(1 to listOf(PadAction.NEXT_PAGE, PadAction.VOLUME_UP, PadAction.HOME, PadAction.COPY)), host.savedPages)
+        // Commit replaces TWO_FINGER_PAN on page 1 with SCREENSHOT
+        onPick(PadAction.SCREENSHOT)
+        assertEquals(listOf(1 to listOf(PadAction.NEXT_PAGE, PadAction.VOLUME_UP, PadAction.HOME, PadAction.SCREENSHOT)), host.savedPages)
         // Must NOT refresh active page 0 views, instead syncs torch subscription
         assertEquals(refreshesBeforeCommit, host.refreshCount)
         assertEquals(1, host.syncTorchCount)
@@ -381,7 +381,7 @@ class ButtonPageControllerTest {
         assertEquals(1, host.cancelDragCount)
 
         // Late pick on already-committed session is ignored
-        onPick(PadAction.PASTE)
+        onPick(PadAction.SETTINGS)
         assertEquals(1, host.savedPages.size)
     }
 

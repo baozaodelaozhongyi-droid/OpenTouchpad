@@ -51,7 +51,7 @@ class KeyboardMinimizeControllerTest {
         override var isMinimizedByKeyboard: Boolean = false
         override var isAutoHiddenInLandscape: Boolean = false
         override var shouldDeferRebuildNow: Boolean = false
-        override var imeVisible: Boolean = false
+        var imeVisible: Boolean = false
 
         var imeQueryCount = 0
         var syncA11yCount = 0
