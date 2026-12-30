@@ -653,8 +653,9 @@ class MainActivity : Activity() {
             )
         }
         if (review.clearedLayoutKeys.isNotEmpty()) {
-            parts += getString(
-                R.string.config_import_layout_clear_warning,
+            parts += resources.getQuantityString(
+                R.plurals.config_import_layout_clear_warning,
+                review.clearedLayoutKeys.size,
                 review.clearedLayoutKeys.size,
             )
         }

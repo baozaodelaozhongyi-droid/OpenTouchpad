@@ -172,7 +172,10 @@
     <string name="config_import_empty_message">This configuration snapshot contains no custom settings. Continuing will reset your portable settings to their defaults.</string>
     <string name="config_import_voice_enable_warning">This backup will turn on offline voice commands, which uses the microphone while the panel is expanded and the screen is unlocked (subject to microphone permission and an on-device speech model).</string>
     <string name="config_import_gesture_rebind_warning">This backup adds or changes action bindings for existing recorded gestures on this device (%1$s). Those shapes will run the imported actions once imported.</string>
-    <string name="config_import_layout_clear_warning">This backup omits your existing button layout or page settings (%1$d items). Importing replaces the full snapshot and resets them to defaults.</string>
+    <plurals name="config_import_layout_clear_warning">
+        <item quantity="one">This backup omits %1$d existing button layout or page setting. Importing replaces the full snapshot and resets it to its default.</item>
+        <item quantity="other">This backup omits %1$d existing button layout or page settings. Importing replaces the full snapshot and resets them to defaults.</item>
+    </plurals>
     <string name="config_import_gesture_clear_warning">This backup omits existing gesture shortcut bindings (%1$s). Importing removes those action bindings (recorded shapes stay on this device).</string>
     <string name="btn_reset_all">Reset All Settings to Defaults</string>
     <string name="btn_setup">Accessibility Setup &amp; Troubleshooting</string>

@@ -209,12 +209,12 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
         SystemClock.sleep(300L)
         assertTrue("Panel must remain expanded after single touch tap", snapshotOnMain(service).isFullPanelVisible)
 
-        // 3. Gesture mode single-tap custom action (BACK) must ACTUALLY execute once
-        //    (dismissing an open dialog without moving MainActivity to background) and
-        //    must NOT trigger OnClickListener expand.
+        // 3. Gesture mode single-tap custom action (QUICK_TOOLS) must ACTUALLY execute once
+        //    via real ball touch (opening and keeping QUICK_TOOLS attached) and must NOT
+        //    double-toggle it closed or expand the full panel via OnClickListener.
         Prefs(targetContext).apply {
             ballGesturesEnabled = true
-            ballActionSingleTap = PadAction.BACK
+            ballActionSingleTap = PadAction.QUICK_TOOLS
             ballActionDoubleTap = PadAction.NONE
         }
         instrumentation.runOnMainSync {
@@ -222,62 +222,44 @@ class FloatingBallAndRadialMenuE2ETest : ServiceE2ETestBase() {
             service.toggleMinimize()
         }
         waitForFloatingBallReady(service, "Floating ball should re-attach and finish entrance before custom tap")
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            instrumentation.waitForIdleSync()
-            scenario.onActivity { activity ->
-                activity.window.decorView.findViewWithTag<View>("card_header_about")?.performClick()
-            }
-            assertTrue(
-                "About card should inflate btn_reset_all",
-                waitUntil(timeoutMs = 4_000L) {
-                    var found = false
-                    scenario.onActivity { activity ->
-                        found = activity.window.decorView.findViewWithTag<View>("btn_reset_all") != null
-                    }
-                    found
-                },
-            )
-            scenario.onActivity { activity ->
-                activity.window.decorView.findViewWithTag<View>("btn_reset_all")?.performClick()
-            }
-            assertTrue(
-                "Confirmation dialog should be open before tapping floating ball BACK",
-                waitUntil(timeoutMs = 4_000L) {
-                    var showing = false
-                    scenario.onActivity { activity -> showing = activity.activeDialogForTest?.isShowing == true }
-                    showing
-                },
-            )
-            waitForFloatingBallReady(service, "Floating ball should remain visible and opaque before custom tap")
-            instrumentation.runOnMainSync {
-                val ball = requireNotNull(service.floatingBallForTest())
-                val loc = IntArray(2)
-                ball.getLocationOnScreen(loc)
-                val cx = loc[0] + ball.width * 0.5f
-                val cy = loc[1] + ball.height * 0.5f
-                val down = SystemClock.uptimeMillis()
-                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
-                dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
-            }
-            assertTrue(
-                "Custom single-tap BACK action must actually dismiss the open dialog",
-                waitUntil(timeoutMs = 4_000L) {
-                    var dismissed = false
-                    scenario.onActivity { activity -> dismissed = activity.activeDialogForTest == null }
-                    dismissed
-                },
-            )
-            SystemClock.sleep(350L)
-            assertEquals(
-                "BACK must execute exactly once (MainActivity should stay RESUMED after dismissing dialog)",
-                androidx.lifecycle.Lifecycle.State.RESUMED,
-                scenario.state,
-            )
-            val afterCustomTap = snapshotOnMain(service)
-            assertTrue(
-                "Custom single-tap action on floating ball must NOT expand panel via OnClickListener",
-                afterCustomTap.floatingBallAttached && !afterCustomTap.isFullPanelVisible,
-            )
+        val beforeCustomTap = snapshotOnMain(service)
+        assertFalse("Radial menu should be closed before custom tap", beforeCustomTap.radialOpen)
+        assertFalse("Radial overlay should be detached before custom tap", beforeCustomTap.radialOverlayAttached)
+        assertTrue(beforeCustomTap.floatingBallAttached && !beforeCustomTap.isFullPanelVisible)
+
+        instrumentation.runOnMainSync {
+            val ball = requireNotNull(service.floatingBallForTest())
+            val loc = IntArray(2)
+            ball.getLocationOnScreen(loc)
+            val cx = loc[0] + ball.width * 0.5f
+            val cy = loc[1] + ball.height * 0.5f
+            val down = SystemClock.uptimeMillis()
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_DOWN, down, down, cx, cy)
+            dispatchScreenTouch(ball, loc, MotionEvent.ACTION_UP, down, down + 40L, cx, cy)
+        }
+        assertTrue(
+            "Custom single-tap QUICK_TOOLS action must open and attach the radial menu",
+            waitUntil(timeoutMs = 4_000L) {
+                val s = snapshotOnMain(service)
+                s.radialOpen &&
+                    s.radialKind == RadialMenuKind.QUICK_TOOLS &&
+                    s.radialOverlayAttached &&
+                    s.floatingBallAttached &&
+                    !s.isFullPanelVisible
+            },
+        )
+        SystemClock.sleep(350L)
+        val afterCustomTap = snapshotOnMain(service)
+        assertTrue(
+            "QUICK_TOOLS must stay open (executed once, not double-toggled closed) and panel must not expand",
+            afterCustomTap.radialOpen &&
+                afterCustomTap.radialKind == RadialMenuKind.QUICK_TOOLS &&
+                afterCustomTap.radialOverlayAttached &&
+                afterCustomTap.floatingBallAttached &&
+                !afterCustomTap.isFullPanelVisible,
+        )
+        instrumentation.runOnMainSync {
+            service.dismissRadialMenuForTest(immediate = true)
         }
     }
 
