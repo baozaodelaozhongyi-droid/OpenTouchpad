@@ -295,7 +295,7 @@ internal class AccessibilityAssist(
             override val isDwellEnabled: Boolean get() = enabled("dwell")
             override val isRelayEnabled: Boolean get() = enabled("relay")
             override val isAdvancedHapticsEnabled: Boolean get() = enabled("advanced_haptics")
-            override val dwellDelayMs: Long get() = prefs.dwellDelayMs
+            override val dwellDelayMs: Long get() = prefs.dwellDelayMs.toLong()
             override val density: Float get() = this@AccessibilityAssist.density
             override fun position(): Pair<Float, Float> = this@AccessibilityAssist.position()
             override fun targetBounds(): SnapRect? = targetBounds?.toSnapRect()
