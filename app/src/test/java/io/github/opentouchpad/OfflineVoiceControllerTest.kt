@@ -35,7 +35,8 @@ class OfflineVoiceControllerTest {
     }
 
     private class FakeSession : VoiceEngineSession {
-        var callbacks: VoiceEngineCallbacks? = null
+        private var boundCallbacks: VoiceEngineCallbacks? = null
+        val callbacks: VoiceEngineCallbacks? get() = boundCallbacks
         var startListeningCalls = 0
         var destroyCalls = 0
         var throwOnSetCallbacks: Throwable? = null
@@ -45,7 +46,7 @@ class OfflineVoiceControllerTest {
         var throwOnDestroy: Throwable? = null
 
         override fun setCallbacks(callbacks: VoiceEngineCallbacks) {
-            this.callbacks = callbacks
+            boundCallbacks = callbacks
             onSetCallbacksSideEffect?.invoke()
             throwOnSetCallbacks?.let { throw it }
         }
