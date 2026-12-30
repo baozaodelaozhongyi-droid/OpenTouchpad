@@ -47,7 +47,6 @@ internal object FocusNextSelector {
     private const val CONTAIN_TOLERANCE_DP = 2f
     private const val WRAPPER_CHILD_COVERAGE_PERCENT = 58L
     private const val PANEL_OCCLUSION_PERCENT = 65L
-    private const val HIGHER_WINDOW_OCCLUSION_PERCENT = 50L
     private const val BACKDROP_AREA_PERCENT = 70L
     private const val BACKDROP_EDGE_PERCENT = 85L
     private const val SAME_POINT_EPS_PX = 1f
@@ -59,28 +58,7 @@ internal object FocusNextSelector {
         screenH: Int = 0,
         panelRect: SnapRect? = null,
     ): List<SnapRect> {
-        if (windowsTopToBottom.isEmpty()) return emptyList()
-        val visible = ArrayList<SnapRect>(64)
-        val occluders = ArrayList<SnapRect>(windowsTopToBottom.size)
-        for (layer in windowsTopToBottom) {
-            val clippedWin = layer.windowBounds.clippedTo(screenW, screenH)
-            for (raw in layer.rawClickables) {
-                val rect = raw.clippedTo(screenW, screenH)
-                if (rect.isEmpty) continue
-                if (isOccluded(rect, occluders)) continue
-                visible.add(rect)
-            }
-            if (layer.occludesLowerWindows) {
-                if (layer.occlusionRects.isNotEmpty()) {
-                    for (occ in layer.occlusionRects) {
-                        val clippedOcc = occ.clippedTo(screenW, screenH)
-                        if (!clippedOcc.isEmpty) occluders.add(clippedOcc)
-                    }
-                } else if (!clippedWin.isEmpty) {
-                    occluders.add(clippedWin)
-                }
-            }
-        }
+        val visible = mergeVisibleClickablesFromWindows(windowsTopToBottom, screenW, screenH)
         return buildCandidates(
             rawClickables = visible,
             density = density,
@@ -235,18 +213,6 @@ internal object FocusNextSelector {
             }
         }
         return bestIndex
-    }
-
-    private fun isOccluded(rect: SnapRect, occluders: List<SnapRect>): Boolean {
-        if (occluders.isEmpty() || rect.isEmpty) return false
-        val cx = rect.centerX
-        val cy = rect.centerY
-        for (occ in occluders) {
-            if (occ.contains(cx, cy) || rect.overlapArea(occ) * 100L >= rect.area * HIGHER_WINDOW_OCCLUSION_PERCENT) {
-                return true
-            }
-        }
-        return false
     }
 }
 

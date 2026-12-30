@@ -689,6 +689,11 @@ class RepoPolicyTest {
             "app/src/main/java/io/github/opentouchpad/OfflineVoiceController.kt",
             "app/src/main/java/io/github/opentouchpad/TargetScanCoordinator.kt",
             "app/src/main/java/io/github/opentouchpad/DwellEdgeController.kt",
+            "app/src/main/java/io/github/opentouchpad/AssistSnapMath.kt",
+            "app/src/main/java/io/github/opentouchpad/AssistSnapOcclusion.kt",
+            "app/src/main/java/io/github/opentouchpad/AssistSnapCandidateFilter.kt",
+            "app/src/main/java/io/github/opentouchpad/AssistSnapStrategyEngine.kt",
+            "app/src/main/java/io/github/opentouchpad/settings/ButtonSlotEditorState.kt",
         )
         val androidImportRegex = Regex("""^\s*import\s+android\.""", RegexOption.MULTILINE)
         val resourceRegex = Regex("""\bR\.|\.(labelRes|iconRes)\b""")

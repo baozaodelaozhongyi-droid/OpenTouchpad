@@ -41,235 +41,63 @@ internal fun SharedPreferences.safeGetString(key: String, defValue: String?): St
     defValue
 }
 
-/** 全部设置都存在本地 SharedPreferences，不联网、不上传、无遥测。 */
+/**
+ * 全部设置都存在本地 SharedPreferences，不联网、不上传、无遥测。
+ * 通过接口委托组合分组存储（按钮页 / 无障碍辅助 / 悬浮球手势 / 位置），并由独立模块负责历史迁移与配置快照。
+ */
 class Prefs internal constructor(
     private val sp: SharedPreferences,
     private val pageStore: ButtonPageStore = ButtonPageStore(sp),
-) : ButtonPageSettings by pageStore {
+    private val assistStore: AssistPrefsStore = AssistPrefsStore(sp),
+    private val ballStore: FloatingBallPrefsStore = FloatingBallPrefsStore(sp),
+    private val positionStore: OverlayPositionStore = OverlayPositionStore(sp),
+) : ButtonPageSettings by pageStore,
+    AssistSettings by assistStore,
+    FloatingBallSettings by ballStore,
+    OverlayPositionSettings by positionStore {
     constructor(ctx: Context) : this(ctx.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE))
 
-    fun featureEnabled(key: String): Boolean = sp.safeGetBoolean("assist_$key", false)
+    private val snapshotStore = PrefsSnapshotStore(sp, pageStore::clearCaches)
 
-    fun setFeatureEnabled(key: String, enabled: Boolean) {
-        sp.edit().putBoolean("assist_$key", enabled).apply()
+    init {
+        PrefsMigration.runStartupRepairAndMigrations(sp)
     }
 
+    // ── 无障碍辅助内部桥接（保持内部类型不暴露为公开接口） ──
     internal var assistSnapStrength: Int
-        get() = sp.safeGetInt(AssistSnapConfig.KEY_STRENGTH, AssistSnapConfig.DEFAULT_STRENGTH)
-            .coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH)
-        set(value) = sp.edit()
-            .putInt(AssistSnapConfig.KEY_STRENGTH, value.coerceIn(AssistSnapConfig.MIN_STRENGTH, AssistSnapConfig.MAX_STRENGTH))
-            .apply()
+        get() = assistStore.assistSnapStrength
+        set(value) { assistStore.assistSnapStrength = value }
 
     internal var assistSnapBrake: Int
-        get() = sp.safeGetInt(AssistSnapConfig.KEY_BRAKE, AssistSnapConfig.DEFAULT_BRAKE)
-            .coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE)
-        set(value) = sp.edit()
-            .putInt(AssistSnapConfig.KEY_BRAKE, value.coerceIn(AssistSnapConfig.MIN_BRAKE, AssistSnapConfig.MAX_BRAKE))
-            .apply()
+        get() = assistStore.assistSnapBrake
+        set(value) { assistStore.assistSnapBrake = value }
 
     internal var assistSnapRadiusDp: Int
-        get() = sp.safeGetInt(AssistSnapConfig.KEY_RADIUS, AssistSnapConfig.DEFAULT_RADIUS_DP)
-            .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
-        set(value) = sp.edit()
-            .putInt(AssistSnapConfig.KEY_RADIUS, value.coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP))
-            .apply()
+        get() = assistStore.assistSnapRadiusDp
+        set(value) { assistStore.assistSnapRadiusDp = value }
 
     internal var assistSnapHighlight: Boolean
-        get() = sp.safeGetBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, AssistSnapConfig.DEFAULT_SHOW_HIGHLIGHT)
-        set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, value).apply()
+        get() = assistStore.assistSnapHighlight
+        set(value) { assistStore.assistSnapHighlight = value }
 
-    var dwellDelayMs: Int
-        get() = sp.safeGetInt("assistDwellDelay", 1200).coerceIn(500, 4000)
-        set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
-
-    fun switchKey(slot: Int): Int {
-        val safeSlot = slot.coerceIn(0, 3)
-        val defaultCode = AssistActions.defaultSwitchKey(safeSlot)
-        return sp.safeGetInt("assistKey_$safeSlot", defaultCode)
-            .takeIf(AssistActions::isValidSwitchKeyCode)
-            ?: defaultCode
-    }
-
-    fun setSwitchKey(slot: Int, code: Int) {
-        if (!AssistActions.isValidSwitchKeyCode(code)) return
-        sp.edit().putInt("assistKey_${slot.coerceIn(0, 3)}", code).apply()
-    }
-
-    fun switchAction(slot: Int): String {
-        val safeSlot = slot.coerceIn(0, 3)
-        return sp.safeGetString("assistKeyAction_$safeSlot", null)
-            ?.trim()
-            ?.takeIf(AssistActions::isValidAction)
-            ?: AssistActions.defaultSwitchAction(safeSlot)
-    }
-
-    fun setSwitchAction(slot: Int, action: String) {
-        val normalized = action.trim()
-        if (!AssistActions.isValidAction(normalized)) return
-        sp.edit().putString("assistKeyAction_${slot.coerceIn(0, 3)}", normalized).apply()
-    }
-
-    internal fun findDuplicateSwitchSlot(slot: Int, code: Int): Int? {
-        val safeSlot = slot.coerceIn(0, 3)
-        return (0..3).firstOrNull { other -> other != safeSlot && switchKey(other) == code }
-    }
+    internal fun findDuplicateSwitchSlot(slot: Int, code: Int): Int? =
+        assistStore.findDuplicateSwitchSlot(slot, code)
 
     internal fun setSwitchBinding(
         slot: Int,
         code: Int,
         action: String,
         maxKeyCode: Int = AssistActions.MAX_SWITCH_KEY_CODE,
-    ): SwitchBindingSaveResult {
-        val safeSlot = slot.coerceIn(0, 3)
-        val upperBound = maxKeyCode.coerceIn(AssistActions.MIN_SWITCH_KEY_CODE, AssistActions.MAX_SWITCH_KEY_CODE)
-        if (code !in AssistActions.MIN_SWITCH_KEY_CODE..upperBound) {
-            return SwitchBindingSaveResult.INVALID_KEY
-        }
-        val normalized = action.trim()
-        if (!AssistActions.isValidAction(normalized)) {
-            return SwitchBindingSaveResult.INVALID_ACTION
-        }
-        if (findDuplicateSwitchSlot(safeSlot, code) != null) {
-            return SwitchBindingSaveResult.DUPLICATE_KEY
-        }
-        sp.edit()
-            .putInt("assistKey_$safeSlot", code)
-            .putString("assistKeyAction_$safeSlot", normalized)
-            .apply()
-        return SwitchBindingSaveResult.SAVED
-    }
+    ): SwitchBindingSaveResult = assistStore.setSwitchBinding(slot, code, action, maxKeyCode)
 
-    fun gestureAction(name: String): String? =
-        sp.safeGetString("assistGesture_$name", null)?.trim()?.takeIf(AssistActions::isValidAction)
+    // ── 位置解析内部桥接 ──
+    internal fun resolvePadPosition(landscape: Boolean, panelW: Int, panelH: Int, screenW: Int, screenH: Int): PanelPosition? =
+        positionStore.resolvePadPosition(landscape, panelW, panelH, screenW, screenH)
 
-    fun setGestureAction(name: String, action: String) {
-        val normalized = action.trim()
-        if (AssistActions.isValidAction(normalized)) {
-            sp.edit().putString("assistGesture_$name", normalized).apply()
-        } else {
-            clearGestureAction(name)
-        }
-    }
+    internal fun resolveBallPosition(landscape: Boolean, ballSize: Int, screenW: Int, screenH: Int): PanelPosition? =
+        positionStore.resolveBallPosition(landscape, ballSize, screenW, screenH)
 
-    var gestureTwoFingerEntryEnabled: Boolean
-        get() = sp.safeGetBoolean("assist_gesture_two_finger", false)
-        set(value) = sp.edit().putBoolean("assist_gesture_two_finger", value).apply()
-
-    fun clearGestureAction(name: String) {
-        sp.edit().remove("assistGesture_$name").apply()
-    }
-
-    init {
-        repairCorruptPreferences()
-        // live.5 stored the child switch even when its parent was off.
-        // The original master switch alone controls live single-finger input.
-        if (sp.contains("realtimeSinglePress")) sp.edit().remove("realtimeSinglePress").apply()
-        // Cursor smoothing is handled solely by MutablePointerFilter under Cursor settings.
-        if (sp.contains("assist_smoothing")) sp.edit().remove("assist_smoothing").apply()
-        // Target snap now always uses center-snap semantics; remove legacy mode toggle key.
-        if (sp.contains("assistSnapCenter")) sp.edit().remove("assistSnapCenter").apply()
-        // Capture & click-correction radii were merged into a single outer assist radius setting.
-        if (sp.contains("assistSnapCaptureRadiusDp") || sp.contains("assistSnapClickRadiusDp")) {
-            val e = sp.edit()
-            if (!sp.contains(AssistSnapConfig.KEY_RADIUS)) {
-                val cap = if (sp.contains("assistSnapCaptureRadiusDp")) {
-                    sp.safeGetInt("assistSnapCaptureRadiusDp", AssistSnapConfig.DEFAULT_RADIUS_DP)
-                } else {
-                    null
-                }
-                val clk = if (sp.contains("assistSnapClickRadiusDp")) {
-                    sp.safeGetInt("assistSnapClickRadiusDp", AssistSnapConfig.DEFAULT_RADIUS_DP)
-                } else {
-                    null
-                }
-                val merged = listOfNotNull(cap, clk).max()
-                    .coerceIn(AssistSnapConfig.MIN_RADIUS_DP, AssistSnapConfig.MAX_RADIUS_DP)
-                e.putInt(AssistSnapConfig.KEY_RADIUS, merged)
-            }
-            e.remove("assistSnapCaptureRadiusDp").remove("assistSnapClickRadiusDp").apply()
-        }
-        migrateCompactLayout()
-        migrateUniformGrid()
-        migrateWarmColors()
-        migrateDarkCursor()
-    }
-
-    /** Runs one-time startup type repair per SharedPreferences instance to avoid repeated full scans. */
-    private fun repairCorruptPreferences() {
-        val shouldScan = synchronized(repairedStores) { repairedStores.add(sp) }
-        if (!shouldScan) return
-        val snapshot = runCatching { sp.all }.getOrNull() ?: return
-        val corruptKeys = findCorruptPreferenceKeys(snapshot)
-        if (corruptKeys.isEmpty()) return
-        val editor = sp.edit()
-        for (key in corruptKeys) {
-            if (key in MIGRATION_FLAG_KEYS) {
-                editor.putBoolean(key, true)
-            } else {
-                editor.remove(key)
-            }
-        }
-        editor.apply()
-    }
-
-    /** v0.5.3：光标默认改成暖黑实心箭头 + 白色描边。还在用旧默认（象牙白）的用户一起换掉，只执行一次。 */
-    private fun migrateDarkCursor() {
-        if (sp.safeGetBoolean("darkCursorV053", false)) return
-        val e = sp.edit().putBoolean("darkCursorV053", true)
-        val c = sp.safeGetInt("cursorColor", 0xFFFAF9F5.toInt())
-        if (c == 0xFFFAF9F5.toInt() || c == 0xFFFFFFFF.toInt()) e.putInt("cursorColor", 0xFF141413.toInt())
-        e.apply()
-    }
-
-    /** v0.5.1：光标颜色换成暖色系，旧的高饱和色映射到最接近的新颜色。只执行一次。 */
-    private fun migrateWarmColors() {
-        if (sp.safeGetBoolean("warmColorsV051", false)) return
-        val map = mapOf(
-            0xFFFFFFFF.toInt() to 0xFFFAF9F5.toInt(),
-            0xFF000000.toInt() to 0xFF141413.toInt(),
-            0xFFFFEB3B.toInt() to 0xFFD4A27F.toInt(),
-            0xFF00E5FF.toInt() to 0xFF6A9BCC.toInt(),
-            0xFFFF4081.toInt() to 0xFFD97757.toInt(),
-            0xFF76FF03.toInt() to 0xFF7A9A5B.toInt(),
-        )
-        val e = sp.edit().putBoolean("warmColorsV051", true)
-        if (sp.contains("cursorColor")) map[sp.safeGetInt("cursorColor", 0)]?.let { e.putInt("cursorColor", it) }
-        e.apply()
-    }
-
-    /**
-     * v0.4.4：改成等间距网格。高度改为「网格最小高度 + 额外高度」，额外高度归零；
-     * 宽度再缩到 85%，按钮间距最多 3dp。只执行一次。
-     */
-    private fun migrateUniformGrid() {
-        if (sp.safeGetBoolean("uniformGridV044", false)) return
-        val e = sp.edit().putBoolean("uniformGridV044", true).putInt("extraHeightDp", 0)
-        sp.safeGetInt("panelWidthDp", 0).takeIf { it > 0 }?.let {
-            e.putInt("panelWidthDp", (it * 0.85f).toInt().coerceIn(PANEL_MIN_WIDTH_DP, DEFAULT_PANEL_WIDTH_DP))
-        }
-        if (sp.safeGetInt("buttonSpacing", DEFAULT_BUTTON_SPACING_DP) > DEFAULT_BUTTON_SPACING_DP) {
-            e.putInt("buttonSpacing", DEFAULT_BUTTON_SPACING_DP)
-        }
-        e.apply()
-    }
-
-    /**
-     * v0.4.3：整体缩小。已经手动调过尺寸的用户，宽高各缩到 80%，只执行一次。
-     * 之后用户再调的尺寸原样保留。
-     */
-    private fun migrateCompactLayout() {
-        if (sp.safeGetBoolean("compactLayoutV043", false)) return
-        val e = sp.edit().putBoolean("compactLayoutV043", true)
-        sp.safeGetInt("panelWidthDp", 0).takeIf { it > 0 }?.let {
-            e.putInt("panelWidthDp", (it * 0.8f).toInt().coerceAtLeast(PANEL_MIN_WIDTH_DP))
-        }
-        sp.safeGetInt("controlHeightDp", 0).takeIf { it > 0 }?.let {
-            e.putInt("controlHeightDp", (it * 0.8f).toInt().coerceAtLeast(CONTROL_MIN_SIZE_DP))
-        }
-        e.apply()
-    }
-
+    // ── 外观与实时预览 ──
     var themeMode: ThemeMode
         get() = sp.safeGetString("themeMode", null)?.let { ThemeMode.fromId(it) } ?: ThemeMode.LIGHT
         set(v) = sp.edit().putString("themeMode", v.id).apply()
@@ -289,17 +117,11 @@ class Prefs internal constructor(
         get() = sp.safeGetInt("settingsBgScrimPercent", 70)
         set(v) = sp.edit().putInt("settingsBgScrimPercent", v.coerceIn(10, 95)).apply()
 
-    private fun getLiveInt(key: String, defaultValue: Int): Int {
-        if (hasLiveIntOverrides) {
-            liveIntOverrides[key]?.let { return it }
-        }
-        return sp.safeGetInt(key, defaultValue)
-    }
+    private fun getLiveInt(key: String, defaultValue: Int): Int =
+        LiveIntPreviewStore.get(sp, key, defaultValue)
 
-    private fun putLiveInt(key: String, value: Int) {
-        clearLivePreviewInt(key)
-        sp.edit().putInt(key, value).apply()
-    }
+    private fun putLiveInt(key: String, value: Int) =
+        LiveIntPreviewStore.put(sp, key, value)
 
     /** 触控板自定义背景横向焦点位置 (0% ~ 100%)，默认 50% (居中) */
     var touchpadBgFocusXPercent: Int
@@ -311,25 +133,23 @@ class Prefs internal constructor(
         get() = getLiveInt("touchpadBgFocusYPercent", 50).coerceIn(0, 100)
         set(v) = putLiveInt("touchpadBgFocusYPercent", v.coerceIn(0, 100))
 
-    fun previewPanelWidthDp(v: Int) = setLivePreviewInt("panelWidthDp", v)
-    fun previewExtraHeightDp(v: Int) = setLivePreviewInt("extraHeightDp", v)
-    fun previewTouchpadBgFocusXPercent(v: Int) = setLivePreviewInt("touchpadBgFocusXPercent", v.coerceIn(0, 100))
-    fun previewTouchpadBgFocusYPercent(v: Int) = setLivePreviewInt("touchpadBgFocusYPercent", v.coerceIn(0, 100))
+    fun previewPanelWidthDp(v: Int) = LiveIntPreviewStore.set("panelWidthDp", v)
+    fun previewExtraHeightDp(v: Int) = LiveIntPreviewStore.set("extraHeightDp", v)
+    fun previewTouchpadBgFocusXPercent(v: Int) = LiveIntPreviewStore.set("touchpadBgFocusXPercent", v.coerceIn(0, 100))
+    fun previewTouchpadBgFocusYPercent(v: Int) = LiveIntPreviewStore.set("touchpadBgFocusYPercent", v.coerceIn(0, 100))
     fun previewOpacityPercent(v: Int) =
-        setLivePreviewInt("opacity", v.coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT))
+        LiveIntPreviewStore.set("opacity", v.coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT))
     fun previewTouchpadOpacityPercent(v: Int) =
-        setLivePreviewInt("touchpadOpacity", v.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT))
-    fun previewButtonSpacingDp(v: Int) = setLivePreviewInt("buttonSpacing", v)
-    fun previewFloatingBallSizeDp(v: Int) = setLivePreviewInt("floatingBallSize", v)
-    fun previewFloatingBallOpacityPercent(v: Int) = setLivePreviewInt("floatingBallOpacity", v)
-    fun previewBallRadialOpacityPercent(v: Int) =
-        setLivePreviewInt("ballRadialOpacity", v.coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT))
-    fun previewCursorSizeDp(v: Int) = setLivePreviewInt("cursorSize", v)
-    fun previewCursorOpacityPercent(v: Int) = setLivePreviewInt("cursorOpacity", v)
+        LiveIntPreviewStore.set("touchpadOpacity", v.coerceIn(TOUCHPAD_OPACITY_MIN_PERCENT, TOUCHPAD_OPACITY_MAX_PERCENT))
+    fun previewButtonSpacingDp(v: Int) = LiveIntPreviewStore.set("buttonSpacing", v)
+    fun previewFloatingBallSizeDp(v: Int) = LiveIntPreviewStore.set("floatingBallSize", v)
+    fun previewFloatingBallOpacityPercent(v: Int) = LiveIntPreviewStore.set("floatingBallOpacity", v)
+    fun previewCursorSizeDp(v: Int) = LiveIntPreviewStore.set("cursorSize", v)
+    fun previewCursorOpacityPercent(v: Int) = LiveIntPreviewStore.set("cursorOpacity", v)
     fun previewDragHandSizeDp(v: Int) =
-        setLivePreviewInt("dragHandSize", v.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
+        LiveIntPreviewStore.set("dragHandSize", v.coerceIn(DRAG_HAND_MIN_DP, DRAG_HAND_MAX_DP))
     fun previewDragHandOpacityPercent(v: Int) =
-        setLivePreviewInt("dragHandOpacity", v.coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT))
+        LiveIntPreviewStore.set("dragHandOpacity", v.coerceIn(DRAG_HAND_OPACITY_MIN_PERCENT, DRAG_HAND_OPACITY_MAX_PERCENT))
 
     // ── 光标 ──
     var sensitivity: Float
@@ -402,7 +222,7 @@ class Prefs internal constructor(
     var cursorSizeDp: Int
         get() = getLiveInt("cursorSize", CURSOR_DEFAULT_DP).coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP)
         set(v) {
-            clearLivePreviewInt("cursorSize")
+            LiveIntPreviewStore.clear("cursorSize")
             val clamped = v.coerceIn(CURSOR_MIN_DP, CURSOR_MAX_DP)
             val editor = sp.edit()
             if (!sp.contains("dragHandSize")) {
@@ -416,7 +236,7 @@ class Prefs internal constructor(
     var cursorOpacityPercent: Int
         get() = getLiveInt("cursorOpacity", 100).coerceIn(10, 100)
         set(v) {
-            clearLivePreviewInt("cursorOpacity")
+            LiveIntPreviewStore.clear("cursorOpacity")
             val clamped = v.coerceIn(10, 100)
             val editor = sp.edit()
             if (!sp.contains("dragHandOpacity")) {
@@ -453,7 +273,7 @@ class Prefs internal constructor(
         get() = sp.safeGetInt("touchRingColor", 0)
         set(v) = sp.edit().putInt("touchRingColor", v).apply()
 
-    // ── 触控板 ──
+    // ── 触控板与悬浮球外观 ──
     /** 触控板颜色；0 表示跟随主题默认色。 */
     var touchpadColor: Int
         get() = sp.safeGetInt("touchpadColor", 0)
@@ -492,7 +312,7 @@ class Prefs internal constructor(
     var opacityPercent: Int
         get() = getLiveInt("opacity", 75).coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT)
         set(v) {
-            clearLivePreviewInt("opacity")
+            LiveIntPreviewStore.clear("opacity")
             val clamped = v.coerceIn(BUTTON_OPACITY_MIN_PERCENT, BUTTON_OPACITY_MAX_PERCENT)
             val editor = sp.edit()
             if (!sp.contains("touchpadOpacity")) {
@@ -527,94 +347,9 @@ class Prefs internal constructor(
         get() = getLiveInt("floatingBallOpacity", 90)
         set(v) = putLiveInt("floatingBallOpacity", v)
 
-    /** 面板左上角坐标；-1 表示"自动贴在底部居中"。 */
-    var padX: Int
-        get() = sp.safeGetInt("padX", -1)
-        set(v) = sp.edit().putInt("padX", v).apply()
-
-    var padY: Int
-        get() = sp.safeGetInt("padY", -1)
-        set(v) = sp.edit().putInt("padY", v).apply()
-
-    fun setPadPosition(
-        landscape: Boolean,
-        x: Int,
-        y: Int,
-        screenW: Int = 0,
-        screenH: Int = 0,
-        panelW: Int = 0,
-        panelH: Int = 0,
-    ) {
-        val keyX = panelPrefKey(landscape, isY = false)
-        val keyY = panelPrefKey(landscape, isY = true)
-        val editor = sp.edit()
-            .putInt(keyX, x).putInt("padX", x)
-            .putInt(keyY, y).putInt("padY", y)
-        if (screenW > 0 && panelW > 0) {
-            editor.putFloat(
-                panelFracPrefKey(landscape, isY = false),
-                encodeNormalizedPosition(x, screenW - panelW),
-            )
-        }
-        if (screenH > 0 && panelH > 0) {
-            editor.putFloat(
-                panelFracPrefKey(landscape, isY = true),
-                encodeNormalizedPosition(y, screenH - panelH),
-            )
-        }
-        editor.apply()
-    }
-
-    private fun getPadFrac(landscape: Boolean, isY: Boolean): Float {
-        val key = panelFracPrefKey(landscape, isY = isY)
-        val v = sp.safeGetFloat(key, -1f)
-        if (v.isFinite() && v >= 0f) return v
-        val hasLandscapeSpecificPixel = landscape && sp.safeGetInt(panelPrefKey(true, isY = isY), -1) >= 0
-        if (landscape && !hasLandscapeSpecificPixel) {
-            val portraitFrac = sp.safeGetFloat(panelFracPrefKey(false, isY = isY), -1f)
-            if (portraitFrac.isFinite() && portraitFrac >= 0f) return portraitFrac
-        }
-        return -1f
-    }
-
-    internal fun resolvePadPosition(landscape: Boolean, panelW: Int, panelH: Int, screenW: Int, screenH: Int): PanelPosition? {
-        val fracX = getPadFrac(landscape, isY = false)
-        val fracY = getPadFrac(landscape, isY = true)
-        val maxX = (screenW - panelW.coerceAtLeast(0)).coerceAtLeast(0)
-        val maxY = (screenH - panelH.coerceAtLeast(0)).coerceAtLeast(0)
-        val x = if (fracX >= 0f) decodeNormalizedPosition(fracX, maxX) else getPadX(landscape)
-        val y = if (fracY >= 0f) decodeNormalizedPosition(fracY, maxY) else getPadY(landscape)
-        if (x < 0 || y < 0) return null
-        return clampPanelPosition(x, y, panelW, panelH, screenW, screenH)
-    }
-
-    fun getPadX(landscape: Boolean): Int {
-        val key = panelPrefKey(landscape, isY = false)
-        val v = sp.safeGetInt(key, -1)
-        if (v >= 0) return v
-        return if (landscape) sp.safeGetInt("padX_portrait", sp.safeGetInt("padX", -1)) else sp.safeGetInt("padX", -1)
-    }
-
-    fun setPadX(landscape: Boolean, v: Int) {
-        val key = panelPrefKey(landscape, isY = false)
-        sp.edit().putInt(key, v).putInt("padX", v).apply()
-    }
-
-    fun getPadY(landscape: Boolean): Int {
-        val key = panelPrefKey(landscape, isY = true)
-        val v = sp.safeGetInt(key, -1)
-        if (v >= 0) return v
-        return if (landscape) sp.safeGetInt("padY_portrait", sp.safeGetInt("padY", -1)) else sp.safeGetInt("padY", -1)
-    }
-
-    fun setPadY(landscape: Boolean, v: Int) {
-        val key = panelPrefKey(landscape, isY = true)
-        sp.edit().putInt(key, v).putInt("padY", v).apply()
-    }
-
     fun setPanelSize(widthDp: Int, widthPercent: Int, extraHeightDp: Int) {
-        clearLivePreviewInt("panelWidthDp")
-        clearLivePreviewInt("extraHeightDp")
+        LiveIntPreviewStore.clear("panelWidthDp")
+        LiveIntPreviewStore.clear("extraHeightDp")
         sp.edit()
             .putInt("panelWidthDp", widthDp)
             .putInt("padWidthPercent", widthPercent)
@@ -622,115 +357,7 @@ class Prefs internal constructor(
             .apply()
     }
 
-    /** Floating ball top-left coordinates; -1 means the default right-center position. */
-    var ballX: Int
-        get() = sp.safeGetInt("ballX", -1)
-        set(v) = sp.edit().putInt("ballX", v).apply()
-
-    var ballY: Int
-        get() = sp.safeGetInt("ballY", -1)
-        set(v) = sp.edit().putInt("ballY", v).apply()
-
-    fun setBallPosition(
-        landscape: Boolean,
-        x: Int,
-        y: Int,
-        screenW: Int = 0,
-        screenH: Int = 0,
-        ballSize: Int = 0,
-    ) {
-        val keyX = floatingBallPrefKey(landscape, isY = false)
-        val keyY = floatingBallPrefKey(landscape, isY = true)
-        val editor = sp.edit()
-            .putInt(keyX, x).putInt("ballX", x)
-            .putInt(keyY, y).putInt("ballY", y)
-        if (screenW > 0 && ballSize > 0) {
-            editor.putFloat(
-                floatingBallFracPrefKey(landscape, isY = false),
-                encodeNormalizedPosition(x, screenW - ballSize),
-            )
-        }
-        if (screenH > 0 && ballSize > 0) {
-            editor.putFloat(
-                floatingBallFracPrefKey(landscape, isY = true),
-                encodeNormalizedPosition(y, screenH - ballSize),
-            )
-        }
-        editor.apply()
-    }
-
-    private fun getBallFrac(landscape: Boolean, isY: Boolean): Float {
-        val key = floatingBallFracPrefKey(landscape, isY = isY)
-        val v = sp.safeGetFloat(key, -1f)
-        if (v.isFinite() && v >= 0f) return v
-        val hasLandscapeSpecificPixel = landscape && sp.safeGetInt(floatingBallPrefKey(true, isY = isY), -1) >= 0
-        if (landscape && !hasLandscapeSpecificPixel) {
-            val portraitFrac = sp.safeGetFloat(floatingBallFracPrefKey(false, isY = isY), -1f)
-            if (portraitFrac.isFinite() && portraitFrac >= 0f) return portraitFrac
-        }
-        return -1f
-    }
-
-    internal fun resolveBallPosition(landscape: Boolean, ballSize: Int, screenW: Int, screenH: Int): PanelPosition? {
-        val fracX = getBallFrac(landscape, isY = false)
-        val fracY = getBallFrac(landscape, isY = true)
-        val maxX = (screenW - ballSize.coerceAtLeast(0)).coerceAtLeast(0)
-        val maxY = (screenH - ballSize.coerceAtLeast(0)).coerceAtLeast(0)
-        val x = if (fracX >= 0f) decodeNormalizedPosition(fracX, maxX) else getBallX(landscape)
-        val y = if (fracY >= 0f) decodeNormalizedPosition(fracY, maxY) else getBallY(landscape)
-        if (x < 0 || y < 0) return null
-        return clampFloatingBallPosition(x, y, ballSize, screenW, screenH)
-    }
-
-    fun getBallX(landscape: Boolean): Int {
-        val key = floatingBallPrefKey(landscape, isY = false)
-        val v = sp.safeGetInt(key, -1)
-        if (v >= 0) return v
-        return if (landscape) sp.safeGetInt("ballX_portrait", sp.safeGetInt("ballX", -1)) else sp.safeGetInt("ballX", -1)
-    }
-
-    fun setBallX(landscape: Boolean, v: Int) {
-        val key = floatingBallPrefKey(landscape, isY = false)
-        sp.edit().putInt(key, v).putInt("ballX", v).apply()
-    }
-
-    fun getBallY(landscape: Boolean): Int {
-        val key = floatingBallPrefKey(landscape, isY = true)
-        val v = sp.safeGetInt(key, -1)
-        if (v >= 0) return v
-        return if (landscape) sp.safeGetInt("ballY_portrait", sp.safeGetInt("ballY", -1)) else sp.safeGetInt("ballY", -1)
-    }
-
-    fun setBallY(landscape: Boolean, v: Int) {
-        val key = floatingBallPrefKey(landscape, isY = true)
-        sp.edit().putInt(key, v).putInt("ballY", v).apply()
-    }
-
-    fun resetPositions() {
-        sp.edit()
-            .putInt("padX", -1)
-            .putInt("padY", -1)
-            .putInt("ballX", -1)
-            .putInt("ballY", -1)
-            .remove("ballX_portrait")
-            .remove("ballX_landscape")
-            .remove("ballY_portrait")
-            .remove("ballY_landscape")
-            .remove("ballXFrac_portrait")
-            .remove("ballXFrac_landscape")
-            .remove("ballYFrac_portrait")
-            .remove("ballYFrac_landscape")
-            .remove("padX_portrait")
-            .remove("padX_landscape")
-            .remove("padY_portrait")
-            .remove("padY_landscape")
-            .remove("padXFrac_portrait")
-            .remove("padXFrac_landscape")
-            .remove("padYFrac_portrait")
-            .remove("padYFrac_landscape")
-            .apply()
-    }
-
+    // ── 窗口状态与保活 ──
     var minimized: Boolean
         get() = sp.safeGetBoolean("minimized", false)
         set(v) = sp.edit().putBoolean("minimized", v).apply()
@@ -778,527 +405,7 @@ class Prefs internal constructor(
         get() = sp.safeGetBoolean("minimizedByKeyboard", false)
         set(v) = sp.edit().putBoolean("minimizedByKeyboard", v).apply()
 
-    // ── 悬浮球手势动作 ──
-    /** 是否开启悬浮球手势动作。默认开启。关闭后点击直接展开触控板，拖动直接移动悬浮球。 */
-    var ballGesturesEnabled: Boolean
-        get() = sp.safeGetBoolean("ballGesturesEnabled", true)
-        set(v) = sp.edit().putBoolean("ballGesturesEnabled", v).apply()
-
-    /** 是否开启悬浮球 8 方向斜向滑动（左上 / 右上 / 左下 / 右下）。默认关闭，仅保留四向以提高防误触容差。 */
-    var ballDiagonalSwipesEnabled: Boolean
-        get() = sp.safeGetBoolean("ballDiagonalSwipesEnabled", false)
-        set(v) = sp.edit().putBoolean("ballDiagonalSwipesEnabled", v).apply()
-
-    /** 悬浮球滑动轨道吸附模式（磁吸轨道 / 严格锁轨 / 自由跟随）。默认磁吸轨道。 */
-    var ballSwipeTrackMode: BallSwipeTrackMode
-        get() = BallSwipeTrackMode.fromId(sp.safeGetString("ballSwipeTrackMode", null))
-        set(v) = sp.edit().putString("ballSwipeTrackMode", v.id).apply()
-
-    /** 悬浮球滑出触发方向后，拉回中心区域是否打断取消。默认开启。 */
-    var ballSwipeCancelOnReturn: Boolean
-        get() = sp.safeGetBoolean("ballSwipeCancelOnReturn", true)
-        set(v) = sp.edit().putBoolean("ballSwipeCancelOnReturn", v).apply()
-
-    /** 悬浮球滑出触发方向后，滑向其他方向（跨扇区或侧向折转）是否立即打断取消。默认开启。 */
-    var ballSwipeCancelOnOtherDirection: Boolean
-        get() = sp.safeGetBoolean("ballSwipeCancelOnOtherDirection", true)
-        set(v) = sp.edit().putBoolean("ballSwipeCancelOnOtherDirection", v).apply()
-
-    /** 是否开启智能扇区分配（仅已绑定动作的方向参与扇区划分）。默认开启。 */
-    var ballSwipeSmartSectors: Boolean
-        get() = sp.safeGetBoolean("ballSwipeSmartSectors", true)
-        set(v) = sp.edit().putBoolean("ballSwipeSmartSectors", v).apply()
-
-    /** 8 方向模式下正方向（上/下/左/右）扇区角度宽度（45..70°），默认 56°。 */
-    var ballSwipeCardinalSectorDeg: Int
-        get() = sp.safeGetInt("ballSwipeCardinalSectorDeg", BALL_CARDINAL_SECTOR_DEFAULT_DEG)
-            .coerceIn(BALL_CARDINAL_SECTOR_MIN_DEG, BALL_CARDINAL_SECTOR_MAX_DEG)
-        set(v) = sp.edit()
-            .putInt(
-                "ballSwipeCardinalSectorDeg",
-                v.coerceIn(BALL_CARDINAL_SECTOR_MIN_DEG, BALL_CARDINAL_SECTOR_MAX_DEG),
-            )
-            .apply()
-
-    /** 是否开启悬浮球防遮挡动作提示胶囊。默认开启。 */
-    var ballGestureHintEnabled: Boolean
-        get() = sp.safeGetBoolean("ballGestureHintEnabled", true)
-        set(v) = sp.edit().putBoolean("ballGestureHintEnabled", v).apply()
-
-    var ballActionSingleTap: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSingleTap", null)) ?: PadAction.BACK
-        set(v) = sp.edit().putString("ballActionSingleTap", v.id).apply()
-
-    var ballActionDoubleTap: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionDoubleTap", null)) ?: PadAction.MINIMIZE
-        set(v) = sp.edit().putString("ballActionDoubleTap", v.id).apply()
-
-    var ballActionHeavyPress: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionHeavyPress", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionHeavyPress", v.id).apply()
-
-    /** 悬浮球重按（一阶按压）识别时长，单位 ms。默认 260ms（150..700ms）。 */
-    var ballHeavyPressMs: Int
-        get() = sp.safeGetInt("ballHeavyPressMs", BALL_HEAVY_PRESS_DEFAULT_MS)
-            .coerceIn(BALL_HEAVY_PRESS_MIN_MS.toInt(), BALL_HEAVY_PRESS_MAX_MS.toInt())
-        set(v) = sp.edit()
-            .putInt("ballHeavyPressMs", v.coerceIn(BALL_HEAVY_PRESS_MIN_MS.toInt(), BALL_HEAVY_PRESS_MAX_MS.toInt()))
-            .apply()
-
-    var ballActionLongPress: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongPress", null)) ?: PadAction.MOVE_BALL
-        set(v) = sp.edit().putString("ballActionLongPress", v.id).apply()
-
-    var ballActionSwipeUp: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeUp", null)) ?: PadAction.HOME
-        set(v) = sp.edit().putString("ballActionSwipeUp", v.id).apply()
-
-    var ballActionSwipeDown: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeDown", null)) ?: PadAction.NOTIFICATIONS
-        set(v) = sp.edit().putString("ballActionSwipeDown", v.id).apply()
-
-    var ballActionSwipeLeft: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeLeft", null)) ?: PadAction.RECENTS
-        set(v) = sp.edit().putString("ballActionSwipeLeft", v.id).apply()
-
-    var ballActionSwipeRight: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeRight", null)) ?: PadAction.RECENTS
-        set(v) = sp.edit().putString("ballActionSwipeRight", v.id).apply()
-
-    var ballActionSwipeUpLeft: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeUpLeft", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionSwipeUpLeft", v.id).apply()
-
-    var ballActionSwipeUpRight: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeUpRight", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionSwipeUpRight", v.id).apply()
-
-    var ballActionSwipeDownLeft: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeDownLeft", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionSwipeDownLeft", v.id).apply()
-
-    var ballActionSwipeDownRight: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionSwipeDownRight", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionSwipeDownRight", v.id).apply()
-
-    var ballActionLongSwipeUp: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeUp", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeUp", v.id).apply()
-
-    var ballActionLongSwipeDown: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeDown", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeDown", v.id).apply()
-
-    var ballActionLongSwipeLeft: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeLeft", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeLeft", v.id).apply()
-
-    var ballActionLongSwipeRight: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeRight", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeRight", v.id).apply()
-
-    var ballActionLongSwipeUpLeft: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeUpLeft", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeUpLeft", v.id).apply()
-
-    var ballActionLongSwipeUpRight: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeUpRight", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeUpRight", v.id).apply()
-
-    var ballActionLongSwipeDownLeft: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeDownLeft", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeDownLeft", v.id).apply()
-
-    var ballActionLongSwipeDownRight: PadAction
-        get() = PadAction.fromId(sp.safeGetString("ballActionLongSwipeDownRight", null)) ?: PadAction.NONE
-        set(v) = sp.edit().putString("ballActionLongSwipeDownRight", v.id).apply()
-
-    var ballLongSwipeMode: BallLongSwipeMode
-        get() = BallLongSwipeMode.fromId(sp.safeGetString("ballLongSwipeMode", null))
-        set(v) = sp.edit().putString("ballLongSwipeMode", v.id).apply()
-
-    /** 悬浮球长滑悬停升级时长，单位 ms。默认 340ms（200..2000ms）。 */
-    var ballLongSwipeHoldMs: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMs", BALL_LONG_SWIPE_HOLD_DEFAULT_MS)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMs", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** 悬浮球长滑距离阈值，单位 dp。默认 92dp（56..160dp）。 */
-    var ballLongSwipeDistanceDp: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDp", BALL_LONG_SWIPE_DISTANCE_DEFAULT_DP)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDp", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Up 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsUp: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsUp", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsUp", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Down 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsDown: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsDown", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsDown", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Left 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsLeft: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsLeft", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Right 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsRight: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsRight", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsRight", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Up-Left 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsUpLeft: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsUpLeft", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsUpLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Up-Right 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsUpRight: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsUpRight", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsUpRight", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Down-Left 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsDownLeft: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsDownLeft", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsDownLeft", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Down-Right 方向长滑悬停升级时长（200..2000ms），未单独设置时回落到全局值。 */
-    var ballLongSwipeHoldMsDownRight: Int
-        get() = sp.safeGetInt("ballLongSwipeHoldMsDownRight", ballLongSwipeHoldMs)
-            .coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeHoldMsDownRight", v.coerceIn(BALL_LONG_SWIPE_HOLD_MIN_MS, BALL_LONG_SWIPE_HOLD_MAX_MS))
-            .apply()
-
-    /** Up 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpUp: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpUp", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpUp", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Down 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpDown: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpDown", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpDown", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Left 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpLeft: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpLeft", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpLeft", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Right 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpRight: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpRight", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpRight", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Up-Left 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpUpLeft: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpUpLeft", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpUpLeft", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Up-Right 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpUpRight: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpUpRight", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpUpRight", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Down-Left 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpDownLeft: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpDownLeft", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpDownLeft", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Down-Right 方向长滑触发距离（56..160dp），未单独设置时回落到全局值。 */
-    var ballLongSwipeDistanceDpDownRight: Int
-        get() = sp.safeGetInt("ballLongSwipeDistanceDpDownRight", ballLongSwipeDistanceDp)
-            .coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeDistanceDpDownRight", v.coerceIn(BALL_LONG_SWIPE_DISTANCE_MIN_DP, BALL_LONG_SWIPE_DISTANCE_MAX_DP))
-            .apply()
-
-    /** Up 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatUp: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatUp")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatUp", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeUp)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatUp", v).apply()
-
-    /** Down 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatDown: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatDown")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatDown", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeDown)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatDown", v).apply()
-
-    /** Left 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatLeft: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatLeft")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatLeft", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeLeft)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatLeft", v).apply()
-
-    /** Right 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatRight: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatRight")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatRight", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeRight)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatRight", v).apply()
-
-    /** Up-Left 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatUpLeft: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatUpLeft")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatUpLeft", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeUpLeft)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatUpLeft", v).apply()
-
-    /** Up-Right 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatUpRight: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatUpRight")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatUpRight", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeUpRight)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatUpRight", v).apply()
-
-    /** Down-Left 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatDownLeft: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatDownLeft")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatDownLeft", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeDownLeft)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatDownLeft", v).apply()
-
-    /** Down-Right 方向长滑不松手持续触发开关；未设置时按动作默认（音量加减开启）。 */
-    var ballLongSwipeRepeatDownRight: Boolean
-        get() = if (sp.contains("ballLongSwipeRepeatDownRight")) {
-            sp.safeGetBoolean("ballLongSwipeRepeatDownRight", false)
-        } else {
-            defaultBallLongSwipeRepeatEnabled(ballActionLongSwipeDownRight)
-        }
-        set(v) = sp.edit().putBoolean("ballLongSwipeRepeatDownRight", v).apply()
-
-    /** 长滑持续触发间隔，单位 ms。默认 180ms（80..500ms）。 */
-    var ballLongSwipeRepeatIntervalMs: Int
-        get() = sp.safeGetInt("ballLongSwipeRepeatIntervalMs", BALL_LONG_SWIPE_REPEAT_INTERVAL_DEFAULT_MS)
-            .coerceIn(BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS, BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongSwipeRepeatIntervalMs", v.coerceIn(BALL_LONG_SWIPE_REPEAT_INTERVAL_MIN_MS, BALL_LONG_SWIPE_REPEAT_INTERVAL_MAX_MS))
-            .apply()
-
-    /** 悬浮球长重按（二阶长按 / 移动悬浮球）识别时长，单位 ms。默认 450ms（200..1500ms）。 */
-    var ballLongPressMs: Int
-        get() = sp.safeGetInt("ballLongPressMs", BALL_LONG_PRESS_DEFAULT_MS)
-            .coerceIn(BALL_LONG_PRESS_MIN_MS, BALL_LONG_PRESS_MAX_MS)
-        set(v) = sp.edit()
-            .putInt("ballLongPressMs", v.coerceIn(BALL_LONG_PRESS_MIN_MS, BALL_LONG_PRESS_MAX_MS))
-            .apply()
-
-    // ── 悬浮球环形快捷工具栏 ──
-    /** 环形快捷工具栏交互模式（混合 / 弹出点按 / 按住划选）。默认混合。 */
-    var ballRadialInteractionMode: BallRadialInteractionMode
-        get() = BallRadialInteractionMode.fromId(sp.safeGetString("ballRadialInteractionMode", null))
-        set(v) = sp.edit().putString("ballRadialInteractionMode", v.id).apply()
-
-    /** 环形快捷工具栏展开半径（52..140dp），默认 96dp。 */
-    var ballRadialRadiusDp: Int
-        get() = sp.safeGetInt("ballRadialRadiusDp", BALL_RADIAL_RADIUS_DEFAULT_DP)
-            .coerceIn(BALL_RADIAL_RADIUS_MIN_DP, BALL_RADIAL_RADIUS_MAX_DP)
-        set(v) = sp.edit()
-            .putInt("ballRadialRadiusDp", v.coerceIn(BALL_RADIAL_RADIUS_MIN_DP, BALL_RADIAL_RADIUS_MAX_DP))
-            .apply()
-
-    /** 环形快捷工具栏按钮颜色；0 表示跟随主题默认色，COLOR_DYNAMIC 表示跟随壁纸动态取色。 */
-    var ballRadialColor: Int
-        get() = sp.safeGetInt("ballRadialColor", 0)
-        set(v) = sp.edit().putInt("ballRadialColor", v).apply()
-
-    /** 环形快捷工具栏不透明度（20..100%），默认 95%。 */
-    var ballRadialOpacityPercent: Int
-        get() = getLiveInt("ballRadialOpacity", BALL_RADIAL_OPACITY_DEFAULT_PERCENT)
-            .coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT)
-        set(v) = putLiveInt(
-            "ballRadialOpacity",
-            v.coerceIn(BALL_RADIAL_OPACITY_MIN_PERCENT, BALL_RADIAL_OPACITY_MAX_PERCENT),
-        )
-
-    /** 是否在环形图标下方显示文字标签。默认开启。 */
-    var ballRadialShowLabels: Boolean
-        get() = sp.safeGetBoolean("ballRadialShowLabels", true)
-        set(v) = sp.edit().putBoolean("ballRadialShowLabels", v).apply()
-
-    /** 点按连点类动作（音量/媒体/翻页/顺时针旋转）后是否保持环形工具栏展开。默认开启。 */
-    var ballRadialKeepOpenRepeatable: Boolean
-        get() = sp.safeGetBoolean("ballRadialKeepOpenRepeatable", true)
-        set(v) = sp.edit().putBoolean("ballRadialKeepOpenRepeatable", v).apply()
-
-    /** 环形快捷工具栏槽位数量（3..8），默认 6。 */
-    var ballRadialSlotCount: Int
-        get() = sp.safeGetInt("ballRadialSlotCount", BALL_RADIAL_SLOT_DEFAULT_COUNT)
-            .coerceIn(BALL_RADIAL_SLOT_MIN, BALL_RADIAL_SLOT_MAX)
-        set(v) = sp.edit()
-            .putInt("ballRadialSlotCount", v.coerceIn(BALL_RADIAL_SLOT_MIN, BALL_RADIAL_SLOT_MAX))
-            .apply()
-
-    fun getBallRadialSlotAction(index: Int): PadAction {
-        val idx = index.coerceIn(0, BALL_RADIAL_SLOT_MAX - 1)
-        val fallback = BALL_RADIAL_DEFAULT_SLOTS[idx]
-        val saved = PadAction.fromId(sp.safeGetString("ballRadialSlot$idx", null)) ?: return fallback
-        return if (saved == PadAction.QUICK_TOOLS) fallback else saved
-    }
-
-    fun setBallRadialSlotAction(index: Int, action: PadAction) {
-        val idx = index.coerceIn(0, BALL_RADIAL_SLOT_MAX - 1)
-        val safe = if (action == PadAction.QUICK_TOOLS) BALL_RADIAL_DEFAULT_SLOTS[idx] else action
-        sp.edit().putString("ballRadialSlot$idx", safe.id).apply()
-    }
-
-    /** 运行时生效的环形快捷工具栏动作列表（过滤 NONE 与 QUICK_TOOLS；全为空时兜底默认配置）。 */
-    val ballRadialSlotActions: List<PadAction>
-        get() {
-            val count = ballRadialSlotCount
-            val configured = (0 until count)
-                .map { getBallRadialSlotAction(it) }
-                .filter { it != PadAction.NONE && it != PadAction.QUICK_TOOLS }
-            return configured.ifEmpty { BALL_RADIAL_DEFAULT_SLOTS.take(count) }
-        }
-
-    fun resetBallRadialMenu() {
-        clearLivePreviewInt("ballRadialOpacity")
-        val editor = sp.edit()
-            .remove("ballRadialInteractionMode")
-            .remove("ballRadialRadiusDp")
-            .remove("ballRadialColor")
-            .remove("ballRadialOpacity")
-            .remove("ballRadialShowLabels")
-            .remove("ballRadialKeepOpenRepeatable")
-            .remove("ballRadialSlotCount")
-        for (i in 0 until BALL_RADIAL_SLOT_MAX) {
-            editor.remove("ballRadialSlot$i")
-        }
-        editor.apply()
-    }
-
-    fun resetBallActions() {
-        sp.edit()
-            .remove("ballDiagonalSwipesEnabled")
-            .remove("ballSwipeTrackMode")
-            .remove("ballSwipeCancelOnReturn")
-            .remove("ballSwipeCancelOnOtherDirection")
-            .remove("ballSwipeSmartSectors")
-            .remove("ballSwipeCardinalSectorDeg")
-            .remove("ballGestureHintEnabled")
-            .remove("ballActionSingleTap")
-            .remove("ballActionDoubleTap")
-            .remove("ballActionHeavyPress")
-            .remove("ballHeavyPressMs")
-            .remove("ballActionLongPress")
-            .remove("ballActionSwipeUp")
-            .remove("ballActionSwipeDown")
-            .remove("ballActionSwipeLeft")
-            .remove("ballActionSwipeRight")
-            .remove("ballActionSwipeUpLeft")
-            .remove("ballActionSwipeUpRight")
-            .remove("ballActionSwipeDownLeft")
-            .remove("ballActionSwipeDownRight")
-            .remove("ballActionLongSwipeUp")
-            .remove("ballActionLongSwipeDown")
-            .remove("ballActionLongSwipeLeft")
-            .remove("ballActionLongSwipeRight")
-            .remove("ballActionLongSwipeUpLeft")
-            .remove("ballActionLongSwipeUpRight")
-            .remove("ballActionLongSwipeDownLeft")
-            .remove("ballActionLongSwipeDownRight")
-            .remove("ballLongSwipeMode")
-            .remove("ballLongSwipeHoldMs")
-            .remove("ballLongSwipeDistanceDp")
-            .remove("ballLongSwipeHoldMsUp")
-            .remove("ballLongSwipeHoldMsDown")
-            .remove("ballLongSwipeHoldMsLeft")
-            .remove("ballLongSwipeHoldMsRight")
-            .remove("ballLongSwipeHoldMsUpLeft")
-            .remove("ballLongSwipeHoldMsUpRight")
-            .remove("ballLongSwipeHoldMsDownLeft")
-            .remove("ballLongSwipeHoldMsDownRight")
-            .remove("ballLongSwipeDistanceDpUp")
-            .remove("ballLongSwipeDistanceDpDown")
-            .remove("ballLongSwipeDistanceDpLeft")
-            .remove("ballLongSwipeDistanceDpRight")
-            .remove("ballLongSwipeDistanceDpUpLeft")
-            .remove("ballLongSwipeDistanceDpUpRight")
-            .remove("ballLongSwipeDistanceDpDownLeft")
-            .remove("ballLongSwipeDistanceDpDownRight")
-            .remove("ballLongSwipeRepeatUp")
-            .remove("ballLongSwipeRepeatDown")
-            .remove("ballLongSwipeRepeatLeft")
-            .remove("ballLongSwipeRepeatRight")
-            .remove("ballLongSwipeRepeatUpLeft")
-            .remove("ballLongSwipeRepeatUpRight")
-            .remove("ballLongSwipeRepeatDownLeft")
-            .remove("ballLongSwipeRepeatDownRight")
-            .remove("ballLongSwipeRepeatIntervalMs")
-            .remove("ballLongPressMs")
-            .apply()
-        resetBallRadialMenu()
-    }
-
-
-    // ── 按钮 ──
+    // ── 按钮与手感 ──
     var buttonRadiusDp: Int
         get() = sp.safeGetInt("buttonRadius", 14)
         set(v) = sp.edit().putInt("buttonRadius", v).apply()
@@ -1324,7 +431,6 @@ class Prefs internal constructor(
         get() = sp.safeGetInt("pinchGapMs", DEFAULT_PINCH_GAP_MS).coerceIn(PINCH_GAP_MS)
         set(v) = sp.edit().putInt("pinchGapMs", v.coerceIn(PINCH_GAP_MS)).apply()
 
-    // ── 手感 ──
     // Use the faster default only while live input is available. An explicit
     // slider value (including an imported one) always takes precedence.
     var longPressMs: Int
@@ -1362,7 +468,7 @@ class Prefs internal constructor(
         set(v) = TwoFingerLayout.handSize.run { putLiveInt(key, normalize(v)) }
 
     fun previewTwoFingerHandSizeDp(v: Int) =
-        TwoFingerLayout.handSize.run { setLivePreviewInt(key, normalize(v)) }
+        TwoFingerLayout.handSize.run { LiveIntPreviewStore.set(key, normalize(v)) }
 
     var twoFingerOrientation: TwoFingerOrientation
         get() = TwoFingerOrientation.fromId(sp.safeGetString(TwoFingerOrientation.KEY, null))
@@ -1409,97 +515,31 @@ class Prefs internal constructor(
         get() = sp.safeGetBoolean("pressFeedback", true)
         set(v) = sp.edit().putBoolean("pressFeedback", v).apply()
 
-    fun registerChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
+    fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         sp.registerOnSharedPreferenceChangeListener(listener)
     }
 
-    fun unregisterChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
+    fun unregisterChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         sp.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
-    /** Freeze values at the user's request. The worker sanitizes and encodes this snapshot once. */
-    internal fun preparePortableExport(appVersion: String): () -> String {
-        val snapshot = sp.all
-        return { ConfigBackupCodec.encode(snapshot, appVersion) }
-    }
+    // ── 配置快照与重置 ──
+    internal fun preparePortableExport(appVersion: String): () -> String =
+        snapshotStore.preparePortableExport(appVersion)
 
-    fun exportPortableSnapshot(): Map<String, Any> {
-        val raw = sp.all
-        return ConfigBackupCodec.sanitizeEntries(raw)
-    }
+    fun exportPortableSnapshot(): Map<String, Any> =
+        snapshotStore.exportPortableSnapshot()
 
     fun applyPortableSnapshot(
         entries: Map<String, Any>,
         allowEmptySnapshot: Boolean = false,
-    ): Boolean {
-        val sanitized = ConfigBackupCodec.sanitizeEntries(entries)
-        if (sanitized.isEmpty() && (entries.isNotEmpty() || !allowEmptySnapshot)) {
-            return false
-        }
+    ): Boolean = snapshotStore.applyPortableSnapshot(entries, allowEmptySnapshot)
 
-        clearAllLivePreviews()
-        pageStore.clearCaches()
-
-        val editor = sp.edit()
-        for (key in ConfigBackupCodec.PORTABLE_KEYS + sp.all.keys.filter(ConfigBackupCodec::isPortableKey)) {
-            editor.remove(key)
-        }
-        // Clear legacy single-key button storage so imported layouts take precedence cleanly
-        editor.remove("buttons")
-        for ((key, value) in sanitized) {
-            when (value) {
-                is Boolean -> editor.putBoolean(key, value)
-                is Int -> editor.putInt(key, value)
-                is Float -> editor.putFloat(key, value)
-                is String -> editor.putString(key, value)
-            }
-        }
-        editor.apply()
-        return true
-    }
-
-    fun resetAll() {
-        clearAllLivePreviews()
-        pageStore.clearCaches()
-        sp.edit()
-            .clear()
-            .putBoolean("darkCursorV053", true)
-            .putBoolean("warmColorsV051", true)
-            .putBoolean("uniformGridV044", true)
-            .putBoolean("compactLayoutV043", true)
-            .apply()
-    }
+    fun resetAll() = snapshotStore.resetAll()
 
     companion object {
-        private val repairedStores: MutableSet<SharedPreferences> =
-            java.util.Collections.newSetFromMap(java.util.WeakHashMap())
-        private val liveIntOverrides = java.util.concurrent.ConcurrentHashMap<String, Int>()
-
-        @Volatile
-        private var hasLiveIntOverrides = false
-
-        internal fun setLivePreviewInt(key: String, value: Int) {
-            synchronized(liveIntOverrides) {
-                liveIntOverrides[key] = value
-                hasLiveIntOverrides = true
-            }
-        }
-
-        internal fun clearLivePreviewInt(key: String) {
-            if (!hasLiveIntOverrides) return
-            synchronized(liveIntOverrides) {
-                liveIntOverrides.remove(key)
-                hasLiveIntOverrides = liveIntOverrides.isNotEmpty()
-            }
-        }
-
-        fun clearAllLivePreviews() {
-            if (!hasLiveIntOverrides) return
-            synchronized(liveIntOverrides) {
-                liveIntOverrides.clear()
-                hasLiveIntOverrides = false
-            }
-        }
+        internal fun setLivePreviewInt(key: String, value: Int) = LiveIntPreviewStore.set(key, value)
+        internal fun clearLivePreviewInt(key: String) = LiveIntPreviewStore.clear(key)
+        fun clearAllLivePreviews() = LiveIntPreviewStore.clearAll()
     }
 }
-
