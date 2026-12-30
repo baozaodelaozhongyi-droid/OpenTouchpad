@@ -2,20 +2,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="sharedpref" path="opentouchpad.xml" />
-        <include domain="file" path="." />
-        <exclude domain="file" path="touchpad_custom_bg.webp" />
-        <exclude domain="file" path="touchpad_custom_bg.png" />
-        <exclude domain="file" path="settings_custom_bg.webp" />
-        <exclude domain="file" path="settings_custom_bg.png" />
-        <exclude domain="file" path="tmp/" />
+        <!-- Allowlist only recorded gesture templates; never back up wallpapers or temp files. -->
+        <include domain="file" path="assist-gestures" />
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="opentouchpad.xml" />
-        <include domain="file" path="." />
-        <exclude domain="file" path="touchpad_custom_bg.webp" />
-        <exclude domain="file" path="touchpad_custom_bg.png" />
-        <exclude domain="file" path="settings_custom_bg.webp" />
-        <exclude domain="file" path="settings_custom_bg.png" />
-        <exclude domain="file" path="tmp/" />
+        <!-- Allowlist only recorded gesture templates; never transfer wallpapers or temp files. -->
+        <include domain="file" path="assist-gestures" />
     </device-transfer>
 </data-extraction-rules>

@@ -1127,7 +1127,7 @@ class CustomViewsRenderingTest {
             onAttach.invoke(view)
             assertEquals(createdArrows + 1, view.arrowBitmapCreateCountForTest)
             assertEquals(createdHands + 1, view.handBitmapCreateCountForTest)
-            view.releaseCachedBitmap(recycle = true)
+            view.releaseCachedBitmap()
         }
     }
 }

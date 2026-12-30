@@ -744,30 +744,15 @@ class RepoPolicyTest {
         assertEquals("@xml/data_extraction_rules", androidAttr(appEl, "dataExtractionRules"))
         assertEquals("true", androidAttr(appEl, "enableOnBackInvokedCallback"))
 
-        val expectedExcludedWallpapers = setOf(
-            "touchpad_custom_bg.webp",
-            "touchpad_custom_bg.png",
-            "settings_custom_bg.webp",
-            "settings_custom_bg.png",
-            "tmp/",
-        )
-
         val backupRules = parseXml(File(root, "app/src/main/res/xml/backup_rules.xml"))
         assertEquals("full-backup-content", backupRules.tagName)
         val backupIncludes = childElements(backupRules, "include")
             .map { it.getAttribute("domain") to it.getAttribute("path") }
             .toSet()
-        assertTrue(
-            "backup_rules.xml must include sharedpref opentouchpad.xml",
-            ("sharedpref" to "opentouchpad.xml") in backupIncludes,
-        )
-        val backupExcludes = childElements(backupRules, "exclude")
-            .filter { it.getAttribute("domain") == "file" }
-            .map { it.getAttribute("path") }
-            .toSet()
-        assertTrue(
-            "backup_rules.xml must exclude all custom wallpaper files; missing: ${expectedExcludedWallpapers - backupExcludes}",
-            backupExcludes.containsAll(expectedExcludedWallpapers),
+        assertEquals(
+            "backup_rules.xml must allowlist only opentouchpad.xml and assist-gestures (never wildcard filesDir)",
+            setOf("sharedpref" to "opentouchpad.xml", "file" to "assist-gestures"),
+            backupIncludes,
         )
 
         val extractionRules = parseXml(File(root, "app/src/main/res/xml/data_extraction_rules.xml"))
@@ -777,17 +762,10 @@ class RepoPolicyTest {
             val includes = childElements(section, "include")
                 .map { it.getAttribute("domain") to it.getAttribute("path") }
                 .toSet()
-            assertTrue(
-                "data_extraction_rules.xml <$sectionTag> must include sharedpref opentouchpad.xml",
-                ("sharedpref" to "opentouchpad.xml") in includes,
-            )
-            val excludes = childElements(section, "exclude")
-                .filter { it.getAttribute("domain") == "file" }
-                .map { it.getAttribute("path") }
-                .toSet()
-            assertTrue(
-                "data_extraction_rules.xml <$sectionTag> must exclude all custom wallpaper files; missing: ${expectedExcludedWallpapers - excludes}",
-                excludes.containsAll(expectedExcludedWallpapers),
+            assertEquals(
+                "data_extraction_rules.xml <$sectionTag> must allowlist only opentouchpad.xml and assist-gestures",
+                setOf("sharedpref" to "opentouchpad.xml", "file" to "assist-gestures"),
+                includes,
             )
         }
     }
@@ -901,6 +879,19 @@ class RepoPolicyTest {
             "release.yml must reject manual workflow_dispatch when trigger ref does not match inputs.tag",
             releaseYml.contains("\"\$GITHUB_REF\" != \"refs/tags/\${INPUT_TAG}\""),
         )
+        assertTrue(
+            "release.yml must verify dereferenced GITHUB_SHA matches tag commit",
+            releaseYml.contains("EVENT_COMMIT=\$(git rev-parse --verify \"\${GITHUB_SHA}^{commit}\"") &&
+                releaseYml.contains("\"\$EVENT_COMMIT\" != \"\$TAG_COMMIT\""),
+        )
+        val verifyIdx = releaseYml.indexOf("\n  verify:\n")
+        val releaseJobIdx = releaseYml.indexOf("\n  release:\n")
+        assertTrue("release.yml must separate verify and release jobs", verifyIdx > 0 && releaseJobIdx > verifyIdx)
+        val verifyBlock = releaseYml.substring(verifyIdx, releaseJobIdx)
+        val releaseBlock = releaseYml.substring(releaseJobIdx)
+        assertFalse("release.yml verify job must never access signing secrets", verifyBlock.contains("secrets."))
+        assertTrue("release.yml verify job must run tests, koverVerify, and lintDebug", verifyBlock.contains("./gradlew --no-daemon test koverVerify lintDebug"))
+        assertTrue("release.yml release job must depend on verify and run only assembleRelease", releaseBlock.contains("needs: verify") && releaseBlock.contains("./gradlew --no-daemon assembleRelease"))
         assertTrue(
             "release.yml must preserve versionName and CHANGELOG checks",
             releaseYml.contains("versionName") && releaseYml.contains("CHANGELOG/CHANGELOG-\${TAG}.md"),

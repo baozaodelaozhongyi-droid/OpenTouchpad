@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <include domain="sharedpref" path="opentouchpad.xml" />
-    <include domain="file" path="." />
-    <exclude domain="file" path="touchpad_custom_bg.webp" />
-    <exclude domain="file" path="touchpad_custom_bg.png" />
-    <exclude domain="file" path="settings_custom_bg.webp" />
-    <exclude domain="file" path="settings_custom_bg.png" />
-    <exclude domain="file" path="tmp/" />
+    <!-- Allowlist only recorded gesture templates; never back up wallpapers or temp files. -->
+    <include domain="file" path="assist-gestures" />
 </full-backup-content>

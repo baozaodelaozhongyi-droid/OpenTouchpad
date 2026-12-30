@@ -8,9 +8,91 @@ import android.gesture.GestureLibrary
 import android.gesture.GestureOverlayView
 import android.view.MotionEvent
 import android.widget.Toast
+import java.io.BufferedInputStream
+import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val GESTURE_STORE_FORMAT_VERSION_V1 = 1
+private const val GESTURE_STORE_MAX_ENTRIES = 10_000
+private const val GESTURE_STORE_MAX_GESTURES_PER_ENTRY = 1_000
+private const val GESTURE_STORE_MAX_STROKES_PER_GESTURE = 1_000
+private const val GESTURE_STORE_MAX_POINTS_PER_STROKE = 100_000
+private const val GESTURE_POINT_BYTES = 16L // float x (4) + float y (4) + long timestamp (8)
+
+/**
+ * Strictly validates an AOSP `GestureStore` v1 binary file before handing it to
+ * `GestureLibrary.load()`, because AOSP silently returns without throwing (and
+ * `FileGestureLibrary.load()` returns `true` with 0 entries) on unknown format versions.
+ */
+internal fun validateGestureStoreFile(file: File): Boolean {
+    if (!file.isFile) return false
+    val length = file.length()
+    if (length < 6L) return false // short version (2) + int entryCount (4)
+    return try {
+        var remaining = length
+        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
+            val version = input.readShort().toInt()
+            remaining -= 2L
+            if (version != GESTURE_STORE_FORMAT_VERSION_V1) return false
+            val entryCount = input.readInt()
+            remaining -= 4L
+            if (entryCount !in 0..GESTURE_STORE_MAX_ENTRIES) return false
+            val scratch = ByteArray(1024)
+            repeat(entryCount) {
+                val utfByteLen = input.readUnsignedShort()
+                remaining -= 2L
+                if (utfByteLen.toLong() > remaining) return false
+                // Skip name bytes after bounds check while ensuring exact framing; GestureLibrary.load() decodes UTF.
+                if (!skipExactBytes(input, utfByteLen.toLong(), scratch)) return false
+                remaining -= utfByteLen.toLong()
+                if (remaining < 4L) return false
+                val gestureCount = input.readInt()
+                remaining -= 4L
+                if (gestureCount !in 0..GESTURE_STORE_MAX_GESTURES_PER_ENTRY) return false
+                repeat(gestureCount) {
+                    if (remaining < 12L) return false // long id (8) + int strokeCount (4)
+                    input.readLong()
+                    val strokeCount = input.readInt()
+                    remaining -= 12L
+                    if (strokeCount !in 0..GESTURE_STORE_MAX_STROKES_PER_GESTURE) return false
+                    repeat(strokeCount) {
+                        if (remaining < 4L) return false
+                        val pointCount = input.readInt()
+                        remaining -= 4L
+                        if (pointCount !in 0..GESTURE_STORE_MAX_POINTS_PER_STROKE) return false
+                        val pointBytes = pointCount.toLong() * GESTURE_POINT_BYTES
+                        if (pointBytes > remaining) return false
+                        if (!skipExactBytes(input, pointBytes, scratch)) return false
+                        remaining -= pointBytes
+                    }
+                }
+            }
+            remaining == 0L && input.read() == -1
+        }
+    } catch (_: EOFException) {
+        false
+    } catch (_: IOException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+}
+
+private fun skipExactBytes(input: DataInputStream, count: Long, scratch: ByteArray): Boolean {
+    var left = count
+    while (left > 0L) {
+        val toRead = minOf(left, scratch.size.toLong()).toInt()
+        val n = input.read(scratch, 0, toRead)
+        if (n <= 0) return false
+        left -= n.toLong()
+    }
+    return true
+}
 
 internal object GestureShortcuts {
     private const val STORE_FILE_NAME = "assist-gestures"
@@ -57,8 +139,12 @@ internal object GestureShortcuts {
             cachedTemplates = emptyMap()
             return cachedTemplates
         }
+        if (!validateGestureStoreFile(file)) {
+            // Do not cache invalid/unknown/unreadable stores as empty; preserve last-known snapshot.
+            return cachedTemplates
+        }
         val store = library(file)
-        if (!store.load()) {
+        if (runCatching { store.load() }.getOrDefault(false) != true) {
             // Do not cache a failed load as an empty library; preserve any last-known snapshot
             // so transient IO failures neither hide stored gestures nor poison future loads.
             return cachedTemplates
@@ -82,17 +168,21 @@ internal object GestureShortcuts {
             val existed = target.exists()
             if (existed) {
                 target.copyTo(tmpFile, overwrite = true)
+                if (!validateGestureStoreFile(tmpFile)) {
+                    // Refuse to overwrite an existing library with unknown version or corrupt/truncated data.
+                    return false
+                }
             }
             val store = library(tmpFile)
-            if (existed && !store.load()) {
+            if (existed && runCatching { store.load() }.getOrDefault(false) != true) {
                 // Refuse to overwrite an existing library we could not read cleanly.
                 return false
             }
             mutate(store)
-            if (!store.save() || !tmpFile.exists() || tmpFile.length() == 0L) {
+            if (!store.save() || !validateGestureStoreFile(tmpFile)) {
                 return false
             }
-            if (!commitStagedFileSafely(tmpFile, target, backupDir = stagingDir)) {
+            if (!commitStagedFileSafely(tmpFile, target)) {
                 return false
             }
             cachedFile = target

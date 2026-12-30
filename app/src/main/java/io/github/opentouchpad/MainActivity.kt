@@ -268,6 +268,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = Prefs(this)
+        val appFilesDir = applicationContext.filesDir
+        getBgIoExecutor().execute { cleanupLegacyRootTempFiles(appFilesDir) }
         applyExcludeFromRecents(prefs.excludeFromRecents)
         baseThemeDark = prefs.themeMode.resolvesToDark(systemIsDark())
         builtWithCustomSettingsBg = hasCustomSettingsBg

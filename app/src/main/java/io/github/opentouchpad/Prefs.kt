@@ -48,7 +48,7 @@ class Prefs internal constructor(
 ) : ButtonPageSettings by pageStore {
     constructor(ctx: Context) : this(ctx.getSharedPreferences("opentouchpad", Context.MODE_PRIVATE))
 
-    fun featureEnabled(key: String): Boolean = sp.getBoolean("assist_$key", false)
+    fun featureEnabled(key: String): Boolean = sp.safeGetBoolean("assist_$key", false)
 
     fun setFeatureEnabled(key: String, enabled: Boolean) {
         sp.edit().putBoolean("assist_$key", enabled).apply()
@@ -80,7 +80,7 @@ class Prefs internal constructor(
         set(value) = sp.edit().putBoolean(AssistSnapConfig.KEY_SHOW_HIGHLIGHT, value).apply()
 
     var dwellDelayMs: Int
-        get() = sp.getInt("assistDwellDelay", 1200).coerceIn(500, 4000)
+        get() = sp.safeGetInt("assistDwellDelay", 1200).coerceIn(500, 4000)
         set(value) = sp.edit().putInt("assistDwellDelay", value.coerceIn(500, 4000)).apply()
 
     fun switchKey(slot: Int): Int {

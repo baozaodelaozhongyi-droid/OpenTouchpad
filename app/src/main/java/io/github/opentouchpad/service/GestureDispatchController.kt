@@ -316,15 +316,6 @@ internal class GestureDispatchController(
         override fun onGestureCancelledWhileNotTouching() = host.onGestureBlocked()
     }
 
-    private val singleSink = AndroidLiveStrokeSink<TrailPoint>(host, 1) { point, _ -> point }
-    private var activeTwoFingerSink: AndroidLiveStrokeSink<FingerPair>? = null
-    internal var livePreemptedByQueueCountForTest: Int = 0
-        private set
-    internal var liveLiftSentBeforePreemptCountForTest: Int = 0
-        private set
-    internal var lastPreemptGapNsForTest: Long = 0L
-        private set
-
     private val executor = object : GestureExecutor<GestureDescription> {
         override fun dispatch(
             gesture: GestureDescription,
@@ -332,24 +323,9 @@ internal class GestureDispatchController(
             onCancelled: () -> Unit,
         ): Boolean {
             // An unrelated queued action takes ownership of the injector.
-            val wasSingleBusy = singleStream?.busy == true
-            val wasTwoBusy = twoFinger?.stream?.busy == true
-            val preLiftSingle = singleSink.stopLiftDispatchCountForTest
-            val preLiftTwo = activeTwoFingerSink?.stopLiftDispatchCountForTest ?: 0
             singleStream?.cancel()
             twoFinger?.stream?.cancel()
-            val preemptStartNs = if (wasSingleBusy || wasTwoBusy) {
-                livePreemptedByQueueCountForTest++
-                if (singleSink.stopLiftDispatchCountForTest > preLiftSingle ||
-                    (activeTwoFingerSink?.stopLiftDispatchCountForTest ?: 0) > preLiftTwo
-                ) {
-                    liveLiftSentBeforePreemptCountForTest++
-                }
-                SystemClock.elapsedRealtimeNanos()
-            } else {
-                0L
-            }
-            val accepted = host.dispatchAccessibilityGesture(
+            return host.dispatchAccessibilityGesture(
                 gesture,
                 object : AccessibilityService.GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -362,10 +338,6 @@ internal class GestureDispatchController(
                 },
                 handler,
             )
-            if (preemptStartNs > 0L) {
-                lastPreemptGapNsForTest = (SystemClock.elapsedRealtimeNanos() - preemptStartNs).coerceAtLeast(0L)
-            }
-            return accepted
         }
     }
 
@@ -387,7 +359,7 @@ internal class GestureDispatchController(
     private val singleStream: LiveStrokeStream<TrailPoint>? = liveScheduler?.let { scheduler ->
         LiveStrokeStream(
             scheduler,
-            singleSink,
+            AndroidLiveStrokeSink<TrailPoint>(host, 1) { point, _ -> point },
             canStart = { start ->
                 !host.isCleanedUp && host.isFullPanelVisible && activeMode == null &&
                     !engine.isBusy && !engine.isPassThroughActive && !isPointInsidePanel(start.x, start.y)
@@ -424,11 +396,9 @@ internal class GestureDispatchController(
         if (!host.cursorX.isFinite() || !host.cursorY.isFinite() || !host.density.isFinite() || host.density <= 0f) return
         activeMode = action
         val live = if (liveScheduler != null && realtime) {
-            val twoSink = AndroidLiveStrokeSink<FingerPair>(host, 2) { pair, i -> if (i == 0) pair.a else pair.b }
-            activeTwoFingerSink = twoSink
             LiveTwoFingerBackend(
                 releaseBackend, liveScheduler,
-                twoSink,
+                AndroidLiveStrokeSink<FingerPair>(host, 2) { pair, i -> if (i == 0) pair.a else pair.b },
                 canStart = { start ->
                     !host.isCleanedUp && !singleSwipeBusy && !engine.isBusy && !engine.isPassThroughActive &&
                         !isPointInsidePanel(start.a.x, start.a.y) && !isPointInsidePanel(start.b.x, start.b.y)
@@ -776,7 +746,6 @@ internal class GestureDispatchController(
         dragLockTimeout.pause()
         twoFinger?.close()
         twoFinger = null
-        activeTwoFingerSink = null
         activeMode = null
         dragTrail.clear()
         host.onCursorDragArmedChanged(armed = false, triggerPop = false)

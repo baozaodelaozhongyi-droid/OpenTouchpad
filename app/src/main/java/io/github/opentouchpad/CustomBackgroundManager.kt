@@ -118,31 +118,25 @@ internal fun <T> withBoundedTempStreamFile(
 }
 
 /**
- * Replaces [targetFile] with [tmpFile] without truncating [targetFile] in place.
- * Tries an atomic [File.renameTo] first; if that fails and [targetFile] exists, moves the
- * previous file to a temporary backup inside [backupDir], retries the rename, and restores
- * the previous file if replacement still fails.
+ * Atomically replaces [targetFile] with [tmpFile] on the same filesystem without moving or
+ * truncating [targetFile] first. If atomic replacement fails, [targetFile] stays untouched in place.
  */
 internal fun commitStagedFileSafely(
     tmpFile: File,
     targetFile: File,
-    backupDir: File? = tmpFile.parentFile ?: targetFile.parentFile,
     rename: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
 ): Boolean {
     if (!tmpFile.exists()) return false
-    if (rename(tmpFile, targetFile)) return true
-    if (!targetFile.exists()) return false
-    val dir = backupDir ?: return false
-    if (!dir.exists() && !dir.mkdirs()) return false
-    val backupFile = runCatching { File.createTempFile("prev_", ".bak", dir) }.getOrNull() ?: return false
-    backupFile.delete()
-    if (!rename(targetFile, backupFile)) return false
-    return if (rename(tmpFile, targetFile)) {
-        backupFile.delete()
-        true
-    } else {
-        rename(backupFile, targetFile)
-        false
+    return rename(tmpFile, targetFile)
+}
+
+/** Removes leftover `bg_save_*.tmp` files directly inside [filesDir] created by older versions. */
+internal fun cleanupLegacyRootTempFiles(filesDir: File) {
+    val entries = filesDir.listFiles() ?: return
+    for (entry in entries) {
+        if (entry.isFile && entry.name.startsWith("bg_save_") && entry.name.endsWith(".tmp")) {
+            runCatching { entry.delete() }
+        }
     }
 }
 
@@ -355,6 +349,7 @@ object CustomBackgroundManager {
 
             val bmp = decodedBitmap ?: return false
             val parentDir = targetFile.parentFile ?: context.filesDir
+            cleanupLegacyRootTempFiles(parentDir)
             val stagingDir = File(parentDir, BACKUP_EXCLUDED_TMP_DIR).apply { mkdirs() }
             val tmpFile = File.createTempFile("bg_save_", ".tmp", stagingDir)
             try {
@@ -389,7 +384,7 @@ object CustomBackgroundManager {
                 }
 
                 val commitAction: () -> Boolean = {
-                    if (!commitStagedFileSafely(tmpFile, targetFile, backupDir = stagingDir)) {
+                    if (!commitStagedFileSafely(tmpFile, targetFile)) {
                         false
                     } else {
                         // Remove legacy PNG after committing the new WebP successfully.

@@ -60,23 +60,26 @@ internal fun reviewConfigImport(
     currentGestureAction: (String) -> String?,
     currentPortableSettings: Map<String, Any> = emptyMap(),
 ): ConfigImportReview {
-    val gestureNames = LinkedHashSet<String>()
-    for (name in existingGestureNames) gestureNames += name
-    for ((key, value) in currentPortableSettings) {
-        if (key.startsWith("assistGesture_") && value is String && AssistActions.isValidAction(value.trim())) {
-            gestureNames += key.removePrefix("assistGesture_")
-        }
-    }
-    val sortedNames = gestureNames.sorted()
-    val rebound = sortedNames.filter { name ->
+    val recordedNames = existingGestureNames.asSequence().distinct().sorted().toList()
+    val rebound = recordedNames.filter { name ->
         val imported = (result.settings["assistGesture_$name"] as? String)?.trim()?.takeIf(AssistActions::isValidAction)
         imported != null && imported != currentGestureAction(name)
     }
-    val clearedGestures = sortedNames.filter { name ->
+    val clearedNameSet = LinkedHashSet<String>()
+    for (name in recordedNames) {
         val key = "assistGesture_$name"
-        val hadValidBinding = currentGestureAction(name) != null ||
-            (currentPortableSettings[key] as? String)?.trim()?.let(AssistActions::isValidAction) == true
-        hadValidBinding && key !in result.settings
+        if (currentGestureAction(name) != null && key !in result.settings) {
+            clearedNameSet += name
+        }
+    }
+    for ((key, value) in currentPortableSettings) {
+        if (key.startsWith("assistGesture_") &&
+            value is String &&
+            AssistActions.isValidAction(value.trim()) &&
+            key !in result.settings
+        ) {
+            clearedNameSet += key.removePrefix("assistGesture_")
+        }
     }
     val clearedLayouts = currentPortableSettings.keys
         .filter { key -> isLayoutOrButtonSettingKey(key) && key !in result.settings }
@@ -85,7 +88,7 @@ internal fun reviewConfigImport(
         baseConfirmation = result.confirmationKind,
         enablesOfflineVoice = !currentVoiceEnabled && result.settings["assist_voice"] == true,
         reboundExistingGestures = rebound,
-        clearedGestureBindings = clearedGestures,
+        clearedGestureBindings = clearedNameSet.sorted(),
         clearedLayoutKeys = clearedLayouts,
     )
 }

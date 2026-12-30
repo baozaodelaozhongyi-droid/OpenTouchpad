@@ -359,7 +359,7 @@ object ConfigBackupCodec {
             }
         }
         ignoredCount += dropSwitchActionsForSlots(sanitized, rejectedSwitchSlots)
-        ignoredCount += resolveSwitchKeyConflicts(sanitized, rawSettings.keys)
+        ignoredCount += resolveSwitchKeyConflicts(sanitized)
         var legacyAppliedTargetKey: String? = null
         if (hasLegacyButtons) {
             val targetCount = resolveLegacyButtonsTargetCount(sanitized, rawSettings)
@@ -488,7 +488,7 @@ object ConfigBackupCodec {
             }
         }
         dropSwitchActionsForSlots(out, rejectedSwitchSlots)
-        resolveSwitchKeyConflicts(out, raw.keys)
+        resolveSwitchKeyConflicts(out)
         if (LEGACY_BUTTONS_KEY in raw) {
             val targetCount = resolveLegacyButtonsTargetCount(out, raw)
             val targetKey = "buttons_$targetCount"
@@ -533,24 +533,17 @@ object ConfigBackupCodec {
      * moved to another key — until a conflict-free fixed point is reached.
      * Returns the number of dropped entries (keys plus paired actions).
      */
-    private fun resolveSwitchKeyConflicts(
-        settings: MutableMap<String, Any>,
-        rawKeys: Collection<*>,
-    ): Int {
+    private fun resolveSwitchKeyConflicts(settings: MutableMap<String, Any>): Int {
         var dropped = 0
-        val rawHasKey = BooleanArray(4) { slot -> "assistKey_$slot" in rawKeys }
         while (true) {
             var removedAny = false
             // 1. Any explicit key colliding with a missing slot's default must be dropped.
-            // Only treat a slot as holding its default if it was NOT explicitly provided in rawKeys
-            // (or was already dropped back to default in an earlier pass).
             for (slot in 0..3) {
                 val key = "assistKey_$slot"
                 val code = settings[key] as? Int ?: continue
                 val collidesWithDefault = (0..3).any { other ->
                     other != slot && "assistKey_$other" !in settings &&
-                        AssistActions.defaultSwitchKey(other) == code &&
-                        (!rawHasKey[other] || "assistKey_$other" !in settings)
+                        AssistActions.defaultSwitchKey(other) == code
                 }
                 if (collidesWithDefault) {
                     settings.remove(key)

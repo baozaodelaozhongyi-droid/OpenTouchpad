@@ -379,7 +379,7 @@ class AssistanceSettingsTest {
             "sensitivity" to 1.4f,
             "buttonCount" to 12,
             "buttons_12" to "movepanel,click,home,back,recents,scrollup,scrolldown,volup,voldown,screenshot,flashlight,minimize",
-            "customLayoutEnabled" to true,
+            "customLayoutEnabled" to false,
             "assistGesture_home" to "home",
             "assistGesture_orphan" to "wechat",
         )
@@ -391,10 +391,12 @@ class AssistanceSettingsTest {
             currentPortableSettings = currentPortable,
         )
         assertTrue(review.requiresConfirmation)
+        assertTrue(review.reboundExistingGestures.isEmpty())
         assertEquals(listOf("home", "orphan"), review.clearedGestureBindings)
         assertEquals(listOf("buttonCount", "buttons_12", "customLayoutEnabled"), review.clearedLayoutKeys)
 
-        // Full snapshot containing all current layout & gesture keys needs no confirmation.
+        // Full snapshot containing all current layout & gesture keys needs no confirmation
+        // even when an orphan binding exists only in preferences with no recorded shape on disk.
         val full = ConfigBackupCodec.decode(
             ConfigBackupCodec.encode(currentPortable, "test"),
         ) as ConfigImportResult.Success
@@ -406,6 +408,7 @@ class AssistanceSettingsTest {
             currentPortableSettings = currentPortable,
         )
         assertFalse(fullReview.requiresConfirmation)
+        assertTrue(fullReview.reboundExistingGestures.isEmpty())
         assertTrue(fullReview.clearedGestureBindings.isEmpty())
         assertTrue(fullReview.clearedLayoutKeys.isEmpty())
     }

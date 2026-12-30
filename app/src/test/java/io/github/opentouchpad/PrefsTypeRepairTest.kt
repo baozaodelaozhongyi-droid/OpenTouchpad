@@ -171,6 +171,8 @@ class PrefsTypeRepairTest {
         fakeSp.rawPut("sensitivity", "fast")
         fakeSp.rawPut("pendingZombieRebindRecoveryMs", "invalid")
         fakeSp.rawPut("buttons_16", 42)
+        fakeSp.rawPut("assist_dwell", "yes")
+        fakeSp.rawPut("assistDwellDelay", "slow")
 
         assertEquals(ThemeMode.LIGHT, prefs.themeMode)
         assertEquals(CURSOR_DEFAULT_DP, prefs.cursorSizeDp)
@@ -178,6 +180,8 @@ class PrefsTypeRepairTest {
         assertEquals(1.4f, prefs.sensitivity, 0.0001f)
         assertEquals(0L, prefs.pendingZombieRebindRecoveryMs)
         assertEquals(16, prefs.buttonsFor(16).size)
+        assertFalse(prefs.featureEnabled("dwell"))
+        assertEquals(1200, prefs.dwellDelayMs)
 
         // Only the corrupt keys were removed
         assertFalse(fakeSp.contains("themeMode"))
@@ -186,6 +190,8 @@ class PrefsTypeRepairTest {
         assertFalse(fakeSp.contains("sensitivity"))
         assertFalse(fakeSp.contains("pendingZombieRebindRecoveryMs"))
         assertFalse(fakeSp.contains("buttons_16"))
+        assertFalse(fakeSp.contains("assist_dwell"))
+        assertFalse(fakeSp.contains("assistDwellDelay"))
     }
 
     @Test

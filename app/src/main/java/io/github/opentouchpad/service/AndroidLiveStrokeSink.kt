@@ -65,15 +65,10 @@ internal class AndroidLiveStrokeSink<T : Any>(
         return accepted
     }
 
-    internal var stopLiftDispatchCountForTest: Int = 0
-        private set
-
     override fun stop() {
         val end = last ?: return
         try {
-            if (open != null && send(end, end, lift = true) {}) {
-                stopLiftDispatchCountForTest++
-            }
+            if (open != null) send(end, end, lift = true) {}
         } finally {
             open = null
             last = null

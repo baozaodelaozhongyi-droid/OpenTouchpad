@@ -41,7 +41,7 @@ sha256sum -c OpenTouchpad-vX.Y.Z.apk.sha256
 *(This proves byte integrity against the checksum published alongside the release; verify attestation and signing certificate below for origin authenticity.)*
 
 ### B. Verify SLSA Build Provenance Attestation / 校验 SLSA 构建溯源证明
-Starting with releases built by the updated [`release.yml`](../.github/workflows/release.yml), GitHub Actions generates a cryptographically signed **SLSA build provenance attestation** (`actions/attest-build-provenance`) binding the exact APK digest to this repository, release workflow, and release tag ref. Manual `workflow_dispatch` releases also enforce that the trigger ref equals `refs/tags/vX.Y.Z`:
+Starting with releases built by the updated [`release.yml`](../.github/workflows/release.yml), GitHub Actions separates verification (`verify` job: tag, dereferenced `GITHUB_SHA`, tests, Kover, and Lint with no signing secrets) from signing/publishing (`release` job: `assembleRelease` only), and generates a cryptographically signed **SLSA build provenance attestation** (`actions/attest-build-provenance`) binding the exact APK digest to this repository, release workflow, and release tag ref. Manual `workflow_dispatch` releases also enforce that `GITHUB_REF` equals `refs/tags/vX.Y.Z` and that dereferenced `GITHUB_SHA` matches the tag commit:
 
 ```bash
 gh attestation verify OpenTouchpad-vX.Y.Z.apk \

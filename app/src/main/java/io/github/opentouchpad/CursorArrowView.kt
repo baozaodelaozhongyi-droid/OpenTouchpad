@@ -730,13 +730,13 @@ class CursorArrowView(context: Context) : View(context) {
      * 不在 View 仍附着窗口时同步调用 recycle()，避免 RenderThread 仍在回放上一帧 DisplayList 产生竞态崩溃；
      * API 26+ Bitmap 像素由 NativeAllocationRegistry 自动回收，彻底脱离窗口后再在 onDetachedFromWindow 立即 recycle。
      */
-    fun releaseCachedBitmap(recycle: Boolean = false) {
-        if (recycle) {
-            cachedArrow?.recycle()
-            cachedHand?.recycle()
-            pairedHand?.recycle()
-            indexHand?.recycle()
-        }
+    /**
+     * 安全释放光标预渲染缓存引用（供隐藏/最小化/内存紧张/重挂失败时调用）：
+     * 不在 View 仍可能附着窗口或双指引导窗仍持有 indexHand 绘制命令时强制 recycle()；
+     * API 26+ Bitmap 像素由 NativeAllocationRegistry 自动回收，仅在确认彻底脱离窗口的
+     * onDetachedFromWindow 中回收单指 cachedArrow/cachedHand。
+     */
+    fun releaseCachedBitmap() {
         cachedArrow = null
         cachedHand = null
         pairedHand = null
@@ -758,7 +758,9 @@ class CursorArrowView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         resetDynamics()
         if (!preserveCacheAcrossNextDetach) {
-            releaseCachedBitmap(recycle = true)
+            cachedArrow?.recycle()
+            cachedHand?.recycle()
+            releaseCachedBitmap()
         }
         super.onDetachedFromWindow()
     }

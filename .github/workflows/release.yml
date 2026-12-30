@@ -15,12 +15,14 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  verify:
+    name: Verify Tag, Tests, Coverage & Lint
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      tag: ${{ steps.verify_tag.outputs.tag }}
+      commit: ${{ steps.verify_tag.outputs.commit }}
     steps:
       - name: Validate manual release tag input
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -51,7 +53,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Verify release tag, versionName, and changelog
+      - name: Verify release tag, commit SHA, versionName, and changelog
+        id: verify_tag
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
@@ -79,6 +82,11 @@ jobs:
             echo "::error::Checked out HEAD ($HEAD_COMMIT) does not match tag '${TAG}' commit ($TAG_COMMIT)"
             exit 1
           fi
+          EVENT_COMMIT=$(git rev-parse --verify "${GITHUB_SHA}^{commit}" 2>/dev/null || printf '%s' "$GITHUB_SHA")
+          if [ "$EVENT_COMMIT" != "$TAG_COMMIT" ]; then
+            echo "::error::Trigger GITHUB_SHA ($GITHUB_SHA -> $EVENT_COMMIT) does not match tag '${TAG}' commit ($TAG_COMMIT)"
+            exit 1
+          fi
           VERSION_NAME=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
           VERSION_CODE=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
           if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -le 0 ]; then
@@ -94,7 +102,52 @@ jobs:
             echo "::error::Missing or empty release changelog at $NOTES_FILE"
             exit 1
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$TAG_COMMIT" >> "$GITHUB_OUTPUT"
           echo "Verified release $TAG at commit $HEAD_COMMIT (versionCode=$VERSION_CODE, notes=$NOTES_FILE)"
+
+      # Run tests, coverage, and lint completely isolated from signing credentials and write permissions.
+      - name: Run unit tests, coverage & lint gates (no signing secrets)
+        run: ./gradlew --no-daemon test koverVerify lintDebug
+
+  release:
+    name: Build Signed Release & Publish
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          fetch-depth: 1
+
+      - name: Confirm checked-out commit and trigger ref
+        env:
+          VERIFIED_TAG: ${{ needs.verify.outputs.tag }}
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          HEAD_COMMIT=$(git rev-parse --verify HEAD)
+          if [ "$HEAD_COMMIT" != "$VERIFIED_COMMIT" ]; then
+            echo "::error::Release checkout HEAD ($HEAD_COMMIT) does not match verified commit ($VERIFIED_COMMIT)"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/tags/${VERIFIED_TAG}" ]; then
+            echo "::error::Release trigger ref '${GITHUB_REF}' does not match verified tag 'refs/tags/${VERIFIED_TAG}'"
+            exit 1
+          fi
+
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v6
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v6
 
       # 正式发布必须使用仓库 secret 中的固定密钥签名，确保后续版本可覆盖安装。
       - name: Write signing keystore
@@ -109,24 +162,20 @@ jobs:
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/ks/release.jks"
           echo "keystore written: $(stat -c%s "$RUNNER_TEMP/ks/release.jks") bytes"
 
-      - name: Run unit tests, coverage & lint gates, and build signed release APK
+      - name: Build signed release APK
         env:
           RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/ks/release.jks
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --no-daemon test koverVerify lintDebug assembleRelease
+        run: ./gradlew --no-daemon assembleRelease
 
       - name: Prepare release asset
         id: prep
         env:
-          INPUT_TAG: ${{ inputs.tag }}
+          VERIFIED_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG="$INPUT_TAG"
-          else
-            TAG="$GITHUB_REF_NAME"
-          fi
+          TAG="$VERIFIED_TAG"
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
             echo "::error::Signed release APK not found at $APK_SRC"

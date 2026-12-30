@@ -1789,38 +1789,63 @@ class AssistanceRuntimeTest {
                     { true },
                     { Surface.ROTATION_0 },
                     isUnlocked = { true },
+                    isExternalSwitchEvent = { it.deviceId > 0 },
                 )
                 val controller = requireNotNull(assist)
                 controller.refresh()
 
-                // 1. Key pairing packs (deviceId, keyCode) distinctly.
-                assertNotEquals(
-                    packSwitchKeyId(deviceId = 1, keyCode = KeyEvent.KEYCODE_F8),
-                    packSwitchKeyId(deviceId = 2, keyCode = KeyEvent.KEYCODE_F8),
-                )
-                // Virtual device event is ignored with zero rootInActiveWindow IPC.
+                // 1. Unbound external key must return false with ZERO rootInActiveWindow IPC queries.
                 val queriesBefore = rootQueries
-                val virtualDown = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8, 0, 0, -1, 0)
-                assertFalse(controller.key(virtualDown))
-                assertEquals(queriesBefore, rootQueries)
+                val unboundDown = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 0, 0, 10, 0)
+                assertFalse(controller.key(unboundDown))
+                assertEquals("Unbound external key must not query rootInActiveWindow", queriesBefore, rootQueries)
 
-                // 2. Null/failing getChild attempts are counted toward MAX_RAW_CHILDREN_PER_WINDOW (3000).
-                var attempts = 0
+                // 2. Bound external key on device 10 consumes DOWN, queries active window once,
+                //    does NOT swallow UP from device 20, and consumes paired UP from device 10 only once.
+                val boundDownDev10 = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F8, 0, 0, 10, 0)
+                assertTrue(controller.key(boundDownDev10))
+                assertEquals(queriesBefore + 1, rootQueries)
+
+                val upDev20 = KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8, 0, 0, 20, 0)
+                assertFalse("Lost UP on device 10 must not swallow UP on device 20", controller.key(upDev20))
+
+                val upDev10 = KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F8, 0, 0, 10, 0)
+                assertTrue(controller.key(upDev10))
+                assertFalse("Consumed pair must be removed after matching UP", controller.key(upDev10))
+
+                // 3. scanChildrenWithinBudget updates queue cap dynamically as items are enqueued,
+                //    AND still counts null/failed attempts toward MAX_RAW_CHILDREN_PER_WINDOW (3000).
+                var queueSize = 0
+                var enqueuedAttempts = 0
+                scanChildrenWithinBudget(
+                    rawChildCount = 500,
+                    winVisited = 1195,
+                    totalVisited = 1195,
+                    winRawInspected = 0,
+                    totalRawInspected = 0,
+                    currentQueueSize = { queueSize },
+                    onRawAttempt = { enqueuedAttempts++ },
+                    visitChild = { queueSize++ },
+                )
+                assertEquals("Dynamic queue limit must stop once queueSize + winVisited hits 1200", 5, queueSize)
+                assertEquals(5, enqueuedAttempts)
+
+                var failedAttempts = 0
                 var winRaw = 0
                 var totalRaw = 0
                 repeat(10) {
-                    val next = inspectChildrenWithinBudget(
+                    scanChildrenWithinBudget(
                         rawChildCount = 500,
                         winVisited = 1,
                         totalVisited = 1,
-                        queueSize = 0,
                         winRawInspected = winRaw,
                         totalRawInspected = totalRaw,
-                    ) { attempts++ }
-                    winRaw = next.first
-                    totalRaw = next.second
+                        currentQueueSize = { 0 },
+                        onRawAttempt = { winRaw++; totalRaw++; failedAttempts++ },
+                        visitChild = { /* simulates null/throwing getChild */ },
+                    )
                 }
-                assertEquals(3000, attempts)
+                assertEquals(3000, failedAttempts)
                 assertEquals(3000, winRaw)
                 assertEquals(3000, totalRaw)
             }
@@ -1857,6 +1882,35 @@ class AssistanceRuntimeTest {
             assertFalse("remove() must fail on unreadable existing library", GestureShortcuts.remove(context, testName, prefs))
             assertEquals("remove() failure must keep existing gesture action binding", "home", prefs.gestureAction(testName))
             assertArrayEquals(corruptPayload, file.readBytes())
+
+            // Unknown format version (v2): AOSP GestureLibraries.load() falsely returns true!
+            val v2Payload = java.io.ByteArrayOutputStream().also { baos ->
+                java.io.DataOutputStream(baos).use { out ->
+                    out.writeShort(2)
+                    out.writeInt(0)
+                }
+            }.toByteArray()
+            file.writeBytes(v2Payload)
+            GestureShortcuts.resetCacheForTest()
+            assertFalse("save() must refuse unknown GestureStore version v2", GestureShortcuts.save(context, testName, shape))
+            assertArrayEquals(v2Payload, file.readBytes())
+            assertFalse("remove() must fail on unknown GestureStore version v2", GestureShortcuts.remove(context, testName, prefs))
+            assertEquals("home", prefs.gestureAction(testName))
+
+            // Valid empty v1 store remains usable for save & remove.
+            val emptyV1 = java.io.ByteArrayOutputStream().also { baos ->
+                java.io.DataOutputStream(baos).use { out ->
+                    out.writeShort(1)
+                    out.writeInt(0)
+                }
+            }.toByteArray()
+            file.writeBytes(emptyV1)
+            GestureShortcuts.resetCacheForTest()
+            assertTrue(GestureShortcuts.names(context).isEmpty())
+            assertTrue(GestureShortcuts.save(context, testName, shape))
+            assertTrue(GestureShortcuts.names(context).contains(testName))
+            assertTrue(GestureShortcuts.remove(context, testName, prefs))
+            assertNull(prefs.gestureAction(testName))
         } finally {
             prefs.clearGestureAction(testName)
             if (originalBytes == null) file.delete() else file.writeBytes(originalBytes)

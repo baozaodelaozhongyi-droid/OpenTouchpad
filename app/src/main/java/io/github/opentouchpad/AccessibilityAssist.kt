@@ -89,6 +89,7 @@ internal class AccessibilityAssist(
     private val windowLayersOverrideForTest: (() -> List<SnapWindowLayer>)? = null,
     private val sensorBackendOverride: AssistSensorBackend? = null,
     private val onVibrateForTest: ((LongArray, IntArray) -> Unit)? = null,
+    private val isExternalSwitchEvent: (KeyEvent) -> Boolean = { it.isExternalSwitchKey() },
 ) : SensorEventListener {
     private class FocusNextBuildInput(
         val windowLayers: List<SnapWindowLayer>,
@@ -1123,11 +1124,10 @@ internal class AccessibilityAssist(
                         win.isIme && interactive && !rect.isEmpty &&
                             isCompactImeKeyRect(SnapRect(rect.left, rect.top, rect.right, rect.bottom), density)
                         )
-                    val nextRawCounts = inspectChildrenWithinBudget(
+                    scanChildrenWithinBudget(
                         rawChildCount = rawChildCount,
                         winVisited = winVisited,
                         totalVisited = totalVisited,
-                        queueSize = queue.size,
                         winRawInspected = winRawInspected,
                         totalRawInspected = totalRawInspected,
                         maxChildrenPerNode = MAX_CHILDREN_PER_NODE,
@@ -1135,8 +1135,13 @@ internal class AccessibilityAssist(
                         maxScanNodesTotal = MAX_SCAN_NODES_TOTAL,
                         maxRawChildrenPerWindow = MAX_RAW_CHILDREN_PER_WINDOW,
                         maxRawChildrenTotal = MAX_RAW_CHILDREN_TOTAL,
+                        currentQueueSize = { queue.size },
+                        onRawAttempt = {
+                            winRawInspected++
+                            totalRawInspected++
+                        },
                     ) { i ->
-                        val child = runCatching { node.getChild(i) }.getOrNull() ?: return@inspectChildrenWithinBudget
+                        val child = runCatching { node.getChild(i) }.getOrNull() ?: return@scanChildrenWithinBudget
                         val childRect = Rect().also { runCatching { child.getBoundsInScreen(it) } }
                         val childOffScreen = isCompletelyOffScreen(childRect, screenW, screenH)
                         val skipChild = childOffScreen || runCatching {
@@ -1146,12 +1151,10 @@ internal class AccessibilityAssist(
                         }.getOrDefault(false)
                         if (skipChild) {
                             runCatching { child.recycle() }
-                            return@inspectChildrenWithinBudget
+                            return@scanChildrenWithinBudget
                         }
                         queue.add(ScanQueueItem(child, childRect, childInsideImeKey))
                     }
-                    winRawInspected = nextRawCounts.first
-                    totalRawInspected = nextRawCounts.second
                     if (!offScreen && !rect.isEmpty) {
                         val talkbackMatch = includeTalkback &&
                             runCatching {
@@ -2015,7 +2018,7 @@ internal class AccessibilityAssist(
             return consumedKeys.remove(keyPair)
         }
         if (event.action != KeyEvent.ACTION_DOWN) return false
-        if (!enabled("switch") || !active() || !unlocked() || !event.isExternalSwitchKey()) return false
+        if (!enabled("switch") || !active() || !unlocked() || !isExternalSwitchEvent(event)) return false
         val slot = (0..3).firstOrNull { prefs.switchKey(it) == event.keyCode } ?: return false
         // Query active window only after matching a bound external switch key to avoid per-key Binder IPC.
         @Suppress("DEPRECATION")
@@ -2548,11 +2551,10 @@ internal class HoldSnapJitterGuard {
     }
 }
 
-internal fun inspectChildrenWithinBudget(
+internal inline fun scanChildrenWithinBudget(
     rawChildCount: Int,
     winVisited: Int,
     totalVisited: Int,
-    queueSize: Int,
     winRawInspected: Int,
     totalRawInspected: Int,
     maxChildrenPerNode: Int = 500,
@@ -2560,12 +2562,15 @@ internal fun inspectChildrenWithinBudget(
     maxScanNodesTotal: Int = 2000,
     maxRawChildrenPerWindow: Int = 3000,
     maxRawChildrenTotal: Int = 4500,
+    currentQueueSize: () -> Int,
+    onRawAttempt: () -> Unit,
     visitChild: (Int) -> Unit,
-): Pair<Int, Int> {
+) {
     var winRaw = winRawInspected
     var totalRaw = totalRawInspected
     val maxChildren = rawChildCount.coerceAtMost(maxChildrenPerNode)
     for (i in 0 until maxChildren) {
+        val queueSize = currentQueueSize()
         if (queueSize + winVisited >= maxScanNodesPerWindow ||
             queueSize + totalVisited >= maxScanNodesTotal ||
             winRaw >= maxRawChildrenPerWindow ||
@@ -2576,9 +2581,9 @@ internal fun inspectChildrenWithinBudget(
         // Count every getChild attempt (including null or throwing calls) toward the raw budget.
         winRaw++
         totalRaw++
+        onRawAttempt()
         visitChild(i)
     }
-    return winRaw to totalRaw
 }
 
 internal fun packSwitchKeyId(deviceId: Int, keyCode: Int): Long =

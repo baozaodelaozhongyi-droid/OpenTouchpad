@@ -288,45 +288,102 @@ class CustomBackgroundFallbackTest {
     }
 
     @Test
-    fun commitStagedFileSafelyProtectsExistingTargetAcrossRenameFailures() {
+    fun commitStagedFileSafelyNeverMovesExistingTargetOnFailure() {
         val root = Files.createTempDirectory("bg_commit_test").toFile()
         val stagingDir = File(root, CustomBackgroundManager.BACKUP_EXCLUDED_TMP_DIR).apply { mkdirs() }
         val target = File(root, "settings_custom_bg.webp")
         val oldBytes = "old-wallpaper".toByteArray()
         val newBytes = "new-wallpaper".toByteArray()
         try {
-            // 1. Direct rename replaces existing target cleanly.
+            // 1. Direct atomic rename replaces existing target cleanly.
             target.writeBytes(oldBytes)
             val tmp1 = File.createTempFile("bg_save_", ".tmp", stagingDir).apply { writeBytes(newBytes) }
-            assertTrue(commitStagedFileSafely(tmp1, target, backupDir = stagingDir))
+            assertTrue(commitStagedFileSafely(tmp1, target))
             assertArrayEquals(newBytes, target.readBytes())
             assertFalse(tmp1.exists())
 
-            // 2. First rename fails, fallback backup + swap succeeds with zero leftover backups.
+            // 2. When atomic rename fails, target is NEVER moved away and keeps its exact original bytes.
             target.writeBytes(oldBytes)
             val tmp2 = File.createTempFile("bg_save_", ".tmp", stagingDir).apply { writeBytes(newBytes) }
-            var firstAttempt = true
-            val ok2 = commitStagedFileSafely(tmp2, target, backupDir = stagingDir) { src, dst ->
-                if (firstAttempt && src == tmp2 && dst == target) {
-                    firstAttempt = false
-                    false
-                } else {
-                    src.renameTo(dst)
-                }
+            var renameCalls = 0
+            val ok2 = commitStagedFileSafely(tmp2, target) { src, dst ->
+                renameCalls++
+                assertEquals(tmp2, src)
+                assertEquals(target, dst)
+                false
             }
-            assertTrue(ok2)
-            assertArrayEquals(newBytes, target.readBytes())
-            assertTrue(stagingDir.listFiles().orEmpty().isEmpty())
+            assertFalse(ok2)
+            assertEquals(1, renameCalls)
+            assertArrayEquals(oldBytes, target.readBytes())
+            assertTrue(tmp2.exists())
 
-            // 3. First rename fails AND second rename after moving target to backup fails -> restores old target!
-            target.writeBytes(oldBytes)
-            val tmp3 = File.createTempFile("bg_save_", ".tmp", stagingDir).apply { writeBytes(newBytes) }
-            val ok3 = commitStagedFileSafely(tmp3, target, backupDir = stagingDir) { src, dst ->
-                if (src == tmp3 && dst == target) false else src.renameTo(dst)
-            }
-            assertFalse(ok3)
-            assertArrayEquals("Old target must be restored intact on failed swap", oldBytes, target.readBytes())
-            assertTrue(tmp3.exists())
+            // 3. Missing staged file fails without touching target.
+            assertFalse(commitStagedFileSafely(File(stagingDir, "missing.tmp"), target))
+            assertArrayEquals(oldBytes, target.readBytes())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cleanupLegacyRootTempFilesRemovesOnlyLegacyBgTempFiles() {
+        val root = Files.createTempDirectory("bg_legacy_tmp_test").toFile()
+        try {
+            val legacyTmp = File(root, "bg_save_12345.tmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val gestures = File(root, "assist-gestures").apply { writeBytes(byteArrayOf(4, 5)) }
+            val otherTmp = File(root, "notes.tmp").apply { writeBytes(byteArrayOf(6)) }
+            val wallpaper = File(root, "settings_custom_bg.webp").apply { writeBytes(byteArrayOf(7)) }
+
+            cleanupLegacyRootTempFiles(root)
+
+            assertFalse(legacyTmp.exists())
+            assertTrue(gestures.exists())
+            assertTrue(otherTmp.exists())
+            assertTrue(wallpaper.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun validateGestureStoreFileAcceptsOnlyWellFormedV1BinaryStores() {
+        val root = Files.createTempDirectory("gesture_store_val").toFile()
+        try {
+            fun writeBin(name: String, block: java.io.DataOutputStream.() -> Unit): File =
+                File(root, name).also { f ->
+                    java.io.DataOutputStream(f.outputStream()).use(block)
+                }
+
+            // Valid empty v1 store
+            assertTrue(validateGestureStoreFile(writeBin("empty_v1") { writeShort(1); writeInt(0) }))
+
+            // Valid 1-entry, 1-gesture, 1-stroke, 2-point v1 store
+            assertTrue(
+                validateGestureStoreFile(
+                    writeBin("valid_v1") {
+                        writeShort(1)
+                        writeInt(1)
+                        writeUTF("home")
+                        writeInt(1)
+                        writeLong(42L)
+                        writeInt(1)
+                        writeInt(2)
+                        repeat(2) { writeFloat(10f); writeFloat(20f); writeLong(100L) }
+                    },
+                ),
+            )
+
+            // Reject garbage, empty file, unknown version (where AOSP load() silently returns true),
+            // truncated payload, negative counts, and trailing bytes.
+            assertFalse(validateGestureStoreFile(File(root, "garbage").apply { writeText("not-a-valid-gesture-store") }))
+            assertFalse(validateGestureStoreFile(File(root, "zero").apply { writeBytes(ByteArray(0)) }))
+            assertFalse(validateGestureStoreFile(writeBin("v2") { writeShort(2); writeInt(0) }))
+            assertFalse(validateGestureStoreFile(writeBin("neg_entries") { writeShort(1); writeInt(-1) }))
+            assertFalse(validateGestureStoreFile(writeBin("truncated") {
+                writeShort(1); writeInt(1); writeUTF("a"); writeInt(1); writeLong(1L); writeInt(1); writeInt(5)
+                writeFloat(0f) // missing remaining bytes
+            }))
+            assertFalse(validateGestureStoreFile(writeBin("trailing") { writeShort(1); writeInt(0); writeByte(0) }))
         } finally {
             root.deleteRecursively()
         }
