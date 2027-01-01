@@ -339,6 +339,20 @@ class FloatingBallGestureEngineTest {
             host = host, bindings = host, visuals = host, hints = host,
             scheduler = scheduler, clock = clock,
         )
+
+        fun startSwipe(mode: BallLongSwipeMode, repeat: Boolean = false) {
+            host.ballLongSwipeMode = mode
+            host.longSwipeHoldMs[SwipeDirection.UP] = 340
+            host.longSwipeDistanceDp[SwipeDirection.UP] = 92
+            host.longSwipeActions[SwipeDirection.UP] = if (repeat) PadAction.VOLUME_UP else PadAction.SCREENSHOT
+            host.longSwipeRepeatEnabled[SwipeDirection.UP] = repeat
+            engine.onTouchDown(0, 500f, 1000f, clock.nowMs)
+            scheduler.advanceBy(40L)
+        }
+
+        fun moveUp(distance: Float, right: Float = 0f) {
+            engine.onTouchMove(0, 500f + right, 1000f - distance, clock.nowMs * 1_000_000L)
+        }
     }
 
     // ───────────────────────── 1. Single Tap & Double Tap ─────────────────────────
@@ -952,6 +966,93 @@ class FloatingBallGestureEngineTest {
     }
 
     @Test
+    fun slowContinuousSwipeOnlyStartsHoldOnceSettledAndToleratesJitter() {
+        val h = Harness()
+        h.startSwipe(BallLongSwipeMode.HOLD)
+        h.moveUp(60f)
+        for (step in 1..18) {
+            h.scheduler.advanceBy(20L)
+            h.moveUp(60f + step * 8f)
+        }
+        assertEquals(BallSwipeStage.SHORT, h.engine.swipeStage)
+        h.scheduler.advanceBy(300L)
+        h.moveUp(208f, 4f)
+        h.scheduler.advanceBy(40L)
+        assertEquals(BallSwipeStage.LONG, h.engine.swipeStage)
+        h.engine.onTouchUp(504f, 792f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.SCREENSHOT), h.host.performedActions)
+    }
+
+    @Test
+    fun stalledHoldUsesHardwareTimeAndReleasePositionWithoutStartingRepeat() {
+        fun release(afterMs: Long, y: Float, repeat: Boolean = false): List<PadAction> {
+            val h = Harness()
+            h.startSwipe(BallLongSwipeMode.HOLD, repeat)
+            val moveMs = h.clock.nowMs
+            h.clock.nowMs += 80L // MOVE and UP both delayed by a busy main thread
+            h.engine.onTouchMove(0, 500f, 930f, moveMs * 1_000_000L)
+            h.clock.nowMs += 400L
+            h.scheduler.advanceBy(0L)
+            h.engine.onPointerUp(0, 500f, y, moveMs + afterMs)
+            assertEquals(0, h.scheduler.pendingCount())
+            h.scheduler.advanceBy(1000L)
+            return h.host.performedActions
+        }
+        assertEquals(listOf(PadAction.HOME), release(339, 930f))
+        assertEquals(listOf(PadAction.SCREENSHOT), release(340, 932f))
+        assertEquals(listOf(PadAction.HOME), release(360, 870f))
+        assertTrue(release(360, 1000f).isEmpty())
+        assertEquals(listOf(PadAction.VOLUME_UP), release(360, 930f, repeat = true))
+    }
+
+    @Test
+    fun holdResetsOnDirectionChangeAndRejectsRemovedCallback() {
+        val h = Harness()
+        h.host.ballSwipeCancelOnOtherDirection = false
+        h.host.longSwipeActions[SwipeDirection.RIGHT] = PadAction.RECENTS
+        h.host.longSwipeHoldMs[SwipeDirection.RIGHT] = 200
+        h.startSwipe(BallLongSwipeMode.HOLD)
+        h.moveUp(70f)
+        val old = h.scheduler.callbacks().single()
+        h.scheduler.advanceBy(300L)
+        h.moveUp(0f, 70f)
+        h.scheduler.advanceBy(100L)
+        old.run()
+        assertEquals(BallSwipeStage.SHORT, h.engine.swipeStage)
+        h.scheduler.advanceBy(100L)
+        assertEquals(BallSwipeStage.LONG, h.engine.swipeStage)
+        h.engine.onTouchUp(570f, 1000f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.RECENTS), h.host.performedActions)
+    }
+
+    @Test
+    fun lockedOffAxisMovementOutsideTapRadiusDoesNotClick() {
+        val h = Harness()
+        h.host.ballSwipeTrackMode = BallSwipeTrackMode.LOCKED
+        h.startSwipe(BallLongSwipeMode.DISTANCE)
+        h.moveUp(44f, 40f) // Both projections below 48px but a 59px displacement.
+        h.engine.onTouchUp(540f, 956f, h.clock.nowMs)
+        h.scheduler.advanceBy(500L)
+        assertEquals(0, h.host.clickCount)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun lockedSwipeProjectsFirstMoveAndReleaseEvenWithSparseSamples() {
+        for (sample in listOf(0, 1, 2)) {
+            val h = Harness()
+            h.host.ballSwipeTrackMode = BallSwipeTrackMode.LOCKED
+            h.startSwipe(BallLongSwipeMode.DISTANCE)
+            // Radius 200px exceeds 184px, but only 160px lies on the UP rail.
+            if (sample == 1) h.moveUp(80f, 60f)
+            if (sample == 2) h.moveUp(160f, 120f)
+            assertFalse(h.engine.swipeStage == BallSwipeStage.LONG)
+            h.engine.onTouchUp(620f, 840f, h.clock.nowMs + 20L)
+            assertEquals(listOf(PadAction.HOME), h.host.performedActions)
+        }
+    }
+
+    @Test
     fun fastLongFlickPromotesToLongSwipeOnReleaseWithoutIntermediateMove() {
         val h = Harness()
         h.host.ballLongSwipeMode = BallLongSwipeMode.HYBRID
@@ -1168,6 +1269,32 @@ class FloatingBallGestureEngineTest {
     }
 
     @Test
+    fun repeatPullbackStaysPausedUntilDeliberateOutwardMove() {
+        for (mode in BallLongSwipeMode.entries) {
+            val h = Harness()
+            h.startSwipe(mode, repeat = true)
+            h.moveUp(if (mode == BallLongSwipeMode.HOLD) 140f else 220f)
+            if (mode == BallLongSwipeMode.HOLD) h.scheduler.advanceBy(340L)
+            assertEquals(listOf(PadAction.VOLUME_UP), h.host.performedActions)
+            if (mode != BallLongSwipeMode.HOLD) {
+                h.moveUp(196f) // Pullback can stop a repeat even above the distance threshold.
+                assertEquals(BallSwipeStage.SHORT, h.engine.swipeStage)
+            }
+            h.moveUp(60f)
+            h.moveUp(65f)
+            h.scheduler.advanceBy(650L)
+            assertEquals(BallSwipeStage.SHORT, h.engine.swipeStage)
+            assertEquals(listOf(PadAction.VOLUME_UP), h.host.performedActions)
+            h.moveUp(200f)
+            if (mode == BallLongSwipeMode.HOLD) h.scheduler.advanceBy(340L)
+            assertEquals(2, h.host.performedActions.size)
+            h.engine.onTouchUp(500f, 800f, h.clock.nowMs)
+            assertEquals(2, h.host.performedActions.size)
+            assertEquals(0, h.scheduler.pendingCount())
+        }
+    }
+
+    @Test
     fun longSwipeRepeatStopsOnRetractAndSuppressesShortSwipeOnRelease() {
         val h = Harness()
         h.host.ballLongSwipeMode = BallLongSwipeMode.DISTANCE
@@ -1281,6 +1408,44 @@ class FloatingBallGestureEngineTest {
         assertTrue(h.engine.onTouchUp(510f, 1000f, h.clock.nowMs))
         assertFalse(h.engine.isTouchDown)
         assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun armedMoveBallCanFinishDragOnReleaseAlone() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.MOVE_BALL, PadAction.HOME)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(270L)
+        assertTrue(h.engine.isHeavyPressArmed)
+        h.engine.onTouchUp(600f, 950f, h.clock.nowMs)
+        assertEquals(580, h.host.anchorX)
+        assertEquals(950, h.host.anchorY)
+        assertFalse(h.engine.isDragging)
+        assertTrue(h.host.performedActions.isEmpty())
+    }
+
+    @Test
+    fun dragUsesActiveReleaseCoordinatesWithOrWithoutIntermediateMoves() {
+        for (simple in listOf(true, false)) {
+            for (withMove in listOf(true, false)) {
+                for (pointerUp in listOf(true, false)) {
+                    val h = Harness()
+                    h.host.ballGesturesEnabled = !simple
+                    h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+                    h.scheduler.advanceBy(if (simple) 10L else 460L)
+                    if (withMove) h.moveUp(0f, 60f)
+                    if (pointerUp) {
+                        h.engine.onPointerUp(0, 600f, 950f, h.clock.nowMs + 10L)
+                    } else {
+                        h.engine.onTouchUp(600f, 950f, h.clock.nowMs + 10L)
+                    }
+                    assertTrue(h.host.performedActions.isEmpty())
+                    assertEquals(580, h.host.anchorX)
+                    assertEquals(950, h.host.anchorY)
+                    assertEquals(1, h.host.keepInBoundsCount)
+                }
+            }
+        }
     }
 
     @Test
