@@ -526,6 +526,7 @@ class AssistanceRuntimeTest {
         var bounds: Rect = Rect(100, 100, 200, 200)
         var pos: Pair<Float, Float> = 150f to 150f
         var highlight: SnapRect? = null
+        var assistedMoves = 0
         fun onMain(block: () -> Unit) = runOnMain(block)
     }
 
@@ -541,7 +542,10 @@ class AssistanceRuntimeTest {
                 configureSnapOnlyPrefs(prefs)
                 env.controller = AccessibilityAssist(
                     AssistService(context, true, targetBounds = { env.bounds }), prefs, { true }, { env.pos },
-                    { _, _ -> }, {}, {}, { true }, { Surface.ROTATION_0 },
+                    { dx, dy ->
+                        env.assistedMoves++
+                        env.pos = env.pos.first + dx to env.pos.second + dy
+                    }, {}, {}, { true }, { Surface.ROTATION_0 },
                     onSnapHighlightChanged = { target, _ -> env.highlight = target?.rect },
                     // Keep both mock targets within screen bounds regardless of emulator dimensions.
                     screenBounds = { 800 to 800 },
@@ -557,6 +561,37 @@ class AssistanceRuntimeTest {
                 if (initialized) env.controller.dispose()
                 prefs.applyPortableSnapshot(saved, allowEmptySnapshot = true)
             }
+        }
+    }
+
+    @Test
+    fun slowExitSurvivesTargetInvalidationAndHoldBeforeLift() = withAsyncAssist { env ->
+        fun moveStep() {
+            val (dx, dy) = env.controller.adjust(-0.5f, -0.375f, false, cursorSpeedDpPerSec = 25f, dtSec = 1f / 90)
+            env.pos = env.pos.first + dx to env.pos.second + dy
+            env.controller.onMotion()
+        }
+        env.onMain {
+            env.controller.touchDown()
+            repeat(80) { moveStep() }
+            // The last small MOVE lands while the old icon bounds are invalid. The new
+            // enclosing button arrives before the hold timer fires, with no further input.
+            env.bounds = Rect(84, 84, 216, 216)
+            env.controller.invalidateTargets(immediate = true, clearHighlight = true)
+            assertNull(env.highlight)
+            moveStep()
+            env.executor.queue.remove().run()
+        }
+        SystemClock.sleep(250L)
+        env.onMain {
+            assertEquals(SnapRect(84, 84, 216, 216), env.highlight)
+            assertTrue(env.pos.first < 130f && env.pos.second < 135f)
+            assertEquals("Hold must not reverse the slow exit", 0, env.assistedMoves)
+            env.controller.touchUp()
+        }
+        SystemClock.sleep(200L)
+        env.onMain {
+            assertEquals("Lift must not retry the pull", 0, env.assistedMoves)
         }
     }
 

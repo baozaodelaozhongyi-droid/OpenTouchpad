@@ -10,6 +10,7 @@ private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
 private const val SNAP_INCOMING_AWAY_LATCH_DP = 10f
+private const val SNAP_EXIT_LOOKBACK_DP = 12f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
 private const val SNAP_RELEASE_DECEL_TAU_SEC = 0.018f
 private const val SNAP_RELEASE_DECEL_CONFIRM_FRAMES = 2
@@ -54,6 +55,8 @@ internal class MutableSnapAssistState {
     private var lastEngagedTargetRect: SnapRect? = null
     private var awayTravelPx: Float = 0f
     private var awayTravelTargetRect: SnapRect? = null
+    private var trailX = Float.NaN
+    private var trailY = Float.NaN
     private var releaseSpeedDpPerSec: Float = 0f
     private var motionSpeedDpPerSec: Float = 0f
     private var motionDecelSec: Float = 0f
@@ -67,6 +70,7 @@ internal class MutableSnapAssistState {
     private var stepScratchY: Float = 0f
 
     fun beginTouch() {
+        clearCursorTrail()
         transitSuppression = 0f
         lastEngagedTargetRect = null
         awayTravelPx = 0f
@@ -81,7 +85,8 @@ internal class MutableSnapAssistState {
         touchOriginInsideRect = null
     }
 
-    private fun clearTargetState() {
+    /** Drop stale accessibility bounds without ending a stroke during a rescan. */
+    fun clearTargetState() {
         highlightedTarget = null
         highlightedInside = false
         lockedTarget = null
@@ -98,6 +103,7 @@ internal class MutableSnapAssistState {
 
     fun reset() {
         clearTargetState()
+        clearCursorTrail()
         lastSpeedDpPerSec = 0f
         releaseSpeedDpPerSec = 0f
         motionSpeedDpPerSec = 0f
@@ -215,15 +221,47 @@ internal class MutableSnapAssistState {
         }
     }
 
+    private fun clearCursorTrail() {
+        trailX = Float.NaN
+        trailY = Float.NaN
+    }
+
+    // Keep a point up to 12 dp behind the cursor, independent of the current accessibility
+    // bounds. A pause or an empty scan must not erase the direction of the same stroke.
+    private fun trackCursorTravel(x: Float, y: Float, density: Float) {
+        if (trailX.isNaN()) {
+            trailX = x
+            trailY = y
+            return
+        }
+        val dx = x - trailX
+        val dy = y - trailY
+        val distance = hypot(dx, dy)
+        val limit = SNAP_EXIT_LOOKBACK_DP * density
+        if (distance > limit) {
+            trailX = x - dx * (limit / distance)
+            trailY = y - dy * (limit / distance)
+        }
+    }
+
+    // A child icon and its enclosing button can share a center. On switching targets
+    // compare cursor distances to the new anchor before allowing another pull.
+    private fun alreadyLeaving(anchorX: Float, anchorY: Float, distance: Float, density: Float): Boolean =
+        distance - hypot(anchorX - trailX, anchorY - trailY) >= SNAP_AWAY_LATCH_DP * density
+
     private fun updateAwayLatch(
         rect: SnapRect,
         stepTowardAnchor: Float,
+        anchorX: Float,
+        anchorY: Float,
+        distance: Float,
         density: Float,
     ) {
         if (awayTravelTargetRect != rect) {
             if (touchOriginInsideRect != rect) touchOriginInsideRect = null
             awayTravelTargetRect = rect
             awayTravelPx = 0f
+            if (alreadyLeaving(anchorX, anchorY, distance, density)) centeredTargetRect = rect
         }
         // Measure the unbraked radial input across the entire capture zone. Inward
         // corrections cancel outward travel, so oscillating jitter cannot build up.
@@ -296,7 +334,7 @@ internal class MutableSnapAssistState {
             0f
         }
         if (config.snapEnabled && target.edgeCaptureEligible) {
-            updateAwayLatch(target.rect, stepTowardAnchor, safeDensity)
+            updateAwayLatch(target.rect, stepTowardAnchor, anchorX, anchorY, toAnchorDist, safeDensity)
         }
 
         val alreadyCentered = config.snapEnabled && centeredTargetRect == target.rect
@@ -398,7 +436,7 @@ internal class MutableSnapAssistState {
                         lockedTarget = target
                         val ux = toAnchorX / toAnchorDist
                         val uy = toAnchorY / toAnchorDist
-                        updateAwayLatch(target.rect, dx * ux + dy * uy, safeDensity)
+                        updateAwayLatch(target.rect, dx * ux + dy * uy, anchorX, anchorY, toAnchorDist, safeDensity)
                         if (target.rect == centeredTargetRect) {
                             stepScratchX = stepX
                             stepScratchY = stepY
@@ -523,6 +561,12 @@ internal class MutableSnapAssistState {
         val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.1f) else 0.016f
         val instSpeedDp = (stepLenRaw / (safeDensity * sensScale)) / safeDt
         updateSpeedTrackers(speedDp, instSpeedDp, safeDt, config)
+        if (motionSpeedDpPerSec <= config.speedFullDpPerSec) {
+            trackCursorTravel(x, y, safeDensity)
+        } else {
+            // A fast approach can cross the center in one sample before slowing to aim.
+            clearCursorTrail()
+        }
 
         if (snapshot.smallTargets.isEmpty()) {
             clearTargetState()
@@ -752,6 +796,10 @@ internal class MutableSnapAssistState {
         if (!target.edgeCaptureEligible) return null
         if (target.rect == centeredTargetRect) return null
         val (anchorX, anchorY) = target.rect.centerSnapPoint(x, y, safeDensity)
+        // A hold, lift or deferred scan can see the next target before its first MOVE.
+        if (target.rect != awayTravelTargetRect &&
+            alreadyLeaving(anchorX, anchorY, hypot(anchorX - x, anchorY - y), safeDensity)
+        ) return null
         val pullFrac = config.releaseCenterPullFraction
         var tx = x + (anchorX - x) * pullFrac
         var ty = y + (anchorY - y) * pullFrac

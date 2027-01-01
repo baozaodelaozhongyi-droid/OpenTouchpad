@@ -721,6 +721,59 @@ class AssistSnapMathTest {
     }
 
     @Test
+    fun diagonalExitDoesNotSnapBackWhenIconGivesWayToLargerButton() {
+        val icon = SnapRect(609, 788, 673, 852)
+        val button = SnapRect(593, 772, 689, 868)
+        val d = 2f
+        val snap = buildSnapTargetSnapshot(listOf(icon, button), d, 720, 1570)
+        val buttonOnly = buildSnapTargetSnapshot(listOf(button), d, 720, 1570)
+        for (highlight in listOf(true, false)) {
+            val cfg = AssistSnapConfig.fromSettings(100, 45, 12, highlight)
+            val state = MutableSnapAssistState()
+            var x = icon.centerX
+            var y = icon.centerY
+            state.resolveReleaseSnapPoint(x, y, d, snap, cfg)
+            state.beginTouch()
+            repeat(85) {
+                val (sx, sy) = state.adjustStep(x, y, -0.44f, -0.34f, 25f, 1f, 1f / 90, d, snap, false, cfg)
+                x += sx
+                y += sy
+                if (!icon.contains(x, y)) {
+                    // The first pause can precede the next MOVE that would notice the new target.
+                    state.updateHover(x, y, d, buttonOnly, active = true, config = cfg)
+                    assertNull("Hold pulled back at ($x, $y)", state.resolveReleaseSnapPoint(x, y, d, buttonOnly, cfg, expectedRect = button))
+                    assertEquals(0f, state.lastApproachSteerPx, 0.0001f)
+                }
+            }
+            assertTrue(!icon.contains(x, y) && button.contains(x, y))
+            assertNull(state.resolveReleaseSnapPoint(x, y, d, snap, cfg, idleMs = 150L))
+        }
+    }
+
+    @Test
+    fun rescanDuringSlowExitCannotUndoTravelButStillAllowsAimingAhead() {
+        val d = 2f
+        val button = dpRect(100, 100, 48, 48, d)
+        val ahead = dpRect(44, 100, 48, 48, d)
+        val snap = buildSnapTargetSnapshot(listOf(button, ahead), d, 720, 1570)
+        val state = MutableSnapAssistState()
+        val y = button.centerY
+        var x = button.centerX
+        state.beginTouch()
+        repeat(40) {
+            val targets = if (it < 30) snap else SnapTargetSnapshot.EMPTY
+            x += state.adjustStep(x, y, -1f, 0f, 30f, 1f, 1f / 60, d, targets, false).first
+        }
+        assertTrue(button.contains(x, y))
+        assertNull(state.resolveReleaseSnapPoint(x, y, d, snap, idleMs = 100L))
+        x += state.adjustStep(x, y, -1f, 0f, 30f, 1f, 1f / 60, d, snap, false).first
+        assertNull(state.resolveReleaseSnapPoint(x, y, d, snap, expectedRect = button))
+        val closer = state.resolveReleaseSnapPoint(ahead.right - 2f * d, y, d, snap, expectedRect = ahead)
+        assertNotNull(closer)
+        assertTrue(closer!!.first < ahead.right - 2f * d)
+    }
+
+    @Test
     fun slowPushAcrossRimKeepsOutwardTravelButIgnoresJitter() {
         val d = 2f
         val icon = dpRect(100, 120, 34, 34, d)

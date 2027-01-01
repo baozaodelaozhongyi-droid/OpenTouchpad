@@ -440,7 +440,7 @@ internal class AccessibilityAssist(
                 clearPendingFocusNext()
                 clearLastFocusNext()
                 cancelPendingSnap()
-                clearSnapHighlight()
+                clearSnapHighlight(keepMotion = fingerDown)
                 dwellEdgeController.resetDwellForContentChange()
             },
         )
@@ -630,8 +630,8 @@ internal class AccessibilityAssist(
         return false
     }
 
-    private fun clearSnapHighlight() {
-        snapState.reset()
+    private fun clearSnapHighlight(keepMotion: Boolean = false) {
+        if (keepMotion) snapState.clearTargetState() else snapState.reset()
         notifySnapHighlight(null, edgeCapture = false)
     }
 
