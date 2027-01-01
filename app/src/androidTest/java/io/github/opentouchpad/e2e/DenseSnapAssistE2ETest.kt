@@ -858,9 +858,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             applySnapSliders(prefs, service, strength = 100, brake = 75, radiusDp = 16)
             updateHud(arena, 100, "[4/5] 100% · 16dp RESCUE & CARD+LEAF")
 
-            // Unrestricted 360-degree magnetism: both exact 90-degree parallel pass and 180-degree away motion
-            // inside `+`'s capture zone actively engage omnidirectional steer, and inside braking near the right rim
-            // of `listRow` stays fully engaged without exit release.
+            // Initial guidance still works for parallel passes and short outward nudges.
             val slopPx = ViewConfiguration.get(targetContext).scaledTouchSlop.toFloat()
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(4f * d, 4f * d)
@@ -920,17 +918,28 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
             tapPad(service)
             assertTrue(waitUntil(timeoutMs = 3_000L, stepMs = 40L) { arena.plusClicks.get() == 3 })
 
-            // Default center-snap auto-pull: pulls physical cursor smoothly to `+` center on slow motion & lift
-            // regardless of yaw angle (including away motion inside capture zone), while fast flicks escape cleanly.
+            // A sustained slow push must escape even when the finger lifts inside the capture radius.
+            updateHud(arena, 100, "[4/5] SLOW EXIT")
+            instrumentation.runOnMainSync {
+                service.moveCursorForTest(4f * d, 4f * d)
+                service.moveCursorForTest(plusRect.left - 2f * d, plusRect.centerY)
+            }
+            SystemClock.sleep(80L)
+            openLoopSwipe(service, fingerDx = -9f * d, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
+            SystemClock.sleep(180L)
+            val slowExitGap = (plusRect.left - snapshotOnMain(service).cursorX) / d
+            assertTrue("Slow exit must stay outside `+` after lift (gap=${slowExitGap}dp)", slowExitGap in 5f..16f)
+
+            // A fresh approach must still snap to center.
             updateHud(arena, 100, "[4/5] CENTER-SNAP · AUTO PULL")
             instrumentation.runOnMainSync {
                 service.moveCursorForTest(4f * d, 4f * d)
                 service.moveCursorForTest(plusRect.left - 6f * d, plusRect.centerY)
             }
             SystemClock.sleep(80L)
-            openLoopSwipe(service, fingerDx = -(slopPx + 4.5f * d), fingerDy = 0f, frames = 14, frameSleepMs = 24L)
+            openLoopSwipe(service, fingerDx = slopPx + 4.5f * d, fingerDy = 0f, frames = 14, frameSleepMs = 24L)
             assertTrue(
-                "Center-snap must pull cursor into `+` center even after slow outward motion within capture radius",
+                "Center-snap must pull cursor into `+` center on a fresh slow approach",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {
                     val cur = snapshotOnMain(service)
                     hypot(cur.cursorX - plusRect.centerX, cur.cursorY - plusRect.centerY) <= 4f * d
@@ -969,7 +978,7 @@ class DenseSnapAssistE2ETest : ServiceE2ETestBase() {
                 service.moveCursorForTest(folderRect.centerX, folderRect.top - 10f * d)
             }
             SystemClock.sleep(80L)
-            glideCursorViaPad(service, folderRect.centerX, folderRect.bottom - 7f * d, sensitivity, fast = false, maxStrokes = 1)
+            glideCursorViaPad(service, folderRect.centerX, folderRect.centerY + 3f * d, sensitivity, fast = false, maxStrokes = 1)
             assertTrue(
                 "First-visit overshoot past center inside folderTile must still snap back to center on finger lift",
                 waitUntil(timeoutMs = 2_000L, stepMs = 40L) {

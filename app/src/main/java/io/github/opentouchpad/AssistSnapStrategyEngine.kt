@@ -7,9 +7,9 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 private const val SNAP_CENTERED_BRAKE_SCALE = 0.22f
-private const val SNAP_CENTERED_STEER_SCALE = 0.20f
 private const val SNAP_CENTER_ARRIVAL_MAX_DP = 6f
 private const val SNAP_AWAY_LATCH_DP = 6f
+private const val SNAP_INCOMING_AWAY_LATCH_DP = 10f
 private const val SNAP_MAX_OPPOSING_RADIAL_DRAG = 0.80f
 private const val SNAP_RELEASE_DECEL_TAU_SEC = 0.018f
 private const val SNAP_RELEASE_DECEL_CONFIRM_FRAMES = 2
@@ -216,42 +216,21 @@ internal class MutableSnapAssistState {
     }
 
     private fun updateAwayLatch(
-        target: SnapTarget,
-        dx: Float,
-        dy: Float,
-        stepLen: Float,
-        toAnchorX: Float,
-        toAnchorY: Float,
-        toAnchorDist: Float,
-        safeDensity: Float,
-        config: AssistSnapConfig,
+        rect: SnapRect,
+        stepTowardAnchor: Float,
+        density: Float,
     ) {
-        if (!config.snapEnabled || !target.edgeCaptureEligible) return
-        if (awayTravelTargetRect != target.rect) {
-            awayTravelTargetRect = target.rect
+        if (awayTravelTargetRect != rect) {
+            if (touchOriginInsideRect != rect) touchOriginInsideRect = null
+            awayTravelTargetRect = rect
             awayTravelPx = 0f
         }
-        // Only latch snap-once during motion when this touch STARTED already inside this target
-        // and the user deliberately pushes away from center (e.g., corner re-aim inside a large
-        // folder or pushing outward toward the rim). Never latch merely because an incoming
-        // stroke grazed near center or slightly overshot the midline of a button/row.
-        if (touchOriginInsideRect == target.rect) {
-            val motionDotToAnchor = if (stepLen > 1e-4f && toAnchorDist > 1e-3f) {
-                (dx * toAnchorX + dy * toAnchorY) / (stepLen * toAnchorDist)
-            } else {
-                0f
-            }
-            if (motionDotToAnchor < -0.20f) {
-                awayTravelPx += stepLen
-                if (awayTravelPx >= SNAP_AWAY_LATCH_DP * safeDensity) {
-                    centeredTargetRect = target.rect
-                }
-            } else if (motionDotToAnchor > 0.25f) {
-                awayTravelPx = 0f
-            }
-        } else {
-            awayTravelPx = 0f
-        }
+        // Measure the unbraked radial input across the entire capture zone. Inward
+        // corrections cancel outward travel, so oscillating jitter cannot build up.
+        awayTravelPx = (awayTravelPx - stepTowardAnchor).coerceAtLeast(0f)
+        // Allow a short overshoot on entry, but let a sustained push leave at any speed.
+        val thresholdDp = if (touchOriginInsideRect == rect) SNAP_AWAY_LATCH_DP else SNAP_INCOMING_AWAY_LATCH_DP
+        if (awayTravelPx >= thresholdDp * density) centeredTargetRect = rect
     }
 
     private fun computeInsideDesiredGain(
@@ -311,7 +290,14 @@ internal class MutableSnapAssistState {
             SNAP_CENTER_ARRIVAL_MAX_DP * safeDensity,
             min(target.rect.width, target.rect.height) * 0.22f,
         )
-        updateAwayLatch(target, dx, dy, stepLen, toAnchorX, toAnchorY, toAnchorDist, safeDensity, config)
+        val stepTowardAnchor = if (toAnchorDist > 1e-3f) {
+            (dx * toAnchorX + dy * toAnchorY) / toAnchorDist
+        } else {
+            0f
+        }
+        if (config.snapEnabled && target.edgeCaptureEligible) {
+            updateAwayLatch(target.rect, stepTowardAnchor, safeDensity)
+        }
 
         val alreadyCentered = config.snapEnabled && centeredTargetRect == target.rect
         val desiredGain = computeInsideDesiredGain(target, speedWeight, alreadyCentered, ballisticsMultiplier, config)
@@ -337,7 +323,7 @@ internal class MutableSnapAssistState {
             val remY = anchorY - (y + stepY)
             val remDist = hypot(remX, remY)
             if (remDist > 1e-3f) {
-                val motionDotToAnchor = (dx * toAnchorX + dy * toAnchorY) / (stepLen * toAnchorDist)
+                val motionDotToAnchor = stepTowardAnchor / stepLen
                 val crowdExit = computeCrowdedExitScale(target, safeDensity)
                 val dirScale = if (motionDotToAnchor >= 0f) {
                     1f
@@ -375,8 +361,6 @@ internal class MutableSnapAssistState {
         snapshot: SnapTargetSnapshot,
         config: AssistSnapConfig,
     ): Boolean {
-        awayTravelPx = 0f
-        awayTravelTargetRect = null
         pruneCenteredTargetIfExited(x, y, safeDensity, config, activeRect = null)
         releaseGain(safeDt, minGainAllowed)
         var stepX = dx * currentGain
@@ -414,6 +398,12 @@ internal class MutableSnapAssistState {
                         lockedTarget = target
                         val ux = toAnchorX / toAnchorDist
                         val uy = toAnchorY / toAnchorDist
+                        updateAwayLatch(target.rect, dx * ux + dy * uy, safeDensity)
+                        if (target.rect == centeredTargetRect) {
+                            stepScratchX = stepX
+                            stepScratchY = stepY
+                            return false
+                        }
                         val dist = aimScratch.targetDistancePx
                         val radius = aimScratch.outerRadiusPx.coerceAtLeast(1f)
                         val seamWidthDp = deriveDirectionalSeamWidthDp(
@@ -424,11 +414,6 @@ internal class MutableSnapAssistState {
                         val seamFactor = smoothRamp(seamWidthDp, SNAP_SEAM_SILENCE_DP, SNAP_SEAM_FULL_DP)
                         val prox = (1f - dist / radius).coerceIn(0f, 1f)
                         val proxCurve = smoothRamp(prox, 0f, 0.25f) * (0.65f + 0.35f * prox)
-                        val centeredSteerScale = if (target.rect == centeredTargetRect) {
-                            SNAP_CENTERED_STEER_SCALE
-                        } else {
-                            1f
-                        }
                         val transitPullScale = (1f - transitSuppression).coerceIn(0f, 1f)
                         // Singularity-free radial/tangential decomposition across all 360 deg:
                         // damps tangential fly-by velocity, redirects it toward the center anchor, and
@@ -441,7 +426,6 @@ internal class MutableSnapAssistState {
                             speedWeight *
                             proxCurve *
                             seamFactor *
-                            centeredSteerScale *
                             transitPullScale *
                             exitScale
                         val vPerpX = stepX - vPar * ux
@@ -474,6 +458,8 @@ internal class MutableSnapAssistState {
             lockedTarget = null
         }
         if (!engagedExteriorTarget) {
+            awayTravelTargetRect = null
+            touchOriginInsideRect = null
             decayTransitInWhitespace(x, y, safeDt, safeDensity)
         }
         stepScratchX = stepX
@@ -562,8 +548,6 @@ internal class MutableSnapAssistState {
         if (!touchOriginCaptured) {
             touchOriginCaptured = true
             touchOriginInsideRect = currentInsideRect
-        } else if (touchOriginInsideRect != null && currentInsideRect != touchOriginInsideRect) {
-            touchOriginInsideRect = null
         }
 
         if (effectiveSpeedDp > config.highlightHideSpeedDpPerSec) {

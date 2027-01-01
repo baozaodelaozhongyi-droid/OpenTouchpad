@@ -514,7 +514,6 @@ internal class AccessibilityAssist(
         val fallbackDeadlineMs = holdSnapFallbackDeadlineMs
         val lowSpeedInsideEligible = expectedHoldRect != null &&
             expectedHoldRect != snapState.centeredTargetRect &&
-            !holdSnapJitter.sawSameDirectionDrift &&
             x.isFinite() &&
             y.isFinite() &&
             expectedHoldRect.contains(x, y)
@@ -835,6 +834,8 @@ internal class AccessibilityAssist(
             hasPendingTarget -> holdSnapTargetRect
             else -> null
         }
+        // A slow, steady slide can stay within the jitter budget for the entire hold
+        // timeout. Restart the timer on directional drift so it cannot pull mid-slide.
         val preservePendingSnap = expectedTargetRect != null &&
             canRunHoldSnapNow() &&
             snapState.isHoldSnapSpeedAllowed(snapConfig) &&
@@ -846,7 +847,7 @@ internal class AccessibilityAssist(
                 cursorSpeedDpPerSec = cursorSpeedDpPerSec,
                 sensitivity = sensitivity,
                 maxSpeedDpPerSec = snapConfig.releaseSpeedCutoffInsideDpPerSec,
-            )
+            ) && !holdSnapJitter.sawSameDirectionDrift
         if (!preservePendingSnap) {
             cancelPendingSnap()
             lastAdjustUptimeMs = SystemClock.uptimeMillis()

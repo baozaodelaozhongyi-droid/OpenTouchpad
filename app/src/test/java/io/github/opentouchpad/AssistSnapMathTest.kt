@@ -687,6 +687,70 @@ class AssistSnapMathTest {
     }
 
     @Test
+    fun slowStrokeThroughIconEscapesWithoutHoldOrLiftPullback() {
+        for ((d, hz) in listOf(1f to 60, 2.75f to 120)) {
+            val icon = dpRect(100, 120, 34, 34, d)
+            val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
+            val dt = 1f / hz
+            val dx = 32f * d * dt
+            for (cfg in listOf(AssistSnapConfig.DEFAULT, AssistSnapConfig.fromSettings(100, 80, 24, false))) {
+                val state = MutableSnapAssistState()
+                state.beginTouch()
+                var x = icon.left - 6f * d
+                val y = icon.centerY
+                // Use the actual assisted position. Only measure exit time from the midline,
+                // since the configured brake also slows the initial approach.
+                for (frame in 0 until 2 * hz) {
+                    x += state.adjustStep(x, y, dx, 0f, 32f, 1f, dt, d, snap, false, cfg).first
+                    if (x >= icon.centerX) break
+                }
+                assertTrue(x >= icon.centerX)
+                assertNull(state.centeredTargetRect)
+                repeat(hz) {
+                    x += state.adjustStep(x, y, dx, 0f, 32f, 1f, dt, d, snap, false, cfg).first
+                }
+                assertTrue("Slow stroke stuck at ${(x - icon.right) / d}dp from rim ($hz Hz, ${cfg.strengthPercent}%)", x >= icon.right + 2f * d)
+                assertEquals(0f, state.lastApproachSteerPx, 0.0001f)
+                assertNull(state.resolveReleaseSnapPoint(x, y, d, snap, cfg, expectedRect = icon))
+                assertNull(state.resolveReleaseSnapPoint(x, y, d, snap, cfg, idleMs = 100L))
+
+                state.adjustStep(icon.right + 32f * d, y, dx, 0f, 32f, 1f, dt, d, snap, false, cfg)
+                assertNotNull(state.resolveReleaseSnapPoint(icon.right - 2f * d, y, d, snap, cfg))
+            }
+        }
+    }
+
+    @Test
+    fun slowPushAcrossRimKeepsOutwardTravelButIgnoresJitter() {
+        val d = 2f
+        val icon = dpRect(100, 120, 34, 34, d)
+        val snap = buildSnapTargetSnapshot(listOf(icon), d, 1000, 2000)
+        val cfg = AssistSnapConfig.fromSettings(100, 0, 24)
+        val state = MutableSnapAssistState()
+        val y = icon.centerY
+        var x = icon.right - 0.5f * d
+        fun move(dx: Float) {
+            x += state.adjustStep(x, y, dx * d, 0f, 25f, 1f, 0.02f, d, snap, false, cfg).first
+        }
+        state.beginTouch()
+        repeat(5) { move(0.5f) }
+        assertTrue(x >= icon.right)
+        assertNull(state.centeredTargetRect)
+        repeat(8) { move(0.5f) }
+        assertEquals(icon, state.centeredTargetRect)
+        assertNull(state.resolveReleaseSnapPoint(x, y, d, snap, cfg))
+
+        state.reset()
+        x = icon.right + 5f * d
+        repeat(20) {
+            move(0.25f)
+            move(-0.25f)
+        }
+        assertNull(state.centeredTargetRect)
+        assertNotNull(state.resolveReleaseSnapPoint(x, y, d, snap, cfg))
+    }
+
+    @Test
     fun snapToCenterHandlesOvershootPauseDecelTangentialHaloFastExitAndWrapperRims() {
         val d = 2f
         val compact = dpRect(100, 120, 48, 48, d)
@@ -1466,7 +1530,7 @@ class AssistSnapMathTest {
         state.reset()
         state.beginTouch()
         val dx = 25f * d * dt
-        // Start outside target so touchOriginInsideRect stays null and away-travel will not latch.
+        // Repeated samples exactly on the anchor have no outward component.
         state.adjustStep(target.left - 30f * d, target.centerY, dx, 0f, 25f, 1f, dt, d, snapshot, false, cfg)
         repeat((0.25f / dt).toInt() + 10) {
             state.adjustStep(target.centerX, target.centerY, dx, 0f, 25f, 1f, dt, d, snapshot, false, cfg)
@@ -1489,7 +1553,7 @@ class AssistSnapMathTest {
             val snap = buildSnapTargetSnapshot(listOf(icon), d, (412 * d).toInt(), (915 * d).toInt())
             val stepLen = 3f * d
             for (cfg in configs) {
-                // Multi-frame inside-to-outside exit with accumulated positions (touch started outside -> no latch).
+                // Multi-frame inside-to-outside exit with accumulated positions.
                 for ((dirX, dirY) in listOf(cos135 to sin135, -1f to 0f)) {
                     val (dx, dy) = stepLen * dirX to stepLen * dirY
                     val s = MutableSnapAssistState()
