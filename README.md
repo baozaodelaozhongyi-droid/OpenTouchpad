@@ -72,7 +72,7 @@ Located under **Accessibility assistance** (all off by default, designed for lim
 
 ### Background Keep-Alive, Quick Tile & Offline Backup
 - **Quick Settings Tile**: Expand/collapse the panel or inspect/reconnect the service straight from the notification shade.
-- **Background Keep-Alive**: Optional foreground notification service, battery-optimization whitelist shortcut, event-driven `WRITE_SECURE_SETTINGS` self-healing watchdog (zero polling, zero wake locks, circuit-breaker protected), and built-in OEM keep-alive tips. See [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md).
+- **Background Keep-Alive**: Optional foreground notification service, battery-optimization whitelist shortcut, event-driven `WRITE_SECURE_SETTINGS` self-healing watchdog (zero polling, zero wake locks, circuit-breaker protected), and a built-in keep-alive guide. See [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md).
 - **Portable JSON config backup**: Export and import all portable settings locally via Android's Storage Access Framework (SAF) with validation and repair prompts.
 
 ---
@@ -83,7 +83,7 @@ Located under **Accessibility assistance** (all off by default, designed for lim
 2. *(Recommended)* Verify the `.sha256` checksum and signing certificate fingerprint — see [docs/VERIFICATION.md](docs/VERIFICATION.md).
 3. On **Android 13+**, sideloaded APKs require: **Settings → Apps → OpenTouchpad → ⋮ (top-right) → Allow restricted settings** before Android lets you enable accessibility.
 4. Enable **Settings → Accessibility → Installed apps → OpenTouchpad**.
-5. On OEM ROMs (HyperOS / OriginOS / ColorOS / HarmonyOS / MagicOS), follow [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) to prevent background termination.
+5. Follow [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) to configure battery, background/auto-start, and recent-task lock settings so the system does not terminate OpenTouchpad.
 
 ### Official Release Signing Certificate (SHA-256)
 
@@ -130,7 +130,7 @@ Requirements: **JDK 17+** and **Android SDK 35** (Gradle 9.9.4 via `./gradlew`, 
 | Document | Description |
 | --- | --- |
 | [README_ZH.md](README_ZH.md) | 简体中文完整说明 |
-| [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) | OEM keep-alive guide & ADB `WRITE_SECURE_SETTINGS` setup |
+| [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) | Background keep-alive guide & ADB `WRITE_SECURE_SETTINGS` setup |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | APK signature verification, Obtainium setup, and reproducible builds |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Codebase architecture, layered DAG, and testing strategy |
 | [PRIVACY.md](PRIVACY.md) | Offline privacy policy & data handling commitment |

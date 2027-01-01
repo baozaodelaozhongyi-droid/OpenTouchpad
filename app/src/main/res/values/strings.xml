@@ -467,7 +467,7 @@
     <string name="switch_keep_alive_notification">Ongoing Notification Keep-Alive</string>
     <string name="switch_keep_alive_notification_hint">Runs a real foreground keep-alive service with a silent status bar notification. Prevents OEM cleaners from terminating OpenTouchpad and provides quick panel toggle or reconnect controls.</string>
     <string name="switch_force_keep_alive">Force Keep Accessibility Running</string>
-    <string name="switch_force_keep_alive_hint">Event-driven self-healing watchdog (zero polling, zero wake locks). While enabled, it may also re-enable the service if you turn it off manually in System Accessibility Settings. To pause, turn off this switch or tap "Pause Guard" in the ongoing notification. Requires a one-time WRITE_SECURE_SETTINGS grant via ADB or Root.</string>
+    <string name="switch_force_keep_alive_hint">Event-driven self-healing watchdog (zero polling, zero wake locks). Requires a one-time WRITE_SECURE_SETTINGS grant via ADB or Root, plus unrestricted battery (and Auto-start on custom ROMs that provide it) so the app can wake after background cleanup; uninstalling and reinstalling resets the grant. While enabled, it may also re-enable the service if you turn it off manually in System Accessibility Settings—turn off this switch or tap "Pause Guard" in the ongoing notification to pause.</string>
     <string name="btn_secure_settings_granted">WRITE_SECURE_SETTINGS: Granted (Diagnostics &amp; Reconnect)</string>
     <string name="btn_secure_settings_not_granted">WRITE_SECURE_SETTINGS: Not Granted (Tap to grant via ADB / Root)</string>
     <string name="secure_settings_dialog_title">WRITE_SECURE_SETTINGS &amp; Diagnostics</string>
@@ -481,7 +481,7 @@
     <string name="secure_settings_btn_copy_adb">Copy ADB Command</string>
     <string name="secure_settings_btn_root_grant">One-Tap Root Grant</string>
     <string name="secure_settings_btn_test_reconnect">Test / Reconnect Accessibility</string>
-    <string name="secure_settings_oem_tips">Device tips:\n• Xiaomi / HyperOS: Enable "USB debugging (Security settings)" in Developer options before running ADB.\n• OPPO / OnePlus / realme: Enable "Disable permission monitoring" in Developer options.\n• vivo / iQOO: Enable "Allow modifying permissions via USB" in Developer options.\n• Android 13+: If accessibility is restricted, go to App info → ⋮ → "Allow restricted settings".\n• Good to know: Once granted, WRITE_SECURE_SETTINGS persists across reboots without needing Shizuku or a PC afterward.</string>
+    <string name="secure_settings_oem_tips">Device tips:\n• Xiaomi / HyperOS: Enable "USB debugging (Security settings)" in Developer options before running ADB.\n• OPPO / OnePlus / realme: Enable "Disable permission monitoring" in Developer options.\n• vivo / iQOO: Enable "Allow modifying permissions via USB" in Developer options.\n• Android 13+: If accessibility is restricted, go to App info → ⋮ → "Allow restricted settings".\n• Good to know: Once granted, WRITE_SECURE_SETTINGS persists across reboots and in-place updates without needing Shizuku or a PC afterward (uninstalling and reinstalling resets it).</string>
     <string name="keepalive_adb_copied">ADB grant command copied to clipboard</string>
     <string name="keepalive_root_granting">Requesting Root permission…</string>
     <string name="keepalive_root_grant_success">WRITE_SECURE_SETTINGS granted via Root</string>
@@ -494,9 +494,9 @@
     <string name="btn_request_battery_whitelist">Battery Optimization: Not Whitelisted (Tap to request)</string>
     <string name="battery_already_whitelisted">Battery optimization is already ignored for OpenTouchpad</string>
     <string name="btn_open_app_details">Open System App Info (Auto-start &amp; Unrestricted battery)</string>
-    <string name="btn_vendor_keep_alive_guide">Device Keep-Alive Guide</string>
-    <string name="vendor_guide_title">Device Keep-Alive Guide</string>
-    <string name="vendor_guide_body">1. Xiaomi / Redmi (HyperOS / MIUI):\n• Lock task: In Recent Tasks, long press the OpenTouchpad card and tap the Lock icon (or in Security app → Speed up settings → Lock apps).\n• Auto-start: Open App Info above → Enable "Auto-start".\n• Battery Saver: In App Info, set Battery saver to "No restrictions".\n• Note: Do not use the "App Lock" in system settings, which is a privacy password lock.\n\n2. vivo / iQOO (OriginOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down until the lock icon appears.\n• High background power: Settings → Battery → High background power consumption → Allow OpenTouchpad.\n• Auto-start: Enable "Auto-start" in permission management.\n\n3. OPPO / OnePlus / realme (ColorOS):\n• Lock task: In Recent Tasks, tap "⋮" on the card or pull down and select "Lock".\n• Battery: In App Info → Battery usage → Allow background activity and auto-launch.\n\n4. Huawei / Honor (HarmonyOS / MagicOS):\n• Lock task: In Recent Tasks, drag the OpenTouchpad card down to lock.\n• Launch management: Settings → Apps → App launch → Disable auto-manage, enable "Auto-launch" and "Run in background".\n• Battery optimization: Search "Battery optimization" in Settings and set to "Don\'t allow".\n\n5. General Tips:\n• Keep "Hide from Recent Tasks" disabled in this section, otherwise the card will not appear in Recent Tasks.\n• Pressing the Back key will now move the app to background instead of finishing, ensuring the task stays lockable in Recent Tasks.</string>
+    <string name="btn_vendor_keep_alive_guide">Keep-Alive Guide</string>
+    <string name="vendor_guide_title">Keep-Alive Guide</string>
+    <string name="vendor_guide_body">1. Battery &amp; Sleep\nIn System App Info, set battery usage to "Unrestricted" / "Don\'t optimize", and exclude OpenTouchpad from background sleep, deep sleep, or app-freezing lists.\n\n2. Background &amp; Auto-Start\nAllow background activity. If your device offers "Auto-start", "Associated startup", or "App launch" controls, allow them as well (skip this on stock Android devices that do not have them).\n\n3. Lock in Recent Tasks\nKeep "Hide from Recent Tasks" disabled in this section. Press Back to leave OpenTouchpad running in the background, then lock or pin its card ("Lock" / "Keep open") in Recent Tasks to prevent one-tap cleaners from killing it. Do not confuse this with a privacy password "App Lock".\n\n4. Updates &amp; Quick Reconnect\nInstalling a same-signed update in place preserves these settings and permissions, while uninstalling and reinstalling resets them. You can also add the "OpenTouchpad" Quick Settings tile to reconnect in one tap if the system ever force-stops the app.</string>
     <string name="notification_channel_name">Background Keep-Alive Service</string>
     <string name="notification_channel_desc">Keeps OpenTouchpad running reliably in background and provides quick panel controls</string>
     <string name="notification_keepalive_title">OpenTouchpad Running</string>
@@ -616,7 +616,7 @@
     <string name="assist_camera">Open camera</string>
     <string name="assist_wechat">Open WeChat</string>
     <string name="assist_recovery">Service interruption reminder</string>
-    <string name="assist_recovery_hint">Post a local notification when an interruption is detected while accessibility remains enabled. Android may prevent detection after force-stop. See the background protection guide for your phone.</string>
+    <string name="assist_recovery_hint">Post a local notification when an interruption is detected while accessibility remains enabled. Android may prevent detection after force-stop. See the Keep-Alive Guide as well.</string>
     <string name="assist_recovery_title">Check OpenTouchpad accessibility</string>
     <string name="assist_recovery_text">The service connection was interrupted. Tap to check accessibility settings.</string>
     <string name="assist_talkback">Screen reader focus assistance</string>

@@ -469,7 +469,7 @@
     <string name="switch_keep_alive_notification">开启常驻通知栏保活</string>
     <string name="switch_keep_alive_notification_hint">启动独立前台保活服务并在状态栏显示一条静音通知，显著降低被系统一键清理误杀的概率，同时提供一键收起/展开面板或重连无障碍快捷操作。</string>
     <string name="switch_force_keep_alive">强制保持无障碍运行</string>
-    <string name="switch_force_keep_alive_hint">纯事件驱动的无障碍自愈守护（零轮询、零唤醒锁）。开启后若在系统无障碍设置中手动关闭服务，守护也可能会将其重新开启。如需暂停，请先关闭此开关，或点击常驻通知中的「暂停守护」。需通过 ADB 或 Root 一次性授予 WRITE_SECURE_SETTINGS 权限。</string>
+    <string name="switch_force_keep_alive_hint">纯事件驱动的无障碍自愈守护（零轮询、零唤醒锁）。需通过 ADB 或 Root 一次性授予 WRITE_SECURE_SETTINGS 权限，并配合系统「省电无限制」（部分定制系统还需开启「自启动」），否则应用被整包清理后无法自行唤醒；卸载重装需重新授权。开启后若手动关闭无障碍，守护也可能会将其重新开启，如需暂停请先关闭此开关，或点击常驻通知中的「暂停守护」。</string>
     <string name="btn_secure_settings_granted">WRITE_SECURE_SETTINGS 权限：已授权（查看诊断 / 测试重连）</string>
     <string name="btn_secure_settings_not_granted">WRITE_SECURE_SETTINGS 权限：未授权（点击查看 ADB / Root 授权）</string>
     <string name="secure_settings_dialog_title">WRITE_SECURE_SETTINGS 授权与诊断</string>
@@ -483,7 +483,7 @@
     <string name="secure_settings_btn_copy_adb">复制 ADB 命令</string>
     <string name="secure_settings_btn_root_grant">Root 一键授权</string>
     <string name="secure_settings_btn_test_reconnect">立即测试 / 重连无障碍</string>
-    <string name="secure_settings_oem_tips">主流机型授权提示：\n• 小米 / 澎湃 OS：执行 ADB 前需在开发者选项中开启「USB调试（安全设置）」。\n• OPPO / 一加 / realme：在开发者选项中开启「禁止权限监控」。\n• vivo / iQOO：在开发者选项中开启「允许通过USB修改权限」。\n• Android 13+：若系统拦截无障碍开关，请前往应用信息 → 右上角菜单 →「允许受限设置」。\n• 持久生效：授权一次后重启手机依然有效，后续无需电脑、也无需安装 Shizuku。</string>
+    <string name="secure_settings_oem_tips">主流机型授权提示：\n• 小米 / 澎湃 OS：执行 ADB 前需在开发者选项中开启「USB调试（安全设置）」。\n• OPPO / 一加 / realme：在开发者选项中开启「禁止权限监控」。\n• vivo / iQOO：在开发者选项中开启「允许通过USB修改权限」。\n• Android 13+：若系统拦截无障碍开关，请前往应用信息 → 右上角菜单 →「允许受限设置」。\n• 持久生效：授权一次后重启手机或覆盖升级依然有效，后续无需电脑、也无需安装 Shizuku（卸载重装需重新授权）。</string>
     <string name="keepalive_adb_copied">已复制 ADB 授权命令到剪贴板</string>
     <string name="keepalive_root_granting">正在请求 Root 授权…</string>
     <string name="keepalive_root_grant_success">已通过 Root 成功授予 WRITE_SECURE_SETTINGS 权限</string>
@@ -496,9 +496,9 @@
     <string name="btn_request_battery_whitelist">电池优化白名单：未加入（点击一键申请）</string>
     <string name="battery_already_whitelisted">当前应用已加入电池优化白名单，后台不会受系统深度休眠限制</string>
     <string name="btn_open_app_details">前往系统应用设置（开启自启动 / 无限制）</string>
-    <string name="btn_vendor_keep_alive_guide">各机型保活指南</string>
-    <string name="vendor_guide_title">各机型保活指南</string>
-    <string name="vendor_guide_body">【1. 小米 / 红米 (HyperOS / 澎湃OS / MIUI)】\n• 多任务加锁：底部上滑悬停进入多任务，长按 OpenTouchpad 卡片点击「小锁」图标（或在手机管家→加速设定→锁定任务中勾选）。\n• 自启动：点击上方「前往系统应用设置」→ 开启「自启动」与「允许关联启动」。\n• 省电策略：应用信息页中点击「省电策略」修改为「无限制」。\n• 提醒：请勿使用系统设置里的「应用锁」，那是隐私密码锁。\n\n【2. vivo / iQOO (OriginOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动，出现锁定小锁即成功。\n• 后台高耗电：系统设置→电池→后台耗电管理→将 OpenTouchpad 设为「允许后台高耗电」。\n• 自启动：在系统权限管理中开启「自启动」。\n\n【3. OPPO / 一加 / realme (ColorOS)】\n• 多任务加锁：多任务界面点击 OpenTouchpad 卡片右上角「⋮」或向下拉动，点击「锁定」。\n• 耗电管理：前往系统应用设置→「耗电管理」→ 开启「允许完全后台行为」与「允许自启动」。\n\n【4. 华为 / 荣耀 (HarmonyOS / MagicOS)】\n• 多任务加锁：多任务界面按住 OpenTouchpad 卡片向下拉动加锁。\n• 启动管理：应用设置→应用启动管理→找到本应用关闭「自动管理」，手动开启「允许自启动」、「允许后台活动」。\n• 电池优化：系统设置搜索「电池优化」设为「不允许优化」。\n\n【5. 重要通用设置】\n• 请勿开启本分组中的「隐藏后台」，开启后多任务卡片将不可见导致无法加锁。\n• 按返回键退出本设置界面时，应用会自动退至后台保持存活，确保多任务卡片可随时加锁。</string>
+    <string name="btn_vendor_keep_alive_guide">后台保活指南</string>
+    <string name="vendor_guide_title">后台保活指南</string>
+    <string name="vendor_guide_body">1. 电池与休眠\n在系统应用设置中将省电策略 / 电池用量设为「无限制 / 不优化」，并从后台休眠、深度休眠或应用速冻名单中排除。\n\n2. 后台与自启动\n开启「允许后台活动 / 完全后台行为」；若系统提供「自启动 / 关联启动 / 应用启动管理」，一并设为允许（原生 Android 无此项可忽略）。\n\n3. 多任务加锁\n保持本页「隐藏后台」关闭，按返回键退到后台后，在最近任务界面为 OpenTouchpad 卡片加锁（或设为保持打开），防止一键清理误杀；注意不要与隐私密码「应用锁」混淆。\n\n4. 更新与重连提示\n同签名版本直接覆盖安装会保留上述配置与授权，卸载重装则会全部重置；也可将控制中心「触控板」磁贴添加到快捷开关，万一被强杀可一键重连。</string>
     <string name="notification_channel_name">后台运行保活服务</string>
     <string name="notification_channel_desc">用于保持 OpenTouchpad 在后台稳定运行并提供快捷面板操作</string>
     <string name="notification_keepalive_title">OpenTouchpad 触控板运行中</string>
@@ -612,7 +612,7 @@
     <string name="assist_camera">打开相机</string>
     <string name="assist_wechat">打开微信</string>
     <string name="assist_recovery">服务中断提醒</string>
-    <string name="assist_recovery_hint">无障碍仍开启时，检测到服务中断便发送本地通知。系统强行停止应用后可能无法检测，请同时参考本机品牌的后台防杀指南。</string>
+    <string name="assist_recovery_hint">无障碍仍开启时，检测到服务中断便发送本地通知。系统强行停止应用后可能无法检测，请同时参考「后台保活指南」。</string>
     <string name="assist_recovery_title">请检查 OpenTouchpad 无障碍服务</string>
     <string name="assist_recovery_text">服务连接已中断，点击检查无障碍设置。</string>
     <string name="assist_talkback">读屏焦点协同</string>

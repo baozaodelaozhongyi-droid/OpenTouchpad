@@ -72,7 +72,7 @@
 
 ### 后台保活、快捷磁贴与离线配置备份
 - **下拉快捷设置磁贴**：在控制中心一键展开/收起面板或检查重连无障碍服务。
-- **多层后台保活**：支持独立前台通知保活、电池优化白名单快捷入口、基于 `WRITE_SECURE_SETTINGS` 的纯事件驱动无障碍自愈守护（零轮询、零唤醒锁、内置熔断防耗电保护），并附国产 ROM 保活指引，详见 [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md)。
+- **多层后台保活**：支持独立前台通知保活、电池优化白名单快捷入口、基于 `WRITE_SECURE_SETTINGS` 的纯事件驱动无障碍自愈守护（零轮询、零唤醒锁、内置熔断防耗电保护），并附通用后台保活指南，详见 [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md)。
 - **离线 JSON 配置导入/导出**：通过系统文件选择器（SAF）全本地导出和导入所有可迁移设置，导入前校验并提示异常项修复。
 
 ---
@@ -83,7 +83,7 @@
 2. *（推荐）* 核对 `.sha256` 校验值与签名证书指纹，详见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 3. **Android 13 及以上**：侧载安装的 APK 需要先前往 **系统设置 → 应用信息 → OpenTouchpad → 右上角 ⋮ → 允许受限设置**，否则系统会禁用无障碍开关。
 4. 前往 **系统设置 → 无障碍 → 已安装的服务 → 开启 OpenTouchpad**。
-5. 小米 / vivo / OPPO / 华为等国产系统请参考 [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) 配置后台保活。
+5. 建议参考 [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) 配置省电无限制、后台自启动与多任务加锁，防止被系统清理。
 
 ### 官方正式发布签名证书指纹（SHA-256）
 
@@ -130,7 +130,7 @@ OpenTouchpad **绝不申请** `INTERNET`、网络状态、定位或广告 ID 权
 | 文档 | 说明 |
 | --- | --- |
 | [README.md](README.md) | English documentation |
-| [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) | 各品牌 ROM 后台保活与 ADB `WRITE_SECURE_SETTINGS` 授权指南 |
+| [docs/KEEP_ALIVE.md](docs/KEEP_ALIVE.md) | 后台保活指南与 ADB `WRITE_SECURE_SETTINGS` 授权说明 |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | APK 签名校验、Obtainium 订阅与可复现构建指南 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 模块架构、分层 DAG 约束与测试体系说明 |
 | [PRIVACY.md](PRIVACY.md) | 离线隐私政策与本地数据处理声明 |
