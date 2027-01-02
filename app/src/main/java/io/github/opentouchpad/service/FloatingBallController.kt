@@ -157,7 +157,7 @@ internal class FloatingBallController(
     var ballView: View? = null
         private set
     private var ballHubContainer: FrameLayout? = null
-    private var ballBgView: View? = null
+    private var ballBgView: BallBackgroundView? = null
     private var ballIconView: ImageView? = null
     private var ballRingDrawable: GradientDrawable? = null
     private var ballDiscDrawable: GradientDrawable? = null
@@ -286,6 +286,9 @@ internal class FloatingBallController(
         }
 
         override fun setRingHighlight(alphaByte: Int) = setBallRingHighlight(alphaByte)
+        override fun setCharge(distance: Float, startMs: Long, dueMs: Long) {
+            ballBgView?.setCharge(distance, startMs, dueMs)
+        }
         override fun setIconAction(action: PadAction) = setBallIconRes(action.iconRes)
         override fun resetIconToDefault() = setBallIconRes(R.drawable.ic_lu_touchpad)
 
@@ -627,7 +630,7 @@ internal class FloatingBallController(
         ballCachedSize = size
         ballDisplayedIconRes = R.drawable.ic_lu_touchpad
 
-        val bg = View(context).apply {
+        val bg = BallBackgroundView(context).apply {
             background = rippleBg
             isClickable = false
             isFocusable = false

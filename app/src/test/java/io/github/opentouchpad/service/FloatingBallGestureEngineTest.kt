@@ -216,6 +216,17 @@ class FloatingBallGestureEngineTest {
         override fun setRingHighlight(alphaByte: Int) {
             lastRingAlpha = alphaByte
         }
+        private var distanceProgress = 0f
+        private var chargeStartMs = 0L
+        private var chargeDueMs = 0L
+        override fun setCharge(distance: Float, startMs: Long, dueMs: Long) {
+            distanceProgress = distance
+            chargeStartMs = startMs
+            chargeDueMs = dueMs
+        }
+        fun progress(nowMs: Long): Float =
+            resolveBallChargeProgress(distanceProgress, chargeStartMs, chargeDueMs, nowMs)
+
         override fun setIconAction(action: PadAction) {
             lastIconAction = action
         }
@@ -352,6 +363,132 @@ class FloatingBallGestureEngineTest {
 
         fun moveUp(distance: Float, right: Float = 0f) {
             engine.onTouchMove(0, 500f + right, 1000f - distance, clock.nowMs * 1_000_000L)
+        }
+
+        fun assertProgress(expected: Float) = assertEquals(expected, host.progress(clock.nowMs), 0.001f)
+    }
+
+    @Test
+    fun longPressRingTracksOnlyTheSecondStageAndClearsOnDragOrRelease() {
+        val h = Harness()
+        h.host.configurePressSchedule(PadAction.HOME, PadAction.SCREENSHOT, 200, 600)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(190)
+        h.assertProgress(0f)
+        h.scheduler.advanceBy(210)
+        h.assertProgress(0.5f)
+        h.scheduler.advanceBy(200)
+        h.assertProgress(1f)
+        h.engine.onTouchUp(500f, 1000f, h.clock.nowMs)
+        h.assertProgress(0f)
+        assertEquals(listOf(PadAction.SCREENSHOT), h.host.performedActions)
+
+        h.host.configurePressSchedule(PadAction.NONE, PadAction.MOVE_BALL, longMs = 500)
+        h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+        h.scheduler.advanceBy(50)
+        h.assertProgress(0f)
+        h.scheduler.advanceBy(250)
+        h.assertProgress(0.5f)
+        h.scheduler.advanceBy(200)
+        assertTrue(h.engine.isDragging)
+        h.assertProgress(0f)
+    }
+
+    @Test
+    fun swipeRingUsesActiveThresholdsAndResetsAfterPullbackOrCancellation() {
+        for (mode in BallLongSwipeMode.entries) {
+            val h = Harness()
+            h.startSwipe(mode)
+            h.moveUp(116f) // Halfway from 48px to 184px.
+            h.assertProgress(if (mode == BallLongSwipeMode.HOLD) 0f else 0.5f)
+            h.scheduler.advanceBy(255)
+            h.assertProgress(if (mode == BallLongSwipeMode.DISTANCE) 0.5f else 0.75f)
+            h.moveUp(82f)
+            h.assertProgress(if (mode == BallLongSwipeMode.HOLD) 0f else 0.25f)
+            if (mode == BallLongSwipeMode.DISTANCE) h.moveUp(190f) else h.scheduler.advanceBy(340)
+            h.assertProgress(1f)
+            h.moveUp(0f)
+            h.assertProgress(0f)
+            h.engine.onTouchCancel()
+            h.scheduler.advanceBy(500)
+            h.assertProgress(0f)
+        }
+    }
+
+    @Test
+    fun ringFollowsEdgeFallbackButNeverChargesAnUnboundDirectionOrPausedRepeat() {
+        val h = Harness()
+        h.host.anchorY = 0
+        h.startSwipe(BallLongSwipeMode.DISTANCE, repeat = true)
+        h.moveUp(100f)
+        h.scheduler.advanceBy(170)
+        h.assertProgress(0.5f)
+        h.scheduler.advanceBy(170)
+        h.assertProgress(1f)
+        h.moveUp(65f)
+        h.scheduler.advanceBy(500)
+        h.assertProgress(0f)
+        h.engine.onTouchCancel()
+        h.startSwipe(BallLongSwipeMode.HYBRID)
+        h.moveUp(0f, 90f)
+        h.scheduler.advanceBy(500)
+        h.assertProgress(0f)
+        h.engine.onTouchCancel()
+        h.startSwipe(BallLongSwipeMode.HYBRID)
+        h.moveUp(116f)
+        h.assertProgress(0.5f)
+        h.engine.onSuspension()
+        h.scheduler.advanceBy(500)
+        h.assertProgress(0f)
+    }
+
+    @Test
+    fun adjacentGuardShrinksWithDistanceAndAllowsAimingAtNarrowDiagonals() {
+        fun aim(up: Float, right: Float, width: Int): SwipeDirection? {
+            val h = Harness()
+            h.host.ballSwipeCancelOnOtherDirection = false
+            h.host.ballDiagonalSwipesEnabled = true
+            h.host.ballActiveDirectionMask = BALL_ALL_DIR_MASK
+            h.host.ballSwipeCardinalSectorDeg = width
+            h.startSwipe(BallLongSwipeMode.HOLD)
+            h.moveUp(70f)
+            h.moveUp(up, right)
+            return h.engine.swipeDirection
+        }
+        assertEquals(SwipeDirection.UP, aim(56f, 42f, 56))
+        assertEquals(SwipeDirection.UP_RIGHT, aim(280f, 210f, 56))
+        assertEquals(SwipeDirection.UP_RIGHT, aim(56f, 51f, 70))
+        assertEquals(SwipeDirection.RIGHT, aim(0f, 70f, 56))
+    }
+
+    @Test
+    fun eightWayCorrectionDoesNotCancelOrSwitchUntilClearlyAimed() {
+        for (cancel in listOf(true, false)) {
+            for (mode in listOf(BallSwipeTrackMode.MAGNETIC, BallSwipeTrackMode.FREE)) {
+                val h = Harness()
+                h.host.ballSwipeTrackMode = mode
+                h.host.ballDiagonalSwipesEnabled = true
+                h.host.ballActiveDirectionMask = BALL_ALL_DIR_MASK
+                h.host.ballSwipeCancelOnOtherDirection = cancel
+                h.host.shortSwipeActions[SwipeDirection.UP_RIGHT] = PadAction.FLASHLIGHT
+                h.startSwipe(BallLongSwipeMode.HOLD)
+                h.moveUp(70f)
+                h.moveUp(56f, 42f) // 36.9° off UP. Only just beyond the original 35.5° boundary.
+                assertEquals(SwipeDirection.UP, h.engine.swipeDirection)
+                assertEquals(0, h.host.hapticCancelCount)
+                assertEquals(0, h.host.hapticEdgeTickCount)
+                h.engine.onTouchUp(542f, 944f, h.clock.nowMs)
+                assertEquals(listOf(PadAction.HOME), h.host.performedActions)
+
+                h.startSwipe(BallLongSwipeMode.HOLD)
+                h.moveUp(70f)
+                h.moveUp(50f, 50f) // A deliberate diagonal still takes effect on the first sample.
+                assertEquals(cancel, h.engine.isSwipeCancelled)
+                if (!cancel) assertEquals(SwipeDirection.UP_RIGHT, h.engine.swipeDirection)
+                h.engine.onTouchUp(550f, 950f, h.clock.nowMs)
+                val expected = if (cancel) listOf(PadAction.HOME) else listOf(PadAction.HOME, PadAction.FLASHLIGHT)
+                assertEquals(expected, h.host.performedActions)
+            }
         }
     }
 

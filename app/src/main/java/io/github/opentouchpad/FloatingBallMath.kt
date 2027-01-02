@@ -313,6 +313,7 @@ internal fun resolveBallSwipeDirection(
     activeDirectionMask: Int,
     cardinalSectorDeg: Int,
     currentLockedOrActiveDir: SwipeDirection?,
+    adjacentSlopPx: Float = 0f,
 ): SwipeDirection {
     if (trackMode == BallSwipeTrackMode.LOCKED && currentLockedOrActiveDir != null) {
         return currentLockedOrActiveDir
@@ -366,8 +367,15 @@ internal fun resolveBallSwipeDirection(
         val curHalf = if (currentLockedOrActiveDir.isDiagonal) diagonalHalf else cardinalHalf
         val bestHalf = if (bestDir.isDiagonal) diagonalHalf else cardinalHalf
         val boundaryFromCur = sep * (curHalf / (curHalf + bestHalf))
-        if (curDist < boundaryFromCur + hysteresisBonusDeg && curDist < sep - 2f) {
-            return currentLockedOrActiveDir
+        val switchAt = boundaryFromCur + hysteresisBonusDeg
+        if (curDist < switchAt && curDist < sep - 2f) return currentLockedOrActiveDir
+
+        // A small sideways correction near the hub sweeps a much larger angle.
+        // Protect adjacent 8-way sectors only. Keep the last 4° of even a narrow
+        // diagonal directly reachable, without a timer or extra MOVE requirement.
+        if (diagonalEnabled && sep == 45f && adjacentSlopPx > 0f && curDist < sep - 4f) {
+            val extra = Math.toDegrees(kotlin.math.atan2(adjacentSlopPx, kotlin.math.hypot(dx, dy)).toDouble())
+            if (curDist < switchAt + extra) return currentLockedOrActiveDir
         }
     }
     return bestDir

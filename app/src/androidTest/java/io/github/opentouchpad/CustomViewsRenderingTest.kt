@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.service.AnchorPinView
+import io.github.opentouchpad.service.BallBackgroundView
 import io.github.opentouchpad.service.TwoFingerGuideView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -51,6 +52,33 @@ class CustomViewsRenderingTest {
             }
         }
         return false
+    }
+
+    @Test
+    fun ballChargeDrawsClockwiseInsideHaloAndClearsOnReset() {
+        instrumentation.runOnMainSync {
+            val view = BallBackgroundView(targetContext)
+            layoutView(view, 120, 120)
+            val bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            try {
+                view.setCharge(0.5f, 0L, 0L)
+                view.draw(canvas)
+                assertTrue(Color.alpha(bitmap.getPixel(116, 60)) > 200)
+                assertEquals(Color.TRANSPARENT, bitmap.getPixel(4, 60))
+                assertEquals(Color.TRANSPARENT, bitmap.getPixel(60, 60))
+
+                view.setCharge(1f, 0L, 0L)
+                view.draw(canvas)
+                assertTrue(Color.alpha(bitmap.getPixel(4, 60)) > 200)
+                view.setCharge(0f, 0L, 0L)
+                bitmap.eraseColor(Color.TRANSPARENT)
+                view.draw(canvas)
+                assertFalse(hasVisiblePixel(bitmap, step = 1))
+            } finally {
+                bitmap.recycle()
+            }
+        }
     }
 
     @Test
