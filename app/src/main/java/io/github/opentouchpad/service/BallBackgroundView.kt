@@ -1,5 +1,6 @@
 package io.github.opentouchpad.service
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -12,25 +13,20 @@ internal class BallBackgroundView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private var distance = 0f
-    private var startMs = 0L
-    private var dueMs = 0L
+    private val charge = BallChargeDisplay()
 
     fun setCharge(distance: Float, startMs: Long, dueMs: Long) {
-        if (this.distance == distance && this.startMs == startMs && this.dueMs == dueMs) return
-        this.distance = distance
-        this.startMs = startMs
-        this.dueMs = dueMs
-        invalidate()
+        val smooth = isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
+        if (charge.update(distance, startMs, dueMs, SystemClock.uptimeMillis(), smooth)) invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (dueMs == 0L && distance == 0f) return
         val now = SystemClock.uptimeMillis()
-        val progress = resolveBallChargeProgress(distance, startMs, dueMs, now)
-        if (now < dueMs && isAttachedToWindow && isShown) {
-            if (now < startMs) postInvalidateDelayed(startMs - now) else postInvalidateOnAnimation()
+        val progress = charge.progress(now)
+        if (charge.needsFrame(now) && isAttachedToWindow && isShown) {
+            val delay = charge.frameDelayMs(now)
+            if (delay > 0) postInvalidateDelayed(delay) else postInvalidateOnAnimation()
         }
         if (progress <= 0f) return
 
@@ -40,11 +36,15 @@ internal class BallBackgroundView(context: Context) : View(context) {
         val inset = size * 0.034f
         val start = -90f - rotation
         val sweep = 360f * progress
+        // A round cap has a finite area even when the sweep is nearly zero.
+        val opacity = (progress * 24f).coerceAtMost(1f)
         arc.strokeWidth = size * 0.06f
         arc.color = 0xA6141413.toInt()
+        arc.alpha = (166 * opacity).toInt()
         canvas.drawArc(inset, inset, width - inset, height - inset, start, sweep, false, arc)
         arc.strokeWidth = size * 0.036f
         arc.color = 0xFFFAF9F5.toInt()
+        arc.alpha = (255 * opacity).toInt()
         canvas.drawArc(inset, inset, width - inset, height - inset, start, sweep, false, arc)
     }
 }

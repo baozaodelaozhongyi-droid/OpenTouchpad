@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opentouchpad.service.AnchorPinView
 import io.github.opentouchpad.service.BallBackgroundView
+import io.github.opentouchpad.service.fitBallSwipeScale
 import io.github.opentouchpad.service.TwoFingerGuideView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -75,6 +76,40 @@ class CustomViewsRenderingTest {
                 bitmap.eraseColor(Color.TRANSPARENT)
                 view.draw(canvas)
                 assertFalse(hasVisiblePixel(bitmap, step = 1))
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun fullDownSwipeRingLeavesBothTipsVisibleInsideWindow() {
+        instrumentation.runOnMainSync {
+            val frame = 120
+            val disc = 103
+            val center = (frame - disc) / 2 + disc / 2f
+            val view = BallBackgroundView(targetContext)
+            layoutView(view, disc, disc)
+            val bitmap = Bitmap.createBitmap(frame, frame, Bitmap.Config.ARGB_8888)
+            try {
+                val deformation = FloatArray(5)
+                computeBallDeformationInto(deformation, 0f, 240f, frame * 0.45f)
+                view.setCharge(1f, 0L, 0L)
+                val canvas = Canvas(bitmap)
+                canvas.translate(center, center)
+                canvas.rotate(deformation[2])
+                canvas.scale(
+                    fitBallSwipeScale(deformation[0] * 1.08f, frame, disc),
+                    fitBallSwipeScale(deformation[1] * 1.08f, frame, disc),
+                )
+                canvas.translate(-disc / 2f, -disc / 2f)
+                view.draw(canvas)
+                assertTrue(Color.alpha(bitmap.getPixel(59, 5)) > 200)
+                assertTrue(Color.alpha(bitmap.getPixel(59, 114)) > 200)
+                for (x in 0 until frame) {
+                    assertEquals(Color.TRANSPARENT, bitmap.getPixel(x, 0))
+                    assertEquals(Color.TRANSPARENT, bitmap.getPixel(x, frame - 1))
+                }
             } finally {
                 bitmap.recycle()
             }

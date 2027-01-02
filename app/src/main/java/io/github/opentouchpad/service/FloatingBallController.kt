@@ -18,6 +18,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
@@ -150,6 +151,7 @@ internal class FloatingBallController(
         private val OVERSHOOT_130 = OvershootInterpolator(1.3f)
         private val OVERSHOOT_135 = OvershootInterpolator(1.35f)
         private val OVERSHOOT_140 = OvershootInterpolator(1.4f)
+        private val SWIPE_POP = DecelerateInterpolator()
         private val TRANSITION_INTERPOLATOR = PathInterpolator(0.2f, 0f, 0f, 1f)
     }
 
@@ -379,12 +381,17 @@ internal class FloatingBallController(
             ballSwipePopAnimating = true
             ballBgView?.animate()?.cancel()
             ballIconView?.animate()?.cancel()
-            ballBgView?.animate()
-                ?.scaleX(bgScaleX)
-                ?.scaleY(bgScaleY)
-                ?.setDuration(140L)
-                ?.setInterpolator(OVERSHOOT_130)
-                ?.start()
+            // The target is already fitted to the window. Overshooting even
+            // briefly would trim the tips of the ring during the hold pop.
+            ballBgView?.let { bg ->
+                val frame = currentFrameSizePx()
+                bg.animate()
+                    .scaleX(fitBallSwipeScale(bgScaleX, frame, bg.width))
+                    .scaleY(fitBallSwipeScale(bgScaleY, frame, bg.height))
+                    .setDuration(140L)
+                    .setInterpolator(SWIPE_POP)
+                    .start()
+            }
             ballIconView?.animate()
                 ?.scaleX(1.08f)
                 ?.scaleY(1.08f)
@@ -1082,9 +1089,12 @@ internal class FloatingBallController(
             ballIconView?.animate()?.cancel()
         }
         computeBallDeformationInto(ballDeformOut, dx, dy, maxOffset)
-        ballBgView?.rotation = ballDeformOut[2]
-        ballBgView?.scaleX = ballDeformOut[0] * scaleBoost
-        ballBgView?.scaleY = ballDeformOut[1] * scaleBoost
+        ballBgView?.let { bg ->
+            val frame = currentFrameSizePx()
+            bg.rotation = ballDeformOut[2]
+            bg.scaleX = fitBallSwipeScale(ballDeformOut[0] * scaleBoost, frame, bg.width)
+            bg.scaleY = fitBallSwipeScale(ballDeformOut[1] * scaleBoost, frame, bg.height)
+        }
         ballIconView?.translationX = ballDeformOut[3]
         ballIconView?.translationY = ballDeformOut[4]
         ballIconView?.scaleX = scaleBoost
