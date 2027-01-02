@@ -39,6 +39,48 @@ class BallVisualMathTest {
     }
 
     @Test
+    fun repeatedDriftDoesNotAccumulateAFullRingAndSettlingStillFinishesOnTime() {
+        for (smooth in listOf(true, false)) {
+            val ring = BallChargeDisplay()
+            ring.update(0f, 1000, 1340, 1000, smooth)
+            var previous = 0f
+            for (now in 1100L..3000L step 100L) {
+                val arc = ring.progress(now)
+                assertTrue(arc >= previous && arc < 0.35f)
+                ring.update(0f, now, now + 340L, now, smooth, continueHold = true)
+                assertEquals(arc, ring.progress(now), 0.0001f)
+                previous = arc
+            }
+            assertTrue(ring.progress(3339) < 1f)
+            assertEquals(1f, ring.progress(3340), 0f)
+        }
+    }
+
+    @Test
+    fun lateDriftRetainsEvenANearlyCompleteArcWithoutLatchingIt() {
+        for (now in listOf(1333L, 1345L)) {
+            val ring = BallChargeDisplay()
+            ring.update(0f, 1000, 1340, 1000, smooth = true)
+            val before = ring.progress(minOf(now, 1339L))
+            ring.update(0f, now, now + 340L, now, smooth = true, continueHold = true)
+            assertEquals(before, ring.progress(now + 64L), 0.0001f)
+            assertTrue(ring.progress(now + 339L) < 1f)
+            assertEquals(1f, ring.progress(now + 340L), 0f)
+        }
+    }
+
+    @Test
+    fun hybridDistanceCanRecedeIndependentlyOfRetainedTime() {
+        val ring = BallChargeDisplay()
+        ring.update(0.8f, 1000, 1340, 1000, smooth = false)
+        ring.update(0.7f, 1198, 1538, 1198, smooth = false, continueHold = true)
+        assertEquals(0.7f, ring.progress(1198), 0f)
+        ring.update(0.4f, 1198, 1538, 1210, smooth = false)
+        assertEquals(0.5f, ring.progress(1210), 0f)
+        assertEquals(1f, ring.progress(1538), 0f)
+    }
+
+    @Test
     fun distanceAndHoldRestartsBlendFromCurrentArcButCancelAndLatchImmediately() {
         val ring = BallChargeDisplay()
         ring.update(0.65f, 0, 0, 1000, smooth = true)

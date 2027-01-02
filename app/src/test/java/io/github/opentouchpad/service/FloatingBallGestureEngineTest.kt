@@ -72,7 +72,8 @@ class FloatingBallGestureEngineTest {
         }
     }
 
-    private class FakeBallGestureHost : FloatingBallGestureHost, BallGestureBindings, BallGestureVisuals, BallGestureHints {
+    private class FakeBallGestureHost(private val clock: FakeClock) :
+        FloatingBallGestureHost, BallGestureBindings, BallGestureVisuals, BallGestureHints {
         override var screenW: Int = 1080
         override var screenH: Int = 2400
         override var density: Float = 2f
@@ -219,7 +220,9 @@ class FloatingBallGestureEngineTest {
         private var distanceProgress = 0f
         private var chargeStartMs = 0L
         private var chargeDueMs = 0L
-        override fun setCharge(distance: Float, startMs: Long, dueMs: Long) {
+        val ring = BallChargeDisplay()
+        override fun setCharge(distance: Float, startMs: Long, dueMs: Long, continueHold: Boolean) {
+            ring.update(distance, startMs, dueMs, clock.nowMs, smooth = true, continueHold = continueHold)
             distanceProgress = distance
             chargeStartMs = startMs
             chargeDueMs = dueMs
@@ -345,7 +348,7 @@ class FloatingBallGestureEngineTest {
     private class Harness {
         val clock = FakeClock(10_000L)
         val scheduler = FakeScheduler(clock)
-        val host = FakeBallGestureHost()
+        val host = FakeBallGestureHost(clock)
         val engine = FloatingBallGestureEngine(
             host = host, bindings = host, visuals = host, hints = host,
             scheduler = scheduler, clock = clock,
@@ -392,6 +395,67 @@ class FloatingBallGestureEngineTest {
         h.scheduler.advanceBy(200)
         assertTrue(h.engine.isDragging)
         h.assertProgress(0f)
+    }
+
+    @Test
+    fun downSwipeDriftKeepsTheVisibleArcButPostponesTheVolumeAction() {
+        for (mode in listOf(BallLongSwipeMode.HOLD, BallLongSwipeMode.HYBRID)) {
+            val h = Harness()
+            h.host.ballLongSwipeMode = mode
+            h.host.longSwipeActions[SwipeDirection.DOWN] = PadAction.VOLUME_DOWN
+            h.host.longSwipeHoldMs[SwipeDirection.DOWN] = 340
+            h.host.longSwipeDistanceDp[SwipeDirection.DOWN] = 92
+            h.host.longSwipeRepeatEnabled[SwipeDirection.DOWN] = true
+            h.engine.onTouchDown(0, 500f, 1000f, h.clock.nowMs)
+            h.scheduler.advanceBy(40)
+            h.moveUp(-80f)
+            h.scheduler.advanceBy(284)
+            var arc = h.host.ring.progress(h.clock.nowMs)
+            assertEquals(0.8f, arc, 0.01f)
+            h.moveUp(-92f) // 6dp of drift restarts the 5dp stability check.
+            repeat(21) { frame ->
+                h.scheduler.advanceBy(16)
+                if (frame == 5) h.moveUp(-94f)
+                val next = h.host.ring.progress(h.clock.nowMs)
+                assertTrue("frame $frame: $arc -> $next", next >= arc && next < 1f)
+                arc = next
+            }
+            assertTrue(arc > 0.98f)
+            h.scheduler.advanceBy(3)
+            assertEquals(BallSwipeStage.SHORT, h.engine.swipeStage)
+            assertTrue(h.host.performedActions.isEmpty())
+            h.scheduler.advanceBy(1)
+            assertEquals(1f, h.host.ring.progress(h.clock.nowMs), 0f)
+            assertEquals(listOf(PadAction.VOLUME_DOWN), h.host.performedActions)
+            h.engine.onTouchUp(500f, 1094f, h.clock.nowMs)
+            assertEquals(0f, h.host.ring.progress(h.clock.nowMs), 0f)
+        }
+    }
+
+    @Test
+    fun retainedArcClearsOnGradualPullbackOrCancelAndCannotTriggerOnEarlyRelease() {
+        val h = Harness()
+        h.host.shortSwipeActions[SwipeDirection.UP] = PadAction.HOME
+        fun drift() {
+            h.startSwipe(BallLongSwipeMode.HOLD)
+            h.moveUp(112f)
+            h.scheduler.advanceBy(284)
+            h.moveUp(100f)
+            h.scheduler.advanceBy(64)
+            assertEquals(0.8f, h.host.ring.progress(h.clock.nowMs), 0.01f)
+        }
+        drift()
+        h.moveUp(88f) // Two 6dp steps together exceed the 10dp pullback threshold.
+        h.scheduler.advanceBy(56)
+        assertTrue(h.host.ring.progress(h.clock.nowMs) < 0.02f)
+        h.engine.onTouchCancel()
+        drift()
+        h.engine.onTouchCancel()
+        assertEquals(0f, h.host.ring.progress(h.clock.nowMs), 0f)
+        drift()
+        h.engine.onTouchUp(500f, 900f, h.clock.nowMs)
+        assertEquals(listOf(PadAction.HOME), h.host.performedActions)
+        assertEquals(0f, h.host.ring.progress(h.clock.nowMs), 0f)
     }
 
     @Test
@@ -1152,7 +1216,9 @@ class FloatingBallGestureEngineTest {
         h.moveUp(70f)
         val old = h.scheduler.callbacks().single()
         h.scheduler.advanceBy(300L)
+        assertTrue(h.host.ring.progress(h.clock.nowMs) > 0.8f)
         h.moveUp(0f, 70f)
+        assertEquals(0f, h.host.ring.progress(h.clock.nowMs), 0f)
         h.scheduler.advanceBy(100L)
         old.run()
         assertEquals(BallSwipeStage.SHORT, h.engine.swipeStage)

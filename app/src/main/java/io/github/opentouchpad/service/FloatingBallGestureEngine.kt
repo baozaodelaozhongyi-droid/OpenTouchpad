@@ -118,7 +118,7 @@ internal interface BallGestureBindings {
 internal interface BallGestureVisuals {
     fun setPressedVisual(pressed: Boolean)
     fun setRingHighlight(alphaByte: Int)
-    fun setCharge(distance: Float, startMs: Long = 0L, dueMs: Long = 0L)
+    fun setCharge(distance: Float, startMs: Long = 0L, dueMs: Long = 0L, continueHold: Boolean = false)
     fun setIconAction(action: PadAction)
     fun resetIconToDefault()
     fun onRadialBoundOpenVisual(dragSession: Boolean)
@@ -223,7 +223,7 @@ internal class FloatingBallGestureEngine(
         private const val INPUT_YIELD_MS = 16L
         private const val HOLD_SLOP_DP = 5f
         private const val ADJACENT_SLOP_DP = 3f
-        private const val REPEAT_PULLBACK_DP = 10f
+        private const val PULLBACK_DP = 10f
         const val BALL_RING_ALPHA_REST = 0x40
         const val BALL_RING_ALPHA_STAGE1 = 0x78
         const val BALL_RING_ALPHA_STAGE2 = 0x90
@@ -280,6 +280,7 @@ internal class FloatingBallGestureEngine(
     private var repeatPausedAtPx = -1f
     private var holdAnchorDx = 0f
     private var holdAnchorDy = 0f
+    private var holdPeakPx = 0f
     private var holdStartMs = 0L
     private var holdDueMs = 0L
 
@@ -463,11 +464,18 @@ internal class FloatingBallGestureEngine(
     private fun withinHoldSlop(dx: Float, dy: Float): Boolean =
         hypot(dx - holdAnchorDx, dy - holdAnchorDy) <= HOLD_SLOP_DP * host.density
 
-    private fun trackSwipeHold(dir: SwipeDirection, dx: Float, dy: Float, eventTimeNs: Long) {
+    /** Returns whether a new stability window continues the same visible charge. */
+    private fun trackSwipeHold(
+        dir: SwipeDirection, dx: Float, dy: Float, effectiveDist: Float, eventTimeNs: Long,
+    ): Boolean {
         // Compare against a fixed point so small steps of a slow swipe accumulate.
         val starting = holdDueMs == 0L
-        if (!starting && withinHoldSlop(dx, dy)) return
-        if (starting && !isHoldUpgradeAllowed(dir, host.currentFrameSizePx(), host.density)) return
+        if (starting && !isHoldUpgradeAllowed(dir, host.currentFrameSizePx(), host.density)) return false
+        holdPeakPx = if (starting) effectiveDist else maxOf(holdPeakPx, effectiveDist)
+        if (!starting && withinHoldSlop(dx, dy)) return false
+        // Measure retreat across anchors so several small steps can still withdraw the arc.
+        val pullback = holdPeakPx - effectiveDist >= PULLBACK_DP * host.density
+        if (pullback) holdPeakPx = effectiveDist
         holdAnchorDx = dx
         holdAnchorDy = dy
         val now = clock.uptimeMillis()
@@ -475,6 +483,7 @@ internal class FloatingBallGestureEngine(
         holdDueMs = holdStartMs + bindings.resolveBallLongSwipeHoldMs(dir)
         // Keep one pending callback while moving. It checks the updated deadline.
         if (starting) holdTimer.schedule(holdDueMs)
+        return !starting && !pullback
     }
 
     private fun onSwipeHoldDeadline() {
@@ -873,7 +882,7 @@ internal class FloatingBallGestureEngine(
     // Keep the release-suppression flag set while paused. A repeat must not
     // restart from a stationary finger, even above the distance threshold.
     private fun updateRepeatPullback(dir: SwipeDirection, distance: Float) {
-        val gap = REPEAT_PULLBACK_DP * host.density
+        val gap = PULLBACK_DP * host.density
         if (!ballLongSwipeRepeatFired || dir != ballSwipeTracker.activeDirection) {
             repeatPausedAtPx = -1f
             repeatPeakPx = distance
@@ -1130,13 +1139,13 @@ internal class FloatingBallGestureEngine(
                 BallSwipeTransition.NONE -> Unit
             }
             if (ballSwipeTracker.stage == BallSwipeStage.SHORT && hasLongAct && repeatPausedAtPx < 0f) {
-                trackSwipeHold(dir, dx, dy, eventTimeNs)
+                val continueHold = trackSwipeHold(dir, dx, dy, effectiveDist, eventTimeNs)
                 val distance = if (shouldAllowBallLongSwipeDistance(bindings.ballLongSwipeMode)) {
                     (effectiveDist - swipeThreshold) / (ballSwipeTracker.longThresholdFor(dir) - swipeThreshold)
                 } else {
                     0f
                 }
-                visuals.setCharge(distance.coerceIn(0f, 1f), holdStartMs, holdDueMs)
+                visuals.setCharge(distance.coerceIn(0f, 1f), holdStartMs, holdDueMs, continueHold)
             }
 
             if (ballMoved && !ballSwipeTracker.isCancelledByDirectionChange) {

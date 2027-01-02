@@ -19,19 +19,35 @@ internal class BallChargeDisplay {
     private var startMs = 0L
     private var dueMs = 0L
     private var visibleStartMs = 0L
+    private var retainedHold = 0f
     private var blendFrom = 0f
     private var blendStartMs = 0L
     private var blendEndMs = 0L
 
-    fun update(distance: Float, startMs: Long, dueMs: Long, nowMs: Long, smooth: Boolean): Boolean {
-        if (this.distance == distance && this.startMs == startMs && this.dueMs == dueMs) return false
+    fun update(
+        distance: Float, startMs: Long, dueMs: Long, nowMs: Long,
+        smooth: Boolean, continueHold: Boolean = false,
+    ): Boolean {
+        val newWindow = this.startMs != startMs || this.dueMs != dueMs
+        if (!newWindow && this.distance == distance) return false
         val previous = progress(nowMs)
+        if (newWindow) {
+            // Carry only the visible timed portion. HYBRID distance must still follow the finger.
+            // A delayed MOVE can supersede the old deadline. Only carry pre-deadline progress.
+            retainedHold = if (continueHold && this.dueMs > 0L && dueMs > 0L) {
+                minOf(previous, holdProgress(minOf(nowMs, this.dueMs - 1L)))
+            } else {
+                0f
+            }
+            // A press may already have a future start to exclude ordinary taps.
+            val start = if (startMs > nowMs) startMs else startMs + minOf(56L, (dueMs - startMs) / 5)
+            // Wait for half of the retained arc's time before advancing again. Repeated
+            // brief stops then plateau instead of adding up to a false full ring.
+            visibleStartMs = start + ((dueMs - start) * retainedHold * 0.5f).toLong()
+        }
         this.distance = distance
         this.startMs = startMs
         this.dueMs = dueMs
-        // A press may already have a future start to exclude ordinary taps.
-        // Suppress brief swipe holds without moving the hardware deadline.
-        visibleStartMs = if (startMs > nowMs) startMs else startMs + minOf(56L, (dueMs - startMs) / 5)
         blendFrom = previous
         blendStartMs = nowMs
         // A release, cancellation or confirmed latch must appear immediately.
@@ -44,8 +60,13 @@ internal class BallChargeDisplay {
         return true
     }
 
+    private fun holdProgress(nowMs: Long): Float {
+        val fraction = resolveBallChargeProgress(0f, visibleStartMs, dueMs, nowMs)
+        return retainedHold + (1f - retainedHold) * fraction
+    }
+
     fun progress(nowMs: Long): Float {
-        val target = resolveBallChargeProgress(distance, visibleStartMs, dueMs, nowMs)
+        val target = maxOf(distance, holdProgress(nowMs))
         if (blendEndMs <= blendStartMs || nowMs >= blendEndMs) return target
         val t = (nowMs - blendStartMs).coerceAtLeast(0L).toFloat() / (blendEndMs - blendStartMs)
         return blendFrom + (target - blendFrom) * t * (2f - t)

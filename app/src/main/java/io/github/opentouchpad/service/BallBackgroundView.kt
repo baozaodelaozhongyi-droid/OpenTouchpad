@@ -15,9 +15,9 @@ internal class BallBackgroundView(context: Context) : View(context) {
     }
     private val charge = BallChargeDisplay()
 
-    fun setCharge(distance: Float, startMs: Long, dueMs: Long) {
+    fun setCharge(distance: Float, startMs: Long, dueMs: Long, continueHold: Boolean = false) {
         val smooth = isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()
-        if (charge.update(distance, startMs, dueMs, SystemClock.uptimeMillis(), smooth)) invalidate()
+        if (charge.update(distance, startMs, dueMs, SystemClock.uptimeMillis(), smooth, continueHold)) invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {

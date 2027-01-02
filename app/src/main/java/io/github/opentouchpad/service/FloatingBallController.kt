@@ -288,8 +288,8 @@ internal class FloatingBallController(
         }
 
         override fun setRingHighlight(alphaByte: Int) = setBallRingHighlight(alphaByte)
-        override fun setCharge(distance: Float, startMs: Long, dueMs: Long) {
-            ballBgView?.setCharge(distance, startMs, dueMs)
+        override fun setCharge(distance: Float, startMs: Long, dueMs: Long, continueHold: Boolean) {
+            ballBgView?.setCharge(distance, startMs, dueMs, continueHold)
         }
         override fun setIconAction(action: PadAction) = setBallIconRes(action.iconRes)
         override fun resetIconToDefault() = setBallIconRes(R.drawable.ic_lu_touchpad)
